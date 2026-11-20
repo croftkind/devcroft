@@ -1,0 +1,29 @@
+[tools]
+rust = { version = "1.98.0", profile = "default" }
+
+[tools."github:longbridge/nsh"]
+version = "0.6.1"
+strip_components = 1
+bin_path = "bin"
+
+# Use the native desktop archive, which includes the CLI and its runtime.
+[tools."github:longbridge/nsh".platforms]
+macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:ee1aed2a4d111fe90e6cceca4b9d5f834c9e11cfda525f8be984261a329c06de" }
+macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:23ccbfa71f50eb312e57862b7b843a15b23c1b9a9464cfc30735b1c07a18e324" }
+linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:d7d54b8a62aa8bd4a9fb73fcc0abce8cc565185926f226aa90f48622f3e410a3" }
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:9a7ac692f1c229df476be8ff83a3c5912d271453b644e313f02cb19d18696070" }
+
+[tasks.dev]
+description = "Run the Devcroft Next desktop and its matching debug host"
+run = "./scripts/preview.sh dev"
+
+[tasks.package-preview]
+description = "Stage a self-contained Devcroft Next desktop preview"
+run = "./scripts/preview.sh package"
+
+[tasks.test-coexistence]
+description = "Test preview host and installation isolation"
+run = [
+  "cargo test --locked -p devcroft-next-host --test coexistence",
+  "python3 scripts/test_preview_install.py",
+]

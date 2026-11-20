@@ -1,0 +1,39 @@
+mod server;
+
+use anyhow::{Result, bail};
+use devcroft_next_client::{Paths, probe, stop};
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("devcroft-next-host: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [command] if command == "serve" => server::serve(&Paths::from_environment()?),
+        [command, flag] if command == "status" && flag == "--json" => {
+            let info = probe(&Paths::from_environment()?)?;
+            let mut status = serde_json::json!({
+                "channel": devcroft_next_protocol::CHANNEL,
+                "protocol_major": devcroft_next_protocol::PROTOCOL_MAJOR,
+                "connected": info.is_some(),
+                "host_id": null
+            });
+            if let Some(info) = info {
+                status["host_id"] = info.host_id.into();
+            }
+            println!("{status}");
+            Ok(())
+        }
+        [command] if command == "stop" => {
+            if let Some(info) = stop(&Paths::from_environment()?)? {
+                println!("Stopped preview host {}", info.host_id);
+            }
+            Ok(())
+        }
+        _ => bail!("usage: devcroft-next-host serve | status --json | stop"),
+    }
+}

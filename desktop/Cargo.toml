@@ -1,0 +1,12 @@
+[package]
+name = "nsh-app-devcroft-next"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "=0.6.1"
+devcroft-next-client = { path = "../crates/client" }
