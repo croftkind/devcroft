@@ -3,5 +3,10 @@
   "id": "com.devcroft.desktop.next",
   "version": "0.1.0",
   "build": 1,
+  "appearance": "dark",
+  "window": {
+    "defaultSize": { "width": 1440, "height": 900 },
+    "minSize": { "width": 540, "height": 420 }
+  },
   "rust": "."
 }

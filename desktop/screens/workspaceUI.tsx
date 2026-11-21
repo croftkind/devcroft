@@ -1,0 +1,108 @@
+import { Canvas, Path2D, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import type { PreviewWorkspace } from "./workspacePreview";
+
+export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
+
+const iconPaths = {
+  grid: "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
+  chat: "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z",
+  bubble: "M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4v-4H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z",
+  tool: "M14.7 6.3 18 3a5 5 0 0 0-6.8 6.8L4 17a2.12 2.12 0 0 0 3 3l7.2-7.2A5 5 0 0 0 21 6l-3.3 3.3Z",
+  book: "M5 3h14v18H6a2 2 0 0 1 0-4h13M5 3a2 2 0 0 0-2 2v14M7 7h8M7 11h5",
+  settings: "M10 3h4l.6 3 2 .9 2.5-1.6 2.8 2.8-1.6 2.5.9 2 3 .6v4l-3 .6-.9 2 1.6 2.5-2.8 2.8-2.5-1.6-2 .9-.6 3h-4l-.6-3-2-.9-2.5 1.6-2.8-2.8 1.6-2.5-.9-2-3-.6v-4l3-.6.9-2L2.1 8.1l2.8-2.8 2.5 1.6 2-.9Z M15.4 15.2a3.4 3.4 0 1 0-6.8 0 3.4 3.4 0 1 0 6.8 0Z",
+  search: "M16 10a6 6 0 1 0-12 0 6 6 0 0 0 12 0ZM15 15l5 5",
+  chevron: "m6 9 6 6 6-6",
+  right: "m9 6 6 6-6 6",
+  plus: "M12 5v14M5 12h14",
+  layers: "m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5",
+  branch: "M8 6a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM8 18a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM20 17a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM6 8v8M18 15v-3a6 6 0 0 0-6-6h-1",
+  folder: "M3 5h6l2 3h10v11H3Z",
+  terminal: "m4 6 6 6-6 6m9 0h7",
+  refresh: "M20 8a8 8 0 1 0 .3 8M20 3v6h-6",
+  panelLeft: "M3 4h18v16H3Z M9 4v16",
+  panelRight: "M3 4h18v16H3Z M15 4v16",
+  panelBottom: "M3 4h18v16H3Z M3 14h18",
+  inbox: "M3 13l3-7h12l3 7v6H3Z M3 13h5l2 3h4l2-3h5",
+  sliders: "M5 3v8m0 4v6m7-18v3m0 4v11m7-18v11m0 4v3M3 11h4m3-5h4m3 12h4",
+  spark: "M12 2v20M2 12h20M5 5l14 14M19 5 5 19",
+  code: "m8 6-6 6 6 6m8-12 6 6-6 6",
+  shield: "M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6Z m-3 9 2 2 4-5",
+  chip: "M5 5h14v14H5Z M9 9h6v6H9Z M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+  reply: "M5 4v8a4 4 0 0 0 4 4h11m-5-5 5 5-5 5",
+  clip: "M19 8 9 18a3 3 0 0 1-4-4L15 4a4 4 0 0 1 6 6L11 20a6 6 0 0 1-8-8l8-8",
+  compact: "m4 20 6-6m-5 0h5v5m10-15-6 6m0-5v5h5",
+  send: "M12 20V4m-7 7 7-7 7 7",
+  close: "m5 5 14 14M19 5 5 19",
+  check: "m5 12 4 4L19 6",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7",
+} satisfies Record<string, string>;
+
+export type IconName = keyof typeof iconPaths;
+
+export function Icon(props: { name: IconName; size?: number; color?: string }) {
+  return (
+    <Canvas
+      accessibilityElementsHidden
+      style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0 }}
+      draw={(ctx, size) => {
+        const scale = size.width / (props.name === "settings" ? 30 : 24);
+        ctx.scale(scale, scale);
+        if (props.name === "settings") ctx.translate(3, 0);
+        ctx.strokeStyle = props.color ?? "#90909a";
+        ctx.lineWidth = 1.75;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke(new Path2D(iconPaths[props.name]));
+      }}
+    />
+  );
+}
+
+export function IconButton(props: {
+  label: string;
+  icon: IconName;
+  class?: string;
+  size?: number;
+  selected?: boolean;
+  disabled?: boolean;
+  onPress?: () => void;
+}) {
+  return (
+    <Button
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      selected={props.selected}
+      disabled={props.disabled}
+      class={`h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#19191f] selected:border-[#373740] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
+    >
+      <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : undefined} />
+    </Button>
+  );
+}
+
+export function WorkspaceMark(props: { initials: string; color: string; size?: "large" }) {
+  const large = props.size === "large";
+  return (
+    <View
+      class={`shrink-0 items-center justify-center ${large ? "h-10 w-10 rounded-[10px]" : "h-[19px] w-[19px] rounded-[5px]"}`}
+      style={{ backgroundColor: props.color }}
+    >
+      <Text class={`font-bold text-[#f5f6ff] ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
+    </View>
+  );
+}
+
+export function WorkspaceBadge(props: { category: PreviewWorkspace["category"] }) {
+  return (
+    <Text class={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${props.category === "Work"
+      ? "border-[#304569] bg-[#1a2940] text-[#8ab4fb]"
+      : "border-[#493c64] bg-[#262035] text-[#bba4f6]"}`}>
+      {props.category}
+    </Text>
+  );
+}
+
+export function StatusDot(props: { color: string }) {
+  return <View class="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: props.color }} />;
+}
