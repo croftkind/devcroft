@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+message ProtocolVersion {
+  uint32 protocol_major = 1;
+  string channel = 2;
+}
+
+message HostInfo {
+  ProtocolVersion version = 1;
+  string host_id = 2;
+  string checkout_strategy = 3;
+}
+
+service HostService {
+  rpc Hello(ProtocolVersion) returns (HostInfo);
+  rpc Stop(ProtocolVersion) returns (HostInfo);
+}

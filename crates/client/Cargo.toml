@@ -8,8 +8,12 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 devcroft-next-protocol.workspace = true
+hyper-util.workspace = true
 libc.workspace = true
-sha2 = "0.10"
+sha2.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tower.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -8,7 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_protocol::{Outcome, ProtocolVersion, Reply, Request, read_frame, write_frame};
+use devcroft_next_client::{HostClient, Paths};
+use devcroft_next_protocol::{CHANNEL, PROTOCOL_MAJOR, ProtocolVersion};
 
 const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
 
@@ -167,33 +168,34 @@ fn a_partial_client_does_not_block_other_requests() {
     let fixture = Fixture::new();
     let root = &fixture.preview;
     let mut host = fixture.start(root);
-    fixture.wait_until_online(root);
-    let socket = devcroft_next_client::Paths::resolve(root, &fixture.stable, None)
-        .unwrap()
-        .socket;
-    let mut stalled = UnixStream::connect(&socket).unwrap();
-    stalled.write_all(&[0, 0]).unwrap();
-    let mut later = UnixStream::connect(&socket).unwrap();
-    later
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    let mut request = Request {
-        id: "later".into(),
-        method: "missing".into(),
-        params: ProtocolVersion::default(),
-    };
-    write_frame(&mut later, &request).unwrap();
-    let reply: Reply = read_frame(&mut later).unwrap();
-    assert_eq!(reply.id, request.id);
-    assert!(matches!(reply.outcome, Outcome::Error(error) if error.code == "unknown_method"));
-    drop(stalled);
+    let host_id = fixture.wait_until_online(root);
+    let paths = Paths::resolve(root, &fixture.stable, None).unwrap();
 
-    let mut stream = UnixStream::connect(&socket).unwrap();
-    request.method = "hello".into();
-    request.params.protocol_major += 1;
-    write_frame(&mut stream, &request).unwrap();
-    let reply: Reply = read_frame(&mut stream).unwrap();
-    assert!(matches!(reply.outcome, Outcome::Error(error) if error.code == "incompatible_version"));
+    // Open a raw partial HTTP/2 client that writes incomplete preface bytes and stalls.
+    let mut stalled = UnixStream::connect(&paths.socket).unwrap();
+    stalled.write_all(b"PRI * HTTP/2.0").unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
+        let info = client.hello().await.unwrap();
+        assert_eq!(info.host_id, host_id);
+
+        let err = client
+            .host_service()
+            .hello(ProtocolVersion {
+                protocol_major: PROTOCOL_MAJOR + 1,
+                channel: CHANNEL.to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    });
+
+    drop(stalled);
     fixture.stop(root);
     assert!(host.0.wait().unwrap().success());
 }

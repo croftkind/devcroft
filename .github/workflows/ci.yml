@@ -10,6 +10,9 @@ jobs:
         os: [macos-15, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
       - run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt
       - run: cargo +1.98.0 fmt --all -- --check
       - run: cargo +1.98.0 test --workspace --locked

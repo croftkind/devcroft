@@ -1,0 +1,575 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use devcroft_next_protocol::v1::{
+    TerminalAttachInit, TerminalInput, TerminalResize, terminal_input::Payload as InputPayload,
+    terminal_output::Payload as OutputPayload,
+};
+use libghostty_vt::{
+    Terminal as GhosttyVt,
+    screen::{CellContentTag, CellWide},
+    style::{RgbColor, StyleColor, Underline},
+    terminal::{Mode, Point, PointCoordinate},
+};
+use nsh_base::{
+    TerminalApi, TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent,
+    TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalRun, TerminalSize,
+    TerminalStyle, terminal as base_terminal,
+};
+use nsh_core::prelude::*;
+use tokio::sync::mpsc;
+use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
+
+/// Host-local `libghostty-vt` adapter implementing NSH's `TerminalEmulator`.
+///
+/// The desktop owns its own `libghostty-vt` state driven by raw PTY snapshots and byte
+/// deltas from `devcroft-next-host`, keeping scrollback, cursor state, and ANSI styling
+/// responsive locally.
+pub struct GhosttyEmulator {
+    term: GhosttyVt<'static, 'static>,
+    cols: u16,
+    rows: u16,
+    events: Rc<RefCell<Vec<TerminalEmulatorEvent>>>,
+}
+
+impl GhosttyEmulator {
+    pub fn new(size: TerminalSize, scrollback: usize) -> Self {
+        let cols = size.cols.max(1);
+        let rows = size.rows.max(1);
+        let mut term = GhosttyVt::new(cols, rows).expect("create libghostty-vt terminal");
+        let _ = term.set_scrollback_max_lines(Some(scrollback));
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let pty_events = Rc::clone(&events);
+        let _ = term.on_pty_write(move |_term, data| {
+            pty_events
+                .borrow_mut()
+                .push(TerminalEmulatorEvent::Reply(data.to_vec()));
+        });
+
+        let bell_events = Rc::clone(&events);
+        let _ = term.on_bell(move |_term| {
+            bell_events.borrow_mut().push(TerminalEmulatorEvent::Bell);
+        });
+
+        let title_events = Rc::clone(&events);
+        let _ = term.on_title_changed(move |t| {
+            if let Ok(title_bytes) = t.title() {
+                let title = String::from_utf8_lossy(title_bytes).into_owned();
+                title_events
+                    .borrow_mut()
+                    .push(TerminalEmulatorEvent::Title(title));
+            }
+        });
+
+        Self {
+            term,
+            cols,
+            rows,
+            events,
+        }
+    }
+}
+
+impl TerminalEmulator for GhosttyEmulator {
+    fn feed(&mut self, bytes: &[u8]) {
+        self.term.vt_write(bytes);
+    }
+
+    fn resize(&mut self, size: TerminalSize) {
+        let cols = size.cols.max(1);
+        let rows = size.rows.max(1);
+        let _ = self.term.resize(cols, rows, 8, 16);
+        self.cols = cols;
+        self.rows = rows;
+    }
+
+    fn line_count(&self) -> usize {
+        self.term.total_rows().unwrap_or(self.rows as usize)
+    }
+
+    fn line(&self, index: usize) -> TerminalLine {
+        let total = self.line_count();
+        if index >= total {
+            return TerminalLine::default();
+        }
+        let cols = self.term.cols().unwrap_or(self.cols);
+        let mut cells: Vec<(String, TerminalStyle)> = Vec::with_capacity(cols as usize);
+        let mut grapheme_buf = ['\0'; 16];
+
+        for x in 0..cols {
+            let Ok(grid_ref) = self
+                .term
+                .grid_ref(Point::Screen(PointCoordinate { x, y: index as u32 }))
+            else {
+                break;
+            };
+            let Ok(cell) = grid_ref.cell() else {
+                continue;
+            };
+            match cell.wide() {
+                Ok(CellWide::SpacerTail | CellWide::SpacerHead) => continue,
+                _ => {}
+            }
+
+            let vt_style = grid_ref.style().unwrap_or_default();
+            let mut style = TerminalStyle::default();
+            style.fg = map_style_color(vt_style.fg_color);
+            style.bg = match vt_style.bg_color {
+                StyleColor::None => match cell.content_tag() {
+                    Ok(CellContentTag::BgColorPalette) => cell
+                        .bg_color_palette()
+                        .ok()
+                        .map(|idx| TerminalColor::Indexed(idx.0)),
+                    Ok(CellContentTag::BgColorRgb) => cell
+                        .bg_color_rgb()
+                        .ok()
+                        .map(|RgbColor { r, g, b }| TerminalColor::Rgb(r, g, b)),
+                    _ => None,
+                },
+                other => map_style_color(other),
+            };
+            style.bold = vt_style.bold;
+            style.dim = vt_style.faint;
+            style.italic = vt_style.italic;
+            style.underline = vt_style.underline != Underline::None;
+            style.strikethrough = vt_style.strikethrough;
+            style.inverse = vt_style.inverse;
+            style.hidden = vt_style.invisible;
+
+            let text = read_cell_text(&grid_ref, &mut grapheme_buf);
+            cells.push((text, style));
+        }
+
+        let default_style = TerminalStyle::default();
+        let end = cells
+            .iter()
+            .rposition(|(ch, st)| ch != " " || *st != default_style)
+            .map_or(0, |idx| idx + 1);
+
+        let mut runs: Vec<TerminalRun> = Vec::new();
+        for (ch, style) in cells.into_iter().take(end) {
+            match runs.last_mut() {
+                Some(last) if last.style == style => last.text.push_str(&ch),
+                _ => runs.push(TerminalRun::new(ch, style)),
+            }
+        }
+        TerminalLine::new(runs)
+    }
+
+    fn cursor(&self) -> Option<TerminalCursor> {
+        if !self.term.is_cursor_visible().unwrap_or(true) {
+            return None;
+        }
+        Some(self.cursor_position())
+    }
+
+    fn cursor_position(&self) -> TerminalCursor {
+        let mut cursor = TerminalCursor::default();
+        cursor.col = self.term.cursor_x().unwrap_or(0);
+        cursor.row = self.term.cursor_y().unwrap_or(0);
+        cursor
+    }
+
+    fn take_events(&mut self) -> Vec<TerminalEmulatorEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    fn modes(&self) -> TerminalModes {
+        let mut modes = TerminalModes::default();
+        modes.application_cursor = self.term.mode(Mode::DECCKM).unwrap_or(false);
+        modes.bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+        modes
+    }
+}
+
+fn read_cell_text(grid_ref: &libghostty_vt::screen::GridRef<'_>, buf: &mut [char; 16]) -> String {
+    match grid_ref.graphemes(buf) {
+        Ok(0) => " ".to_owned(),
+        Ok(len) => buf[..len]
+            .iter()
+            .copied()
+            .filter(|&c| c != '\0')
+            .collect::<String>()
+            .if_empty_space(),
+        Err(libghostty_vt::Error::OutOfSpace { required }) => {
+            let mut big = vec!['\0'; required];
+            match grid_ref.graphemes(&mut big) {
+                Ok(len) => big[..len]
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != '\0')
+                    .collect::<String>()
+                    .if_empty_space(),
+                Err(_) => " ".to_owned(),
+            }
+        }
+        Err(_) => " ".to_owned(),
+    }
+}
+
+trait IfEmptySpace {
+    fn if_empty_space(self) -> String;
+}
+
+impl IfEmptySpace for String {
+    fn if_empty_space(self) -> String {
+        if self.is_empty() {
+            " ".to_owned()
+        } else {
+            self
+        }
+    }
+}
+
+fn map_style_color(color: StyleColor) -> Option<TerminalColor> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(idx) => Some(TerminalColor::Indexed(idx.0)),
+        StyleColor::Rgb(RgbColor { r, g, b }) => Some(TerminalColor::Rgb(r, g, b)),
+    }
+}
+
+/// Buffers incomplete trailing UTF-8 bytes across PTY chunks so NSH's string-based
+/// `TerminalApi::write` never splits multi-byte codepoints with replacement glyphs.
+#[derive(Debug, Default)]
+pub struct Utf8CarryBuffer {
+    pending: Vec<u8>,
+}
+
+impl Utf8CarryBuffer {
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> String {
+        if chunk.is_empty() && self.pending.is_empty() {
+            return String::new();
+        }
+        self.pending.extend_from_slice(chunk);
+        let mut out = String::new();
+
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0 {
+                        let valid_str = std::str::from_utf8(&self.pending[..valid_up_to])
+                            .expect("valid prefix");
+                        out.push_str(valid_str);
+                    }
+                    match err.error_len() {
+                        None => {
+                            // Incomplete trailing sequence: keep remaining 1..=3 bytes for next chunk.
+                            self.pending.drain(..valid_up_to);
+                            break;
+                        }
+                        Some(bad_len) => {
+                            out.push('\u{FFFD}');
+                            self.pending.drain(..valid_up_to + bad_len);
+                            if self.pending.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Props of `GhosttyTerminal`.
+#[derive(Clone, Copy, PartialEq, Props)]
+pub struct GhosttyTerminalProps {
+    /// Host PTY ID to attach over gRPC `AttachTerminal`.
+    pub terminal_id: Prop<Option<SharedString>>,
+    /// Maximum scrollback lines kept in the local `libghostty-vt` instance.
+    #[prop(default = 2000)]
+    pub scrollback: Prop<u32>,
+    /// Font size in points.
+    #[prop(default = Points(13.0))]
+    pub font_size: Prop<Points>,
+    /// Line height in points.
+    #[prop(default = Points(18.0))]
+    pub line_height: Prop<Points>,
+}
+
+/// Events emitted by `GhosttyTerminal`.
+#[derive(Debug, Clone, PartialEq, Event)]
+pub enum GhosttyTerminalEvent {
+    /// Stream attachment status update (`connecting`, `attached`, `detached`, `exited`, or error).
+    #[args(status)]
+    StatusChange(SharedString),
+    /// Host PTY exited with an exit status code.
+    #[args(code)]
+    Exit(i32),
+}
+
+/// Ref methods exposed on `<GhosttyTerminal ref={...} />`.
+pub struct GhosttyTerminalApi {
+    inner_ref: ComponentRef<nsh_base::Terminal>,
+    input_tx: Rc<RefCell<Option<mpsc::UnboundedSender<TerminalInput>>>>,
+}
+
+#[methods]
+impl GhosttyTerminalApi {
+    /// Focuses the underlying terminal input sink.
+    pub fn focus(&self) {
+        if let Some(api) = self.inner_ref.api::<TerminalApi>() {
+            api.focus();
+        }
+    }
+
+    /// Sends raw UTF-8 bytes directly to the attached host PTY.
+    pub fn send_text(&self, text: String) -> bool {
+        if let Some(tx) = self.input_tx.borrow().as_ref() {
+            return tx
+                .send(TerminalInput {
+                    payload: Some(InputPayload::Data(text.into_bytes())),
+                })
+                .is_ok();
+        }
+        false
+    }
+
+    /// Returns the rendered plain text (scrollback + active screen).
+    pub fn text(&self) -> String {
+        self.inner_ref
+            .api::<TerminalApi>()
+            .map(|api| api.text())
+            .unwrap_or_default()
+    }
+
+    /// Resets the local emulator screen.
+    pub fn reset(&self) {
+        if let Some(api) = self.inner_ref.api::<TerminalApi>() {
+            api.reset();
+        }
+    }
+}
+
+/// Native `libghostty-vt` terminal surface backed by a bidirectional gRPC `AttachTerminal` stream.
+#[component(methods = GhosttyTerminalApi)]
+pub fn GhosttyTerminal(
+    props: GhosttyTerminalProps,
+    cx: Scope<GhosttyTerminalEvent>,
+) -> impl IntoElement {
+    provide_context(TerminalEmulatorFactory::new(|size, scrollback| {
+        Box::new(GhosttyEmulator::new(size, scrollback))
+    }));
+
+    let inner_ref = component_ref::<nsh_base::Terminal>();
+    let input_tx: Rc<RefCell<Option<mpsc::UnboundedSender<TerminalInput>>>> = Rc::default();
+    let stream_task: Rc<RefCell<Option<Spawned<()>>>> = Rc::default();
+    let last_size: Rc<Cell<(u32, u32)>> = Rc::new(Cell::new((80, 24)));
+
+    cx.methods(GhosttyTerminalApi {
+        inner_ref,
+        input_tx: Rc::clone(&input_tx),
+    });
+
+    {
+        let input_tx = Rc::clone(&input_tx);
+        let stream_task = Rc::clone(&stream_task);
+        let last_size = Rc::clone(&last_size);
+        effect(move || {
+            let tid = props.terminal_id.get();
+            if let Some(prev) = stream_task.borrow_mut().take() {
+                prev.cancel();
+            }
+            *input_tx.borrow_mut() = None;
+
+            let Some(terminal_id) = tid.map(|s| s.to_string()).filter(|s| !s.is_empty()) else {
+                cx.emit(GhosttyTerminalEvent::StatusChange("detached".into()));
+                return;
+            };
+
+            cx.emit(GhosttyTerminalEvent::StatusChange("connecting".into()));
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (cols, rows) = last_size.get();
+            let _ = tx.send(TerminalInput {
+                payload: Some(InputPayload::Attach(TerminalAttachInit {
+                    terminal_id: terminal_id.clone(),
+                    cols,
+                    rows,
+                })),
+            });
+            *input_tx.borrow_mut() = Some(tx);
+
+            let input_tx_task = Rc::clone(&input_tx);
+            let spawned = spawn(async move {
+                let open_res = background(async move {
+                    let Some(client) = crate::bridge::connect_existing_async().await? else {
+                        return Ok(None);
+                    };
+                    let mut svc = client.terminal_service();
+                    let response = svc
+                        .attach_terminal(UnboundedReceiverStream::new(rx))
+                        .await
+                        .map_err(|e| format!("attach terminal: {}", e.message()))?;
+                    Ok::<_, String>(Some(response.into_inner()))
+                })
+                .await;
+
+                let mut stream = match open_res {
+                    Ok(Ok(Some(stream))) => stream,
+                    Ok(Ok(None)) => {
+                        *input_tx_task.borrow_mut() = None;
+                        cx.emit(GhosttyTerminalEvent::StatusChange("host offline".into()));
+                        return;
+                    }
+                    Ok(Err(err)) => {
+                        *input_tx_task.borrow_mut() = None;
+                        cx.emit(GhosttyTerminalEvent::StatusChange(
+                            format!("error: {err}").into(),
+                        ));
+                        return;
+                    }
+                    Err(join_err) => {
+                        *input_tx_task.borrow_mut() = None;
+                        cx.emit(GhosttyTerminalEvent::StatusChange(
+                            format!("error: {join_err}").into(),
+                        ));
+                        return;
+                    }
+                };
+
+                let mut utf8 = Utf8CarryBuffer::default();
+                while let Some(frame) = stream.next().await {
+                    match frame {
+                        Ok(out) => match out.payload {
+                            Some(OutputPayload::Snapshot(snap)) => {
+                                utf8.clear();
+                                if let Some(api) = inner_ref.api::<TerminalApi>() {
+                                    api.reset();
+                                    let text = String::from_utf8_lossy(&snap.vt_bytes).into_owned();
+                                    if !text.is_empty() {
+                                        api.write(text);
+                                    }
+                                }
+                                cx.emit(GhosttyTerminalEvent::StatusChange("attached".into()));
+                            }
+                            Some(OutputPayload::Data(bytes)) => {
+                                let text = utf8.push(&bytes);
+                                if !text.is_empty() {
+                                    if let Some(api) = inner_ref.api::<TerminalApi>() {
+                                        api.write(text);
+                                    }
+                                }
+                            }
+                            Some(OutputPayload::Exit(exit)) => {
+                                cx.emit(GhosttyTerminalEvent::StatusChange("exited".into()));
+                                cx.emit(GhosttyTerminalEvent::Exit(exit.exit_code));
+                                break;
+                            }
+                            None => {}
+                        },
+                        Err(status) => {
+                            cx.emit(GhosttyTerminalEvent::StatusChange(
+                                format!("stream error: {}", status.message()).into(),
+                            ));
+                            break;
+                        }
+                    }
+                }
+                *input_tx_task.borrow_mut() = None;
+            });
+            *stream_task.borrow_mut() = Some(spawned);
+        });
+    }
+
+    let data_input_tx = Rc::clone(&input_tx);
+    let resize_input_tx = Rc::clone(&input_tx);
+    let event_size = Rc::clone(&last_size);
+    view().flex_1().min_h(px(0.0)).w_full().h_full().child(
+        base_terminal()
+            .component_ref(&inner_ref)
+            .app_class("flex-1 min-h-0 size-full")
+            .scrollback(move || props.scrollback.get())
+            .font_size(move || props.font_size.get())
+            .line_height(move || props.line_height.get())
+            .on_data(move |data: &SharedString| {
+                if let Some(tx) = data_input_tx.borrow().as_ref() {
+                    let _ = tx.send(TerminalInput {
+                        payload: Some(InputPayload::Data(data.as_bytes().to_vec())),
+                    });
+                }
+            })
+            .on_resize(move |evt: &TerminalEvent| {
+                if let TerminalEvent::Resize(cols, rows) = evt {
+                    event_size.set((*cols, *rows));
+                    if let Some(tx) = resize_input_tx.borrow().as_ref() {
+                        let _ = tx.send(TerminalInput {
+                            payload: Some(InputPayload::Resize(TerminalResize {
+                                cols: *cols,
+                                rows: *rows,
+                            })),
+                        });
+                    }
+                }
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghostty_emulator_preserves_text_sgr_styles_and_scrollback() {
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(20, 3), 50);
+        emu.feed(b"\x1b[1;31merr\x1b[0m\r\nline2\r\nline3\r\nline4");
+
+        let count = emu.line_count();
+        assert!(
+            count >= 4,
+            "expected scrollback + 3 screen rows, got {count}"
+        );
+        assert_eq!(emu.line(0).text(), "err");
+        assert!(emu.line(0).runs[0].style.bold);
+        assert_eq!(
+            emu.line(0).runs[0].style.fg,
+            Some(TerminalColor::Indexed(1))
+        );
+        assert_eq!(emu.line(count - 1).text(), "line4");
+    }
+
+    #[test]
+    fn ghostty_emulator_tracks_cursor_visibility_modes_and_events() {
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(30, 5), 20);
+        emu.feed(b"\x1b]2;Next Term\x07\x07\x1b[?1h\x1b[?2004hhi");
+        let events = emu.take_events();
+        assert!(events.contains(&TerminalEmulatorEvent::Bell));
+        assert!(events.contains(&TerminalEmulatorEvent::Title("Next Term".into())));
+
+        let modes = emu.modes();
+        assert!(modes.application_cursor);
+        assert!(modes.bracketed_paste);
+        assert_eq!(emu.cursor().map(|c| c.col), Some(2));
+
+        emu.feed(b"\x1b[?25l");
+        assert!(emu.cursor().is_none());
+        assert_eq!(emu.cursor_position().col, 2);
+
+        emu.resize(TerminalSize::new(15, 4));
+        assert_eq!(emu.line(0).text(), "hi");
+    }
+
+    #[test]
+    fn utf8_carry_buffer_reassembles_split_codepoints_without_replacement() {
+        let mut buf = Utf8CarryBuffer::default();
+        // '🚀' is F0 9F 9A 80 in UTF-8.
+        let p1 = buf.push(b"ok \xF0\x9F");
+        assert_eq!(p1, "ok ");
+        let p2 = buf.push(b"\x9A\x80!");
+        assert_eq!(p2, "🚀!");
+    }
+}

@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+message OpenTerminalRequest {
+  string cwd = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  repeated string command = 4;
+  string label = 5;
+}
+
+message TerminalInfo {
+  string terminal_id = 1;
+  string cwd = 2;
+  uint32 cols = 3;
+  uint32 rows = 4;
+  string label = 5;
+  bool alive = 6;
+}
+
+message ListTerminalsRequest {}
+
+message ListTerminalsResponse {
+  repeated TerminalInfo terminals = 1;
+}
+
+message CloseTerminalRequest {
+  string terminal_id = 1;
+}
+
+message CloseTerminalResponse {
+  bool closed = 1;
+}
+
+message TerminalAttachInit {
+  string terminal_id = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+message TerminalResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message TerminalInput {
+  oneof payload {
+    TerminalAttachInit attach = 1;
+    bytes data = 2;
+    TerminalResize resize = 3;
+  }
+}
+
+message TerminalSnapshot {
+  uint32 cols = 1;
+  uint32 rows = 2;
+  bytes vt_bytes = 3;
+  uint64 stream_offset = 4;
+}
+
+message TerminalExit {
+  int32 exit_code = 1;
+  bool has_exit_code = 2;
+}
+
+message TerminalOutput {
+  oneof payload {
+    TerminalSnapshot snapshot = 1;
+    bytes data = 2;
+    TerminalExit exit = 3;
+  }
+}
+
+service TerminalService {
+  rpc OpenTerminal(OpenTerminalRequest) returns (TerminalInfo);
+  rpc ListTerminals(ListTerminalsRequest) returns (ListTerminalsResponse);
+  rpc CloseTerminal(CloseTerminalRequest) returns (CloseTerminalResponse);
+  rpc AttachTerminal(stream TerminalInput) returns (stream TerminalOutput);
+}

@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+message SampleDiffRequest {}
+
+message SampleDiffResponse {
+  string title = 1;
+  string unified_patch = 2;
+}
+
+service WorkspaceService {
+  rpc GetSampleDiff(SampleDiffRequest) returns (SampleDiffResponse);
+}

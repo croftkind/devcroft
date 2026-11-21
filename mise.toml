@@ -1,5 +1,6 @@
 [tools]
 rust = { version = "1.98.0", profile = "default" }
+zig = "0.17.0"
 
 [tools."github:longbridge/nsh"]
 version = "0.6.1"

@@ -1,7 +1,6 @@
-mod server;
-
 use anyhow::{Result, bail};
 use devcroft_next_client::{Paths, probe, stop};
+use devcroft_next_host::server;
 
 fn main() {
     if let Err(error) = run() {
@@ -20,10 +19,12 @@ fn run() -> Result<()> {
                 "channel": devcroft_next_protocol::CHANNEL,
                 "protocol_major": devcroft_next_protocol::PROTOCOL_MAJOR,
                 "connected": info.is_some(),
-                "host_id": null
+                "host_id": null,
+                "checkout_strategy": null
             });
             if let Some(info) = info {
                 status["host_id"] = info.host_id.into();
+                status["checkout_strategy"] = info.checkout_strategy.into();
             }
             println!("{status}");
             Ok(())
