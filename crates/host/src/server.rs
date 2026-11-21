@@ -17,10 +17,12 @@ use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
     v1::{
         AnswerRequestRequest, AnswerRequestResponse, CancelRunRequest, CancelRunResponse,
-        CloseTerminalRequest, CloseTerminalResponse, EventEnvelope, GetThreadRequest,
-        ListTerminalsRequest, ListTerminalsResponse, OpenTerminalRequest, SampleDiffRequest,
-        SampleDiffResponse, StartRunRequest, StartRunResponse, SubscribeEventsRequest,
-        TerminalInfo, TerminalInput, TerminalOutput, ThreadSnapshot,
+        CloseTerminalRequest, CloseTerminalResponse, CreateTaskRequest, CreateWorkspaceRequest,
+        EventEnvelope, GetTaskRequest, GetThreadRequest, GetWorkspaceRequest, ListTerminalsRequest,
+        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, OpenTerminalRequest,
+        SampleDiffRequest, SampleDiffResponse, StartRunRequest, StartRunResponse,
+        SubscribeEventsRequest, Task, TerminalInfo, TerminalInput, TerminalOutput, ThreadSnapshot,
+        Workspace,
         host_service_server::{HostService, HostServiceServer},
         terminal_input::Payload as InputPayload,
         terminal_output::Payload as OutputPayload,
@@ -44,6 +46,7 @@ use crate::{
     runs::RunOrchestrator,
     store::{Store, StoreError},
     terminal::{TerminalManager, broadcast_to_output},
+    workspaces::WorkspaceManager,
 };
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -82,6 +85,10 @@ pub fn serve(paths: &Paths) -> Result<()> {
     let host_id = load_host_id(&paths.root)?;
     let store = Arc::new(Store::open(&paths.root)?);
     let orchestrator = RunOrchestrator::new(Arc::clone(&store));
+    let workspace_manager = WorkspaceManager::new(store, paths.root.clone());
+    if let Err(error) = workspace_manager.recover_interrupted_creations() {
+        eprintln!("Recover interrupted workspace setup: {error:#}");
+    }
     let terminal_cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
     let terminal_manager = TerminalManager::new(terminal_cwd);
 
@@ -108,7 +115,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
         let terminal_svc = TerminalServiceImpl {
             manager: Arc::clone(&terminal_manager),
         };
-        let workspace_svc = WorkspaceServiceImpl;
+        let workspace_svc = WorkspaceServiceImpl {
+            manager: Arc::new(workspace_manager),
+        };
 
         let server_shutdown = Arc::clone(&shutdown);
         let server_future = Server::builder()
@@ -430,7 +439,23 @@ impl TerminalService for TerminalServiceImpl {
     }
 }
 
-struct WorkspaceServiceImpl;
+struct WorkspaceServiceImpl {
+    manager: Arc<WorkspaceManager>,
+}
+
+impl WorkspaceServiceImpl {
+    async fn execute<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&WorkspaceManager) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<Response<T>, Status> {
+        let manager = Arc::clone(&self.manager);
+        tokio::task::spawn_blocking(move || action(&manager))
+            .await
+            .map_err(|error| Status::internal(format!("Workspace worker: {error}")))?
+            .map(Response::new)
+            .map_err(store_error_to_status)
+    }
+}
 
 #[tonic::async_trait]
 impl WorkspaceService for WorkspaceServiceImpl {
@@ -442,6 +467,59 @@ impl WorkspaceService for WorkspaceServiceImpl {
             title: "Multi-repo task diff preview (api + client)".to_owned(),
             unified_patch: SAMPLE_UNIFIED_PATCH.to_owned(),
         }))
+    }
+
+    async fn list_workspaces(
+        &self,
+        _request: Request<ListWorkspacesRequest>,
+    ) -> Result<Response<ListWorkspacesResponse>, Status> {
+        self.execute(|manager| {
+            Ok(ListWorkspacesResponse {
+                workspaces: manager.list()?,
+            })
+        })
+        .await
+    }
+
+    async fn get_workspace(
+        &self,
+        request: Request<GetWorkspaceRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let request = request.into_inner();
+        self.execute(move |manager| manager.get(&request.workspace_id))
+            .await
+    }
+
+    async fn create_workspace(
+        &self,
+        request: Request<CreateWorkspaceRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let request = request.into_inner();
+        self.execute(move |manager| manager.create(request)).await
+    }
+
+    async fn create_task(
+        &self,
+        request: Request<CreateTaskRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let request = request.into_inner();
+        self.execute(move |manager| manager.create_task(request))
+            .await
+    }
+
+    async fn get_task(&self, request: Request<GetTaskRequest>) -> Result<Response<Task>, Status> {
+        let request = request.into_inner();
+        self.execute(move |manager| manager.get_task(&request))
+            .await
+    }
+
+    async fn retry_task_checkouts(
+        &self,
+        request: Request<GetTaskRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let request = request.into_inner();
+        self.execute(move |manager| manager.prepare_task(&request))
+            .await
     }
 }
 

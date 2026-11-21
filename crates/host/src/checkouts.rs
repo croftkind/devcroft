@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -10,6 +10,7 @@ use crate::store::Store;
 
 /// Default checkout strategy locked in Milestone 1 (updated after empirical benchmark).
 pub const DEFAULT_CHECKOUT_STRATEGY_ID: &str = "cow_clone";
+const CHECKOUT_CREATION_MARKER: &str = ".devcroft-checkout-creation";
 
 #[derive(Debug, Clone)]
 pub struct CheckoutSpec {
@@ -56,20 +57,11 @@ impl CheckoutStrategy for LinkedWorktreeStrategy {
     }
 
     fn materialize(&self, spec: &CheckoutSpec) -> Result<()> {
-        if spec.canonical_path.exists() {
-            let _ = git_output(
-                &spec.discovery_path,
-                [
-                    "worktree",
-                    "remove",
-                    "--force",
-                    &spec.canonical_path.to_string_lossy(),
-                ],
-            );
-            if spec.canonical_path.exists() {
-                fs::remove_dir_all(&spec.canonical_path)?;
-            }
-        }
+        ensure!(
+            !checkout_path_exists(&spec.canonical_path)?,
+            "An existing checkout occupies {}",
+            spec.canonical_path.display()
+        );
         let _ = git_output(&spec.discovery_path, ["worktree", "prune"]);
         if let Some(parent) = spec.canonical_path.parent() {
             fs::create_dir_all(parent)?;
@@ -126,26 +118,22 @@ impl CheckoutStrategy for CopyOnWriteCloneStrategy {
     }
 
     fn materialize(&self, spec: &CheckoutSpec) -> Result<()> {
-        if spec.canonical_path.exists() {
-            fs::remove_dir_all(&spec.canonical_path)?;
-        }
-        if let Some(parent) = spec.canonical_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let cloned_via_cow = try_cow_copy(&spec.discovery_path, &spec.canonical_path);
+        let parent = spec
+            .canonical_path
+            .parent()
+            .context("checkout has no parent directory")?;
+        fs::create_dir_all(parent)?;
+        let staging = checkout_staging_directory(parent, &spec.workspace_repo_id)?;
+        let staged_repo = staging.path().join("repo");
+        let cloned_via_cow = try_cow_copy(&spec.discovery_path, &staged_repo);
         if !cloned_via_cow {
-            if spec.canonical_path.exists() {
-                fs::remove_dir_all(&spec.canonical_path)?;
+            if staged_repo.exists() {
+                fs::remove_dir_all(&staged_repo)?;
             }
             let status = Command::new("git")
-                .args([
-                    "clone",
-                    "--local",
-                    "--no-hardlinks",
-                    &spec.discovery_path.to_string_lossy(),
-                    &spec.canonical_path.to_string_lossy(),
-                ])
+                .args(["clone", "--local", "--no-hardlinks", "--"])
+                .arg(&spec.discovery_path)
+                .arg(&staged_repo)
                 .output()
                 .context("run git local clone fallback")?;
             ensure!(
@@ -157,16 +145,23 @@ impl CheckoutStrategy for CopyOnWriteCloneStrategy {
 
         // Never leak uncommitted discovery-clone changes or foreign branches into the task checkout.
         ensure!(
-            spec.canonical_path.join(".git").is_dir(),
+            staged_repo.join(".git").is_dir(),
             "CoW clone {} must have a self-contained .git directory",
             spec.canonical_path.display()
         );
         git_checked(
-            &spec.canonical_path,
+            &staged_repo,
             ["checkout", "-B", &spec.branch_name, &spec.base_oid],
         )?;
-        git_checked(&spec.canonical_path, ["reset", "--hard", &spec.base_oid])?;
-        git_checked(&spec.canonical_path, ["clean", "-fdx"])?;
+        git_checked(&staged_repo, ["reset", "--hard", &spec.base_oid])?;
+        git_checked(&staged_repo, ["clean", "-fdx"])?;
+        // Publish only after Git has finished preparing this self-contained clone.
+        ensure!(
+            !checkout_path_exists(&spec.canonical_path)?,
+            "An existing checkout occupies {}",
+            spec.canonical_path.display()
+        );
+        fs::rename(staged_repo, &spec.canonical_path).context("publish task checkout")?;
         Ok(())
     }
 
@@ -179,6 +174,34 @@ impl CheckoutStrategy for CopyOnWriteCloneStrategy {
             fs::remove_dir_all(&spec.canonical_path)?;
         }
         Ok(())
+    }
+}
+
+fn checkout_staging_directory(parent: &Path, repository_id: &str) -> Result<tempfile::TempDir> {
+    let prefix = format!(".checkout-{repository_id}-");
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) && entry.file_type()?.is_dir() {
+            let marker = entry.path().join(CHECKOUT_CREATION_MARKER);
+            if fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file())
+                && fs::read_to_string(marker).is_ok_and(|contents| contents == repository_id)
+            {
+                fs::remove_dir_all(entry.path()).context("remove interrupted checkout staging")?;
+            }
+        }
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(&prefix)
+        .tempdir_in(parent)?;
+    fs::write(staging.path().join(CHECKOUT_CREATION_MARKER), repository_id)?;
+    Ok(staging)
+}
+
+fn checkout_path_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
     }
 }
 
@@ -214,14 +237,14 @@ fn validate_checkout_git_state(
     spec: &CheckoutSpec,
     require_self_contained_git: bool,
 ) -> Result<bool> {
-    if !spec.canonical_path.is_dir() {
+    if !fs::symlink_metadata(&spec.canonical_path).is_ok_and(|metadata| metadata.is_dir()) {
         return Ok(false);
     }
     let git_entry = spec.canonical_path.join(".git");
-    if !git_entry.exists() {
+    let Ok(metadata) = fs::symlink_metadata(&git_entry) else {
         return Ok(false);
-    }
-    if require_self_contained_git && !git_entry.is_dir() {
+    };
+    if !metadata.is_dir() && (require_self_contained_git || !metadata.is_file()) {
         return Ok(false);
     }
     let Ok(branch) = git_checked(&spec.canonical_path, ["rev-parse", "--abbrev-ref", "HEAD"])
@@ -290,27 +313,44 @@ impl<'a> CheckoutManager<'a> {
         let existing_rows = self.store.list_task_checkouts(task_id)?;
 
         let mut specs = Vec::with_capacity(repos.len());
+        let mut failed_repos = Vec::new();
         for repo in repos {
             let existing = existing_rows
                 .iter()
                 .find(|row| row.workspace_repo_id == repo.workspace_repo_id);
 
-            let (base_ref, base_oid, branch_name) = match existing {
-                Some(row) if !row.base_oid.is_empty() => (
-                    row.base_ref.clone(),
-                    row.base_oid.clone(),
-                    row.branch_name.clone(),
+            let canonical_path = repos_dir.join(&repo.repo_name);
+            let branch_name = existing
+                .map(|row| row.branch_name.clone())
+                .unwrap_or_else(|| format!("devcroft-next/{task_id}"));
+            let base = match existing {
+                Some(row) if !row.base_oid.is_empty() => {
+                    Ok((row.base_ref.clone(), row.base_oid.clone()))
+                }
+                _ => self.resolve_base_ref(
+                    &repo.discovery_path,
+                    &repo.default_branch,
+                    repo.requested_base_ref.as_deref(),
                 ),
-                _ => {
-                    let (base_ref, base_oid) = self.resolve_base_ref(
-                        &repo.discovery_path,
-                        &repo.default_branch,
-                        repo.requested_base_ref.as_deref(),
+            };
+            let (base_ref, base_oid) = match base {
+                Ok(base) => base,
+                Err(error) => {
+                    self.store.upsert_task_checkout(
+                        task_id,
+                        &repo.workspace_repo_id,
+                        strategy.id(),
+                        &canonical_path,
+                        &branch_name,
+                        "",
+                        "",
+                        "failed",
+                        Some(&error.to_string()),
                     )?;
-                    (base_ref, base_oid, format!("devcroft-next/{task_id}"))
+                    failed_repos.push(repo.repo_name.clone());
+                    continue;
                 }
             };
-            let canonical_path = repos_dir.join(&repo.repo_name);
             let spec = CheckoutSpec {
                 task_id: task_id.to_owned(),
                 workspace_repo_id: repo.workspace_repo_id.clone(),
@@ -322,9 +362,7 @@ impl<'a> CheckoutManager<'a> {
                 base_oid,
             };
 
-            let keep_ready = existing.is_some_and(|row| row.phase == "ready")
-                && strategy.validate(&spec).unwrap_or(false);
-            if !keep_ready {
+            if !existing.is_some_and(|row| row.phase == "ready") {
                 self.store.upsert_task_checkout(
                     task_id,
                     &spec.workspace_repo_id,
@@ -337,38 +375,34 @@ impl<'a> CheckoutManager<'a> {
                     None,
                 )?;
             }
-            specs.push((spec, keep_ready));
+            specs.push(spec);
         }
 
         self.store.set_task_prep_phase(task_id, "preparing")?;
 
         let mut reused_repos = Vec::new();
         let mut materialized_repos = Vec::new();
-        let mut failed_repos = Vec::new();
 
-        for (spec, keep_ready) in specs {
-            if keep_ready {
-                reused_repos.push(spec.repo_name);
-                continue;
-            }
-            if fail_on_repo == Some(spec.repo_name.as_str()) {
-                let message = format!("injected checkout failure for {}", spec.repo_name);
-                self.store.upsert_task_checkout(
-                    task_id,
-                    &spec.workspace_repo_id,
-                    strategy.id(),
-                    &spec.canonical_path,
-                    &spec.branch_name,
-                    &spec.base_ref,
-                    &spec.base_oid,
-                    "failed",
-                    Some(&message),
-                )?;
-                failed_repos.push(spec.repo_name);
-                continue;
-            }
-            match strategy.materialize(&spec) {
-                Ok(()) => {
+        for spec in specs {
+            let prepare = || -> Result<bool> {
+                if checkout_path_exists(&spec.canonical_path)? {
+                    ensure!(
+                        strategy.validate(&spec)?,
+                        "The existing {} checkout differs from its recorded branch or base. Move it out of the task or restore its branch before retrying.",
+                        spec.repo_name
+                    );
+                    return Ok(true);
+                }
+                ensure!(
+                    fail_on_repo != Some(spec.repo_name.as_str()),
+                    "injected checkout failure for {}",
+                    spec.repo_name
+                );
+                strategy.materialize(&spec)?;
+                Ok(false)
+            };
+            match prepare() {
+                Ok(reused) => {
                     let canonical = spec
                         .canonical_path
                         .canonicalize()
@@ -384,7 +418,11 @@ impl<'a> CheckoutManager<'a> {
                         "ready",
                         None,
                     )?;
-                    materialized_repos.push(spec.repo_name);
+                    if reused {
+                        reused_repos.push(spec.repo_name);
+                    } else {
+                        materialized_repos.push(spec.repo_name);
+                    }
                 }
                 Err(error) => {
                     let msg = format!("{error:#}");
@@ -429,7 +467,7 @@ impl<'a> CheckoutManager<'a> {
                 workspace_repo_id: existing.workspace_repo_id,
                 repo_name: existing.repo_name,
                 discovery_path: PathBuf::from(existing.discovery_path),
-                default_branch: "main".to_owned(),
+                default_branch: existing.default_branch,
                 requested_base_ref: Some(existing.base_ref),
             });
         }

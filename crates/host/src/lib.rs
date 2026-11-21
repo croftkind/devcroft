@@ -4,3 +4,4 @@ pub mod runs;
 pub mod server;
 pub mod store;
 pub mod terminal;
+mod workspaces;

@@ -1,6 +1,8 @@
 import { Text, View, mount, signal } from "nsh";
+import { Button } from "nsh/base";
 import { PreviewHost } from "devcroft-next/native";
 import { type Connection, SpikeWorkbench } from "./screens/SpikeWorkbench";
+import { Workspaces } from "./screens/Workspaces";
 
 type ConnectionState =
   | { kind: "connecting" }
@@ -9,6 +11,7 @@ type ConnectionState =
 
 function App() {
   const state = signal<ConnectionState>({ kind: "connecting" });
+  const screen = signal<"workspaces" | "workbench">("workspaces");
 
   const connect = async () => {
     state.set({ kind: "connecting" });
@@ -29,13 +32,25 @@ function App() {
         if (connection.kind === "connected") {
           return (
             <View class="flex-1 min-h-0">
-              <View class="flex-row items-center justify-between border-b border-[#303440] bg-[#1c1f27] px-4 py-1.5">
-                <Text class="text-xs font-semibold text-[#f3f4f6]">Connected</Text>
+              <View class="flex-row items-center justify-between gap-3 border-b border-[#303440] bg-[#1c1f27] px-4 py-1.5">
+                <View class="flex-row gap-2 items-center">
+                  <Button class="rounded-md px-3 py-1.5 hover:bg-[#292e3b] selected:bg-[#303d59]"
+                    selected={screen() === "workspaces"} onPress={() => screen.set("workspaces")}>
+                    <Text class="text-sm text-[#e1e8f6]">Workspace home</Text>
+                  </Button>
+                  <Button class="rounded-md px-3 py-1.5 hover:bg-[#292e3b] selected:bg-[#303d59]"
+                    selected={screen() === "workbench"} onPress={() => screen.set("workbench")}>
+                    <Text class="text-sm text-[#e1e8f6]">Workbench</Text>
+                  </Button>
+                  <Text class="text-xs font-semibold text-[#f3f4f6]">Connected</Text>
+                </View>
                 <Text class="text-xs text-[#b8c0d0]">
                   {`Host ID  ${connection.info.hostId} · Protocol ${connection.info.protocolMajor} · ${connection.info.channel}`}
                 </Text>
               </View>
-              <SpikeWorkbench connection={connection.info} />
+                {() => screen() === "workspaces"
+                  ? <Workspaces />
+                  : <SpikeWorkbench connection={connection.info} />}
             </View>
           );
         }

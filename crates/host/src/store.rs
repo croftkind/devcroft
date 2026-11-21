@@ -9,9 +9,10 @@ use std::{
 use anyhow::{Context, Result};
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, CancelRunRequest, CancelRunResponse,
-    EventEnvelope, RunRecord, RunStatus, RuntimeRequestKind, RuntimeRequestRecord,
-    RuntimeRequestStatus, StartRunRequest, StartRunResponse, ThreadKind, ThreadSnapshot,
-    TimelineItem, WriteMode,
+    CreateTaskRequest, EventEnvelope, RunRecord, RunStatus, RuntimeRequestKind,
+    RuntimeRequestRecord, RuntimeRequestStatus, StartRunRequest, StartRunResponse, Task,
+    TaskCheckout, TaskSummary, ThreadKind, ThreadSnapshot, TimelineItem, Workspace,
+    WorkspaceRepository, WorkspaceSummary, WriteMode,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,7 @@ pub struct TaskCheckoutRow {
     pub workspace_repo_id: String,
     pub repo_name: String,
     pub discovery_path: String,
+    pub default_branch: String,
     pub strategy: String,
     pub canonical_path: String,
     pub branch_name: String,
@@ -118,6 +120,13 @@ pub struct TaskCheckoutRow {
     pub base_oid: String,
     pub phase: String,
     pub error_message: Option<String>,
+}
+
+pub(crate) struct PreparedRepository {
+    pub id: String,
+    pub name: String,
+    pub clone_url: String,
+    pub default_branch: String,
 }
 
 pub struct Store {
@@ -1266,6 +1275,227 @@ impl Store {
 
     // --- Workspace, Task & Checkout persistence ---
 
+    pub(crate) fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare(
+            "SELECT workspace_id, name FROM workspaces ORDER BY created_at_ms DESC, workspace_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(WorkspaceSummary {
+                workspace_id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn get_workspace(&self, workspace_id: &str) -> Result<Workspace, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let name = conn
+            .query_row(
+                "SELECT name FROM workspaces WHERE workspace_id = ?1",
+                [workspace_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Workspace not found".to_owned()))?;
+        let mut repo_stmt = conn.prepare(
+            "SELECT workspace_repo_id, repo_name, default_branch FROM workspace_repos
+             WHERE workspace_id = ?1 ORDER BY repo_name",
+        )?;
+        let repositories = repo_stmt
+            .query_map([workspace_id], |row| {
+                Ok(WorkspaceRepository {
+                    repository_id: row.get(0)?,
+                    name: row.get(1)?,
+                    default_branch: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut task_stmt = conn.prepare(
+            "SELECT task_id, title, prep_phase FROM tasks WHERE workspace_id = ?1
+             ORDER BY created_at_ms DESC, task_id",
+        )?;
+        let tasks = task_stmt
+            .query_map([workspace_id], map_task_summary)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Workspace {
+            summary: Some(WorkspaceSummary {
+                workspace_id: workspace_id.to_owned(),
+                name,
+            }),
+            repositories,
+            tasks,
+        })
+    }
+
+    pub(crate) fn workspace_creation_receipt(
+        &self,
+        command_id: &str,
+        payload_hash: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        check_receipt_tx(&conn, command_id, "create_workspace", payload_hash)
+    }
+
+    pub(crate) fn publish_workspace(
+        &self,
+        command_id: &str,
+        payload_hash: &str,
+        workspace_id: &str,
+        name: &str,
+        root: &Path,
+        repositories: &[PreparedRepository],
+    ) -> Result<String, StoreError> {
+        let mut conn = self.conn.lock().expect("store lock");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(existing) = check_receipt_tx(&tx, command_id, "create_workspace", payload_hash)?
+        {
+            return Ok(existing);
+        }
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO workspaces (workspace_id, name, profile_id, root_path, created_at_ms)
+             VALUES (?1, ?2, 'default', ?3, ?4)",
+            params![workspace_id, name, root.to_string_lossy(), now],
+        )?;
+        for repo in repositories {
+            tx.execute(
+                "INSERT INTO workspace_repos (
+                    workspace_repo_id, workspace_id, repo_name, clone_url, discovery_path, default_branch
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    repo.id,
+                    workspace_id,
+                    repo.name,
+                    repo.clone_url,
+                    root.join("repos").join(&repo.name).to_string_lossy(),
+                    repo.default_branch,
+                ],
+            )?;
+        }
+        insert_receipt_tx(
+            &tx,
+            command_id,
+            "create_workspace",
+            payload_hash,
+            workspace_id,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(workspace_id.to_owned())
+    }
+
+    pub(crate) fn reserve_task(
+        &self,
+        req: &CreateTaskRequest,
+        data_root: &Path,
+        strategy: &str,
+    ) -> Result<String, StoreError> {
+        let payload_hash = hash_payload(&serde_json::json!({
+            "workspace_id": req.workspace_id,
+            "title": req.title,
+            "description": req.description,
+            "repository_ids": req.repository_ids,
+        }));
+        let mut conn = self.conn.lock().expect("store lock");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(task_id) = check_receipt_tx(&tx, &req.command_id, "create_task", &payload_hash)?
+        {
+            return Ok(task_id);
+        }
+        let workspace_exists = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)",
+            [&req.workspace_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !workspace_exists {
+            return Err(StoreError::NotFound("Workspace not found".to_owned()));
+        }
+
+        let task_id = format!("task-{}", Uuid::new_v4());
+        let task_root = data_root
+            .join("workspaces")
+            .join(&req.workspace_id)
+            .join("tasks")
+            .join(&task_id);
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO tasks (task_id, workspace_id, title, description, user_state, prep_phase, task_root, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 'todo', 'preparing', ?5, ?6, ?6)",
+            params![task_id, req.workspace_id, req.title, req.description, task_root.to_string_lossy(), now],
+        )?;
+        for repository_id in &req.repository_ids {
+            let name = tx
+                .query_row(
+                    "SELECT repo_name FROM workspace_repos WHERE workspace_repo_id = ?1 AND workspace_id = ?2",
+                    params![repository_id, req.workspace_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::InvalidArgument("Select repositories from this workspace".to_owned()))?;
+            tx.execute(
+                "INSERT INTO task_checkouts (
+                    checkout_id, task_id, workspace_repo_id, strategy, canonical_path, branch_name,
+                    base_ref, base_oid, phase, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '', 'pending', ?7)",
+                params![
+                    format!("checkout-{}", Uuid::new_v4()),
+                    task_id,
+                    repository_id,
+                    strategy,
+                    task_root.join("repos").join(name).to_string_lossy(),
+                    format!("devcroft-next/{task_id}"),
+                    now,
+                ],
+            )?;
+        }
+        insert_receipt_tx(
+            &tx,
+            &req.command_id,
+            "create_task",
+            &payload_hash,
+            &task_id,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(task_id)
+    }
+
+    pub(crate) fn get_workspace_task(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> Result<Task, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let (summary, description) = conn
+            .query_row(
+                "SELECT task_id, title, prep_phase, description FROM tasks
+             WHERE workspace_id = ?1 AND task_id = ?2",
+                params![workspace_id, task_id],
+                |row| Ok((map_task_summary(row)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Task not found".to_owned()))?;
+        let checkouts = list_task_checkouts(&conn, task_id)?
+            .into_iter()
+            .map(|row| TaskCheckout {
+                repository_id: row.workspace_repo_id,
+                name: row.repo_name,
+                phase: row.phase,
+                branch: row.branch_name,
+                base_commit: row.base_oid,
+                error: row.error_message.unwrap_or_default(),
+            })
+            .collect();
+        Ok(Task {
+            summary: Some(summary),
+            workspace_id: workspace_id.to_owned(),
+            description,
+            checkouts,
+        })
+    }
+
     pub fn create_workspace(
         &self,
         workspace_id: &str,
@@ -1393,35 +1623,7 @@ impl Store {
 
     pub fn list_task_checkouts(&self, task_id: &str) -> Result<Vec<TaskCheckoutRow>> {
         let conn = self.conn.lock().expect("store lock");
-        let mut stmt = conn.prepare(
-            "SELECT c.checkout_id, c.task_id, c.workspace_repo_id, r.repo_name, r.discovery_path,
-                    c.strategy, c.canonical_path, c.branch_name, c.base_ref, c.base_oid, c.phase, c.error_message
-             FROM task_checkouts c
-             JOIN workspace_repos r ON r.workspace_repo_id = c.workspace_repo_id
-             WHERE c.task_id = ?1
-             ORDER BY r.repo_name ASC",
-        )?;
-        let rows = stmt.query_map(params![task_id], |row| {
-            Ok(TaskCheckoutRow {
-                checkout_id: row.get(0)?,
-                task_id: row.get(1)?,
-                workspace_repo_id: row.get(2)?,
-                repo_name: row.get(3)?,
-                discovery_path: row.get(4)?,
-                strategy: row.get(5)?,
-                canonical_path: row.get(6)?,
-                branch_name: row.get(7)?,
-                base_ref: row.get(8)?,
-                base_oid: row.get(9)?,
-                phase: row.get(10)?,
-                error_message: row.get(11)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        list_task_checkouts(&conn, task_id)
     }
 
     pub fn set_task_prep_phase(&self, task_id: &str, prep_phase: &str) -> Result<()> {
@@ -1464,6 +1666,44 @@ impl Store {
     }
 }
 
+fn map_task_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    Ok(TaskSummary {
+        task_id: row.get(0)?,
+        title: row.get(1)?,
+        preparation_phase: row.get(2)?,
+    })
+}
+
+fn list_task_checkouts(conn: &Connection, task_id: &str) -> Result<Vec<TaskCheckoutRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.checkout_id, c.task_id, c.workspace_repo_id, r.repo_name, r.discovery_path,
+                c.strategy, c.canonical_path, c.branch_name, c.base_ref, c.base_oid, c.phase,
+                c.error_message, r.default_branch
+         FROM task_checkouts c
+         JOIN workspace_repos r ON r.workspace_repo_id = c.workspace_repo_id
+         WHERE c.task_id = ?1
+         ORDER BY r.repo_name ASC",
+    )?;
+    let rows = stmt.query_map([task_id], |row| {
+        Ok(TaskCheckoutRow {
+            checkout_id: row.get(0)?,
+            task_id: row.get(1)?,
+            workspace_repo_id: row.get(2)?,
+            repo_name: row.get(3)?,
+            discovery_path: row.get(4)?,
+            strategy: row.get(5)?,
+            canonical_path: row.get(6)?,
+            branch_name: row.get(7)?,
+            base_ref: row.get(8)?,
+            base_oid: row.get(9)?,
+            phase: row.get(10)?,
+            error_message: row.get(11)?,
+            default_branch: row.get(12)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn thread_scope(thread_id: &str) -> String {
     format!("thread:{thread_id}")
 }
@@ -1483,14 +1723,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-fn hash_payload(value: &serde_json::Value) -> String {
+pub(crate) fn hash_payload(value: &serde_json::Value) -> String {
     let bytes = serde_json::to_vec(value).unwrap_or_default();
     let digest = Sha256::digest(bytes);
     format!("{digest:x}")
 }
 
 fn check_receipt_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     command_id: &str,
     expected_kind: &str,
     payload_hash: &str,

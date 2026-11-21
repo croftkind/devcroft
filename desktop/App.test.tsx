@@ -7,6 +7,7 @@ import {
 
 function defaultSpikeMocks(overrides?: Record<string, (...args: any[]) => unknown>) {
   return {
+    "WorkspaceHost.list": async () => [],
     "PreviewHost.connect": async () => ({
       hostId: "test-preview",
       channel: "next",
@@ -168,6 +169,7 @@ test("restores pending approval after reconnect and submits answer", async () =>
     },
   });
 
+  await app.press("Workbench");
   await app.waitFor("Pending permission: Approve workspace write");
   await app.press("Approve");
   await app.waitUntil(() =>
@@ -186,6 +188,7 @@ test("supports global Cmd+J modal focus routing across all five spike panes", as
     },
   });
 
+  await app.press("Workbench");
   await app.waitFor("Focus: Chat & Approvals [c]");
   await app.keyboard.press("mod+j");
   await app.waitFor(
@@ -208,6 +211,73 @@ test("supports global Cmd+J modal focus routing across all five spike panes", as
   );
   await app.keyboard.press("escape");
   expect(app.texts().join("\n")).not.toContain("Jump: c Chat");
+});
+
+test("creates a workspace and retries only the selected task checkouts", async () => {
+  const summary = { workspaceId: "ws-1", name: "Product" };
+  const repositories = ["api", "client", "shared"].map((name) => ({
+    repositoryId: name,
+    name,
+    defaultBranch: "main",
+  }));
+  const urls = ["/tmp/api", "/tmp/client", "/tmp/shared"];
+  const taskSummary = { taskId: "task-1", title: "Update API", preparationPhase: "failed" };
+  const failed = {
+    summary: taskSummary,
+    workspaceId: summary.workspaceId,
+    description: "",
+    checkouts: [
+      { repositoryId: "api", name: "api", phase: "ready", branch: "task", baseCommit: "123456789012", error: "" },
+      { repositoryId: "client", name: "client", phase: "failed", branch: "task", baseCommit: "", error: "Git repository unavailable" },
+    ],
+  };
+  let workspaceRequest: unknown;
+  let taskRequest: unknown;
+  let retryRequest: unknown;
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    modules: {
+      "devcroft-next/native": defaultSpikeMocks({
+        "WorkspaceHost.create": async (_command: string, name: string, paths: string[]) => {
+          workspaceRequest = [name, paths];
+          return { summary, repositories, tasks: [] };
+        },
+        "WorkspaceHost.createTask": async (
+          _command: string, workspaceId: string, title: string, _description: string, ids: string[],
+        ) => {
+          taskRequest = [workspaceId, title, ids];
+          return failed;
+        },
+        "WorkspaceHost.retryTaskCheckouts": async (workspaceId: string, taskId: string) => {
+          retryRequest = [workspaceId, taskId];
+          return {
+            ...failed,
+            summary: { ...taskSummary, preparationPhase: "ready" },
+            checkouts: failed.checkouts.map((checkout) => ({ ...checkout, phase: "ready", error: "" })),
+          };
+        },
+      }),
+    },
+  });
+
+  await app.press("New workspace");
+  await app.type("label:Workspace name", "Product");
+  await app.paste("label:Repository URLs", { text: urls.join("\n") });
+  await app.press("Create workspace");
+  await app.waitFor("New task");
+  expect(workspaceRequest).toEqual(["Product", urls]);
+  await app.press("New task");
+  await app.type("label:Task title", "Update API");
+  await app.press("shared");
+  await app.press("Create task");
+  await app.waitFor("Git repository unavailable");
+  expect(taskRequest).toEqual(["ws-1", "Update API", ["api", "client"]]);
+  await app.press("Retry checkouts");
+  await app.waitFor("Checkouts ready");
+  expect(retryRequest).toEqual(["ws-1", "task-1"]);
+  expect(app.shows("shared")).toBe(false);
 });
 
 test("sandboxes HTML artifacts without allow-same-origin and parses selection bridge", () => {

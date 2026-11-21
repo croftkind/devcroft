@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -9,10 +9,11 @@ use devcroft_next_client::{HostClient, Paths, probe_async, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AnswerRequestRequest, CancelRunRequest, GetThreadRequest, OpenTerminalRequest, RunStatus,
-        RuntimeRequestStatus, StartRunRequest, SubscribeEventsRequest, TerminalAttachInit,
-        TerminalInput, WriteMode, terminal_input::Payload as InputPayload,
-        terminal_output::Payload as OutputPayload,
+        AnswerRequestRequest, CancelRunRequest, CreateTaskRequest, CreateWorkspaceRequest,
+        GetTaskRequest, GetThreadRequest, GetWorkspaceRequest, ListWorkspacesRequest,
+        OpenTerminalRequest, RunStatus, RuntimeRequestStatus, StartRunRequest,
+        SubscribeEventsRequest, TerminalAttachInit, TerminalInput, WriteMode,
+        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
     },
 };
 use serde_json::json;
@@ -85,6 +86,224 @@ impl Drop for ChildGuard {
             let _ = child.wait();
         }
     }
+}
+
+fn git(repository: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn workspace_checkout_rpc_pins_bases_and_retries_a_partial_checkout_after_restart() {
+    let fixture = GrpcFixture::new(None);
+    let mut source_paths = Vec::new();
+    let mut bases = Vec::new();
+    for name in ["api", "client", "shared"] {
+        let repo = fixture._temp.path().join(name);
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("README.md"), name).unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Seed repository",
+            ],
+        );
+        bases.push(git(&repo, &["rev-parse", "HEAD"]));
+        source_paths.push(repo.to_string_lossy().into_owned());
+    }
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let mut service = client.workspace_service();
+    let create = CreateWorkspaceRequest {
+        command_id: "create-product".to_owned(),
+        name: "Product".to_owned(),
+        clone_urls: source_paths,
+    };
+    let mut invalid = create.clone();
+    invalid.clone_urls[2] = fixture
+        ._temp
+        .path()
+        .join("missing")
+        .to_string_lossy()
+        .into_owned();
+    assert!(service.create_workspace(invalid).await.is_err());
+    assert!(
+        service
+            .list_workspaces(ListWorkspacesRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .workspaces
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read_dir(fixture.root.join("workspaces"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let workspace = service
+        .create_workspace(create.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let workspace_id = workspace.summary.unwrap().workspace_id;
+    let duplicate = service.create_workspace(create).await.unwrap().into_inner();
+    assert_eq!(duplicate.summary.unwrap().workspace_id, workspace_id);
+    assert_eq!(
+        fs::read_dir(fixture.root.join("workspaces"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let workspace_path = fixture.root.join("workspaces").join(&workspace_id);
+    let discovery_root = workspace_path.join("repos");
+    for (index, name) in ["api", "client", "shared"].into_iter().enumerate() {
+        assert_eq!(
+            git(&discovery_root.join(name), &["rev-parse", "HEAD"]),
+            bases[index]
+        );
+    }
+    let original_client = discovery_root.join("client");
+    let moved_client = discovery_root.join("client-unavailable");
+    fs::rename(&original_client, &moved_client).unwrap();
+    let create_task = CreateTaskRequest {
+        command_id: "create-product-task".to_owned(),
+        workspace_id: workspace_id.clone(),
+        title: "Update API and client".to_owned(),
+        description: "Track selected repositories".to_owned(),
+        repository_ids: workspace.repositories[..2]
+            .iter()
+            .map(|repo| repo.repository_id.clone())
+            .collect(),
+    };
+    let failed = service
+        .create_task(create_task.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let summary = failed.summary.unwrap();
+    let task_id = summary.task_id;
+    assert_eq!(summary.preparation_phase, "failed");
+    assert_eq!(failed.checkouts[0].phase, "ready");
+    assert_eq!(failed.checkouts[0].base_commit, bases[0]);
+    assert_eq!(failed.checkouts[1].phase, "failed");
+    assert!(!failed.checkouts[1].error.is_empty());
+    let task_repos = workspace_path.join("tasks").join(&task_id).join("repos");
+    assert_eq!(
+        git(&task_repos.join("api"), &["rev-parse", "HEAD"]),
+        bases[0]
+    );
+    fs::write(task_repos.join("api").join("local-work.txt"), "keep").unwrap();
+    assert!(!task_repos.join("shared").exists());
+
+    fs::rename(&moved_client, &original_client).unwrap();
+    stop_async(&fixture.paths()).await.unwrap();
+    // Simulate interruption after publishing api's checkout and before recording Ready.
+    let db = rusqlite::Connection::open(fixture.root.join("state.db")).unwrap();
+    db.execute(
+        "UPDATE task_checkouts SET phase = 'pending' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+        rusqlite::params![task_id, workspace.repositories[0].repository_id],
+    )
+    .unwrap();
+    drop(db);
+    let client_repository_id = &workspace.repositories[1].repository_id;
+    let interrupted_checkout =
+        task_repos.join(format!(".checkout-{client_repository_id}-interrupted"));
+    fs::create_dir_all(interrupted_checkout.join("repo")).unwrap();
+    fs::write(
+        interrupted_checkout.join(".devcroft-checkout-creation"),
+        client_repository_id,
+    )
+    .unwrap();
+    let interrupted = fixture.root.join("workspaces/ws-interrupted");
+    fs::create_dir_all(interrupted.join("repos/api")).unwrap();
+    fs::write(
+        interrupted.join(".devcroft-workspace-creation"),
+        "ws-interrupted",
+    )
+    .unwrap();
+    fs::write(
+        workspace_path.join(".devcroft-workspace-creation"),
+        &workspace_id,
+    )
+    .unwrap();
+    let unmanaged = fixture.root.join("workspaces/ws-unmanaged");
+    fs::create_dir(&unmanaged).unwrap();
+    let (child, client) = fixture.start_and_connect().await;
+    let _restarted = ChildGuard(Some(child));
+    assert!(!interrupted.exists());
+    assert!(unmanaged.is_dir());
+    assert!(workspace_path.is_dir());
+    let mut service = client.workspace_service();
+    let get_task = GetTaskRequest {
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+    };
+    let reopened = service
+        .get_task(get_task.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(reopened.summary.unwrap().preparation_phase, "failed");
+    assert_eq!(reopened.checkouts[0].phase, "pending");
+    let ready = service
+        .retry_task_checkouts(get_task)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ready.summary.unwrap().preparation_phase, "ready");
+    assert!(!interrupted_checkout.exists());
+    assert_eq!(ready.checkouts[1].base_commit, bases[1]);
+    assert_eq!(
+        git(&task_repos.join("client"), &["rev-parse", "HEAD"]),
+        bases[1]
+    );
+    assert_eq!(
+        fs::read_to_string(task_repos.join("api").join("local-work.txt")).unwrap(),
+        "keep"
+    );
+    assert!(!discovery_root.join("api").join("local-work.txt").exists());
+    assert!(!task_repos.join("shared").exists());
+
+    let replay = service
+        .create_task(create_task.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replay.summary.unwrap().task_id, task_id);
+    let mut different = create_task;
+    different.title = "Different task".to_owned();
+    assert!(service.create_task(different).await.is_err());
+    let reopened_workspace = service
+        .get_workspace(GetWorkspaceRequest { workspace_id })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(reopened_workspace.tasks.len(), 1);
 }
 
 #[tokio::test]

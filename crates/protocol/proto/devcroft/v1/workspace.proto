@@ -9,6 +9,79 @@ message SampleDiffResponse {
   string unified_patch = 2;
 }
 
+message WorkspaceSummary {
+  string workspace_id = 1;
+  string name = 2;
+}
+
+message WorkspaceRepository {
+  string repository_id = 1;
+  string name = 2;
+  string default_branch = 3;
+}
+
+message TaskSummary {
+  string task_id = 1;
+  string title = 2;
+  string preparation_phase = 3;
+}
+
+message Workspace {
+  WorkspaceSummary summary = 1;
+  repeated WorkspaceRepository repositories = 2;
+  repeated TaskSummary tasks = 3;
+}
+
+message TaskCheckout {
+  string repository_id = 1;
+  string name = 2;
+  string phase = 3;
+  string branch = 4;
+  string base_commit = 5;
+  string error = 6;
+}
+
+message Task {
+  TaskSummary summary = 1;
+  string workspace_id = 2;
+  string description = 3;
+  repeated TaskCheckout checkouts = 4;
+}
+
+message ListWorkspacesRequest {}
+message ListWorkspacesResponse {
+  repeated WorkspaceSummary workspaces = 1;
+}
+
+message GetWorkspaceRequest {
+  string workspace_id = 1;
+}
+
+message CreateWorkspaceRequest {
+  string command_id = 1;
+  string name = 2;
+  repeated string clone_urls = 3;
+}
+
+message CreateTaskRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string title = 3;
+  string description = 4;
+  repeated string repository_ids = 5;
+}
+
+message GetTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+}
+
 service WorkspaceService {
   rpc GetSampleDiff(SampleDiffRequest) returns (SampleDiffResponse);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc CreateTask(CreateTaskRequest) returns (Task);
+  rpc GetTask(GetTaskRequest) returns (Task);
+  rpc RetryTaskCheckouts(GetTaskRequest) returns (Task);
 }
