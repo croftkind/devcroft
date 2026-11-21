@@ -264,7 +264,6 @@ impl AgentActivityStore {
             let foreground = inner.foreground_checkout.as_deref() == Some(checkout.as_path());
             let unavailable = match agent {
                 AgentKind::Omp => Some("No activity adapter for OMP"),
-                AgentKind::Antigravity => Some("No activity adapter for Antigravity"),
                 _ => None,
             };
             inner.records.insert(
@@ -503,6 +502,17 @@ impl PreparedAgentLaunch {
     pub(crate) fn id(&self) -> u64 {
         self.emitter.generation
     }
+    pub(crate) fn agent(&self) -> AgentKind {
+        self.lease
+            .store
+            .inner
+            .lock()
+            .records
+            .get(&(self.lease.checkout.clone(), self.lease.generation))
+            .filter(|record| record.generation == self.lease.generation)
+            .map(|record| record.agent)
+            .unwrap_or(AgentKind::DEFAULT)
+    }
     pub(crate) fn native_session(&self) -> Option<String> {
         self.emitter
             .store
@@ -526,7 +536,7 @@ impl PreparedAgentLaunch {
             self.emitter.exited(success);
             return;
         }
-        let Some(evidence) = classify(self.lease.agent(), &observation) else {
+        let Some(evidence) = classify(self.agent(), &observation) else {
             return;
         };
         self.emitter.terminal_evidence(evidence);
@@ -540,7 +550,7 @@ impl PreparedAgentLaunch {
             "\u{1b}]0;devcroft-opencode-v2-{}\u{7}",
             self.emitter.generation
         );
-        if self.lease.agent() == AgentKind::Opencode
+        if self.agent() == AgentKind::Opencode
             && find_bytes(output, v2_marker.as_bytes()).is_some()
             && !self.lease.cancelled.swap(true, Ordering::AcqRel)
         {
@@ -578,19 +588,6 @@ struct ActivityLease {
     generation: u64,
     cancelled: Arc<AtomicBool>,
     cleanup_paths: Vec<PathBuf>,
-}
-
-impl ActivityLease {
-    fn agent(&self) -> AgentKind {
-        self.store
-            .inner
-            .lock()
-            .records
-            .get(&(self.checkout.clone(), self.generation))
-            .filter(|record| record.generation == self.generation)
-            .map(|record| record.agent)
-            .unwrap_or(AgentKind::DEFAULT)
-    }
 }
 
 impl Drop for ActivityLease {
@@ -1351,6 +1348,51 @@ mod tests {
             store.snapshot().for_checkout(&checkout).unwrap().state,
             ActivityState::Unavailable
         );
+    }
+
+    #[test]
+    fn antigravity_terminal_updates_status_and_only_notifies_for_completed_turns() {
+        let (store, checkout) = store();
+        let launch = store.start(&checkout, AgentKind::Antigravity);
+        let state = || store.snapshot().for_launch(launch.id()).unwrap().state;
+        let observe = |screen: &str| {
+            launch.observe(TerminalObservation {
+                title: String::new(),
+                screen: screen.to_owned(),
+            });
+        };
+        let working = "⣷  Generating...\n────────\n>\n────────\nesc to cancel   auto";
+
+        assert_eq!(state(), ActivityState::Starting);
+        observe(
+            "Accessing workspace:\nDo you trust the contents of this project?\n  > Yes, I trust this folder\n    No, exit\n↑/↓ Navigate · enter Confirm\n\n",
+        );
+        assert_eq!(state(), ActivityState::NeedsAttention);
+        observe(
+            "────────\n> Auto mode: edits & safe commands auto-approved\n────────\n? for shortcuts   auto",
+        );
+        assert_eq!(state(), ActivityState::Idle);
+        observe(working);
+        assert_eq!(state(), ActivityState::Working);
+        observe(
+            "Command\n──────\nRequesting permission for:\n  printf OK\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g\nedit/expand command\nesc to cancel   auto",
+        );
+        assert_eq!(state(), ActivityState::NeedsAttention);
+        observe(working);
+        assert_eq!(state(), ActivityState::Working);
+        observe(
+            "⎿  Interrupted · What should\n   Antigravity CLI do instead?\n\n────────\n>\n────────\n? for shortcuts   auto",
+        );
+        assert_eq!(state(), ActivityState::Idle);
+        assert_eq!(store.snapshot().unread_completions().count(), 0);
+
+        observe(working);
+        assert_eq!(state(), ActivityState::Working);
+        observe(
+            "⎿  Interrupted · What should Antigravity CLI do instead?\n\n> Reply with OK\n\n  OK\n\n────────\n>\n────────\n? for shortcuts   auto",
+        );
+        assert_eq!(state(), ActivityState::Finished);
+        assert_eq!(store.snapshot().unread_completions().count(), 1);
     }
 
     #[test]

@@ -30,8 +30,81 @@ pub(super) fn classify(
         AgentKind::Codex => classify_codex(title, &screen),
         AgentKind::Claude => classify_claude(title, &screen),
         AgentKind::Opencode => classify_opencode(&screen),
-        AgentKind::Omp | AgentKind::Antigravity => None,
+        AgentKind::Antigravity => classify_antigravity(&screen),
+        AgentKind::Omp => None,
     }
+}
+
+fn classify_antigravity(screen: &str) -> Option<TerminalEvidence> {
+    let live = bottom_lines(screen.trim_end(), 20);
+    let mut rows = live
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|row| !row.is_empty());
+    let footer = rows.next()?;
+    // The composer ends in a horizontal rule followed by the shortcut hint.
+    // A matching phrase higher in the transcript is not a live status cue.
+    let working = footer == "esc to cancel" || footer.starts_with("esc to cancel ");
+    let idle = footer == "? for shortcuts" || footer.starts_with("? for shortcuts ");
+    let previous = rows.next();
+    if (working || idle) && previous.is_some_and(antigravity_prompt_border) {
+        if working {
+            return Some(TerminalEvidence::Working(Some(
+                "Antigravity is working".to_owned(),
+            )));
+        }
+        // On cancellation the CLI restores its idle footer and prints the
+        // interruption immediately above the composer.
+        let interrupted = rows.any(|row| row == ">" || row.starts_with("> "))
+            && rows.next().is_some_and(antigravity_prompt_border)
+            && antigravity_interrupted(rows);
+        if interrupted {
+            return Some(TerminalEvidence::Interrupted(
+                "Antigravity was interrupted".to_owned(),
+            ));
+        }
+        return Some(TerminalEvidence::Idle(Some(
+            "Antigravity is ready".to_owned(),
+        )));
+    }
+    // Approval replaces the composer, but can keep its busy shortcut hint.
+    let controls = if working || idle { previous? } else { footer };
+    if std::iter::once(controls)
+        .chain(rows)
+        .take(3)
+        .any(|row| row.starts_with("↑/↓ navigate"))
+        && (screen.contains("requesting permission for:")
+            || (live.contains("yes, i trust this folder") && live.contains("no, exit")))
+    {
+        return Some(TerminalEvidence::NeedsAttention(
+            "Antigravity is waiting for input".to_owned(),
+        ));
+    }
+    None
+}
+
+fn antigravity_prompt_border(row: &str) -> bool {
+    row.starts_with("──") && row.chars().all(|ch| ch == '─')
+}
+
+fn antigravity_interrupted<'a>(rows: impl Iterator<Item = &'a str>) -> bool {
+    // Work backward from the latest transcript line. If the interruption
+    // wraps, only its known continuation can lead back to the marker.
+    let mut hint = "what should antigravity cli do instead?";
+    for row in rows {
+        if let Some(message) = row
+            .strip_prefix('⎿')
+            .and_then(|text| text.trim_start().strip_prefix("interrupted ·"))
+        {
+            return hint.starts_with(message.trim_start());
+        }
+        let Some(prefix) = hint.strip_suffix(row) else {
+            return false;
+        };
+        hint = prefix.trim_end();
+    }
+    false
 }
 
 fn classify_codex(title: &str, screen: &str) -> Option<TerminalEvidence> {
@@ -283,6 +356,27 @@ mod tests {
     fn claude_does_not_treat_plain_prompt_as_blocked() {
         let result = classify(AgentKind::Claude, &observation("✳ Claude", "❯ "));
         assert!(matches!(result, Some(TerminalEvidence::Idle(_))));
+    }
+
+    #[test]
+    fn antigravity_ignores_shortcut_hints_in_the_transcript_or_draft() {
+        let transcript = "The shortcut is:\nesc to cancel";
+        assert!(classify(AgentKind::Antigravity, &observation("", transcript)).is_none());
+
+        let draft = "────────\n> Explain this footer\nesc to cancel\n────────\n? for shortcuts";
+        assert!(matches!(
+            classify(AgentKind::Antigravity, &observation("", draft)),
+            Some(TerminalEvidence::Idle(_))
+        ));
+    }
+
+    #[test]
+    fn antigravity_detects_a_truncated_interruption() {
+        let screen = "  ⎿  Interrupted · What should Antigravi\n\n─────────────────\n>\n─────────────────\n? for shortcuts      auto · Orchestrator";
+        assert!(matches!(
+            classify(AgentKind::Antigravity, &observation("", screen)),
+            Some(TerminalEvidence::Interrupted(_))
+        ));
     }
 
     #[test]

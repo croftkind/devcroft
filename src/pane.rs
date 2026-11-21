@@ -456,7 +456,7 @@ impl TerminalPane {
             Ok(title) => title,
             Err(_) => return,
         };
-        let screen = match session.activity_screen() {
+        let screen = match session.activity_screen(activity.agent()) {
             Ok(screen) => screen,
             Err(_) => return,
         };

@@ -362,17 +362,23 @@ impl TerminalSession {
     /// Read the terminal's live active area independently of the user's
     /// scrollback viewport. Activity detection needs the current dialog and
     /// prompt; historical approval text must never become live evidence.
-    pub(crate) fn activity_screen(&self) -> Result<String> {
+    pub(crate) fn activity_screen(&self, agent: AgentKind) -> Result<String> {
         const REGION_ROWS: u16 = 20;
 
         let cols = self.terminal.cols()?;
         let rows = self.terminal.rows()?;
+        let split_edges = rows > REGION_ROWS * 2 && agent != AgentKind::Antigravity;
         let mut selected = Vec::with_capacity((REGION_ROWS * 2).min(rows) as usize);
-        if rows <= REGION_ROWS * 2 {
-            selected.extend(0..rows);
-        } else {
+        if split_edges {
             selected.extend(0..REGION_ROWS);
             selected.extend(rows - REGION_ROWS..rows);
+        } else if rows > REGION_ROWS * 2 {
+            // Antigravity renders inline after its transcript. Its prompt
+            // follows the cursor even when both screen edges are empty.
+            let cursor = self.terminal.cursor_y()?;
+            selected.extend(cursor.saturating_sub(30)..cursor.saturating_add(10).min(rows));
+        } else {
+            selected.extend(0..rows);
         }
 
         let mut screen = String::new();
@@ -380,7 +386,7 @@ impl TerminalSession {
             if index > 0 {
                 screen.push('\n');
             }
-            if rows > REGION_ROWS * 2 && index == REGION_ROWS as usize {
+            if split_edges && index == REGION_ROWS as usize {
                 // Preserve the region boundary as a line without exposing
                 // omitted scrollback-like content to the classifier.
                 screen.push_str("…\n");
@@ -1393,10 +1399,27 @@ mod tests {
         session.terminal.scroll_viewport(ScrollViewport::Top);
 
         let screen = session
-            .activity_screen()
+            .activity_screen(AgentKind::DEFAULT)
             .expect("active screen should be readable while scrolled back");
         assert!(!screen.contains("OLD APPROVAL"));
         assert!(screen.contains("live-"));
+        session._child.kill().ok();
+    }
+
+    #[test]
+    fn antigravity_activity_screen_includes_inline_composer_in_tall_pane() {
+        let cwd = std::env::temp_dir();
+        let (mut session, _output) = TerminalSession::spawn(
+            crate::workspace::WorkspaceTab::Terminal,
+            &cwd,
+            AgentKind::Antigravity,
+        )
+        .expect("spawning a shell for the inline activity test");
+        session.resize(80, 60).unwrap();
+        session.feed("\x1b[32;1H────────\r\n>\r\n────────\r\n? for shortcuts\x1b[33;3H".as_bytes());
+
+        let screen = session.activity_screen(AgentKind::Antigravity).unwrap();
+        assert!(screen.contains("────────\n>\n────────\n? for shortcuts"));
         session._child.kill().ok();
     }
 
