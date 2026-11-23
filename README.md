@@ -53,7 +53,9 @@ mise exec -- nsh check App.tsx
 mise exec -- nsh test App.test.tsx
 ```
 
-See [the architecture plan](plans/devcroft-v2.md) for the delivery sequence and
+See [the backend architecture](docs/devcroft-v2-architecture.md) for the service
+topology (`main-service`, `workspace-service`, and `wiki-service`) and
+[the architecture plan](plans/devcroft-v2.md) for the delivery sequence and
 coexistence checks. Devcroft tracks the plan as artifact `art-tjvvrxgr`.
 The design notes and T3Code study were copied from the stable checkout at
 `224effb2228b585a3b0d2253a3943eccc8e155f2`. Links to stable code in the study
