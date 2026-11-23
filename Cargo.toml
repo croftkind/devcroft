@@ -59,8 +59,10 @@ ignore = "0.4.33"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false, features = ["kitty-graphics"] }
 markdown = "1.0"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 parking_lot = "0.12"
 portable-pty = "0.9"
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 similar = "3.2.0"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-onig", "yaml-load"] }

@@ -5,6 +5,7 @@
 //! Resources supplies comment controls and an outline rail; the editor uses
 //! a comment-free reader with its own outline.
 
+mod mermaid;
 mod resource_blocks;
 pub(crate) use resource_blocks::{BlockAction, CommentHandler};
 

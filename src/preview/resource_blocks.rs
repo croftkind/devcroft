@@ -279,19 +279,50 @@ impl PreviewView {
                 })
             })
             .style(style)
-            .code_block_actions(|block, _, _| {
-                let code = block.code();
-                Button::new("copy")
-                    .ghost()
-                    .small()
-                    .compact()
-                    .label("Copy")
-                    .tooltip("Copy code block")
-                    .accessibility_label("Copy code block")
-                    .on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                        window.push_notification("Copied code block", cx);
-                    })
+            .code_block_actions({
+                let editor_preview = self.editor_preview;
+                move |block, _, _| {
+                    let code = block.code();
+                    let preview_code = code.clone();
+                    let can_preview = editor_preview
+                        && block
+                            .lang()
+                            .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"));
+                    let copy = Button::new("copy");
+                    let copy = if can_preview {
+                        copy.outline()
+                    } else {
+                        copy.ghost()
+                    };
+                    h_flex()
+                        .gap_2()
+                        .when(can_preview, |actions| {
+                            actions.child(
+                                Button::new("preview-mermaid")
+                                    .outline()
+                                    .small()
+                                    .compact()
+                                    .label("Preview")
+                                    .accessibility_label("Preview Mermaid diagram")
+                                    .on_click(move |_, window, cx| {
+                                        mermaid::open(preview_code.clone(), window, cx);
+                                    }),
+                            )
+                        })
+                        .child(
+                            copy.small()
+                                .compact()
+                                .label("Copy")
+                                .tooltip("Copy code block")
+                                .accessibility_label("Copy code block")
+                                .on_click(move |_, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        code.to_string(),
+                                    ));
+                                    window.push_notification("Copied code block", cx);
+                                }),
+                        )
+                }
             })
             .code_block_highlighter({
                 let dark = cx.theme().is_dark();

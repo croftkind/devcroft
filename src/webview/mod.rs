@@ -57,13 +57,7 @@ pub(crate) fn create(
     cx: &mut App,
     configure: impl FnOnce(wry::WebViewBuilder) -> wry::WebViewBuilder,
 ) -> Result<HostedWebView> {
-    let builder = wry::WebViewBuilder::new()
-        .with_incognito(true)
-        .with_navigation_handler(|url| url == "about:blank" || url == "about:srcdoc")
-        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-        .with_download_started_handler(|_, _| false);
-    let handle = raw_window_handle::HasWindowHandle::window_handle(window)?;
-    let native = configure(builder).build_as_child(&handle)?;
+    let native = create_native(window, configure)?;
     // WebView falls back to a direct native child if composition fails. Its
     // API does not expose that result, so observe the native surface it
     // registers synchronously instead of assuming a Fast build succeeded.
@@ -80,6 +74,20 @@ pub(crate) fn create(
         view,
         overlays_supported,
     })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn create_native(
+    window: &Window,
+    configure: impl FnOnce(wry::WebViewBuilder) -> wry::WebViewBuilder,
+) -> Result<wry::WebView> {
+    let builder = wry::WebViewBuilder::new()
+        .with_incognito(true)
+        .with_navigation_handler(|url| url == "about:blank" || url == "about:srcdoc")
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false);
+    let handle = raw_window_handle::HasWindowHandle::window_handle(window)?;
+    Ok(configure(builder).build_as_child(&handle)?)
 }
 
 /// Build the host document that presents one authored HTML body inside a
@@ -127,7 +135,7 @@ fn tag_end(body: &str, tag: &str) -> Option<usize> {
 
 /// Serialize `value` as a JavaScript string literal that cannot close the
 /// host `<script>` element (`<` is escaped) or inject line separators.
-fn js_string(value: &str) -> String {
+pub(crate) fn js_string(value: &str) -> String {
     serde_json::to_string(value)
         .expect("strings always serialize")
         .replace('<', "\\u003c")

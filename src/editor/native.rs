@@ -4811,6 +4811,82 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn markdown_preview_opens_a_mermaid_dialog_from_an_unsaved_buffer(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagrams.md");
+        fs::write(&path, "# Saved\n").unwrap();
+        let (view, test_cx) = test_editor(cx, dir.path());
+        let draft = "~~~mermaid\nflowchart LR\n  A[Start] --> B[Done]\n~~~\n\n## Next\n\n```mermaid\nunrecognized diagram\n```\n\n```text\nflowchart LR\n  C --> D\n```\n";
+        view.update_in(test_cx, |view, window, cx| {
+            view.open(&path, None, window, cx).unwrap();
+            view.editor
+                .update(cx, |editor, cx| editor.set_value(draft, window, cx));
+            view.toggle_markdown_preview(window, cx);
+        });
+        test_cx.run_until_parked();
+        let invalid_offset = draft.find("```mermaid").unwrap();
+        let text_offset = draft.find("```text").unwrap();
+        test_cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("mermaid-preview-diagram").is_none());
+            let ordinary = window.within(("codeblock", text_offset));
+            assert!(ordinary.find("copy").visible());
+            assert!(ordinary.try_find("preview-mermaid").is_none());
+            let mut mermaid = window.within(("codeblock", 0usize));
+            let copy = mermaid.find("copy");
+            let preview = mermaid.find("preview-mermaid");
+            assert!(copy.visible() && preview.visible());
+            assert!(copy.bounds().left() - preview.bounds().right() >= px(6.));
+            mermaid.click("preview-mermaid", cx);
+        });
+        test_cx.run_until_parked();
+        test_cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            let diagram = window.find("mermaid-preview-diagram");
+            assert!(diagram.visible());
+            assert!(diagram.bounds().size.height > px(100.));
+            assert!(window.find("mermaid-fit-view").visible());
+            window.click("mermaid-preview-size", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mermaid-fit-view").is_none());
+            window.click("mermaid-preview-size", cx);
+            window.render_frame(cx);
+            assert!(window.find("mermaid-fit-view").visible());
+            window.press("escape", cx);
+        });
+        test_cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            window.render_frame(cx);
+            assert!(window.try_find("mermaid-preview-diagram").is_none());
+            window
+                .within(("codeblock", invalid_offset))
+                .click("preview-mermaid", cx);
+        });
+        test_cx.run_until_parked();
+        test_cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("mermaid-preview-error").visible());
+            window.press("escape", cx);
+        });
+        view.read_with(test_cx, |view, cx| {
+            let outline = view
+                .markdown_preview
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .toc_snapshot()
+                .0;
+            assert_eq!(outline[0].item_ix, 1);
+            assert_eq!(view.editor.read(cx).value(), draft);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "# Saved\n");
+        });
+    }
+
+    #[gpui_kit::test]
     fn markdown_relative_reference_opens_tab_and_preserves_source_draft(
         cx: &mut gpui_kit::TestAppContext,
     ) {
