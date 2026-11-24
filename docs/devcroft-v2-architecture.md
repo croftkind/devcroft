@@ -1,244 +1,199 @@
 # Devcroft Next Backend Architecture
 
-This document defines the service-oriented backend architecture for **Devcroft Next**. It complements the UX specification ([devcroft-ux.md](devcroft-ux.md)), the workspace threading and execution model ([threading-model.md](threading-model.md)), the UI spec ([threading-ui.md](threading-ui.md)), the Milestone 1 empirical findings ([milestone-1-findings.md](milestone-1-findings.md)), and the delivery plan ([plans/devcroft-v2.md](../plans/devcroft-v2.md)).
+This document defines the backend architecture for **Devcroft Next**. It complements the UX specification ([devcroft-ux.md](devcroft-ux.md)), the workspace threading and execution model ([threading-model.md](threading-model.md)), the desktop UI spec ([threading-ui.md](threading-ui.md)), the Milestone 1 empirical findings ([milestone-1-findings.md](milestone-1-findings.md)), and the delivery plan ([plans/devcroft-v2.md](../plans/devcroft-v2.md)).
 
 ---
 
 ## 1. Architectural Overview
 
-Devcroft Next uses a **service-oriented backend architecture** built around three strictly separated service crates—**`main-service`**, **`workspace-service`**, and **`wiki-service`**—communicating over **gRPC (`tonic` + `prost` + `protox`)** and packaged as a **single multi-role Rust binary (`devcroft-next-host`)**.
+Devcroft Next uses a **self-contained Host (Environment) architecture**: one local Rust daemon (`devcroft-next-host`) per execution machine, exposing typed **gRPC (`tonic` + `prost` + `protox`)** services over a private Unix domain socket locally—and over SSH/Tailscale/TLS when connecting to future remote hosts—paired with a native **NSH** desktop client (`desktop/`).
 
-- **Local default (simple single-daemon deployment):** `devcroft-next-host serve` composes `MainService`, local `WorkspaceService`, and (in Milestone 4) local `WikiService` onto **one local process and one private Unix domain socket**, while keeping separate crates, separate gRPC contracts, and separate SQLite databases (`main.db`, `<ws>/workspace.db`, `wiki.db`).
-- **Remote / standalone deployment (same binary, same contracts):** Running `devcroft-next-host workspace` on a second machine or inside a container—or `devcroft-next-host wiki` on a reachable host—exposes the exact same gRPC APIs.
-- **Discovery + direct channels:** The desktop client (`desktop/src/`) connects to `main-service` for endpoint discovery, Profiles, General Chats, and the unified Inbox, and opens **direct gRPC channels** to each reachable `workspace-service` and `wiki-service` (locally reusing the single UDS; remotely dialing each host directly).
+- **Local default (one clean daemon, zero distributed ceremony):** `devcroft-next-host serve` runs as a single local daemon behind one private Unix domain socket, organizing domains behind clean internal Rust modules and strictly separated SQLite stores (`host.db`, per-workspace `<ws>/workspace.db`, and a Git-backed plain-Markdown Wiki with derived FTS5 index `.devcroft-wiki.db`).
+- **Remote-ready without premature microservices:** Because the desktop client speaks strictly over typed gRPC (never touching workspace files directly via `std::fs`) and every workspace is self-contained on disk, adding remote workspaces later simply means running `devcroft-next-host serve` on a remote Linux machine or container and pointing the desktop's existing `crates/client` at an additional host endpoint—no separate `main-service` control plane, cross-host attention-cursor replication, or distributed workspace cache required today.
 
 ```mermaid
 flowchart TB
     subgraph Client["NSH Desktop Client (desktop/)"]
-        TSX["TSX Screens (TextView, Editor, DiffView, WebView)"]
+        TSX["TSX Screens (TextView, Editor, DiffView, WebView, Wiki)"]
         Bridge["Rust Bridge (desktop/src/: crates/client + local libghostty-vt)"]
         TSX <--> Bridge
     end
 
-    subgraph LocalHost["Local Daemon: devcroft-next-host serve (1 process · 1 private UDS)"]
-        Main["main-service crate\nmain.db\n(Discovery, Profiles, General Chats, Inbox)"]
-        LocalWS["workspace-service crate\n<ws>/workspace.db per workspace\n(Tasks, Conversations, CoW Checkouts, MCP, PTY)"]
-        LocalWiki["wiki-service crate (M4)\nwiki.db (FTS5) + Markdown"]
-        LocalWS -->|"SubscribeAttention\n(per-workspace cursors)"| Main
-        LocalWS -->|"Embedded MCP → WikiServiceClient"| LocalWiki
+    subgraph LocalHost["Local Host Daemon: devcroft-next-host serve (1 process · 1 private UDS)"]
+        GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Thread, Terminal, Content, Wiki)"]
+        Core["Internal Modules: profiles · workspaces · checkouts · orchestrator · mcp · terminals · artifacts · prs · wiki · inbox"]
+        Runtime["crates/agent-runtime (Codex · Claude · Antigravity · Scripted)"]
+        HostDB["host.db\n(Profiles, General Chats, Inbox, Settings)"]
+        WsDB["<ws>/workspace.db per workspace\n(Tasks, Threads, Locks, Checkpoints, Artifacts, PRs)"]
+        WikiStore["wiki/ (.git + entries/*.md)\n+ derived .devcroft-wiki.db (FTS5)"]
+
+        GRPC --> Core
+        Core --> Runtime
+        Core --> HostDB
+        Core --> WsDB
+        Core --> WikiStore
+        Runtime -. "Embedded local MCP" .-> Core
     end
 
-    RemoteWS["Remote: devcroft-next-host workspace\n(Multi-ws host OR --single-workspace container)\n<ws>/workspace.db per workspace"]
-    RemoteWiki["Optional Hosted: devcroft-next-host wiki\n(Reachable from desktop & remote hosts)\nwiki.db (FTS5) + Markdown"]
+    RemoteHost["(Future) Remote Host: devcroft-next-host serve\n(Same binary, same gRPC contracts, machine-local credentials)\n<ws>/workspace.db per workspace"]
 
-    Bridge -->|"1. Discovery, Profiles, General Chats, Inbox\n2. Direct local Workspace & Wiki RPCs (same UDS)"| LocalHost
-    Bridge -->|"Direct Workspace RPCs & PTY streams\n(SSH forward / Tailscale / mTLS)"| RemoteWS
-    Bridge -. "Direct Wiki RPCs (if hosted remotely)" .-> RemoteWiki
-
-    RemoteWS -->|"SubscribeAttention\n(per-workspace cursors + dedup)"| Main
-    RemoteWS -. "Embedded MCP → per-host workspace_wiki_endpoint\n(returns wiki_unavailable if unreachable)" .-> RemoteWiki
+    Bridge -->|"Typed gRPC + PTY streams (UDS)"| GRPC
+    Bridge -. "(Future) Direct gRPC + PTY streams\n(SSH / Tailscale / mTLS)" .-> RemoteHost
 ```
 
 ---
 
-## 2. Why We Chose This Architecture
+## 2. Key Architectural Decisions
 
-This design balances **future extensibility** (remote workspaces, remote wiki, additional providers and adopters) with the repository's core rule of **simplicity for a local-first tool** ([AGENTS.md](../AGENTS.md)):
+### 2.1 Self-Contained Host (Environment) Over Premature Microservices
+Remote workspaces and remote Wiki are future capabilities, not Milestone 2 requirements. Instead of splitting the local daemon into separate networked `main-service`, `workspace-service`, and `wiki-service` control planes with discovery directories, distributed caches, and cross-host attention-cursor replication:
+- **Every execution machine runs one self-contained `devcroft-next-host`.** It owns its local workspaces, provider processes, PTYs, credentials, and SQLite databases.
+- **The desktop client is the natural multi-host UI aggregator.** Locally it connects to 1 UDS channel; in the future it connects to `1 local + N remote` hosts using the exact same `crates/client` gRPC client and merges Workspaces and Inbox feeds in its client projection.
+- **No circular cross-service dependencies.** Provider launch config, profiles, workspace orchestration, embedded MCP, and Wiki all live behind clean Rust module traits in-process locally, while every client boundary remains pure protobuf/gRPC.
 
-### 2.1 Explicit Service Boundaries (`main-service`, `workspace-service`, `wiki-service`)
-- **True location transparency:** Neither the desktop UI nor workspace orchestration cares whether a `workspace-service` or `wiki-service` runs on `localhost` over a Unix domain socket or on a remote Linux workstation / cloud container over SSH or TLS. Both speak the exact same protobuf contracts.
-- **Clean remote Wiki model:** Making `wiki-service` an independent gRPC service avoids baking wiki state into the workspace database or inventing ad-hoc desktop-proxy hacks. Any `workspace-service` with a reachable `workspace_wiki_endpoint` queries `wiki-service` via `WikiServiceClient`; if the Wiki is local-only and the laptop is offline, the Wiki MCP tool degrades cleanly (`wiki_unavailable`) without disrupting workspace execution.
-- **Independent storage ownership:** Each service crate owns its own SQLite database(s). No service can reach into another service's tables.
+### 2.2 Per-Workspace SQLite (`<ws>/workspace.db`)
+Keeping one isolated `workspace.db` per workspace directory delivers real local benefits today *and* clean portability tomorrow:
+- Zero cross-workspace SQLite write-lock contention when running parallel tasks across workspaces.
+- Clean deletion (`DeleteWorkspace` closes active handles and its DB connection, then removes `<data-root>/workspaces/<workspace-id>/` via a resumable cleanup marker with no shared-table scrubbing).
+- A workspace directory is completely self-contained and relocatable (repos, tasks, artifacts, instructions, skills, and DB storing workspace-relative paths).
 
-### 2.2 One `workspace-service` per Execution Host + Per-Workspace `workspace.db`
-We evaluated **1 OS process per workspace** vs. **1 `workspace-service` per execution host** (serving `1..N` workspaces, each with its own `<workspace-dir>/workspace.db`) and chose **1 per execution host with per-workspace SQLite**:
+### 2.3 Git-Backed Plain Markdown Wiki + Derived FTS5 Index
+- Wiki entries live as plain Markdown files and assets under `<data-root>/wiki/entries/` inside a local Git repository (`<data-root>/wiki/.git`).
+- All Wiki mutations (`UpsertEntry`, `DeleteEntry`, `RevertEntry`) serialize under a host-level `wiki_write_lock` and create a **target-only Git commit** using a temporary `GIT_INDEX_FILE` initialized from `HEAD` (or `git commit --only -- entries/<path>`) so any already-staged external files in the user's Git index are never swept into a Devcroft commit. Each commit carries author attribution (human vs. external vs. agent/provider/task/conversation) plus a `Devcroft-Command-Id: <command_id>` trailer so crash retries deduplicate cleanly against Git history before catching up the derived `.devcroft-wiki.db` index.
+- Human UI saves compare the entry's **on-disk content hash (`expected_content_sha256`)** so neither a concurrent agent edit nor an uncommitted external editor save can be silently overwritten. When an agent targets a file that has uncommitted external edits on disk, the host first snapshots the external edit as an attributed `author: external` commit before applying the agent's update.
+- A derived local SQLite FTS5 database (`<data-root>/wiki/.devcroft-wiki.db`, gitignored) indexes titles, content, tags, and backlinks for fast full-text search and can be rebuilt from `entries/` at any time.
+- External editors (Zed, Obsidian) work seamlessly on the same Markdown files, and future remote machines can either Git-sync the Wiki repository (instant offline-first reads/writes everywhere) or call a reachable `WikiService` gRPC endpoint.
 
-- **Simpler multi-workspace remote machines:** A remote Linux dev box or Mac Mini hosting 5 workspaces needs only **one endpoint / one SSH route**. Listing, creating, and deleting workspaces on that machine are standard gRPC calls (`ListWorkspaces`, `CreateWorkspace`, `DeleteWorkspace`) rather than ad-hoc SSH bootstrap scripts managing N ports/tunnels.
-- **Single-workspace containers work natively:** An ephemeral Docker container, devcontainer, or cloud sandbox is simply an execution host with `N = 1` workspace (`devcroft-next-host workspace --single-workspace /work`) speaking the exact same gRPC API.
-- **Per-workspace isolation without N daemons:** Because every workspace owns its own `<workspace-dir>/workspace.db` (and agent CLIs, `git`, and PTY shells already run in separate OS child processes), workspaces have zero cross-workspace SQLite write-lock contention, can be moved cleanly on disk, and **deleting/removing a workspace** simply closes its DB handle, stops active runs/terminals, and deletes its directory with no shared-DB cleanup.
+### 2.4 Host-Owned PTYs + Local `libghostty-vt` Rendering
+- The host owns OS PTY processes plus a host-side `libghostty-vt` emulator so reconnecting clients immediately receive an accurate screen + scrollback snapshot.
+- Raw PTY bytes stream over bidirectional gRPC (`AttachTerminal`), and `desktop/src/` runs `libghostty-vt` locally into an NSH `gpu_surface`—keeping scrollback, selection, cursor blink, and IME latency zero-hop locally and smooth over future remote SSH connections.
 
-### 2.3 Direct UI Communication + `main-service` Discovery
-Instead of proxying every request through `main-service`:
-- **`main-service` acts as the discovery directory & local control plane**, returning reachable `workspace-service` endpoints and `client_wiki_endpoint` (and streaming topology updates).
-- **`desktop/src/` opens direct gRPC channels** to each active `workspace-service` and to `wiki-service` (sharing one UDS channel for co-hosted local services, and opening dedicated channels for remote hosts).
-- **Why:** Eliminates proxy boilerplate across dozens of RPCs and avoids an extra hop on latency-sensitive bidirectional streams (`AttachTerminal` raw PTY bytes, streaming text deltas, large diffs). Meanwhile, `main-service` maintains **one lightweight attention stream per workspace host** so the unified Inbox and OS notifications keep working even when the UI is closed.
-
-### 2.4 Single Multi-Role Binary, Co-Hosted Locally by Default
-We separate the services into distinct Rust crates (`main-service`, `workspace-service`, `wiki-service`, plus shared `protocol`, `client`, `agent-runtime`) and compile them into a **single multi-role executable (`devcroft-next-host`)**:
-- **Simplest default local installation:** `devcroft-next-host serve` mounts `MainService`, local `WorkspaceService`, and (in Milestone 4) local `WikiService` on **one tonic `Server` and one private UDS** (extending how [crates/host/src/server.rs](../crates/host/src/server.rs) already composes multiple gRPC services). That eliminates local child-process supervision, multi-lock/multi-socket races, and orphaned local daemons on `stop` or crash.
-- **Compile-time microservice boundaries preserved:** Because each service lives in its own crate with its own DB and `.proto` contract, `main-service` literally cannot touch `workspace.db`.
-- **Zero-rewrite remote & split-process deployment:** Running `devcroft-next-host workspace` or `devcroft-next-host wiki` standalone on a remote Linux machine/container—or even splitting local processes later if independent restart of `main-service` without dropping local terminals becomes a real requirement—requires **zero** protocol or storage changes.
-- **Single-user / independent-installation scope:** This architecture scales cleanly to many independent single-user installations and personal remote machines. If a shared multi-tenant hosted service is ever desired later, workspace ownership, identity, and multi-user authorization boundaries should be revisited explicitly before exposing shared infrastructure.
-
----
-
-## 3. Service Responsibilities
-
-| Component | Deployment | State Owned | Core Responsibilities |
-| --- | --- | --- | --- |
-| **NSH Desktop (`desktop/`)** | Local user GUI | Transient UI projections, local `libghostty-vt` render state, window prefs | TSX views (`TextView`, `Editor`, `DiffView`, `WebView`, `GhosttyTerminal`). `desktop/src/` embeds `crates/client`, discovers endpoints from `main-service`, and holds direct gRPC channels to local and remote endpoints. |
-| **`main-service`** (co-hosted in `devcroft-next-host serve`; optional standalone `main`) | Always local to the UI host | `<data-root>/main.db` | Service discovery directory (local + remote `workspace-service` endpoints, `client_wiki_endpoint`, and per-host `workspace_wiki_endpoint` config); **Profiles** (names, instructions, skills, local account refs, routing rules); **General Chats** (profile-scoped scratch dir); unified **Inbox** & OS notifications (aggregating `SubscribeAttention` across hosts with per-workspace cursors & deduplication); global settings & data-root selection. |
-| **`workspace-service`** (co-hosted locally in `serve`; standalone `devcroft-next-host workspace` on remote hosts/containers) | 1 per execution host (local Mac, remote SSH/TLS machine, or `--single-workspace` container) | `<ws-dir>/workspace.db` per workspace + clones, checkouts, checkpoints, artifacts | Workspace lifecycle (`List`/`Create`/`Get`/`Delete`), Repository Index, Task & `TaskRepo` orchestration, revisioned Task Brief (CAS), per-checkout queues/reservations & human takeover, `cow_clone` CoW checkouts & disposable review snapshots, attempt-keyed Git checkpoints, provider execution (`agent-runtime`), embedded conversation/attempt-scoped MCP server, PTY + host-side `libghostty-vt` terminal sessions, workspace Artifacts, GitHub PR discovery/review, and `SubscribeAttention`. |
-| **`wiki-service`** (co-hosted locally in `serve` in M4; standalone `devcroft-next-host wiki` when hosted independently) | Local or remote instance | `<wiki-dir>/wiki.db` (FTS5) + plain Markdown files & assets | Global personal knowledge base: Markdown CRUD, full-text search (FTS5), link/backlink indexing, change notifications. Consumed directly by the UI and by any `workspace-service` with a reachable `workspace_wiki_endpoint`. |
-| **`agent-runtime`** (shared library crate) | Linked into `main-service` & `workspace-service` | None (stateless library) | Unified `ProviderAdapter` trait and implementations (**Codex** `app-server` v2, **Claude** direct CLI `stream-json`, **Antigravity** `agy acp --stdio`, **ScriptedProvider**, future **OpenCode**), credential scrubbing, and the **Launch Context Materializer** (composing Profile + Workspace `AGENTS.md` and skills without dirtying Git checkouts). |
+### 2.5 Clean-Materialized Isolated Task Workspaces (`cow_clone`)
+- Each Task materializes an isolated workspace view at `<task-root>/repos/` containing all workspace repositories at their exact relative paths (`api/`, `web/`, etc.).
+- Task threads share full read access across `<task-root>/repos/` while writes are confined to each attempt's locked repo(s) (using `cwd = <task-root>/repos/<first-locked-repo>` + `DEVCROFT_TASK_ROOT=<task-root>/repos` on Codex when writing a strict subset so Seatbelt enforces exact write boundaries; see [threading-model.md](threading-model.md#41-per-conversation-serialization-write-locking-and-provider-enforcement)). Parallel tasks never collide, and Workspace Chat branch switches in `<workspace>/repos/` never disturb active tasks.
+- Self-contained `.git` directories inside each task repo satisfy macOS Seatbelt and Antigravity's canonical CWD constraints ([milestone-1-findings.md](milestone-1-findings.md)). While the Milestone 1 APFS baseline (288 ms across 3 small repos) copied the full discovery tree and cleaned it, the Milestone 2 target clones `.git` (APFS `clonefile` / Linux reflink / local object hardlinks) and checks out `base_oid` cleanly to avoid walking large ignored directories (`node_modules/`, `target/`); target latency on large-ignored-dir repos and Linux ext4 fallback remains a pending Milestone 2 benchmark.
 
 ---
 
-## 4. Service Discovery, Lifecycle & Transport
-
-### 4.1 Local Startup & Coexistence
-1. All local paths honor the coexistence contract from [plans/devcroft-v2.md](../plans/devcroft-v2.md#coexistence-contract-running-both-versions): `DEVCROFT_NEXT_DATA_DIR` > saved user setting > platform default (`~/Library/Application Support/devcroft-next` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/devcroft-next` on Linux), rejecting any root overlapping stable `Devcroft`.
-2. In default local mode (`devcroft-next-host serve`), **one** singleton lock (`<data-root>/host.lock`) and **one** private per-user Unix domain socket (`/tmp/devcroft-next-<uid>/<sha256-of-root>.sock`, directory mode `0o700`) serve `HostService`, `MainService`, local `WorkspaceService`/`ThreadService`/`TerminalService`/`WorkspaceContentService`, and (in Milestone 4) local `WikiService`.
-3. Launching the desktop connects to or auto-starts `devcroft-next-host serve` and validates `channel` and `protocol_major` via `HostService.Hello`.
-4. Quitting the desktop leaves the daemon running so active agent runs, terminals, and checkout takeovers survive reconnects. Running `devcroft-next-host stop` cleanly shuts down the local daemon.
-5. Standalone remote (or optional split-process) deployments run `devcroft-next-host workspace` or `devcroft-next-host wiki` with their own data root, lock file, and listen address (UDS or TCP/TLS).
-
-### 4.2 Discovery Flow & Separate Client vs. Workspace Wiki Endpoints
-1. On startup, `desktop/src/` connects to local `main-service` over UDS and calls `GetServiceDirectory` (and subscribes via `SubscribeServiceDirectory`).
-2. `main-service` returns:
-   - `workspace_hosts[]`: `{ host_id, label, transport (uds | tcp_tls | ssh_tunnel), address, status, is_local }` (always includes the local host pointing to the local UDS, plus any registered remote `workspace-service` hosts)
-   - `client_wiki_endpoint`: `{ endpoint_id, transport, address, status, is_local }` — the address usable **from the desktop UI** (locally the same UDS, or a remote/forwarded endpoint).
-3. `desktop/src/` opens and caches direct gRPC `Channel`s by transport address (reusing one HTTP/2 UDS channel for co-hosted local services, and opening independent channels per remote host/service).
-4. **Execution-host Wiki reachability (`workspace_wiki_endpoint`):** Because an endpoint reachable from the desktop (such as a local UDS or the near end of an SSH forward) is **not** automatically reachable from a remote machine, each `workspace-service` host is configured with its own optional **`workspace_wiki_endpoint`** (address + credentials usable *from* that execution machine—e.g., local UDS for the local host, a reachable hosted `wiki-service` URL/mTLS endpoint for remote hosts, or unset if Wiki is local-only).
-
-### 4.3 Remote Transport & Early Boundary Validation
-- **Milestone 2 Slice 1 boundary probe:** Immediately after the local single-repo Codex slice works, validate `devcroft-next-host workspace` running on a second machine with machine-local credentials over a single manually configured `ssh -L` tunnel—disconnecting the desktop mid-attempt and verifying clean reconnect, direct channel routing (no accidental local `std::fs` leaks), single deduplicated Inbox item, and deleted-workspace reconciliation before building Milestones 3–4 on top of the contracts.
-- **Milestone 5 full remote support:** Add polished remote-host registration, SSH/Tailscale/mTLS transport management, and remote `wiki-service` configuration in `main-service` using the already-proven contracts.
-
----
-
-## 5. Data Ownership & On-Disk Layout
-
-Each service crate owns isolated state on disk—never sharing a SQLite file across services or across workspaces:
-
-```text
-<data-root>/
-  host-id                                    # persistent random local host identity
-  host.lock                                  # singleton lock for local daemon (standalone roles use role-specific locks)
-  main.db                                    # owned exclusively by main-service
-  workspaces/
-    <workspace-id>/
-      workspace.db                           # owned exclusively by workspace-service
-      AGENTS.md                              # workspace-level agent instructions
-      skills/                                # workspace-level skills
-      artifacts/                             # versioned Markdown / HTML artifact assets
-      repos/
-        <repo>/                              # workspace exploration clones (CWD for workspace_chat)
-      tasks/
-        <task-id>/
-          repos/
-            <repo>/                          # self-contained APFS/reflink CoW task checkouts
-          review-snapshots/
-            <conversation-id>/<repo>/        # disposable CoW snapshots for independent reviews
-  wiki/                                      # owned exclusively by wiki-service (Milestone 4)
-    wiki.db                                  # SQLite FTS5 index & metadata
-    entries/                                 # plain Markdown files & assets (human + agent editable)
-
-/tmp/devcroft-next-<uid>/                    # mode 0o700, private per-user UDS socket(s)
-/private/tmp/devcroft-next-tmp-<uid>/<hex8>  # mode 0o700, short per-attempt scratch TMPDIRs
-```
-
-### Database Scope Breakdown
-- **`main.db` (`main-service`):** `profiles`, `provider_instances`, `service_endpoints`, `workspace_registry_cache` (lightweight cached summaries for offline/fast sidebar rendering), `general_chats` + `general_timeline_items`, `inbox_items` (deduplicated by `(host_id, workspace_id, event_id)`), `attention_cursors` (per `(host_id, workspace_id)` last processed attention sequence, updated atomically with `inbox_items`), `command_receipts`, `stream_events`.
-- **`<workspace-id>/workspace.db` (`workspace-service`):** Fresh schema from [threading-model.md](threading-model.md#62-fresh-schema-workspacedb) — `workspace_meta`, `workspace_repos`, `workspace_chat_repo_refs`, `tasks`, `task_repos`, `conversations`, `timeline_items`, `task_brief_revisions`, `work_requests`, `attempts`, `attempt_checkpoints`, `native_sessions`, `runtime_requests`, `shared_change_proposals`, `artifacts`, `artifact_revisions`, `task_artifacts`, `pull_requests`, `task_prs`, `command_receipts`, `stream_events`, `pending_effects`.
-- **`wiki.db` (`wiki-service`, Milestone 4):** `wiki_entries`, `wiki_fts` (FTS5 virtual table), `wiki_links`, syncing cleanly with plain Markdown files on disk.
-
-### Clean Workspace Removal
-Deleting a workspace from a `workspace-service` host:
-1. Checks active runs, terminals, and uncommitted/unpushed task work across its checkouts.
-2. Cancels/closes active handles and closes the `workspace.db` SQLite connection for that workspace.
-3. Removes `<data-root>/workspaces/<workspace-id>/` atomically via a cleanup marker (resumable on crash).
-4. Emits a workspace-removed signal (and drops the workspace from the host's live workspace set) so `main-service` clears its cached registry entry, removes its attention cursor, and reconciles stale Inbox items—even if `main-service` was offline at deletion time.
-
----
-
-## 6. gRPC Service Contracts (`crates/protocol`)
-
-All wire contracts live in `crates/protocol/proto/devcroft/v1/` with zero UI, SQLite, or provider SDK dependencies:
-
-| Proto file | Service(s) | Owner crate | Core RPCs & Semantics |
-| --- | --- | --- | --- |
-| `host.proto` | `HostService` | Shared across all modes | `Hello(ProtocolVersion) -> HostInfo` (advertised roles, `host_id`, protocol major/channel, checkout strategy), `Health`, `Stop`. |
-| `main.proto` | `MainService` | `main-service` | `GetServiceDirectory`, `SubscribeServiceDirectory`, `RegisterRemoteEndpoint`, `RemoveRemoteEndpoint`; Profile & provider-instance CRUD (`ListProfiles`, `UpsertProfile`, `ResolveProfileLaunchConfig`); `GeneralChat` RPCs (Milestone 4); `ListInbox`, `MarkInboxRead`, `SubscribeInbox`. |
-| `workspace.proto` | `WorkspaceService` | `workspace-service` | Workspace CRUD (`ListWorkspaces`, `GetWorkspace`, `CreateWorkspace`, `DeleteWorkspace`), `RefreshRepoIndex`, `CreateTask`, `GetTask`, `AddTaskRepo`, `TakeOverCheckout`, `ReturnCheckout`, `ArchiveTask`, `DeleteTask`, `GetTaskDiff`, `SubscribeAttention(map<string, int64> workspace_after_seq) -> stream AttentionMessage` (initial workspace-list reconciliation + per-workspace sequenced `AttentionEvent`s with stable `(host_id, workspace_id, event_id)` + `WorkspaceRemoved`). |
-| `thread.proto` | `ThreadService` | `workspace-service` | `GetConversation` (paginated items, queues/attempts, pending requests, `seq`), `GetBrief`, `UpdateBrief` (`expected_rev` CAS), `EnqueueWork`, `CancelAttempt`, `RetryAttempt`, `StartReview`, `ResolveProposal`, `AnswerRequest`, `SubscribeEvents(scope, after_seq) -> stream EventEnvelope` (resnapshot on gap). |
-| `terminal.proto` | `TerminalService` | `workspace-service` | `OpenTerminal`, `ListTerminals`, `CloseTerminal`, bidirectional `AttachTerminal(stream TerminalInput) -> stream TerminalOutput` (initial host `libghostty-vt` snapshot + raw PTY bytes + resize/input). |
-| `content.proto` | `WorkspaceContentService` | `workspace-service` | Typed workspace/task file refs: `ReadFile`, `SaveFile` (optimistic revision check), chunked `ReadArtifactAsset` / `WriteArtifact`, GitHub PR discovery, comments, checks, and approvals (Milestones 3–4). |
-| `wiki.proto` | `WikiService` | `wiki-service` (M4) | `SearchWiki`, `GetEntry`, `UpsertEntry` (CAS revision), `DeleteEntry`, `ListEntries`, `SubscribeWikiEvents`. |
-
-Every durable mutation carries a client-generated `command_id` stored in the owning service's `command_receipts` table inside the same SQLite transaction as the state change and its `stream_events` entry. Transient streaming text deltas and raw PTY output never hit SQLite.
-
----
-
-## 7. Cross-Service Patterns
-
-### 7.1 Profiles & Credentials (Local vs. Remote)
-- **`main-service` owns Profile definitions** (display name, provider routing preferences, profile-level instructions and skills, and local account references such as `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GH_CONFIG_DIR`).
-- **Local `workspace-service`:** Queries `main-service` (`ResolveProfileLaunchConfig`) to obtain account environment variables, credential unset lists, instructions, and skills before launching an attempt.
-- **Remote `workspace-service`:** OS keychain secrets (such as macOS Keychain items for Claude or `gh`) stay on their respective machines and are **never** sent over the network. A remote workspace binds to remote-local provider/Git credentials configured on that host, while `main-service` syncs portable text config (profile instructions, skills, routing defaults) over gRPC.
-
-### 7.2 Embedded Local MCP Server (`workspace-service`) & Offline Wiki Degradation
-Each `workspace-service` embeds a lightweight MCP server scoped per conversation and attempt (detailed in [threading-model.md](threading-model.md#61-provider--mcp-scope)):
-- `workspace_chat`: `query_repo_index`, `refresh_repo_index`, `sync_repo`, `checkout_ref`, `git_status`, artifacts, `create_task`.
-- `task_overview`: `list_available_targets`, `get_brief`, `read_repo_reports`, read-only untouched repo files, artifacts (brief updates and repo assignments return in Overview's final structured result, validated and committed once by `workspace-service`).
-- `task_repo_impl` / `task_repo_review`: scoped `read_brief` (pinned for reviews), `report_progress` / `propose_shared_change` (`impl` only), artifacts.
-- **Wiki tools (Milestone 4):** `search_wiki`, `read_wiki_entry`, `upsert_wiki_entry` — handled inside `workspace-service`'s MCP server using that host's configured `workspace_wiki_endpoint` (and credentials usable from that execution machine):
-  - If `workspace_wiki_endpoint` is unset or unreachable (for example, when the developer closes their laptop and Wiki is hosted only on the laptop), the MCP tool returns a clear structured `wiki_unavailable` response and **all unrelated workspace operations continue normally**.
-  - When `wiki-service` is hosted on a server/tailnet reachable by the remote workspace host, remote tasks continue reading and updating the Wiki seamlessly even while the desktop laptop is offline.
-
-### 7.3 Unified Inbox Replay, Deduplication & Reconnect Reconciliation
-Because each workspace maintains its own sequence space inside `<ws>/workspace.db`, a single host-wide scalar sequence cursor is insufficient:
-- Each `workspace-service` emits `AttentionEvent`s stamped with `(host_id, workspace_id, event_id, workspace_seq)` when an attempt finishes/fails/becomes `uncertain`, requests an approval/question, raises a blocker or `shared_change_proposal`, or when a watched PR changes state.
-- `main-service` subscribes per workspace host via `SubscribeAttention(workspace_after_seq)`—sending its persisted per-workspace cursor map for that host.
-- On connect/reconnect, `workspace-service` first sends a **reconciliation message** containing the host's current `workspace_ids` before replaying unseen events per workspace:
-  - For any `workspace_id` present in `main.db`'s cursors for that host that is **no longer in `workspace_ids`** (deleted while `main-service` was offline), `main-service` removes its cursor and clears/archives its stale Inbox entries.
-  - Each received `AttentionEvent` is committed in **one `main.db` transaction** updating both `inbox_items` (deduplicated by `UNIQUE(host_id, workspace_id, event_id)`) and `attention_cursors(host_id, workspace_id)`.
-- `main-service` streams unified Inbox updates to the desktop (`SubscribeInbox`) and triggers OS notifications even when the desktop window is closed.
-
-### 7.4 Execution, Checkouts, Sandboxing & Recovery
-All workspace execution semantics live inside `workspace-service` and follow [threading-model.md](threading-model.md) and [milestone-1-findings.md](milestone-1-findings.md):
-- **One writable attempt per repo checkout:** Serialized transactionally in `workspace.db` via `task_repos.holder_kind` (`free` | `attempt` | `user`) and a single `work_requests` queue per repo.
-- **APFS / reflink CoW clones (`cow_clone`):** Self-contained `.git` inside `<task-root>/repos/<repo>`, plus disposable CoW snapshots for independent reviews.
-- **Confirmed stop & attempt-keyed checkpoints:** Durable `cancelling` with `(process_pid, process_start_ms)`; `refs/devcroft/checkpoints/<attempt-id>/{before,after}` captured before releasing the checkout reservation; uncertain attempts retain reservations on restart instead of replaying writes.
-- **Short external scratch temp dirs:** `/private/tmp/devcroft-next-tmp-<uid>/<8-hex-id>` (`0o700`) exported via `TMPDIR`/`TMP`/`TEMP` and whitelisted in provider sandbox writable roots (keeping Codex's `excludeTmpdirEnvVar: true` and `excludeSlashTmp: true`).
-- **Provider adapters (`crates/agent-runtime`):** Codex (`codex app-server` v2), Claude (direct Rust CLI `stream-json` + `--permission-prompt-tool stdio`, no Node.js sidecar), Antigravity (`agy acp --stdio` with nested permission `outcome` and explicit single-account fallback banner when sharing default `~/.gemini/antigravity-cli`), and `ScriptedProvider` for deterministic integration tests.
-
----
-
-## 8. Cargo Workspace & Binary Layout
+## 3. Component & Crate Layout
 
 ```text
 devcroft-next/
   Cargo.toml, Cargo.lock
   crates/
-    protocol/             # .proto files + tonic-prost-build / protox generated types
-    client/               # Paths, coexistence guards, UDS + TCP/TLS gRPC channels
-    agent-runtime/        # ProviderAdapter trait, Codex/Claude/Antigravity/Scripted, Launch Context Materializer
-    main-service/         # main.db, service discovery, profiles, general chats, unified inbox + attention cursors
-    workspace-service/    # per-workspace workspace.db, repos/index, tasks/CoW checkouts, orchestrator,
-                          #   embedded MCP, PTY/libghostty, artifacts, GitHub PRs
-    wiki-service/         # (Milestone 4) wiki.db (FTS5) + Markdown files
-    host/                 # Thin multi-role CLI binary (`devcroft-next-host`):
-                          #   devcroft-next-host serve                                        (default local co-hosted daemon)
-                          #   devcroft-next-host workspace [--data-dir <dir> | --single-workspace <dir>] [--listen ...]
-                          #   devcroft-next-host wiki [--data-dir <dir>] [--listen ...]
-                          #   devcroft-next-host main                                         (optional standalone control plane)
-                          #   devcroft-next-host status --json
-                          #   devcroft-next-host stop
-  desktop/                # NSH desktop (excluded from root Cargo workspace)
-    screens/              # TSX screens
+    protocol/             # Versioned .proto contracts + tonic-prost-build / protox generated types
+    client/               # Paths, coexistence guards, UDS + future TCP/TLS gRPC client, auto-start
+    agent-runtime/        # ProviderAdapter trait (Codex, Claude, Antigravity, Scripted),
+                          #   credential scrubbing, Launch Context Materializer
+    host/                 # Unified `devcroft-next-host` daemon & CLI:
+                          #   serve | status --json | stop (future: --listen for remote)
+                          #   Internal modules:
+                          #     profiles, workspaces, checkouts, orchestrator, mcp,
+                          #     terminals, artifacts, pull_requests, wiki, inbox, general_chats
+  desktop/                # NSH desktop client (excluded from root Cargo workspace)
+    screens/              # TSX screens (Workspaces, Tasks, Threads, Diff, Editor, Artifacts, PRs, Wiki, Tools, Inbox)
     src/                  # Rust bridge embedding crates/client + local libghostty-vt GPU surface
 ```
 
+Keep wire types in `crates/protocol` free of NSH, GPUI, SQLite, and provider SDK types. TSX screens never open sockets or touch workspace files directly; all state flows through `desktop/src/` and gRPC.
+
 ---
 
-## 9. Phased Rollout
+## 4. Startup, Lifecycle & Coexistence
 
-1. **Milestone 2 (Core split + Codex + early 2-machine boundary probe):**
-   - Extract `crates/agent-runtime`, `crates/main-service`, and `crates/workspace-service` behind `devcroft-next-host serve` (default local single-UDS daemon) plus standalone `devcroft-next-host workspace`.
-   - Move workspace state into `<ws>/workspace.db`; wire `main-service` discovery, direct UI gRPC channels, and per-workspace `SubscribeAttention` cursors + dedup + deleted-workspace reconciliation.
-   - **Slice 1 + early 2-machine probe:** Deliver the local single-repo Codex slice (approval, reopen, kill/restart recovery), then immediately validate `devcroft-next-host workspace` on a second machine with machine-local credentials over a manual `ssh -L` route (disconnect desktop mid-attempt → verify reconnect result, single deduplicated Inbox item, and deleted-workspace reconciliation).
-   - **Slice 2:** Deliver multi-repo coordination (`AddTaskRepo`, Overview + revisioned Task Brief, coalescing, `shared_change_proposals`, disposable CoW snapshot reviews).
-2. **Milestone 3 (Multi-provider & rich workspace surfaces):** Add Claude and Antigravity adapters in `crates/agent-runtime`, `WorkspaceContentService` artifacts, task PR checks, and the unified Inbox UI on `main-service`. Measure simultaneous runs, replay time, and terminal responsiveness on real workloads.
-3. **Milestone 4 (`wiki-service`, PR review, General Chats, Linux):** Add `crates/wiki-service` + `wiki.proto` (co-hosted in `serve` locally, runnable standalone via `devcroft-next-host wiki`), wired into `workspace-service`'s embedded MCP server via per-host `workspace_wiki_endpoint` with graceful `wiki_unavailable` degradation; add General Chats on `main-service`, workspace GitHub PR review, Tools, and Linux desktop packaging.
-4. **Milestone 5 (Remote UX & extended orchestration):** Build full remote-host registration, SSH/Tailscale/mTLS tunnel management, and remote `wiki-service` UX on top of the execution boundary already proven in Milestone 2; add same-thread provider switching and OpenCode.
+1. **Data directory resolution & coexistence:** Honor `DEVCROFT_NEXT_DATA_DIR` > saved user setting (stored outside the data dir) > platform default (`~/Library/Application Support/devcroft-next` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/devcroft-next` on Linux). Reject any path overlapping stable `Devcroft` (including symlinks) before creating files.
+2. **Single local daemon & private socket:** `devcroft-next-host serve` acquires `<data-root>/host.lock` and listens on `/tmp/devcroft-next-<uid>/<sha256-of-root>.sock` (directory mode `0o700`).
+3. **Connect or auto-start:** Launching the desktop connects to or spawns `devcroft-next-host serve` and validates `channel` and `protocol_major` via `HostService.Hello`.
+4. **Survive UI exit:** Quitting the desktop leaves `devcroft-next-host` running so active agent runs, terminals, and inbox monitoring survive reconnects. `devcroft-next-host stop` cleanly shuts down the daemon; `status --json` probes without starting.
+
+---
+
+## 5. On-Disk Layout & Data Ownership (Milestone 2–4 Target)
+
+*(Note: The Milestone 1 preview currently opens a single `<data-root>/state.db` in `crates/host/src/store.rs`. Milestone 2 replaces it cleanly with `host.db` and per-workspace `<ws>/workspace.db` below.)*
+
+```text
+<data-root>/
+  host-id                                    # persistent random host identity
+  host.lock                                  # singleton daemon lock
+  host.db                                    # profiles, provider_instances, general chat tables,
+                                             #   inbox_items, app_settings, command_receipts, stream_events
+  general-scratch/<profile-id>/              # profile-isolated working directory for General Chats
+  workspaces/
+    <workspace-id>/
+      workspace.db                           # per-workspace SQLite truth (see threading-model.md §6)
+      AGENTS.md                              # workspace-level agent instructions
+      skills/                                # workspace-level skills
+      artifacts/                             # versioned Markdown / HTML artifact files & assets
+      repos/
+        <repo>/                              # workspace exploration clones (CWD for workspace_chat & workspace terminals)
+      tasks/
+        <task-id>/
+          repos/
+            <repo>/                          # isolated self-contained task checkouts (CWD = tasks/<task-id>/repos)
+          review-snapshots/
+            <conversation-id>/<repo>/        # disposable CoW snapshots preserving full task repo layout
+      pr-checkouts/
+        <repo>/<pr-number>/                  # lazily materialized read-only PR head checkouts (pruned on close/merge)
+  wiki/
+    .git/                                    # local Git repo versioning every human, external & agent wiki edit
+    entries/                                 # plain Markdown files & assets
+    .devcroft-wiki.db                        # derived SQLite FTS5 search & backlink index (gitignored)
+
+/tmp/devcroft-next-<uid>/                    # mode 0o700, private per-user UDS socket(s)
+<short-tmp-root>/devcroft-next-tmp-<uid>/<hex8>  # mode 0o700, short per-attempt scratch TMPDIRs
+                                                 #   (/private/tmp on macOS, /tmp on Linux)
+```
+
+### Database Breakdown & Cross-DB Recovery
+- **`host.db`:** `profiles`, `provider_instances`, `general_conversations`, `general_timeline_items`, `general_work_requests`, `general_attempts`, `general_native_sessions`, `general_runtime_requests`, `inbox_items`, `app_settings`, `command_receipts`, `stream_events`. Never stores raw secrets or OAuth tokens (stores account home references like `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GH_CONFIG_DIR`).
+- **`<workspace-id>/workspace.db`:** Fresh relational schema defined in [threading-model.md](threading-model.md#62-fresh-schema-workspacedb) — `workspace_meta`, `workspace_repos`, `workspace_chat_repo_refs`, `tasks`, `task_repos`, `conversations`, `delegations`, `timeline_items`, `work_requests`, `attempts`, `attempt_checkpoints`, `native_sessions`, `runtime_requests`, `artifacts`, `artifact_revisions`, `task_artifacts`, `pull_requests`, `pr_draft_comments`, `command_receipts`, `stream_events`. `ListWorkspaces` discovers workspaces directly by scanning `<data-root>/workspaces/*/workspace.db` (caching open handles in memory, avoiding registry drift with `host.db`).
+- **Startup Inbox reconciliation:** Because `inbox_items` lives in `host.db` while approvals/blockers/uncertain attempts live in `<ws>/workspace.db`, host startup scans active workspaces for pending `runtime_requests`, unresolved `delegations(status = 'blocked')`, and `attempts(status = 'uncertain')`, idempotently upserting them into `host.db.inbox_items` keyed by `(workspace_id, source_kind, source_id)` so a crash between the two databases never drops an actionable notification.
+- **`wiki/.devcroft-wiki.db`:** Derived `wiki_entries`, `wiki_fts` (FTS5 virtual table), and `wiki_links` rebuilt/caught up incrementally from `wiki/.git` `HEAD` and `wiki/entries/`.
+
+---
+
+## 6. gRPC Service Contracts (`crates/protocol` — Milestone 2–4 Target)
+
+Target wire contracts live in `crates/protocol/proto/devcroft/v1/` (replacing the Milestone 1 preview `GetThread`/`StartRun` contract in `thread.proto` starting in Milestone 2):
+
+| Proto file | Service(s) | Core RPCs & Semantics |
+| --- | --- | --- |
+| `host.proto` | `HostService`, `ProfileService`, `InboxService` | `Hello(ProtocolVersion) -> HostInfo` (`host_id`, protocol major/channel, checkout strategy), `Health`, `Stop`; Profile & provider-instance CRUD (`ListProfiles`, `UpsertProfile`, `DeleteProfile` — verifies no workspace or general chat still references the profile, rejecting with `FailedPrecondition` otherwise, `GetUsageSummary`); `ListInbox`, `MarkInboxRead`, `SubscribeInbox`. |
+| `workspace.proto` | `WorkspaceService` | Workspace CRUD (`ListWorkspaces`, `GetWorkspace`, `CreateWorkspace`, `DeleteWorkspace`, `AddWorkspaceRepo`, `RemoveWorkspaceRepo`), `RefreshRepoIndex`, `CreateTask`, `GetTask`, `RetryTaskCheckouts`, `UpdateTaskState`, `ArchiveTask`, `DeleteTask`, `GetTaskDiff` (modes: `against_base` \| `uncommitted` \| `attempt_checkpoint`). |
+| `thread.proto` | `ThreadService` | Serves both workspace conversations (`workspace_id` set → `workspace.db`) and `general` chats (`workspace_id` empty + `profile_id` set → `host.db`): `ListConversations`, `GetConversation` (paginated items with anchors, queues/attempts, pending `runtime_requests`, `high_water_seq`), `CreateConversation`, `EnqueueWork` (`provider_instance_id`, `model`, `effort`, `options_json`, `prompt`, `target_repos`, `anchors`), `CancelAttempt`, `RetryAttempt`, `ResolveUncertainAttempt` (inspect & release retained repo write locks), `StartReview`, `AnswerRequest`, `SubscribeEvents(scope, after_seq) -> stream EventEnvelope` (resnapshot on gap). |
+| `terminal.proto` | `TerminalService` | `OpenTerminal` (explicit `scope`: `task_scoped` \| `workspace_root` at `<workspace>/repos`, `workspace_id`, optional `task_id`, optional `repo_name`), `ListTerminals(workspace_id, optional task_id)`, `CloseTerminal`, bidirectional `AttachTerminal(stream TerminalInput) -> stream TerminalOutput` (initial host `libghostty-vt` snapshot + raw PTY bytes + resize/input). |
+| `content.proto` | `WorkspaceContentService` | Typed workspace/task file refs: `ReadFile`, `SaveFile` (optimistic revision check; for task-scoped files, serialized under per-repo `checkout_io_lock`, checking `tasks.cleanup_phase == 'active'` and rejecting with `FailedPrecondition` if write-locked by an active attempt); Artifacts CRUD, revisions, links & chunked asset read/write; GitHub PR discovery, comments, pending reviews, agent-drafted comments (using durable `'submitting'` state + GitHub reconciliation before retry), CI checks, and approvals. |
+| `wiki.proto` | `WikiService` | `ListEntries`, `GetEntry`, `UpsertEntry` (serialized under `wiki_write_lock` with target-only Git commit via temp index / `--only`, `Devcroft-Command-Id` trailer, and `expected_content_sha256` conflict check for UI edits), `DeleteEntry`, `SearchWiki` (FTS5), `ListEntryHistory`, `DiffEntryVersion`, `RevertEntry`, `SubscribeWikiEvents`. |
+
+Every durable local mutation carries a client-generated `command_id` stored in the owning database's `command_receipts` table inside the same SQLite transaction as the state change and its `stream_events` entry. Mutations with external side effects (GitHub PR submissions, Wiki Git commits) persist recoverable in-flight state or commit trailers and reconcile against external state before retrying. Transient streaming text deltas and raw PTY output never hit SQLite.
+
+---
+
+## 7. Cross-Cutting Execution Patterns
+
+### 7.1 Profiles, Accounts & Launch Context Materializer
+- Each Profile owns isolated provider account environments (`CODEX_HOME` with `cli_auth_credentials_store = "file"`, `CLAUDE_CONFIG_DIR` leveraging macOS per-path Keychain hashing, Antigravity per-profile `(HOME, --app-data-dir)` with explicit shared-account banner when using default `~/.gemini/antigravity-cli`, and `GH_CONFIG_DIR` for GitHub).
+- Before launching any attempt, the **Launch Context Materializer** in `crates/agent-runtime` scrubs ambient provider credentials and composes Profile + Workspace instructions (`AGENTS.md`), workspace provider-routing defaults, and skills into the active provider's native format without dirtying any Git checkout.
+
+### 7.2 Embedded Local MCP Server (`crates/host/src/mcp.rs`)
+The host embeds a local MCP server enforcing attempt-bound fencing (detailed in [threading-model.md](threading-model.md#61-attempt-bound-mcp-fencing)): adapters supporting per-attempt MCP config bind requests directly to `attempt_id` (`caller_attempt_id == active_attempt_id`); for reused long-lived provider sessions, the host drains all in-flight MCP handlers after clean turn settlement before starting the next turn and tears down/recreates the provider process/session on any non-clean termination so a delayed call from Attempt A can never execute during Attempt B.
+- **`workspace_chat`:** `query_repo_index`, `refresh_repo_index`, `sync_repo`, `checkout_ref`, `git_status`, `create_artifact`, `update_artifact`, `create_task`, plus Wiki tools.
+- **`task_main`:** `query_repo_index`, `acquire_repo_write_lock`, `delegate_child`, `start_review`, `list_child_threads`, `read_child_result`, `create_artifact`, `update_artifact`, plus Wiki tools.
+- **`task_child`:** `query_repo_index`, `acquire_repo_write_lock`, `report_progress`, `report_blocker`, `create_artifact`, `update_artifact`, plus Wiki tools.
+- **`task_review`:** `read_task_diff`, `create_artifact`, plus Wiki tools.
+- **`pr_review`:** `read_pr_diff`, `read_pr_comments`, `draft_pr_comment` (saved locally for user review—never posts to GitHub autonomously), `materialize_pr_checkout`, `create_artifact`, plus Wiki tools.
+- **Wiki tools (available to all agents, including `general` chats):** `search_wiki`, `read_wiki_entry`, `upsert_wiki_entry`, `delete_wiki_entry` — writes execute directly without approval prompts and record an attributed target-only Git commit for instant history/undo.
+
+### 7.3 Execution Safety, Sandboxing & Recovery
+All workspace execution semantics follow [threading-model.md](threading-model.md) and [milestone-1-findings.md](milestone-1-findings.md):
+- **Task-root read access + per-repo write locks + per-conversation serialization:** Task threads read freely across `<task-root>/repos/`, while at most one active attempt runs per conversation and writes are serialized transactionally via `task_repos.write_lock_attempt_id` (enforced by provider `cwd`/`writableRoots` and tool-permission guards, plus `checkout_io_lock` for built-in Editor saves).
+- **Confirmed stop & pre-dispatch `before` checkpoints:** Durable `cancelling` with `(process_pid, process_start_ms)`; baseline `refs/devcroft/checkpoints/<attempt-id>/before` + `attempt_checkpoints` row persisted **before** dispatch (or dynamic lock grant) and finalized with `after` (or deleted if no-op) only after confirmed stop; uncertain attempts retain their write lock(s) on restart instead of replaying writes.
+- **Short external scratch temp dirs:** Platform-appropriate short private temp directory (`/private/tmp/devcroft-next-tmp-<uid>/<8-hex-id>` on macOS, `/tmp/devcroft-next-tmp-<uid>/<8-hex-id>` on Linux; mode `0o700`) exported via `TMPDIR`/`TMP`/`TEMP` and whitelisted in provider sandbox writable roots (keeping Codex's `excludeTmpdirEnvVar: true` and `excludeSlashTmp: true`).
+- **Provider adapters (`crates/agent-runtime`):** Codex (`codex app-server` v2), Claude (direct Rust CLI `stream-json` + `--permission-prompt-tool stdio`, no Node.js sidecar), Antigravity (`agy acp --stdio` with nested permission `outcome`), and `ScriptedProvider` for deterministic integration tests.
+
+### 7.4 Future Remote Workspaces & Remote Wiki (Milestone 5)
+When remote execution is prioritized later, the existing architecture extends without core rewrites:
+1. Run `devcroft-next-host serve --listen ...` on a remote Linux devbox or container (using machine-local provider and Git credentials—OS keychain secrets never cross the network).
+2. Register the remote endpoint in the desktop client (`crates/client` connects over SSH forwarding, Tailscale, or mTLS using the exact same gRPC contracts) and push portable text profile config (`AGENTS.md`, skills, routing defaults) on connect.
+3. Sync the Git-backed `wiki/` directory across hosts (offline-first reads/writes everywhere) or point remote hosts at a reachable `WikiService` gRPC endpoint.

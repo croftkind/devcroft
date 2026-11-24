@@ -1,6 +1,6 @@
 # Devcroft User Experience Specification
 
-This document describes the **desired end-user experience** for Devcroft. It intentionally omits architecture, storage, protocol, and runtime implementation details. Plans, designs, and implementations should be verified against the behaviors described here.
+This document describes the **desired end-user experience** for Devcroft. It intentionally omits storage, wire protocol, and runtime implementation details. Architecture docs, plans, and implementations should be verified against the behaviors described here.
 
 ---
 
@@ -9,8 +9,8 @@ This document describes the **desired end-user experience** for Devcroft. It int
 - **One unified interface for every coding agent.** Switching between providers (Codex, Claude, Antigravity, and future agents) never forces the developer to learn a different CLI, command grammar, or UI. Provider, model, and effort level are selectable in one consistent interface, and unsupported controls are reflected honestly.
 - **Rich native GUI, not a constrained terminal.** Conversations support structured Markdown, tables, Mermaid diagrams, image previews, clickable references to files/artifacts/wiki pages, and inline approval/question prompts—going well beyond what a terminal UI can offer.
 - **Keyboard-first yet immediately discoverable.** Fast modal keyboard navigation (`Cmd+J` and command palettes) remains a first-class workflow, while common actions and ongoing agent states are visible on screen without needing to memorize hidden shortcuts.
-- **One preferred way for each job.** Focus on what matters most: built-in quick editor, grouped diff viewer, integrated terminals, rich artifacts, and PR review—with an easy "Open in external IDE" action whenever heavy editing is needed.
-- **Zero interference across concurrent work.** Exploring in a chat, working on multiple parallel tasks, editing a file manually, and running an independent code review must never silently step on each other.
+- **One preferred way for each job.** Focus on what matters most: built-in quick editor, grouped diff viewer, integrated terminals, rich artifacts, PR review, and built-in Wiki editor—with an easy "Open in external IDE" action whenever heavy editing is needed.
+- **Zero interference across concurrent work.** Exploring branches in a chat, running multiple parallel tasks, editing files in the built-in Editor, and running an independent code review never silently clobber each other. Strict write exclusion is enforced across agents and the built-in Editor; Task Terminals display a live lock warning badge, and edits made through an external IDE are user-managed and captured transparently in diffs.
 
 ---
 
@@ -19,16 +19,17 @@ This document describes the **desired end-user experience** for Devcroft. It int
 ```text
 Profile (Work / Personal subscriptions, GitHub identity, shared rules & skills)
  └── Workspace (Group of related repositories, shared rules/skills, repo overview)
-      ├── Workspace Chats (Brainstorming, exploration, artifact creation)
-      ├── Tasks (Deliverable work across 1 or more repositories)
-      │    ├── 1-Repo Task: opens straight into that repository's conversation
-      │    └── Multi-Repo Task: Overview + Task Brief + per-repo conversations & reviews
-      ├── Artifacts (Workspace- and task-discoverable rich visual/Markdown outputs)
-      └── Pull Requests (Workspace-wide GitHub PR discovery & review)
+      ├── Workspace Chats (Exploration, brainstorming, branch inspection, artifact creation)
+      ├── Tasks (Seamless deliverable work across 1 or more repositories)
+      │    ├── Main Thread (starts at task workspace root; works directly or spawns children)
+      │    ├── Optional Child Threads (parallel work, different provider/model, directly interactive)
+      │    └── Optional Review Threads (fresh-context code review in a disposable snapshot)
+      ├── Artifacts (Workspace- and task-discoverable versioned Markdown / interactive HTML)
+      └── Pull Requests (Workspace-wide GitHub PR discovery, interactive PR review chats & comments)
 
 Global (Not workspace-scoped)
- ├── General Chats (Simple standalone chats scoped to a profile)
- ├── Wiki (Personal knowledge base shared by human and agents)
+ ├── General Chats (Lightweight standalone chats scoped to a profile)
+ ├── Wiki (Versioned personal knowledge base edited by both human and agents)
  ├── Tools (Everyday utilities: JSON formatter, diff viewer, Base64, etc.)
  └── Inbox (Unified attention & notification center)
 ```
@@ -39,122 +40,114 @@ Global (Not workspace-scoped)
 
 ### Profiles
 - Developers keep distinct profiles (for example, **Work** and **Personal**) so the same provider can use different subscriptions and credentials without mixing them.
-- Each profile owns its provider accounts, GitHub identity, profile-level agent instructions/skills, and visibility into subscription usage where available.
+- Each profile owns its provider accounts, GitHub identity, profile-level agent instructions and skills, and visibility into subscription usage where available.
 
 ### Workspaces
 - A workspace groups related repositories that are often changed together (typically 3–10 repositories) and belongs to exactly one profile.
 - Every workspace inherits its profile's instructions and skills and adds workspace-specific instructions, skills, and provider/model routing preferences.
-- A workspace maintains an up-to-date overview of its repositories and how they relate so agents do not have to rediscover the codebase from scratch on every conversation.
+- A workspace maintains a staleness-aware overview/index of its repositories and how they relate so agents do not have to rediscover the codebase from scratch on every conversation.
 - Workspaces are the home for discovering chats, tasks, artifacts, and pull requests across those repositories.
-- *(Future)* The same workspace experience should extend cleanly to workspaces hosted on remote or cloud machines.
+- *(Future)* The same workspace experience extends cleanly to workspaces hosted on remote or cloud machines without changing the core workflow.
 
 ---
 
-## 4. Workspace Conversations: Chat vs. Task
+## 4. Workspace Conversations: Workspace Chat vs. Task
 
-A workspace has two distinct conversation types: **Workspace Chat** (for exploration and brainstorming) and **Task** (for delivering code changes).
+A workspace has two distinct workflow surfaces: **Workspace Chat** (for exploration and brainstorming) and **Task** (for delivering code changes).
 
 ### 4.1 Workspace Chat (Brainstorming & Exploration)
-- **Single conversation only:** A Workspace Chat never spawns child threads and never converts/promotes itself into a task.
-- **Explore across all repositories:** Starts with visibility across the workspace's repositories and repository overview so the developer can investigate questions, trace cross-repo flows, and think through designs.
-- **Prepare repositories before exploring:** The developer can ask the chat to update workspace repositories (such as pulling the latest commits or switching to a branch to inspect) without affecting any in-progress tasks.
-- **Produce artifacts and spawn tasks:** A single Workspace Chat can produce artifacts and spin off **0, 1, or multiple tasks** while staying open for continued brainstorming.
-- **Clear starting point for spawned tasks:** When a task is created from a chat, it carries a clear brief, linked artifacts, and a link back to the originating chat. It starts from the repository commits being discussed—and explicitly alerts the developer if a repository changed branches or has uncommitted changes in the meantime. If the developer specifies a branch or commit by name and it does not exist, Devcroft surfaces an error instead of silently picking a different branch.
+- **Distinct from Tasks:** A Workspace Chat never edits code directly and never converts/promotes itself into a Task.
+- **Explore across all repositories:** Starts at the workspace's repositories root with visibility across every repository and the Repository Index so the developer can investigate questions, trace cross-repo flows, and think through designs.
+- **Inspect branches safely:** The developer can ask the chat to update workspace repositories (such as pulling the latest commits or switching to a branch to explore changes) without affecting any in-progress tasks.
+- **Produce artifacts and spawn tasks:** A single Workspace Chat can produce artifacts and spin off **0, 1, or multiple tasks** while staying open for continued exploration.
+- **Clear starting point for spawned tasks:** When a task is created from a chat, it carries the initial prompt/context, linked artifacts, and a link back to the originating chat. It starts from the repository commits being discussed—and explicitly alerts the developer if a repository changed branches or has uncommitted edits in the meantime. If the developer specifies a branch or commit by name and it does not exist, Devcroft surfaces an error instead of silently picking a different branch.
 
-### 4.2 Tasks (Delivering Changes)
+### 4.2 Tasks (Seamless Deliverable Work)
 A **Task** is a first-class deliverable scoped to one workspace:
-- Has clear status (`To Do`, `In Progress`, `Done`) plus archive/delete lifecycle.
-- Can touch one or multiple repositories within the workspace (and never modifies repositories outside the workspace).
-- Supports running **multiple tasks in parallel**, even when two in-progress tasks modify the same repositories, without conflicting files, branches, or terminal directories.
-- Makes all artifacts, code diffs, and pull requests belonging to the task easy to discover from one place.
+- **No 1-repo vs. multi-repo mode split:** Every task provides one seamless experience whether it ends up modifying 1 repository or 5 repositories. There is no upfront repository picker required and no separate "Task Brief" document to maintain—a task's context starts directly from the first prompt in its main thread.
+- **Clear lifecycle:** Tracks status (`To Do`, `In Progress`, `Done`) plus archive/delete cleanup.
+- **Parallel tasks without interference:** Supports running **multiple tasks in parallel**, even when two in-progress tasks modify the same repositories, without conflicting files, branches, editor state, or terminal directories.
+- **Unified discovery:** Makes all threads, modified repositories, diffs, artifacts, and pull requests belonging to the task easy to discover from one place.
 
-#### Starting Small: Single-Repository Task
-- Opening a 1-repository task takes the developer **straight to that repository's conversation and diff**.
-- Sending a prompt executes directly on that repository with zero coordinator overhead or unnecessary tabs.
+#### Main Thread & Optional Child Threads
+- **Starts at the task workspace root:** Every thread inside a task (main or child) sees all workspace repositories at their familiar relative paths in an isolated task workspace view. An agent working on one repository can freely read and explore sibling repositories (including changes made in the same task).
+- **Direct execution by default:** The main thread can explore and implement changes directly with zero coordination overhead—ideal for straightforward single-repo or quick cross-repo work.
+- **On-demand child threads:** When parallel work, specialization, or a different provider/model is helpful (for example, delegating backend work to Codex while Claude works on frontend), either the developer or the main thread can spawn **child threads** with a focused instruction.
+- **Directly interactive & cross-provider capable:** Every child thread is a full conversation—the developer can open it at any time, chat or steer it directly, answer its approvals/questions, and pick any provider, model, or effort level within the workspace's Profile when creating it (model and effort remain adjustable per turn; switching providers in-place on an existing thread follows as a later enhancement).
+- **Async reporting with optional wake-up:** Child threads run asynchronously and post completion summaries or blockers back into the main thread. When the main thread delegates child work for a shared goal, it can automatically wake up once its children finish to verify or continue (bounded so runaway loops never occur), while approvals and blockers always pause for the developer in the UI and Inbox.
 
-#### Scaling Up: Multi-Repository Task
-- Adding a second repository to an existing task (or creating a multi-repo task directly) reveals **Overview** and the **Task Brief** alongside each repository's conversation.
-- When expanding a 1-repo task to multi-repo, the original repository's conversation keeps its full history and identity intact.
-
-#### Overview (Main Task Conversation) & Task Brief
-- **Overview** is the full task-level conversation between the developer and the agent about goals, requirements, cross-repo contracts, and progress.
-- **Task Brief (Implementation Plan):** Overview maintains a living, revisioned implementation plan showing shared cross-repo decisions alongside each repository's responsibilities and live status.
-  - The developer can view the brief, inspect what changed between revisions, and edit it directly in the UI.
-- **Automatic scoped assignments:** When Overview updates the plan or decides what needs to be implemented across repositories, Devcroft automatically queues focused assignments for the relevant repositories, picking the appropriate provider/model according to workspace rules or explicit user instruction.
-- **Selective updates—no noise for untouched repos:** When the developer gives feedback in Overview (or edits the brief) and only one repository's requirements change, **only that repository** receives follow-up work; unaffected repositories stay idle.
-- **Smart coalescing:** If the brief is edited multiple times while a repository is still working, the repository finishes its current step and then receives a single follow-up reflecting the latest brief revision.
-
-#### Repository Conversations (Child Threads)
-- **Focused on one repository:** Each repository in a task has its own persistent implementation conversation (reused across plan iterations to keep history clean) with only the instructions and brief context relevant to that repository—not the entire task conversation history.
-- **Parallel across repos, ordered within a repo:** Different repositories work in parallel. Multiple prompts or assignments targeting the same repository queue visibly and run one at a time.
-- **Independent direct interaction:** The developer can open any repository conversation directly, chat with it, steer its implementation, answer its questions/approvals, and (in future) change its provider, model, or effort level.
-- **No sibling chatter:** Repository conversations do not message each other directly; cross-repository alignment always goes through Overview and the shared Task Brief.
-- **Clear escalation for blockers and shared changes:** Progress and completion summaries update Overview immediately. If a repository hits a blocker or discovers a needed cross-repo contract change, it surfaces prominently in Overview and the Inbox so the developer can review and accept the change—automatically scheduling any other affected repositories.
-
-#### Taking Over a Checkout (Manual Editing)
-- At any time, the developer can click **Take over checkout** on a task repository to pause queued agent work and edit files directly in the built-in Editor or Terminal.
-- Devcroft waits for any active agent step to finish cleanly, then hands exclusive control to the developer (remembering this state even if the app is closed and reopened).
-- Clicking **Return to agent** releases control so queued agent work resumes from the developer's edited files, with manual edits clearly visible in the task diff.
+#### Per-Repo Write Locking
+- **Parallel across repos, serialized within a repo:** Within a task, only one active thread holds the write lock on a given repository at a time. Different repositories can be edited concurrently; a second write request targeting a busy repository queues visibly and starts once the lock is released.
+- **Open reads everywhere:** Holding a write lock on a repository never blocks sibling threads from reading that repository or exploring other repositories in the task.
 
 #### Independent Code Reviews
-- The developer (or Overview) can start a fresh **Review** on a repository at any time.
-- Every review starts with **clean, independent context**: it sees the relevant Task Brief revision and the repository's code changes, but never the implementation conversation's history or reasoning.
-- Reviews inspect a stable snapshot of the code and can run tests, builds, and linters freely—even while implementation continues in parallel—without ever modifying the task's working files.
-- Review findings remain linked to the exact code state and brief revision reviewed (clearly showing if the brief has moved to a newer revision since).
+- The developer (or main thread) can start a fresh **Review** thread at any time.
+- Every review starts with **clean, independent context**: it sees the task goal/review instructions and the repository changes, never the implementation thread's history or reasoning.
+- Every review materializes a lightweight **disposable snapshot** preserving the task's repository layout and pinned to the latest code state (latest completed checkpoint, clean manual commits, or uncommitted manual working-tree edits)—allowing the reviewer to inspect code and run cross-repo builds, tests, and linters freely even while implementation continues in parallel, without ever modifying the task's working files.
+- Review findings remain linked to the exact code state reviewed and can be sent back to the main/child thread to address.
 
 #### Diffs, Completion & Cleanup
-- Developers can inspect grouped diffs across all repositories in a task as well as step-by-step diffs from individual agent turns.
-- Marking a task **Done** keeps its files intact for inspection or follow-up.
-- **Archiving** or **deleting** a task checks for uncommitted changes or local-only commits and warns the developer before discarding any local work. Archiving keeps the task's conversations, artifact links, and PR links readable even after its local working copies are removed.
+- **Auto-discovered grouped diffs:** Devcroft automatically discovers every modified repository in the task and displays a grouped multi-repo diff.
+- **Diff modes:** Developers can switch cleanly between **Diff against base** (all commits + working changes since task creation), **Uncommitted changes** (working tree only), and **per-turn checkpoint diffs** from individual agent runs.
+- **Git writes stay simple:** Agents or integrated terminals handle commits, pushes, and PR creation; Devcroft focuses on inspection, diffs, and PR review—plus an easy **"Open in external IDE"** action.
+- **Done / Archive / Delete:** Marking a task **Done** keeps its files intact for inspection or follow-up. **Archiving** or **deleting** a task checks for uncommitted changes or local-only commits and warns the developer before discarding any local work. Archiving keeps all conversations, artifact links, and PR links readable even after local working copies are removed.
 
 ---
 
-## 5. Desktop Layout & Main ↔ Repo Interaction
+## 5. Desktop Layout & Navigation
 
-- **Flat left sidebar:** Lists **Tasks** and **Workspace Chats** as a clean flat list—never nested child trees. Task rows display at most one concise live badge when attention is needed (e.g., blocker/proposal, needs approval, takeover active, or active repo count).
-- **Adaptive center header:**
-  - *Workspace Chat:* Simple conversation header with quick action to create a task.
-  - *1-Repo Task:* Direct repo header showing repository name, checkout status (`Free` / `Running` / `You hold checkout`), **Take over checkout**, **Review**, and **+ Add repo**.
-  - *Multi-Repo Task:* Compact horizontal strip (`Overview` · `Brief · rev N` | `repo` & `review` pills) with clear status dots (running, needs approval, takeover, queued, synced, failed) and instant `Cmd+J` jumping.
-- **Readable inline coordination cards:** Plan updates, auto-queued assignments, repo completions, blockers, shared-change proposals, takeover banners, and brief diffs appear as concise inline cards inside conversations rather than raw tool output—with one-click links to jump between Overview, Brief, repo conversations, and diffs.
-- **Right Task Inspector:** Gives at-a-glance access to the Brief, modified repositories (with diff stats, checkout ownership, and quick links to Diff / Conversation / Take over / Review), artifacts, pull requests, and all task conversations/reviews (clicking opens them in the center pane).
-- **Optional wide-screen split:** On wide monitors, allow viewing Overview side-by-side with the Brief or a repository conversation.
+- **Flat left sidebar:** Lists **Tasks** and **Workspace Chats** as a clean flat list—never nested child trees. Task rows display at most one concise live badge when attention is needed (e.g., blocker, needs approval, uncertain state, or active thread count).
+- **Center conversation pane:**
+  - *Workspace Chat:* Clean conversation header with quick action to create a task.
+  - *Task:* Compact thread strip showing **Main** alongside any active/completed **Child** and **Review** threads (with clear status dots: running, needs approval, queued, done, failed/uncertain) plus quick actions to start a **Child Thread**, **Review**, or open **Diff** / **Editor** / **Terminal**, all reachable via `Cmd+J`.
+- **Readable inline coordination cards:** Child delegations, completion summaries, blockers, and review findings appear as concise inline cards inside the main conversation with one-click jump links to the child thread or diff.
+- **Right Task Inspector:** Shows modified repositories (diff stats, active write-lock badge, quick links to Diff / Editor / Review), linked artifacts, linked pull requests, and all task conversations/reviews.
+- **Optional wide-screen split:** On wide monitors, allow viewing the main thread side-by-side with a child thread, diff, artifact, or editor.
 
 ---
 
 ## 6. Supporting Product Surfaces
 
-### Artifacts
-- Rich Markdown and interactive HTML outputs (including visual UI prototypes) rendered safely inside the app.
-- Discoverable at both the workspace level and the producing/consuming task level.
-- Developers can select a passage of text or a visual element in an artifact to ask questions or provide targeted feedback to an agent.
+### Built-in Editor
+- **Scoped per Task / Workspace checkout:** Switching between Tasks (or back to Workspace exploration) swaps to an independent Editor instance for that checkout/branch—preserving its own open tabs, cursor positions, scroll state, unsaved drafts, and uncommitted changes on disk without interfering with other Tasks.
+- **Lock-aware without extra takeover chrome:** No manual takeover step is needed. Strict write exclusion is enforced between agents and the built-in Editor: when no agent holds a repository's write lock, the developer edits and saves freely; while an agent actively holds a repository's write lock, files in that repository open **read-only** with a clear status indicator until the agent finishes and releases the lock. (Task Terminals show a live lock badge, and external IDE edits are user-managed.)
 
 ### Terminal Sessions
-- Integrated terminal tabs scoped to the workspace or active task, organized per repository.
-- Switching between tasks automatically switches terminal scope to the active task's repository directories while preserving open shells.
+Devcroft provides two clear terminal scopes, both backed by persistent host PTYs so shells survive UI restarts and task switches:
+1. **Task-scoped terminals:** Automatically swap into view when switching tasks while preserving live shells in the background. New tabs start at the task workspace root (or a selected repository inside the task) and display a subtle badge if an agent currently holds a write lock on that repository.
+2. **Workspace-root terminals:** Unrestricted shells rooted at the workspace's repositories directory (`<workspace>/repos`) for general developer workflows (user's own responsibility, no restrictions imposed).
+
+### Artifacts
+- Rich **Markdown** and **sandboxed interactive HTML** outputs (including visual UI prototypes) rendered safely inside the app.
+- Workspace-owned and versioned, with explicit links to producing and consuming Tasks and Workspace Chats—discoverable from both the Workspace Artifacts gallery and inside each Task, and referenceable in prompts.
+- **Targeted selection feedback:** Selecting a passage of text or a visual HTML element attaches a structured anchor reference directly into the active conversation (clickable back to that exact artifact revision and selection). When browsing an artifact outside a task, the developer can also start a fresh chat anchored to that artifact.
 
 ### Pull Request Review
-- Workspace-scoped GitHub PR discovery with filters (`created by`, `participating`, `state`), CI check status, and GitHub comments.
+- Workspace-scoped GitHub PR discovery (covering both task-linked and external PRs) with filters (`created by`, `participating`, `state`), CI check status, and GitHub comments.
 - Developers can mark PRs as **watched** to receive Inbox notifications on approvals, comments, or merges.
-- Interactive agent discussions on PRs, including selecting code blocks in a PR diff to ask questions, posting comments back to GitHub, and approving PRs directly from the review UI.
+- **First-class interactive PR Review chat:** Each reviewed PR opens alongside its diff, GitHub comments, CI checks, and a dedicated PR review agent thread. Selecting code blocks in the PR diff attaches file/line anchors directly into the chat, and Devcroft lazily materializes a read-only checkout at the PR head commit whenever deeper repository inspection is needed.
+- **Direct & batched GitHub actions:** Developers can post single comments or approve directly, batch inline comments into a GitHub pending review (`Approve` / `Request Changes` / `Comment`), and ask the PR agent to **draft** suggested review comments that the developer explicitly reviews before anything is posted to GitHub.
 
 ### General Chats
-- Dedicated space for quick, standalone chats not tied to any workspace (scoped to a profile), with a simpler single-conversation experience.
+- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory).
+- Uses the same rich chat UI (Markdown, tables, Mermaid, Wiki references, local file/image attachments, approvals) without workspace artifacts, task, git, or child-thread machinery.
 
-### Wiki (Personal Knowledge Base)
-- Global knowledge base (not tied to a workspace or profile) readable and editable by both the developer and agents for style guides, architectural guidelines, patterns, and tips.
-- Developers can reference wiki entries in conversations, and agents can search the wiki automatically when relevant.
+### Wiki (Versioned Personal Knowledge Base)
+- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with full built-in Devcroft UI for reading, organizing, searching, and editing directly.
+- **Shared by human and agents with effortless undo:** Both the developer and agents can search, read, and write to the Wiki directly (agents update Wiki entries directly without blocking on approval prompts). Every edit—human, external editor, or agent—is **versioned** with clean attribution (never bundling unrelated external edits into an agent's change), making it easy to inspect history/diffs and undo any change in one click.
+- Developers can reference Wiki entries in conversations, and agents can search the Wiki automatically when relevant.
+- *(Future)* The Wiki extends cleanly to remote workspaces via Git sync or a reachable Wiki endpoint.
 
 ### Tools
-- Dedicated, easy-to-discover area for everyday developer utilities (JSON formatter, diff viewer, Base64 encoder/decoder, etc.).
+- Dedicated, easy-to-discover destination for everyday developer utilities (JSON formatter, diff checker, Base64 encoder/decoder, etc.).
 
 ### Inbox
-- Centralized notification feed alerting the developer when agent work finishes, an approval or question is waiting, a repo reports a blocker or proposes a shared contract change, or a watched PR changes state.
+- Centralized notification feed alerting the developer when agent work finishes, an approval or question is waiting, a child thread hits a blocker, or a watched PR changes state.
 
 ---
 
 ## 7. Reliability Expectations (What the User Must Be Able to Trust)
 
-- **Closing and reopening the app loses nothing:** Reopening Devcroft reconnects seamlessly and restores live progress, queued work, pending approvals/questions, active checkout takeovers, open blockers/proposals, and diffs.
-- **No duplicate or ghost edits:** Cancelling an agent or restarting after an unexpected crash never causes two agents to edit the same repository at once or silently re-run an uncertain edit twice.
+- **Closing and reopening the app loses nothing:** Reopening Devcroft reconnects seamlessly and restores live progress, running/queued threads, pending approvals/questions, open blockers, terminals, and diffs.
+- **No duplicate or ghost edits:** Cancelling an agent or restarting after an unexpected crash never causes two agents to edit the same repository at once or silently re-run an uncertain write attempt twice.
 - **Responsive under load:** Typing, scrolling long conversations, streaming agent responses, echoing fast terminal output, and switching tasks remain smooth and preserve scroll position and text selections.
