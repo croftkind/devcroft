@@ -15,27 +15,36 @@ const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
 
 struct Fixture {
     temporary: tempfile::TempDir,
+    home: PathBuf,
     preview: PathBuf,
     stable: PathBuf,
+    config_dir: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().join("home");
         let stable = temporary.path().join("stable");
+        let config_dir = temporary.path().join("config");
+        fs::create_dir_all(&home).unwrap();
         fs::create_dir(&stable).unwrap();
         fs::write(stable.join("device.json"), "stable settings").unwrap();
         Self {
             preview: temporary.path().join("p".repeat(140)),
             temporary,
+            home,
             stable,
+            config_dir,
         }
     }
 
     fn command(&self, root: &Path) -> Command {
         let mut command = Command::new(HOST);
         command
+            .env("HOME", &self.home)
             .env("DEVCROFT_NEXT_DATA_DIR", root)
+            .env("DEVCROFT_NEXT_CONFIG_DIR", &self.config_dir)
             .env("DEVCROFT_DATA_DIR", &self.stable);
         command
     }
@@ -198,4 +207,82 @@ fn a_partial_client_does_not_block_other_requests() {
     drop(stalled);
     fixture.stop(root);
     assert!(host.0.wait().unwrap().success());
+}
+
+#[test]
+fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
+    let fixture = Fixture::new();
+    let saved_root = fixture.temporary.path().join("custom-devcroft-next");
+    let config_file = fixture.config_dir.join("settings.json");
+
+    devcroft_next_client::save_data_dir_selection_at(
+        &config_file,
+        Some(&saved_root),
+        &fixture.stable,
+        None,
+    )
+    .unwrap();
+
+    // Launch host WITHOUT DEVCROFT_NEXT_DATA_DIR — must resolve the saved custom root.
+    let mut host = RunningHost(
+        Command::new(HOST)
+            .arg("serve")
+            .env("HOME", &fixture.home)
+            .env_remove("DEVCROFT_NEXT_DATA_DIR")
+            .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+            .env("DEVCROFT_DATA_DIR", &fixture.stable)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let host_id = loop {
+        let out = Command::new(HOST)
+            .args(["status", "--json"])
+            .env("HOME", &fixture.home)
+            .env_remove("DEVCROFT_NEXT_DATA_DIR")
+            .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+            .env("DEVCROFT_DATA_DIR", &fixture.stable)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        if let Some(id) = json["host_id"].as_str() {
+            assert_eq!(json["data_dir_overridden_by_env"], false);
+            assert_eq!(
+                PathBuf::from(json["data_dir"].as_str().unwrap()),
+                saved_root.canonicalize().unwrap()
+            );
+            break id.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "host never came online on saved root"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+
+    // DEVCROFT_NEXT_DATA_DIR takes precedence over saved selection.
+    let env_status = fixture.status(&fixture.preview);
+    assert_eq!(env_status["connected"], false);
+    assert_eq!(env_status["data_dir_overridden_by_env"], true);
+    assert_ne!(env_status["host_id"], host_id);
+
+    // Stop host via saved selection.
+    let stop_out = Command::new(HOST)
+        .arg("stop")
+        .env("HOME", &fixture.home)
+        .env_remove("DEVCROFT_NEXT_DATA_DIR")
+        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .output()
+        .unwrap();
+    assert!(stop_out.status.success());
+    assert!(host.0.wait().unwrap().success());
+    assert!(saved_root.join("host.db").is_file());
 }

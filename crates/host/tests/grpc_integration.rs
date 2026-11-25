@@ -5,18 +5,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_client::{HostClient, Paths, probe_async, stop_async};
+use devcroft_next_client::{HostClient, Paths, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AnswerRequestRequest, CancelRunRequest, CreateTaskRequest, CreateWorkspaceRequest,
-        GetTaskRequest, GetThreadRequest, GetWorkspaceRequest, ListWorkspacesRequest,
-        OpenTerminalRequest, RunStatus, RuntimeRequestStatus, StartRunRequest,
-        SubscribeEventsRequest, TerminalAttachInit, TerminalInput, WriteMode,
-        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
+        AddWorkspaceRepoRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
+        CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest,
+        GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskRequest,
+        GetUsageSummaryRequest, GetWorkspaceRequest, HealthRequest, ListConversationsRequest,
+        ListInboxRequest, ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest,
+        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
+        RemoveWorkspaceRepoRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
+        SubscribeInboxRequest, TerminalAttachInit, TerminalInput, TerminalScope,
+        UpdateTaskStateRequest, UpsertProfileRequest, terminal_input::Payload as InputPayload,
+        terminal_output::Payload as OutputPayload,
     },
 };
-use serde_json::json;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
@@ -24,21 +28,28 @@ const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
 
 struct GrpcFixture {
     _temp: tempfile::TempDir,
+    home: PathBuf,
     root: PathBuf,
     stable: PathBuf,
+    config_dir: PathBuf,
     ring_size: Option<usize>,
 }
 
 impl GrpcFixture {
     fn new(ring_size: Option<usize>) -> Self {
         let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
         let root = temp.path().join("preview-next");
         let stable = temp.path().join("stable-devcroft");
+        let config_dir = temp.path().join("next-config");
+        fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&stable).unwrap();
         Self {
             _temp: temp,
+            home,
             root,
             stable,
+            config_dir,
             ring_size,
         }
     }
@@ -50,7 +61,9 @@ impl GrpcFixture {
     fn spawn_host(&self) -> Child {
         let mut cmd = Command::new(HOST);
         cmd.arg("serve")
+            .env("HOME", &self.home)
             .env("DEVCROFT_NEXT_DATA_DIR", &self.root)
+            .env("DEVCROFT_NEXT_CONFIG_DIR", &self.config_dir)
             .env("DEVCROFT_DATA_DIR", &self.stable)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -74,6 +87,37 @@ impl GrpcFixture {
             assert!(Instant::now() < deadline, "host did not become ready");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    fn seed_git_repos(&self, names: &[&str]) -> (Vec<String>, Vec<String>) {
+        let mut source_paths = Vec::new();
+        let mut bases = Vec::new();
+        for name in names {
+            let repo = self._temp.path().join("seeds").join(name);
+            if !repo.exists() {
+                fs::create_dir_all(&repo).unwrap();
+                git(&repo, &["init", "-q", "-b", "main"]);
+                fs::write(repo.join("README.md"), format!("# {name}\n")).unwrap();
+                git(&repo, &["add", "README.md"]);
+                git(
+                    &repo,
+                    &[
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.com",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "-qm",
+                        "Seed repository",
+                    ],
+                );
+            }
+            bases.push(git(&repo, &["rev-parse", "HEAD"]));
+            source_paths.push(repo.to_string_lossy().into_owned());
+        }
+        (source_paths, bases)
     }
 }
 
@@ -103,219 +147,66 @@ fn git(repository: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-#[tokio::test]
-async fn workspace_checkout_rpc_pins_bases_and_retries_a_partial_checkout_after_restart() {
-    let fixture = GrpcFixture::new(None);
-    let mut source_paths = Vec::new();
-    let mut bases = Vec::new();
-    for name in ["api", "client", "shared"] {
-        let repo = fixture._temp.path().join(name);
-        fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        fs::write(repo.join("README.md"), name).unwrap();
-        git(&repo, &["add", "README.md"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "Seed repository",
-            ],
-        );
-        bases.push(git(&repo, &["rev-parse", "HEAD"]));
-        source_paths.push(repo.to_string_lossy().into_owned());
-    }
-
-    let (child, client) = fixture.start_and_connect().await;
-    let _guard = ChildGuard(Some(child));
-    let mut service = client.workspace_service();
-    let create = CreateWorkspaceRequest {
-        command_id: "create-product".to_owned(),
-        name: "Product".to_owned(),
-        clone_urls: source_paths,
-    };
-    let mut invalid = create.clone();
-    invalid.clone_urls[2] = fixture
-        ._temp
-        .path()
-        .join("missing")
-        .to_string_lossy()
-        .into_owned();
-    assert!(service.create_workspace(invalid).await.is_err());
-    assert!(
-        service
-            .list_workspaces(ListWorkspacesRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .workspaces
-            .is_empty()
-    );
-    assert_eq!(
-        fs::read_dir(fixture.root.join("workspaces"))
-            .unwrap()
-            .count(),
-        0
-    );
-
-    let workspace = service
-        .create_workspace(create.clone())
+async fn create_default_profile(client: &HostClient, name: &str) -> String {
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: format!("cmd-prof-{}", Uuid::new_v4()),
+            profile_id: String::new(),
+            name: name.to_owned(),
+            gh_config_dir: "/tmp/devcroft-gh-test".to_owned(),
+            git_author_name: "Dev Test".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: "Be concise.".to_owned(),
+            skills_dir: "/tmp/devcroft-skills".to_owned(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex Work".to_owned(),
+                home_dir: "/tmp/codex-work".to_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "high".to_owned(),
+                config_json: "{\"sandbox\":\"workspaceWrite\"}".to_owned(),
+            }],
+        })
         .await
         .unwrap()
         .into_inner();
-    let workspace_id = workspace.summary.unwrap().workspace_id;
-    let duplicate = service.create_workspace(create).await.unwrap().into_inner();
-    assert_eq!(duplicate.summary.unwrap().workspace_id, workspace_id);
-    assert_eq!(
-        fs::read_dir(fixture.root.join("workspaces"))
-            .unwrap()
-            .count(),
-        1
-    );
-
-    let workspace_path = fixture.root.join("workspaces").join(&workspace_id);
-    let discovery_root = workspace_path.join("repos");
-    for (index, name) in ["api", "client", "shared"].into_iter().enumerate() {
-        assert_eq!(
-            git(&discovery_root.join(name), &["rev-parse", "HEAD"]),
-            bases[index]
-        );
-    }
-    let original_client = discovery_root.join("client");
-    let moved_client = discovery_root.join("client-unavailable");
-    fs::rename(&original_client, &moved_client).unwrap();
-    let create_task = CreateTaskRequest {
-        command_id: "create-product-task".to_owned(),
-        workspace_id: workspace_id.clone(),
-        title: "Update API and client".to_owned(),
-        description: "Track selected repositories".to_owned(),
-        repository_ids: workspace.repositories[..2]
-            .iter()
-            .map(|repo| repo.repository_id.clone())
-            .collect(),
-    };
-    let failed = service
-        .create_task(create_task.clone())
-        .await
-        .unwrap()
-        .into_inner();
-    let summary = failed.summary.unwrap();
-    let task_id = summary.task_id;
-    assert_eq!(summary.preparation_phase, "failed");
-    assert_eq!(failed.checkouts[0].phase, "ready");
-    assert_eq!(failed.checkouts[0].base_commit, bases[0]);
-    assert_eq!(failed.checkouts[1].phase, "failed");
-    assert!(!failed.checkouts[1].error.is_empty());
-    let task_repos = workspace_path.join("tasks").join(&task_id).join("repos");
-    assert_eq!(
-        git(&task_repos.join("api"), &["rev-parse", "HEAD"]),
-        bases[0]
-    );
-    fs::write(task_repos.join("api").join("local-work.txt"), "keep").unwrap();
-    assert!(!task_repos.join("shared").exists());
-
-    fs::rename(&moved_client, &original_client).unwrap();
-    stop_async(&fixture.paths()).await.unwrap();
-    // Simulate interruption after publishing api's checkout and before recording Ready.
-    let db = rusqlite::Connection::open(fixture.root.join("state.db")).unwrap();
-    db.execute(
-        "UPDATE task_checkouts SET phase = 'pending' WHERE task_id = ?1 AND workspace_repo_id = ?2",
-        rusqlite::params![task_id, workspace.repositories[0].repository_id],
-    )
-    .unwrap();
-    drop(db);
-    let client_repository_id = &workspace.repositories[1].repository_id;
-    let interrupted_checkout =
-        task_repos.join(format!(".checkout-{client_repository_id}-interrupted"));
-    fs::create_dir_all(interrupted_checkout.join("repo")).unwrap();
-    fs::write(
-        interrupted_checkout.join(".devcroft-checkout-creation"),
-        client_repository_id,
-    )
-    .unwrap();
-    let interrupted = fixture.root.join("workspaces/ws-interrupted");
-    fs::create_dir_all(interrupted.join("repos/api")).unwrap();
-    fs::write(
-        interrupted.join(".devcroft-workspace-creation"),
-        "ws-interrupted",
-    )
-    .unwrap();
-    fs::write(
-        workspace_path.join(".devcroft-workspace-creation"),
-        &workspace_id,
-    )
-    .unwrap();
-    let unmanaged = fixture.root.join("workspaces/ws-unmanaged");
-    fs::create_dir(&unmanaged).unwrap();
-    let (child, client) = fixture.start_and_connect().await;
-    let _restarted = ChildGuard(Some(child));
-    assert!(!interrupted.exists());
-    assert!(unmanaged.is_dir());
-    assert!(workspace_path.is_dir());
-    let mut service = client.workspace_service();
-    let get_task = GetTaskRequest {
-        workspace_id: workspace_id.clone(),
-        task_id: task_id.clone(),
-    };
-    let reopened = service
-        .get_task(get_task.clone())
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(reopened.summary.unwrap().preparation_phase, "failed");
-    assert_eq!(reopened.checkouts[0].phase, "pending");
-    let ready = service
-        .retry_task_checkouts(get_task)
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(ready.summary.unwrap().preparation_phase, "ready");
-    assert!(!interrupted_checkout.exists());
-    assert_eq!(ready.checkouts[1].base_commit, bases[1]);
-    assert_eq!(
-        git(&task_repos.join("client"), &["rev-parse", "HEAD"]),
-        bases[1]
-    );
-    assert_eq!(
-        fs::read_to_string(task_repos.join("api").join("local-work.txt")).unwrap(),
-        "keep"
-    );
-    assert!(!discovery_root.join("api").join("local-work.txt").exists());
-    assert!(!task_repos.join("shared").exists());
-
-    let replay = service
-        .create_task(create_task.clone())
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(replay.summary.unwrap().task_id, task_id);
-    let mut different = create_task;
-    different.title = "Different task".to_owned();
-    assert!(service.create_task(different).await.is_err());
-    let reopened_workspace = service
-        .get_workspace(GetWorkspaceRequest { workspace_id })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(reopened_workspace.tasks.len(), 1);
+    profile.profile_id
 }
 
 #[tokio::test]
-async fn grpc_unary_streams_idempotency_single_writer_and_version_mismatch() {
-    let fixture = GrpcFixture::new(Some(12));
+async fn host_service_health_and_custom_data_directory_settings() {
+    let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;
-    let mut _guard = ChildGuard(Some(child));
+    let _guard = ChildGuard(Some(child));
 
-    // 1. Hello & Version mismatch
     let info = client.hello().await.unwrap();
-    assert!(!info.host_id.is_empty());
-    let bad_major = client
+    assert_eq!(
+        info.version.as_ref().unwrap().protocol_major,
+        PROTOCOL_MAJOR
+    );
+    assert_eq!(info.version.as_ref().unwrap().channel, CHANNEL);
+    assert!(info.data_dir_overridden_by_env);
+    assert_eq!(
+        PathBuf::from(&info.data_dir),
+        fixture.root.canonicalize().unwrap()
+    );
+
+    let health = client
+        .host_service()
+        .health(HealthRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(health.ok);
+    assert_eq!(health.host_id, info.host_id);
+
+    // Reject incompatible protocol version.
+    let err = client
         .host_service()
         .hello(ProtocolVersion {
             protocol_major: PROTOCOL_MAJOR + 1,
@@ -323,607 +214,1110 @@ async fn grpc_unary_streams_idempotency_single_writer_and_version_mismatch() {
         })
         .await
         .unwrap_err();
-    assert_eq!(bad_major.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
 
-    let bad_channel = client
+    // Query initial data-directory config.
+    let dir_info = client
         .host_service()
-        .hello(ProtocolVersion {
-            protocol_major: PROTOCOL_MAJOR,
-            channel: "other".to_owned(),
+        .get_data_directory(GetDataDirectoryRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(dir_info.overridden_by_env);
+    assert!(dir_info.saved_dir.is_empty());
+
+    // Reject stable-overlapping path without creating settings file.
+    let overlap_err = client
+        .host_service()
+        .set_data_directory(SetDataDirectoryRequest {
+            data_dir: fixture
+                .stable
+                .join("inside-stable")
+                .to_string_lossy()
+                .into_owned(),
         })
         .await
         .unwrap_err();
-    assert_eq!(bad_channel.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(overlap_err.code(), tonic::Code::InvalidArgument);
+    assert!(!fixture.config_dir.join("settings.json").exists());
 
-    let mut thread_client = client.thread_service();
-    let thread_id = "thread-integration";
-    let task_id = "task-integration";
-
-    let snap0 = thread_client
-        .get_thread(GetThreadRequest {
-            thread_id: thread_id.to_owned(),
-            limit: 50,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let start_seq = snap0.high_water_seq;
-
-    let mut event_stream = thread_client
-        .subscribe_events(SubscribeEventsRequest {
-            scope: format!("thread:{thread_id}"),
-            after_seq: start_seq,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-
-    // 2. Command-ID idempotency (same payload -> deduplicated; different payload -> InvalidArgument)
-    let cmd_a = format!("cmd-{}", Uuid::new_v4());
-    let spec_a = json!({
-        "ack_delay_ms": 10,
-        "chunks": [{ "text": "step 1 ", "delay_ms": 10 }],
-        "requests": [{
-            "native_request_id": "nat-perm-1",
-            "kind": "permission",
-            "title": "Allow write?",
-            "detail": "Needs confirmation",
-            "options": ["approve", "deny"],
-            "duplicate_once": true
-        }],
-        "post_request_chunks": [{ "text": "done A", "delay_ms": 10 }]
-    })
-    .to_string();
-
-    let start_req_a = StartRunRequest {
-        command_id: cmd_a.clone(),
-        thread_id: thread_id.to_owned(),
-        task_id: task_id.to_owned(),
-        provider_instance_id: "scripted-1".to_owned(),
-        model: "scripted".to_owned(),
-        write_mode: WriteMode::Write as i32,
-        prompt: "Write feature A".to_owned(),
-        expected_revision: 0,
-        script_spec_json: spec_a.clone(),
-    };
-    let resp_a1 = thread_client
-        .start_run(start_req_a.clone())
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!resp_a1.deduplicated);
-    let run_a_id = resp_a1.run.as_ref().unwrap().run_id.clone();
-
-    let resp_a2 = thread_client
-        .start_run(start_req_a)
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(resp_a2.deduplicated);
-    assert_eq!(resp_a2.run.as_ref().unwrap().run_id, run_a_id);
-
-    let conflict_err = thread_client
-        .start_run(StartRunRequest {
-            command_id: cmd_a,
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::Write as i32,
-            prompt: "Different prompt same command_id".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_a,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(conflict_err.code(), tonic::Code::InvalidArgument);
-
-    // Wait until run A pauses for approval (`nat-perm-1`), verifying duplicate native request IDs deduplicate!
-    let request_a_id = loop {
-        let snap = thread_client
-            .get_thread(GetThreadRequest {
-                thread_id: thread_id.to_owned(),
-                limit: 50,
-                before_item_seq: 0,
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        if snap.pending_requests.len() == 1
-            && snap
-                .runs
-                .iter()
-                .any(|r| r.run_id == run_a_id && r.status == RunStatus::WaitingForInput as i32)
-        {
-            break snap.pending_requests[0].request_id.clone();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-
-    // 3. Single-writer queueing + concurrent read-only run
-    let spec_fast = json!({
-        "ack_delay_ms": 5,
-        "chunks": [{ "text": "fast result", "delay_ms": 5 }]
-    })
-    .to_string();
-
-    let resp_b = thread_client
-        .start_run(StartRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::Write as i32,
-            prompt: "Queued write B".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_fast.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let run_b_id = resp_b.run.as_ref().unwrap().run_id.clone();
-    assert_eq!(
-        resp_b.run.as_ref().unwrap().status,
-        RunStatus::Queued as i32
-    );
-
-    let resp_ro = thread_client
-        .start_run(StartRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::ReadOnly as i32,
-            prompt: "Concurrent read-only".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_fast,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let run_ro_id = resp_ro.run.as_ref().unwrap().run_id.clone();
-
-    // Read-only run must complete WHILE write run A is waiting and write run B stays queued!
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let snap = thread_client
-            .get_thread(GetThreadRequest {
-                thread_id: thread_id.to_owned(),
-                limit: 50,
-                before_item_seq: 0,
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        let ro_done = snap
-            .runs
-            .iter()
-            .any(|r| r.run_id == run_ro_id && r.status == RunStatus::Completed as i32);
-        let b_still_queued = snap
-            .runs
-            .iter()
-            .any(|r| r.run_id == run_b_id && r.status == RunStatus::Queued as i32);
-        if ro_done {
-            assert!(b_still_queued);
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "read-only run did not finish concurrently"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    // Answer run A request; duplicate answer with new command_id fails out-of-order!
-    let ans_resp = thread_client
-        .answer_request(AnswerRequestRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            request_id: request_a_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
+    // Persist valid custom data directory outside the active data dir.
+    let custom = fixture._temp.path().join("custom-devcroft-store");
+    let updated = client
+        .host_service()
+        .set_data_directory(SetDataDirectoryRequest {
+            data_dir: custom.to_string_lossy().into_owned(),
         })
         .await
         .unwrap()
         .into_inner();
     assert_eq!(
-        ans_resp.request.as_ref().unwrap().status,
-        RuntimeRequestStatus::Answered as i32
+        PathBuf::from(&updated.saved_dir).file_name(),
+        custom.file_name()
     );
+    assert!(fixture.config_dir.join("settings.json").is_file());
 
-    let stale_ans_err = thread_client
-        .answer_request(AnswerRequestRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            request_id: request_a_id,
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
+    // Resetting saved selection clears saved_dir cleanly.
+    let cleared = client
+        .host_service()
+        .set_data_directory(SetDataDirectoryRequest {
+            data_dir: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(cleared.saved_dir.is_empty());
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn profile_crud_and_cross_workspace_delete_guard() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let mut profiles = client.profile_service();
+
+    // Reject absolute Antigravity app_data_dir per Milestone 1 findings.
+    let bad_agy = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-bad-agy".to_owned(),
+            profile_id: String::new(),
+            name: "Bad Agy".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: String::new(),
+            git_author_email: String::new(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Antigravity as i32,
+                display_name: "Agy".to_owned(),
+                home_dir: "/tmp/home".to_owned(),
+                app_data_dir: "/absolute/not/allowed".to_owned(),
+                shared_default_account: false,
+                default_model: String::new(),
+                default_effort: String::new(),
+                config_json: String::new(),
+            }],
         })
         .await
         .unwrap_err();
-    assert_eq!(stale_ans_err.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(bad_agy.code(), tonic::Code::InvalidArgument);
 
-    // Wait for both A and promoted B to complete.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let snap = thread_client
-            .get_thread(GetThreadRequest {
-                thread_id: thread_id.to_owned(),
-                limit: 50,
-                before_item_seq: 0,
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        let a_done = snap
-            .runs
-            .iter()
-            .any(|r| r.run_id == run_a_id && r.status == RunStatus::Completed as i32);
-        let b_done = snap
-            .runs
-            .iter()
-            .any(|r| r.run_id == run_b_id && r.status == RunStatus::Completed as i32);
-        if a_done && b_done {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "queued write run B did not complete"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    // Verify live event stream saw deltas and persisted events.
-    let mut saw_delta = false;
-    let mut max_seq = start_seq;
-    while let Ok(Some(Ok(evt))) =
-        tokio::time::timeout(Duration::from_millis(100), event_stream.next()).await
-    {
-        if evt.kind == "stream_delta" {
-            saw_delta = true;
-        }
-        if evt.seq > max_seq {
-            max_seq = evt.seq;
-        }
-    }
-    assert!(saw_delta);
-    assert!(max_seq > start_seq);
-
-    // 4. Cancel run + late completion ignored
-    let spec_cancel = json!({
-        "ack_delay_ms": 5,
-        "chunks": [{ "text": "partial", "delay_ms": 5 }],
-        "requests": [{
-            "native_request_id": "nat-cancel-1",
-            "kind": "question",
-            "title": "Waiting",
-            "detail": "",
-            "options": []
-        }],
-        "late_complete_after_cancel_ms": 60
-    })
-    .to_string();
-    let cancel_start = thread_client
-        .start_run(StartRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::Write as i32,
-            prompt: "Cancel me".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_cancel,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let cancel_run_id = cancel_start.run.as_ref().unwrap().run_id.clone();
-
-    let cancel_req_id = loop {
-        let snap = thread_client
-            .get_thread(GetThreadRequest {
-                thread_id: thread_id.to_owned(),
-                limit: 50,
-                before_item_seq: 0,
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        if let Some(req) = snap
-            .pending_requests
-            .iter()
-            .find(|r| r.run_id == cancel_run_id)
-        {
-            break req.request_id.clone();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    // Create Work profile with idempotent command_id.
+    let create_req = UpsertProfileRequest {
+        command_id: "cmd-create-work".to_owned(),
+        profile_id: String::new(),
+        name: "Work".to_owned(),
+        gh_config_dir: "/tmp/gh-work".to_owned(),
+        git_author_name: "Alice Work".to_owned(),
+        git_author_email: "alice@work.example".to_owned(),
+        ssh_command: "ssh -i ~/.ssh/work".to_owned(),
+        instructions_md: "Follow company standards.".to_owned(),
+        skills_dir: "/tmp/work-skills".to_owned(),
+        provider_instances: vec![
+            ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex Enterprise".to_owned(),
+                home_dir: "/tmp/codex-ent".to_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "high".to_owned(),
+                config_json: "{}".to_owned(),
+            },
+            ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Antigravity as i32,
+                display_name: "Agy Work".to_owned(),
+                home_dir: "/tmp/agy-home".to_owned(),
+                app_data_dir: "work-profile".to_owned(),
+                shared_default_account: true,
+                default_model: String::new(),
+                default_effort: String::new(),
+                config_json: "{}".to_owned(),
+            },
+        ],
     };
-
-    let cancel_resp = thread_client
-        .cancel_run(CancelRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            run_id: cancel_run_id.clone(),
-        })
+    let created = profiles
+        .upsert_profile(create_req.clone())
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(created.name, "Work");
+    assert_eq!(created.gh_config_dir, "/tmp/gh-work");
+    assert_eq!(created.provider_instances.len(), 2);
+
+    // Replay same command_id returns same profile_id.
+    let replayed = profiles
+        .upsert_profile(create_req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replayed.profile_id, created.profile_id);
+
+    // Reusing command_id with a different payload fails.
+    let mut conflicting = create_req;
+    conflicting.name = "Different".to_owned();
     assert_eq!(
-        cancel_resp.run.as_ref().unwrap().status,
-        RunStatus::Cancelled as i32
+        profiles
+            .upsert_profile(conflicting)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
     );
 
-    // Wait past late_complete_after_cancel_ms and confirm status stayed Cancelled and request is gone.
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let snap_after_cancel = thread_client
-        .get_thread(GetThreadRequest {
-            thread_id: thread_id.to_owned(),
-            limit: 100,
-            before_item_seq: 0,
+    // Update profile & verify ListProfiles / GetProfile / GetUsageSummary.
+    let updated = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-update-work".to_owned(),
+            profile_id: created.profile_id.clone(),
+            name: "Work Primary".to_owned(),
+            gh_config_dir: "/tmp/gh-work-v2".to_owned(),
+            git_author_name: "Alice Work".to_owned(),
+            git_author_email: "alice@work.example".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: "Updated rules.".to_owned(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: created.provider_instances[0].provider_instance_id.clone(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex Enterprise v2".to_owned(),
+                home_dir: "/tmp/codex-ent".to_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "medium".to_owned(),
+                config_json: "{}".to_owned(),
+            }],
         })
         .await
         .unwrap()
         .into_inner();
-    let cancelled_run = snap_after_cancel
-        .runs
-        .iter()
-        .find(|r| r.run_id == cancel_run_id)
+    assert_eq!(updated.name, "Work Primary");
+    assert_eq!(updated.gh_config_dir, "/tmp/gh-work-v2");
+    assert_eq!(updated.provider_instances.len(), 1);
+
+    let fetched = profiles
+        .get_profile(GetProfileRequest {
+            profile_id: created.profile_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(fetched.name, "Work Primary");
+    assert_eq!(
+        profiles
+            .list_profiles(ListProfilesRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .profiles
+            .len(),
+        1
+    );
+    let usage = profiles
+        .get_usage_summary(GetUsageSummaryRequest {
+            profile_id: created.profile_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(usage.profile_id, created.profile_id);
+
+    // Cross-workspace DeleteProfile guard: workspace referencing profile blocks deletion.
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-guard".to_owned(),
+            profile_id: created.profile_id.clone(),
+            name: "Core Platform".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: "{\"default_provider\":\"codex\"}".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let blocked_by_ws = profiles
+        .delete_profile(DeleteProfileRequest {
+            command_id: "cmd-del-blocked-ws".to_owned(),
+            profile_id: created.profile_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_by_ws.code(), tonic::Code::FailedPrecondition);
+
+    // Delete workspace, then create a general conversation referencing the profile -> still blocked!
+    client
+        .workspace_service()
+        .delete_workspace(DeleteWorkspaceRequest {
+            command_id: "cmd-del-ws-guard".to_owned(),
+            workspace_id: ws_id,
+        })
+        .await
         .unwrap();
-    assert_eq!(cancelled_run.status, RunStatus::Cancelled as i32);
+
+    client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-gen-guard".to_owned(),
+            workspace_id: String::new(),
+            profile_id: created.profile_id.clone(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::General as i32,
+            title: "Quick question".to_owned(),
+            provider_instance_id: String::new(),
+        })
+        .await
+        .unwrap();
+
+    let blocked_by_general = profiles
+        .delete_profile(DeleteProfileRequest {
+            command_id: "cmd-del-blocked-gen".to_owned(),
+            profile_id: created.profile_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_by_general.code(), tonic::Code::FailedPrecondition);
+
+    // An unreferenced profile deletes cleanly.
+    let personal_id = create_default_profile(&client, "Personal").await;
+    let deleted = profiles
+        .delete_profile(DeleteProfileRequest {
+            command_id: "cmd-del-personal".to_owned(),
+            profile_id: personal_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(deleted.deleted);
+    assert_eq!(
+        profiles
+            .get_profile(GetProfileRequest {
+                profile_id: personal_id,
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn workspace_lifecycle_repo_add_remove_task_checkouts_and_resumable_delete() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, bases) = fixture.seed_git_repos(&["api", "client", "shared", "docs"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    // Verify fresh host.db exists and legacy state.db is absent.
+    assert!(fixture.root.join("host.db").is_file());
+    assert!(!fixture.root.join("state.db").exists());
+
+    let profile_id = create_default_profile(&client, "Work").await;
+    let mut service = client.workspace_service();
+
+    // Missing profile_id is rejected.
+    let missing_prof = service
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-missing-prof".to_owned(),
+            profile_id: "prof-does-not-exist".to_owned(),
+            name: "Bad".to_owned(),
+            clone_urls: source_paths[..3].to_vec(),
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing_prof.code(), tonic::Code::NotFound);
+
+    // Failed clone leaves zero directories behind.
+    let mut bad_urls = source_paths[..3].to_vec();
+    bad_urls[2] = fixture
+        ._temp
+        .path()
+        .join("missing-repo")
+        .to_string_lossy()
+        .into_owned();
     assert!(
-        snap_after_cancel
-            .pending_requests
-            .iter()
-            .all(|r| r.run_id != cancel_run_id)
+        service
+            .create_workspace(CreateWorkspaceRequest {
+                command_id: "cmd-bad-clone".to_owned(),
+                profile_id: profile_id.clone(),
+                name: "Product".to_owned(),
+                clone_urls: bad_urls,
+                routing_rules_json: String::new(),
+            })
+            .await
+            .is_err()
     );
-    let expired_answer_err = thread_client
-        .answer_request(AnswerRequestRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            request_id: cancel_req_id,
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(expired_answer_err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        service
+            .list_workspaces(ListWorkspacesRequest {
+                profile_id: String::new(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .workspaces
+            .is_empty()
+    );
 
-    // 5. SubscribeEvents cursor replay vs ring-buffer overflow resnapshot
-    let mut replay_stream = thread_client
-        .subscribe_events(SubscribeEventsRequest {
-            scope: format!("thread:{thread_id}"),
-            after_seq: snap_after_cancel.high_water_seq.saturating_sub(2),
+    // Create workspace with 3 repos and routing rules; verify idempotency.
+    let create_req = CreateWorkspaceRequest {
+        command_id: "cmd-create-product".to_owned(),
+        profile_id: profile_id.clone(),
+        name: "Product".to_owned(),
+        clone_urls: source_paths[..3].to_vec(),
+        routing_rules_json: "{\"frontend\":\"claude\"}".to_owned(),
+    };
+    let workspace = service
+        .create_workspace(create_req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let workspace_id = workspace.summary.as_ref().unwrap().workspace_id.clone();
+    assert_eq!(workspace.repos.len(), 3);
+    assert_eq!(workspace.routing_rules_json, "{\"frontend\":\"claude\"}");
+
+    let duplicate = service
+        .create_workspace(create_req)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(duplicate.summary.unwrap().workspace_id, workspace_id);
+
+    let ws_dir = fixture.root.join("workspaces").join(&workspace_id);
+    assert!(ws_dir.join("workspace.db").is_file());
+    assert!(ws_dir.join("artifacts").is_dir());
+    assert!(ws_dir.join("skills").is_dir());
+
+    // Add 4th repository (`docs`) via AddWorkspaceRepo.
+    let with_docs = service
+        .add_workspace_repo(AddWorkspaceRepoRequest {
+            command_id: "cmd-add-docs".to_owned(),
+            workspace_id: workspace_id.clone(),
+            clone_url: source_paths[3].clone(),
         })
         .await
         .unwrap()
         .into_inner();
-    let first_replayed = tokio::time::timeout(Duration::from_secs(2), replay_stream.next())
+    assert_eq!(with_docs.repos.len(), 4);
+    let docs_repo_id = with_docs
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "docs")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    assert!(ws_dir.join("repos/docs").is_dir());
+
+    // Open a workspace-root terminal targeting `docs` -> RemoveWorkspaceRepo must be rejected!
+    let term = client
+        .terminal_service()
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: workspace_id.clone(),
+            task_id: String::new(),
+            repo_name: "docs".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+            label: "docs-shell".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let blocked_remove = service
+        .remove_workspace_repo(RemoveWorkspaceRepoRequest {
+            command_id: "cmd-rm-docs-blocked".to_owned(),
+            workspace_id: workspace_id.clone(),
+            workspace_repo_id: docs_repo_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_remove.code(), tonic::Code::FailedPrecondition);
+
+    // Close terminal -> RemoveWorkspaceRepo soft-removes `docs` and deletes `<ws>/repos/docs`.
+    client
+        .terminal_service()
+        .close_terminal(devcroft_next_protocol::v1::CloseTerminalRequest {
+            terminal_id: term.terminal_id,
+        })
+        .await
+        .unwrap();
+    let after_remove = service
+        .remove_workspace_repo(RemoveWorkspaceRepoRequest {
+            command_id: "cmd-rm-docs".to_owned(),
+            workspace_id: workspace_id.clone(),
+            workspace_repo_id: docs_repo_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(after_remove.repos.len(), 3);
+    assert!(!ws_dir.join("repos/docs").exists());
+
+    // Verify soft-removal preserved the row with removed_at_ms IS NOT NULL.
+    let ws_conn = rusqlite::Connection::open(ws_dir.join("workspace.db")).unwrap();
+    let removed_at: Option<i64> = ws_conn
+        .query_row(
+            "SELECT removed_at_ms FROM workspace_repos WHERE workspace_repo_id = ?1",
+            rusqlite::params![docs_repo_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(removed_at.is_some());
+    drop(ws_conn);
+
+    // Create a task while temporarily hiding `client` to verify partial checkout failure + RetryTaskCheckouts.
+    let discovery_root = ws_dir.join("repos");
+    let original_client = discovery_root.join("client");
+    let moved_client = discovery_root.join("client-unavailable");
+    fs::rename(&original_client, &moved_client).unwrap();
+
+    let task = service
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-create-task".to_owned(),
+            workspace_id: workspace_id.clone(),
+            title: "Ship v2 auth".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_summary = task.summary.as_ref().unwrap();
+    let task_id = task_summary.task_id.clone();
+    assert!(!task.main_conversation_id.is_empty());
+    assert_eq!(task_summary.checkout_total_count, 3);
+    assert_eq!(task_summary.checkout_ready_count, 2);
+    assert_eq!(task_summary.checkout_failed_count, 1);
+
+    let api_repo = task.repos.iter().find(|r| r.repo_name == "api").unwrap();
+    assert_eq!(api_repo.checkout_phase, "ready");
+    assert_eq!(api_repo.base_oid, bases[0]);
+    assert_eq!(
+        api_repo.canonical_rel_path,
+        format!("tasks/{task_id}/repos/api")
+    );
+    fs::write(
+        ws_dir
+            .join("tasks")
+            .join(&task_id)
+            .join("repos/api/local.txt"),
+        "keep",
+    )
+    .unwrap();
+
+    // UpdateTaskState transitions cleanly.
+    let in_progress = service
+        .update_task_state(UpdateTaskStateRequest {
+            command_id: "cmd-state-ip".to_owned(),
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+            user_state: "in_progress".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(in_progress.summary.unwrap().user_state, "in_progress");
+
+    // Restore `client`, stop host, plant interrupted creation + interrupted deletion + unmanaged dirs, and restart.
+    fs::rename(&moved_client, &original_client).unwrap();
+    stop_async(&fixture.paths()).await.unwrap();
+
+    let interrupted_create = fixture.root.join("workspaces/ws-interrupted-create");
+    fs::create_dir_all(interrupted_create.join("repos/api")).unwrap();
+    fs::write(
+        interrupted_create.join(".devcroft-workspace-creation"),
+        "{\"workspace_id\":\"ws-interrupted-create\",\"command_id\":\"cmd-never-committed\"}",
+    )
+    .unwrap();
+
+    let interrupted_delete = fixture.root.join("workspaces/ws-interrupted-delete");
+    fs::create_dir_all(interrupted_delete.join("repos/api")).unwrap();
+    {
+        let host_conn = rusqlite::Connection::open(fixture.root.join("host.db")).unwrap();
+        let payload_hash = devcroft_next_host::error::hash_payload(
+            &serde_json::json!({ "workspace_id": "ws-interrupted-delete" }),
+        );
+        host_conn
+            .execute(
+                "INSERT INTO workspace_deletions (workspace_id, command_id, payload_hash, created_at_ms)
+                 VALUES ('ws-interrupted-delete', 'cmd-delete-interrupted', ?1, 1)",
+                rusqlite::params![payload_hash],
+            )
+            .unwrap();
+    }
+
+    // Stale creation marker on a published workspace (whose receipt IS in host.db) must NOT delete it.
+    fs::write(
+        ws_dir.join(".devcroft-workspace-creation"),
+        serde_json::json!({
+            "workspace_id": workspace_id,
+            "command_id": "cmd-create-product",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let unmanaged = fixture.root.join("workspaces/ws-unmanaged");
+    fs::create_dir_all(&unmanaged).unwrap();
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _restarted = ChildGuard(Some(child));
+
+    assert!(!interrupted_create.exists());
+    assert!(!interrupted_delete.exists());
+    assert!(unmanaged.is_dir());
+    assert!(ws_dir.is_dir());
+    assert!(!ws_dir.join(".devcroft-workspace-creation").exists());
+
+    // Retrying the recovered deletion command_id returns deleted=true rather than NotFound.
+    let retry_deleted = client
+        .workspace_service()
+        .delete_workspace(DeleteWorkspaceRequest {
+            command_id: "cmd-delete-interrupted".to_owned(),
+            workspace_id: "ws-interrupted-delete".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(retry_deleted.deleted);
+
+    // RetryTaskCheckouts recovers `client` while preserving `api`'s local work.
+    let mut service = client.workspace_service();
+    let ready = service
+        .retry_task_checkouts(GetTaskRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ready.summary.as_ref().unwrap().checkout_ready_count, 3);
+    assert_eq!(ready.summary.as_ref().unwrap().checkout_failed_count, 0);
+    assert_eq!(
+        fs::read_to_string(
+            ws_dir
+                .join("tasks")
+                .join(&task_id)
+                .join("repos/api/local.txt")
+        )
+        .unwrap(),
+        "keep"
+    );
+
+    // DeleteWorkspace removes directory and disappears from directory-scan ListWorkspaces.
+    let del = service
+        .delete_workspace(DeleteWorkspaceRequest {
+            command_id: "cmd-delete-product".to_owned(),
+            workspace_id: workspace_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(del.deleted);
+    assert!(!ws_dir.exists());
+    assert!(
+        service
+            .list_workspaces(ListWorkspacesRequest {
+                profile_id: String::new(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .workspaces
+            .is_empty()
+    );
+    assert_eq!(
+        service
+            .get_workspace(GetWorkspaceRequest { workspace_id })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_inbox_reconciliation_and_subscriptions() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile_id = create_default_profile(&client, "Work").await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-inbox".to_owned(),
+            profile_id,
+            name: "Inbox WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-inbox".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Investigate crash".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    // Create a child conversation too.
+    let child_conv = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-child-conv".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv_id.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Child api".to_owned(),
+            provider_instance_id: "pi-codex".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let child_conv_id = child_conv.summary.unwrap().conversation_id;
+
+    stop_async(&fixture.paths()).await.unwrap();
+
+    // Seed pending runtime_request, blocked delegation, and uncertain attempt directly into workspace.db
+    // (simulating a crash after workspace.db committed but before host.db.inbox_items was updated).
+    let ws_db_path = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("workspace.db");
+    let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.execute(
+        "INSERT INTO work_requests (
+             request_id, command_id, conversation_id, source_kind, provider_instance_id,
+             model, prompt, status, created_at_ms, updated_at_ms
+         ) VALUES ('req-uncertain', 'cmd-req-u', ?1, 'user', 'pi-codex', 'gpt-5.4', 'run', 'uncertain', 100, 100)",
+        rusqlite::params![main_conv_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attempts (
+             attempt_id, request_id, attempt_no, status, cwd, locked_repos_json,
+             error_message, created_at_ms
+         ) VALUES ('att-uncertain', 'req-uncertain', 1, 'uncertain', '/tmp', '[\"api\"]', 'process could not be verified dead', 100)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO runtime_requests (
+             runtime_request_id, attempt_id, conversation_id, native_request_id,
+             kind, status, title, detail, created_at_ms
+         ) VALUES ('rr-pending-1', 'att-uncertain', ?1, 'nat-1', 'permission', 'pending', 'Allow git commit?', 'Run git commit in api', 101)",
+        rusqlite::params![main_conv_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO work_requests (
+             request_id, command_id, conversation_id, source_kind, provider_instance_id,
+             model, prompt, status, created_at_ms, updated_at_ms
+         ) VALUES ('req-child-blocked', 'cmd-req-cb', ?1, 'parent_delegation', 'pi-codex', 'gpt-5.4', 'work', 'completed', 102, 102)",
+        rusqlite::params![child_conv_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO delegations (
+             delegation_id, command_id, task_id, parent_conversation_id,
+             child_conversation_id, child_request_id, batch_id, wake_parent,
+             status, result_summary, created_at_ms
+         ) VALUES ('del-blocked-1', 'cmd-del-b1', ?1, ?2, ?3, 'req-child-blocked', 'batch-1', 1, 'blocked', 'Missing API schema decision', 103)",
+        rusqlite::params![task_id, main_conv_id, child_conv_id],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Restart host -> startup reconciliation must populate all 3 items in host.db.inbox_items.
+    let (child, client) = fixture.start_and_connect().await;
+    let _restarted1 = ChildGuard(Some(child));
+
+    let mut inbox = client.inbox_service();
+    let listed = inbox
+        .list_inbox(ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: String::new(),
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.items.len(), 3);
+
+    let rr_item = listed
+        .items
+        .iter()
+        .find(|i| i.source_kind == "runtime_request" && i.source_id == "rr-pending-1")
+        .expect("pending runtime_request reconciled");
+    assert_eq!(rr_item.workspace_id, ws_id);
+    assert_eq!(rr_item.task_id, task_id);
+    assert_eq!(rr_item.severity, "attention");
+    assert_eq!(rr_item.title, "Allow git commit?");
+
+    let blocker_item = listed
+        .items
+        .iter()
+        .find(|i| i.source_kind == "delegation_blocker" && i.source_id == "del-blocked-1")
+        .expect("blocked delegation reconciled");
+    assert_eq!(blocker_item.body, "Missing API schema decision");
+
+    let uncertain_item = listed
+        .items
+        .iter()
+        .find(|i| i.source_kind == "uncertain_attempt" && i.source_id == "att-uncertain")
+        .expect("uncertain attempt reconciled");
+    assert_eq!(uncertain_item.severity, "error");
+
+    // Subscribe to inbox events and mark an item read.
+    let mut stream = inbox
+        .subscribe_inbox(SubscribeInboxRequest {
+            after_seq: listed.high_water_seq,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let marked = inbox
+        .mark_inbox_read(MarkInboxReadRequest {
+            command_id: "cmd-mark-read-1".to_owned(),
+            inbox_item_id: blocker_item.inbox_item_id.clone(),
+            read: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(marked.read_at_ms > 0);
+    let evt = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(!first_replayed.resnapshot_required);
-    assert!(first_replayed.seq > snap_after_cancel.high_water_seq.saturating_sub(2));
+    assert_eq!(evt.kind, "inbox_item_updated");
 
-    let mut overflow_stream = thread_client
+    // DeleteWorkspace must be blocked while uncertain attempt exists.
+    let blocked_ws_del = client
+        .workspace_service()
+        .delete_workspace(DeleteWorkspaceRequest {
+            command_id: "cmd-del-ws-uncertain".to_owned(),
+            workspace_id: ws_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_ws_del.code(), tonic::Code::FailedPrecondition);
+
+    // Restart again: verify idempotency (no duplicates, read_at_ms preserved) and stale resolution.
+    stop_async(&fixture.paths()).await.unwrap();
+    let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
+    conn.execute(
+        "UPDATE runtime_requests SET status = 'answered', resolved_at_ms = 200 WHERE runtime_request_id = 'rr-pending-1'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _restarted2 = ChildGuard(Some(child));
+
+    let open_after = client
+        .inbox_service()
+        .list_inbox(ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: ws_id.clone(),
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(open_after.items.len(), 2);
+    let blocker_reloaded = open_after
+        .items
+        .iter()
+        .find(|i| i.source_id == "del-blocked-1")
+        .unwrap();
+    assert_eq!(blocker_reloaded.inbox_item_id, blocker_item.inbox_item_id);
+    assert_eq!(blocker_reloaded.read_at_ms, marked.read_at_ms);
+
+    let all_after = client
+        .inbox_service()
+        .list_inbox(ListInboxRequest {
+            unread_only: false,
+            include_resolved: true,
+            workspace_id: ws_id,
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let resolved_rr = all_after
+        .items
+        .iter()
+        .find(|i| i.source_id == "rr-pending-1")
+        .unwrap();
+    assert!(resolved_rr.resolved_at_ms > 0);
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn conversations_workspace_and_general_and_terminal_scopes() {
+    let fixture = GrpcFixture::new(Some(3));
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile_id = create_default_profile(&client, "Personal").await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-conv".to_owned(),
+            profile_id: profile_id.clone(),
+            name: "Personal WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let mut threads = client.thread_service();
+    let chat = threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-ws-chat-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Explore architecture".to_owned(),
+            provider_instance_id: "pi-1".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let chat_id = chat.summary.as_ref().unwrap().conversation_id.clone();
+    assert_eq!(
+        chat.summary.as_ref().unwrap().kind,
+        ConversationKind::WorkspaceChat as i32
+    );
+
+    // Create additional chats to overflow ring_size=3 and test resnapshot_required on pruned cursor.
+    for idx in 2..=6 {
+        threads
+            .create_conversation(CreateConversationRequest {
+                command_id: format!("cmd-ws-chat-{idx}"),
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                task_id: String::new(),
+                parent_conversation_id: String::new(),
+                pull_request_id: String::new(),
+                kind: ConversationKind::WorkspaceChat as i32,
+                title: format!("Explore {idx}"),
+                provider_instance_id: String::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut resnap_stream = threads
         .subscribe_events(SubscribeEventsRequest {
-            scope: format!("thread:{thread_id}"),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            scope: "*".to_owned(),
             after_seq: 1,
         })
         .await
         .unwrap()
         .into_inner();
-    let overflow_msg = tokio::time::timeout(Duration::from_secs(2), overflow_stream.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(overflow_msg.resnapshot_required);
+    let first = resnap_stream.next().await.unwrap().unwrap();
+    assert!(first.resnapshot_required);
 
-    // 6. Bidirectional AttachTerminal + Snapshot recovery + non-blocking unary RPCs under PTY flood
-    let mut term_client = client.terminal_service();
-    let term_info = term_client
-        .open_terminal(OpenTerminalRequest {
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-            cols: 80,
-            rows: 24,
-            command: vec!["/bin/sh".to_owned()],
-            label: "integration-pty".to_owned(),
+    let ws_convs = threads
+        .list_conversations(ListConversationsRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
         })
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(ws_convs.conversations.len(), 6);
 
-    let (in_tx, in_rx) = tokio::sync::mpsc::channel::<TerminalInput>(64);
-    in_tx
-        .send(TerminalInput {
-            payload: Some(InputPayload::Attach(TerminalAttachInit {
-                terminal_id: term_info.terminal_id.clone(),
-                cols: 80,
-                rows: 24,
-            })),
-        })
-        .await
-        .unwrap();
-    let mut out_stream = term_client
-        .attach_terminal(tokio_stream::wrappers::ReceiverStream::new(in_rx))
-        .await
-        .unwrap()
-        .into_inner();
-
-    let first_out = out_stream.next().await.unwrap().unwrap();
-    assert!(matches!(
-        first_out.payload,
-        Some(OutputPayload::Snapshot(_))
-    ));
-
-    // Echo marker and read it back.
-    in_tx
-        .send(TerminalInput {
-            payload: Some(InputPayload::Data(b"echo DEVCROFT_PTY_OK\n".to_vec())),
-        })
-        .await
-        .unwrap();
-
-    let mut collected = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        if let Ok(Some(Ok(msg))) =
-            tokio::time::timeout(Duration::from_millis(100), out_stream.next()).await
-        {
-            if let Some(OutputPayload::Data(bytes)) = msg.payload {
-                collected.extend_from_slice(&bytes);
-                if String::from_utf8_lossy(&collected).contains("DEVCROFT_PTY_OK") {
-                    break;
-                }
-            }
-        }
-    }
-    assert!(String::from_utf8_lossy(&collected).contains("DEVCROFT_PTY_OK"));
-
-    // Flood PTY output while calling Hello concurrently to verify HTTP/2 multiplexing prevents HoL blocking.
-    in_tx
-        .send(TerminalInput {
-            payload: Some(InputPayload::Data(
-                b"i=0; while [ $i -lt 500 ]; do echo \"flood_line_$i\"; i=$((i+1)); done\n"
-                    .to_vec(),
-            )),
-        })
-        .await
-        .unwrap();
-    let t0 = Instant::now();
-    let hello_under_load = client.hello().await.unwrap();
-    assert_eq!(hello_under_load.host_id, info.host_id);
-    assert!(
-        t0.elapsed() < Duration::from_millis(500),
-        "unary RPC blocked behind PTY stream"
-    );
-
-    // Reattach a second client and verify initial snapshot preserves previous output.
-    drop(in_tx);
-    drop(out_stream);
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let (in_tx2, in_rx2) = tokio::sync::mpsc::channel::<TerminalInput>(8);
-    in_tx2
-        .send(TerminalInput {
-            payload: Some(InputPayload::Attach(TerminalAttachInit {
-                terminal_id: term_info.terminal_id.clone(),
-                cols: 80,
-                rows: 24,
-            })),
-        })
-        .await
-        .unwrap();
-    let mut out_stream2 = term_client
-        .attach_terminal(tokio_stream::wrappers::ReceiverStream::new(in_rx2))
-        .await
-        .unwrap()
-        .into_inner();
-    let reattach_snap = out_stream2.next().await.unwrap().unwrap();
-    match reattach_snap.payload {
-        Some(OutputPayload::Snapshot(snap)) => {
-            let text = String::from_utf8_lossy(&snap.vt_bytes);
-            assert!(
-                text.contains("DEVCROFT_PTY_OK") || text.contains("flood_line_"),
-                "reattach snapshot missing terminal history: {text:?}"
-            );
-        }
-        other => panic!("expected Snapshot on reattach, got {other:?}"),
-    }
-    drop(in_tx2);
-
-    stop_async(&fixture.paths()).await.unwrap();
-    let status = _guard.0.take().unwrap().wait().unwrap();
-    assert!(status.success());
-}
-
-#[tokio::test]
-async fn killing_host_between_dispatch_and_ack_reconciles_to_uncertain_without_replay() {
-    let fixture = GrpcFixture::new(None);
-    let (mut child, client) = fixture.start_and_connect().await;
-    let mut thread_client = client.thread_service();
-    let thread_id = "thread-crash-recovery";
-    let task_id = "task-crash-recovery";
-
-    let spec_slow_ack = json!({
-        "ack_delay_ms": 5000,
-        "chunks": [{ "text": "should never replay", "delay_ms": 10 }]
-    })
-    .to_string();
-
-    let start_resp = thread_client
-        .start_run(StartRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::Write as i32,
-            prompt: "Uncertain prompt".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_slow_ack,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let run_id = start_resp.run.as_ref().unwrap().run_id.clone();
-    assert_eq!(
-        start_resp.run.as_ref().unwrap().status,
-        RunStatus::Dispatching as i32
-    );
-
-    // Kill host process BEFORE provider acknowledges.
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(probe_async(&fixture.paths()).await.unwrap().is_none());
-
-    // Restart host; reconciliation must mark the unacked run UNCERTAIN, keep 1 user item, and free the writer slot.
-    let (child2, client2) = fixture.start_and_connect().await;
-    let mut _guard2 = ChildGuard(Some(child2));
-    let mut thread_client2 = client2.thread_service();
-
-    let snap = thread_client2
-        .get_thread(GetThreadRequest {
-            thread_id: thread_id.to_owned(),
+    let reopened = threads
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id,
             limit: 50,
             before_item_seq: 0,
         })
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(reopened.summary.unwrap().title, "Explore architecture");
 
-    assert_eq!(snap.items.len(), 1, "must contain exactly one user message");
-    assert_eq!(snap.items[0].content, "Uncertain prompt");
-    assert_eq!(snap.runs.len(), 1);
-    assert_eq!(snap.runs[0].run_id, run_id);
-    assert_eq!(snap.runs[0].status, RunStatus::Uncertain as i32);
-
-    // A fresh write run on the same task can proceed because UNCERTAIN released the writer slot.
-    let spec_fast = json!({
-        "ack_delay_ms": 5,
-        "chunks": [{ "text": "recovered", "delay_ms": 5 }]
-    })
-    .to_string();
-    let follow_up = thread_client2
-        .start_run(StartRunRequest {
-            command_id: format!("cmd-{}", Uuid::new_v4()),
-            thread_id: thread_id.to_owned(),
-            task_id: task_id.to_owned(),
-            provider_instance_id: "scripted-1".to_owned(),
-            model: "scripted".to_owned(),
-            write_mode: WriteMode::Write as i32,
-            prompt: "Follow-up after uncertain".to_owned(),
-            expected_revision: 0,
-            script_spec_json: spec_fast,
+    // General conversation stored in host.db.
+    let general = threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-gen-1".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::General as i32,
+            title: "Standalone brainstorm".to_owned(),
+            provider_instance_id: String::new(),
         })
         .await
         .unwrap()
         .into_inner();
+    let gen_id = general.summary.as_ref().unwrap().conversation_id.clone();
     assert_eq!(
-        follow_up.run.as_ref().unwrap().status,
-        RunStatus::Dispatching as i32
+        threads
+            .list_conversations(ListConversationsRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                task_id: String::new(),
+                kind: ConversationKind::General as i32,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .conversations
+            .len(),
+        1
+    );
+    let gen_reopened = threads
+        .get_conversation(GetConversationRequest {
+            workspace_id: String::new(),
+            profile_id,
+            conversation_id: gen_id,
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(gen_reopened.summary.unwrap().title, "Standalone brainstorm");
+
+    // TerminalService: workspace_root scope + AttachTerminal roundtrip.
+    let mut terms = client.terminal_service();
+    let info = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: ws_id.clone(),
+            task_id: String::new(),
+            repo_name: "api".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "echo DEVCROFT_V2_OK; exit 0".to_owned(),
+            ],
+            label: "api-ws-term".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(info.cwd.ends_with("/repos/api"));
+    assert_eq!(
+        terms
+            .list_terminals(ListTerminalsRequest {
+                workspace_id: ws_id,
+                task_id: String::new(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .terminals
+            .len(),
+        1
     );
 
+    let attach_req = tokio_stream::once(TerminalInput {
+        payload: Some(InputPayload::Attach(TerminalAttachInit {
+            terminal_id: info.terminal_id.clone(),
+            cols: 80,
+            rows: 24,
+        })),
+    });
+    let mut out_stream = terms
+        .attach_terminal(attach_req)
+        .await
+        .unwrap()
+        .into_inner();
+    let mut collected = Vec::new();
+    let mut saw_snapshot = false;
+    let mut saw_exit = false;
+    while let Ok(Some(Ok(frame))) =
+        tokio::time::timeout(Duration::from_secs(3), out_stream.next()).await
+    {
+        match frame.payload {
+            Some(OutputPayload::Snapshot(snap)) => {
+                saw_snapshot = true;
+                collected.extend_from_slice(&snap.vt_bytes);
+            }
+            Some(OutputPayload::Data(bytes)) => collected.extend_from_slice(&bytes),
+            Some(OutputPayload::Exit(exit)) => {
+                assert!(exit.has_exit_code);
+                assert_eq!(exit.exit_code, 0);
+                saw_exit = true;
+                break;
+            }
+            None => {}
+        }
+    }
+    assert!(saw_snapshot);
+    assert!(saw_exit);
+    assert!(String::from_utf8_lossy(&collected).contains("DEVCROFT_V2_OK"));
+
     stop_async(&fixture.paths()).await.unwrap();
-    assert!(_guard2.0.take().unwrap().wait().unwrap().success());
 }

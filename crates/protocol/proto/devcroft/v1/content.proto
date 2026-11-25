@@ -1,0 +1,215 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+enum FileScope {
+  FILE_SCOPE_UNSPECIFIED = 0;
+  FILE_SCOPE_WORKSPACE_ROOT = 1;
+  FILE_SCOPE_TASK_REPO = 2;
+}
+
+message WorkspaceFileRef {
+  string workspace_id = 1;
+  FileScope scope = 2;
+  string task_id = 3;
+  string workspace_repo_id = 4;
+  string rel_path = 5;
+}
+
+message ReadFileRequest {
+  WorkspaceFileRef file_ref = 1;
+}
+
+message ReadFileResponse {
+  WorkspaceFileRef file_ref = 1;
+  bytes content = 2;
+  string content_sha256 = 3;
+  bool read_only = 4;
+  string locked_by_attempt_id = 5;
+  string locked_by_conversation_id = 6;
+}
+
+message SaveFileRequest {
+  string command_id = 1;
+  WorkspaceFileRef file_ref = 2;
+  bytes content = 3;
+  string expected_content_sha256 = 4;
+}
+
+message SaveFileResponse {
+  WorkspaceFileRef file_ref = 1;
+  string content_sha256 = 2;
+  bool deduplicated = 3;
+}
+
+message ArtifactRecord {
+  string artifact_id = 1;
+  string workspace_id = 2;
+  string title = 3;
+  string mime_type = 4;
+  int32 latest_rev = 5;
+  string created_by_conversation_id = 6;
+  int64 created_at_ms = 7;
+  int64 updated_at_ms = 8;
+}
+
+message ArtifactRevisionRecord {
+  string artifact_id = 1;
+  int32 rev = 2;
+  string storage_rel_path = 3;
+  string summary = 4;
+  bytes content = 5;
+  int64 created_at_ms = 6;
+}
+
+message ListArtifactsRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+}
+
+message ListArtifactsResponse {
+  repeated ArtifactRecord artifacts = 1;
+}
+
+message GetArtifactRequest {
+  string workspace_id = 1;
+  string artifact_id = 2;
+  int32 rev = 3;
+}
+
+message GetArtifactResponse {
+  ArtifactRecord artifact = 1;
+  ArtifactRevisionRecord revision = 2;
+}
+
+message UpsertArtifactRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string artifact_id = 3;
+  string title = 4;
+  string mime_type = 5;
+  string summary = 6;
+  bytes content = 7;
+  string created_by_conversation_id = 8;
+}
+
+message LinkTaskArtifactRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string artifact_id = 4;
+  string relation = 5;
+}
+
+message LinkTaskArtifactResponse {
+  bool linked = 1;
+}
+
+message PullRequestRecord {
+  string pull_request_id = 1;
+  string workspace_id = 2;
+  string workspace_repo_id = 3;
+  int64 pr_number = 4;
+  string title = 5;
+  string author = 6;
+  string state = 7;
+  string base_ref = 8;
+  string head_ref = 9;
+  string base_oid = 10;
+  string head_oid = 11;
+  bool watched = 12;
+  string task_id = 13;
+  string checks_json = 14;
+  int64 synced_at_ms = 15;
+}
+
+message PrDraftCommentRecord {
+  string draft_id = 1;
+  string pull_request_id = 2;
+  string author_kind = 3;
+  string head_oid = 4;
+  string file_path = 5;
+  int32 line_start = 6;
+  int32 line_end = 7;
+  string side = 8;
+  string body = 9;
+  string status = 10;
+  int64 created_at_ms = 11;
+}
+
+message ListPullRequestsRequest {
+  string workspace_id = 1;
+  string state = 2;
+  bool watched_only = 3;
+}
+
+message ListPullRequestsResponse {
+  repeated PullRequestRecord pull_requests = 1;
+}
+
+message SyncPullRequestsRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+}
+
+message SyncPullRequestsResponse {
+  repeated PullRequestRecord pull_requests = 1;
+}
+
+message SetPullRequestWatchedRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string pull_request_id = 3;
+  bool watched = 4;
+}
+
+message ListPrDraftCommentsRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+}
+
+message ListPrDraftCommentsResponse {
+  repeated PrDraftCommentRecord drafts = 1;
+}
+
+message UpsertPrDraftCommentRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string pull_request_id = 3;
+  string draft_id = 4;
+  string author_kind = 5;
+  string head_oid = 6;
+  string file_path = 7;
+  int32 line_start = 8;
+  int32 line_end = 9;
+  string side = 10;
+  string body = 11;
+}
+
+message SubmitPrReviewRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string pull_request_id = 3;
+  repeated string draft_ids = 4;
+  string event = 5;
+  string body = 6;
+}
+
+message SubmitPrReviewResponse {
+  repeated PrDraftCommentRecord drafts = 1;
+}
+
+service WorkspaceContentService {
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
+  rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
+  rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
+  rpc UpsertArtifact(UpsertArtifactRequest) returns (GetArtifactResponse);
+  rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
+  rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
+  rpc SyncPullRequests(SyncPullRequestsRequest) returns (SyncPullRequestsResponse);
+  rpc SetPullRequestWatched(SetPullRequestWatchedRequest) returns (PullRequestRecord);
+  rpc ListPrDraftComments(ListPrDraftCommentsRequest) returns (ListPrDraftCommentsResponse);
+  rpc UpsertPrDraftComment(UpsertPrDraftCommentRequest) returns (PrDraftCommentRecord);
+  rpc SubmitPrReview(SubmitPrReviewRequest) returns (SubmitPrReviewResponse);
+}

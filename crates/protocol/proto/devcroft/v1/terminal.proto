@@ -2,24 +2,41 @@ syntax = "proto3";
 
 package devcroft.v1;
 
+enum TerminalScope {
+  TERMINAL_SCOPE_UNSPECIFIED = 0;
+  TERMINAL_SCOPE_TASK_SCOPED = 1;
+  TERMINAL_SCOPE_WORKSPACE_ROOT = 2;
+}
+
 message OpenTerminalRequest {
-  string cwd = 1;
-  uint32 cols = 2;
-  uint32 rows = 3;
-  repeated string command = 4;
-  string label = 5;
+  TerminalScope scope = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string repo_name = 4;
+  string cwd = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  repeated string command = 8;
+  string label = 9;
 }
 
 message TerminalInfo {
   string terminal_id = 1;
-  string cwd = 2;
-  uint32 cols = 3;
-  uint32 rows = 4;
-  string label = 5;
-  bool alive = 6;
+  TerminalScope scope = 2;
+  string workspace_id = 3;
+  string task_id = 4;
+  string repo_name = 5;
+  string cwd = 6;
+  uint32 cols = 7;
+  uint32 rows = 8;
+  string label = 9;
+  bool alive = 10;
 }
 
-message ListTerminalsRequest {}
+message ListTerminalsRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+}
 
 message ListTerminalsResponse {
   repeated TerminalInfo terminals = 1;

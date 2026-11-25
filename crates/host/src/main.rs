@@ -14,13 +14,16 @@ fn run() -> Result<()> {
     match args.as_slice() {
         [command] if command == "serve" => server::serve(&Paths::from_environment()?),
         [command, flag] if command == "status" && flag == "--json" => {
-            let info = probe(&Paths::from_environment()?)?;
+            let resolved = Paths::resolve_from_environment()?;
+            let info = probe(&resolved.paths)?;
             let mut status = serde_json::json!({
                 "channel": devcroft_next_protocol::CHANNEL,
                 "protocol_major": devcroft_next_protocol::PROTOCOL_MAJOR,
                 "connected": info.is_some(),
                 "host_id": null,
-                "checkout_strategy": null
+                "checkout_strategy": null,
+                "data_dir": resolved.paths.root.to_string_lossy(),
+                "data_dir_overridden_by_env": resolved.overridden_by_env,
             });
             if let Some(info) = info {
                 status["host_id"] = info.host_id.into();

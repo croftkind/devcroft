@@ -11,9 +11,194 @@ message HostInfo {
   ProtocolVersion version = 1;
   string host_id = 2;
   string checkout_strategy = 3;
+  string data_dir = 4;
+  bool data_dir_overridden_by_env = 5;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool ok = 1;
+  string host_id = 2;
+  int64 uptime_ms = 3;
+}
+
+message GetDataDirectoryRequest {}
+
+message SetDataDirectoryRequest {
+  string data_dir = 1;
+}
+
+message DataDirectoryInfo {
+  string active_dir = 1;
+  string saved_dir = 2;
+  string default_dir = 3;
+  bool overridden_by_env = 4;
+  bool restart_required = 5;
+}
+
+message EventEnvelope {
+  int64 seq = 1;
+  string scope = 2;
+  string kind = 3;
+  string payload_json = 4;
+  bool resnapshot_required = 5;
+}
+
+enum ProviderKind {
+  PROVIDER_KIND_UNSPECIFIED = 0;
+  PROVIDER_KIND_CODEX = 1;
+  PROVIDER_KIND_CLAUDE = 2;
+  PROVIDER_KIND_ANTIGRAVITY = 3;
+  PROVIDER_KIND_SCRIPTED = 4;
+}
+
+message ProviderInstance {
+  string provider_instance_id = 1;
+  string profile_id = 2;
+  ProviderKind provider = 3;
+  string display_name = 4;
+  string home_dir = 5;
+  string app_data_dir = 6;
+  bool shared_default_account = 7;
+  string default_model = 8;
+  string default_effort = 9;
+  string config_json = 10;
+  int64 created_at_ms = 11;
+  int64 updated_at_ms = 12;
+}
+
+message ProviderInstanceInput {
+  string provider_instance_id = 1;
+  ProviderKind provider = 2;
+  string display_name = 3;
+  string home_dir = 4;
+  string app_data_dir = 5;
+  bool shared_default_account = 6;
+  string default_model = 7;
+  string default_effort = 8;
+  string config_json = 9;
+}
+
+message Profile {
+  string profile_id = 1;
+  string name = 2;
+  string gh_config_dir = 3;
+  string git_author_name = 4;
+  string git_author_email = 5;
+  string ssh_command = 6;
+  string instructions_md = 7;
+  string skills_dir = 8;
+  repeated ProviderInstance provider_instances = 9;
+  int64 created_at_ms = 10;
+  int64 updated_at_ms = 11;
+}
+
+message ListProfilesRequest {}
+
+message ListProfilesResponse {
+  repeated Profile profiles = 1;
+}
+
+message GetProfileRequest {
+  string profile_id = 1;
+}
+
+message UpsertProfileRequest {
+  string command_id = 1;
+  string profile_id = 2;
+  string name = 3;
+  string gh_config_dir = 4;
+  string git_author_name = 5;
+  string git_author_email = 6;
+  string ssh_command = 7;
+  string instructions_md = 8;
+  string skills_dir = 9;
+  repeated ProviderInstanceInput provider_instances = 10;
+}
+
+message DeleteProfileRequest {
+  string command_id = 1;
+  string profile_id = 2;
+}
+
+message DeleteProfileResponse {
+  bool deleted = 1;
+}
+
+message GetUsageSummaryRequest {
+  string profile_id = 1;
+}
+
+message ProviderUsageEntry {
+  string provider_instance_id = 1;
+  ProviderKind provider = 2;
+  string status = 3;
+  string summary_json = 4;
+  int64 updated_at_ms = 5;
+}
+
+message UsageSummaryResponse {
+  string profile_id = 1;
+  repeated ProviderUsageEntry entries = 2;
+}
+
+message InboxItem {
+  string inbox_item_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string conversation_id = 4;
+  string source_kind = 5;
+  string source_id = 6;
+  string severity = 7;
+  string title = 8;
+  string body = 9;
+  int64 read_at_ms = 10;
+  int64 resolved_at_ms = 11;
+  int64 created_at_ms = 12;
+  int64 updated_at_ms = 13;
+}
+
+message ListInboxRequest {
+  bool unread_only = 1;
+  bool include_resolved = 2;
+  string workspace_id = 3;
+  int32 limit = 4;
+}
+
+message ListInboxResponse {
+  repeated InboxItem items = 1;
+  int64 high_water_seq = 2;
+}
+
+message MarkInboxReadRequest {
+  string command_id = 1;
+  string inbox_item_id = 2;
+  bool read = 3;
+}
+
+message SubscribeInboxRequest {
+  int64 after_seq = 1;
 }
 
 service HostService {
   rpc Hello(ProtocolVersion) returns (HostInfo);
+  rpc Health(HealthRequest) returns (HealthResponse);
   rpc Stop(ProtocolVersion) returns (HostInfo);
+  rpc GetDataDirectory(GetDataDirectoryRequest) returns (DataDirectoryInfo);
+  rpc SetDataDirectory(SetDataDirectoryRequest) returns (DataDirectoryInfo);
+}
+
+service ProfileService {
+  rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
+  rpc GetProfile(GetProfileRequest) returns (Profile);
+  rpc UpsertProfile(UpsertProfileRequest) returns (Profile);
+  rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
+  rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummaryResponse);
+}
+
+service InboxService {
+  rpc ListInbox(ListInboxRequest) returns (ListInboxResponse);
+  rpc MarkInboxRead(MarkInboxReadRequest) returns (InboxItem);
+  rpc SubscribeInbox(SubscribeInboxRequest) returns (stream EventEnvelope);
 }

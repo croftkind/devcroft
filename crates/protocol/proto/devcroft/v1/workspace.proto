@@ -2,53 +2,140 @@ syntax = "proto3";
 
 package devcroft.v1;
 
-message SampleDiffRequest {}
-
-message SampleDiffResponse {
-  string title = 1;
-  string unified_patch = 2;
-}
+import "devcroft/v1/thread.proto";
 
 message WorkspaceSummary {
   string workspace_id = 1;
-  string name = 2;
+  string profile_id = 2;
+  string name = 3;
+  int32 repo_count = 4;
+  int32 active_task_count = 5;
+  int32 attention_count = 6;
+  int32 running_thread_count = 7;
+  int64 created_at_ms = 8;
+  int64 updated_at_ms = 9;
 }
 
-message WorkspaceRepository {
-  string repository_id = 1;
-  string name = 2;
-  string default_branch = 3;
+message WorkspaceRepo {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string clone_url = 3;
+  string discovery_rel_path = 4;
+  string default_branch = 5;
+  string indexed_commit_sha = 6;
+  int64 removed_at_ms = 7;
+  int64 created_at_ms = 8;
 }
 
 message TaskSummary {
   string task_id = 1;
-  string title = 2;
-  string preparation_phase = 3;
+  string workspace_id = 2;
+  string title = 3;
+  string user_state = 4;
+  string source_chat_id = 5;
+  string cleanup_op = 6;
+  string cleanup_phase = 7;
+  int32 checkout_ready_count = 8;
+  int32 checkout_total_count = 9;
+  int32 checkout_failed_count = 10;
+  int32 running_thread_count = 11;
+  int32 pending_approval_count = 12;
+  int32 blocker_count = 13;
+  int32 uncertain_count = 14;
+  int64 created_at_ms = 15;
+  int64 updated_at_ms = 16;
 }
 
 message Workspace {
   WorkspaceSummary summary = 1;
-  repeated WorkspaceRepository repositories = 2;
-  repeated TaskSummary tasks = 3;
+  string routing_rules_json = 2;
+  string repo_index_md = 3;
+  int64 repo_index_updated_at_ms = 4;
+  repeated WorkspaceRepo repos = 5;
+  repeated TaskSummary tasks = 6;
+  repeated ConversationSummary workspace_chats = 7;
 }
 
-message TaskCheckout {
-  string repository_id = 1;
-  string name = 2;
-  string phase = 3;
-  string branch = 4;
-  string base_commit = 5;
-  string error = 6;
+message TaskRepo {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string strategy = 3;
+  string canonical_rel_path = 4;
+  string branch_name = 5;
+  string base_ref = 6;
+  string base_oid = 7;
+  string checkout_phase = 8;
+  string checkout_error = 9;
+  string write_lock_attempt_id = 10;
+  string latest_checkpoint_oid = 11;
+  bool modified = 12;
+  int32 lines_added = 13;
+  int32 lines_deleted = 14;
+  int64 updated_at_ms = 15;
+}
+
+message TaskArtifactLink {
+  string artifact_id = 1;
+  string title = 2;
+  string mime_type = 3;
+  int32 latest_rev = 4;
+  string relation = 5;
+}
+
+message TaskPullRequestSummary {
+  string pull_request_id = 1;
+  string workspace_repo_id = 2;
+  int64 pr_number = 3;
+  string title = 4;
+  string author = 5;
+  string state = 6;
+  string base_ref = 7;
+  string head_ref = 8;
+  string base_oid = 9;
+  string head_oid = 10;
+  bool watched = 11;
+  string checks_json = 12;
+  int64 synced_at_ms = 13;
 }
 
 message Task {
   TaskSummary summary = 1;
-  string workspace_id = 2;
-  string description = 3;
-  repeated TaskCheckout checkouts = 4;
+  string task_rel_path = 2;
+  string main_conversation_id = 3;
+  repeated ConversationSummary child_conversations = 4;
+  repeated ConversationSummary review_conversations = 5;
+  repeated TaskRepo repos = 6;
+  repeated TaskArtifactLink artifacts = 7;
+  repeated TaskPullRequestSummary pull_requests = 8;
 }
 
-message ListWorkspacesRequest {}
+message RepoBasePin {
+  string workspace_repo_id = 1;
+  string base_ref = 2;
+}
+
+enum TaskDiffMode {
+  TASK_DIFF_MODE_UNSPECIFIED = 0;
+  TASK_DIFF_MODE_AGAINST_BASE = 1;
+  TASK_DIFF_MODE_UNCOMMITTED = 2;
+  TASK_DIFF_MODE_ATTEMPT_CHECKPOINT = 3;
+}
+
+message RepoDiff {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string base_oid = 3;
+  string head_oid = 4;
+  string unified_patch = 5;
+  int32 lines_added = 6;
+  int32 lines_deleted = 7;
+  bool dirty = 8;
+}
+
+message ListWorkspacesRequest {
+  string profile_id = 1;
+}
+
 message ListWorkspacesResponse {
   repeated WorkspaceSummary workspaces = 1;
 }
@@ -59,16 +146,47 @@ message GetWorkspaceRequest {
 
 message CreateWorkspaceRequest {
   string command_id = 1;
-  string name = 2;
-  repeated string clone_urls = 3;
+  string profile_id = 2;
+  string name = 3;
+  repeated string clone_urls = 4;
+  string routing_rules_json = 5;
+}
+
+message DeleteWorkspaceRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+}
+
+message DeleteWorkspaceResponse {
+  bool deleted = 1;
+}
+
+message AddWorkspaceRepoRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string clone_url = 3;
+}
+
+message RemoveWorkspaceRepoRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string workspace_repo_id = 3;
+}
+
+message RefreshRepoIndexRequest {
+  string command_id = 1;
+  string workspace_id = 2;
 }
 
 message CreateTaskRequest {
   string command_id = 1;
   string workspace_id = 2;
   string title = 3;
-  string description = 4;
-  repeated string repository_ids = 5;
+  string source_chat_id = 4;
+  string source_attempt_id = 5;
+  repeated RepoBasePin base_pins = 6;
+  repeated string artifact_ids = 7;
+  string initial_prompt = 8;
 }
 
 message GetTaskRequest {
@@ -76,12 +194,62 @@ message GetTaskRequest {
   string task_id = 2;
 }
 
+message UpdateTaskStateRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string user_state = 4;
+}
+
+message CleanupDirtyRepoWarning {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  bool has_uncommitted_changes = 3;
+  int32 local_only_commit_count = 4;
+}
+
+message CleanupTaskRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  bool confirm = 4;
+}
+
+message CleanupTaskResponse {
+  string task_id = 1;
+  string cleanup_op = 2;
+  string cleanup_phase = 3;
+  bool deleted = 4;
+  repeated CleanupDirtyRepoWarning warnings = 5;
+}
+
+message GetTaskDiffRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  TaskDiffMode mode = 3;
+  string attempt_id = 4;
+  string workspace_repo_id = 5;
+}
+
+message GetTaskDiffResponse {
+  string task_id = 1;
+  TaskDiffMode mode = 2;
+  repeated RepoDiff repos = 3;
+}
+
 service WorkspaceService {
-  rpc GetSampleDiff(SampleDiffRequest) returns (SampleDiffResponse);
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
+  rpc AddWorkspaceRepo(AddWorkspaceRepoRequest) returns (Workspace);
+  rpc RemoveWorkspaceRepo(RemoveWorkspaceRepoRequest) returns (Workspace);
+  rpc RefreshRepoIndex(RefreshRepoIndexRequest) returns (Workspace);
   rpc CreateTask(CreateTaskRequest) returns (Task);
   rpc GetTask(GetTaskRequest) returns (Task);
   rpc RetryTaskCheckouts(GetTaskRequest) returns (Task);
+  rpc UpdateTaskState(UpdateTaskStateRequest) returns (Task);
+  rpc ArchiveTask(CleanupTaskRequest) returns (CleanupTaskResponse);
+  rpc DeleteTask(CleanupTaskRequest) returns (CleanupTaskResponse);
+  rpc GetTaskDiff(GetTaskDiffRequest) returns (GetTaskDiffResponse);
 }

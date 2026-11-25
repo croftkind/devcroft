@@ -7,8 +7,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let protos = [
         proto_root.join("devcroft/v1/host.proto"),
         proto_root.join("devcroft/v1/thread.proto"),
-        proto_root.join("devcroft/v1/terminal.proto"),
         proto_root.join("devcroft/v1/workspace.proto"),
+        proto_root.join("devcroft/v1/terminal.proto"),
+        proto_root.join("devcroft/v1/content.proto"),
     ];
 
     println!("cargo:rerun-if-changed={}", proto_root.display());

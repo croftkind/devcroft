@@ -1,0 +1,514 @@
+use std::{collections::HashSet, sync::Arc};
+
+use devcroft_next_protocol::v1::{
+    EventEnvelope, InboxItem, ListInboxRequest, ListInboxResponse, MarkInboxReadRequest,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::json;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Status;
+use uuid::Uuid;
+
+use crate::{
+    db::{
+        EventBus, HostDb, WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
+        scope_matches,
+    },
+    error::{HostError, hash_payload, now_ms, require_text},
+};
+
+const INBOX_SCOPE: &str = "inbox";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReconcileInboxSummary {
+    pub upserted: usize,
+    pub resolved: usize,
+    pub failed_workspaces: usize,
+}
+
+#[derive(Debug)]
+struct ReconciledSignal {
+    workspace_id: String,
+    task_id: String,
+    conversation_id: String,
+    source_kind: &'static str,
+    source_id: String,
+    severity: &'static str,
+    title: String,
+    body: String,
+}
+
+pub struct InboxManager {
+    host_db: Arc<HostDb>,
+    workspaces: Arc<WorkspaceRegistry>,
+    events: Arc<EventBus>,
+}
+
+impl InboxManager {
+    pub fn new(
+        host_db: Arc<HostDb>,
+        workspaces: Arc<WorkspaceRegistry>,
+        events: Arc<EventBus>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host_db,
+            workspaces,
+            events,
+        })
+    }
+
+    /// Reconciles actionable workspace states (pending `runtime_requests`, blocked `delegations`,
+    /// and `uncertain` attempts) from all readable `<ws>/workspace.db` stores into
+    /// `host.db.inbox_items`. Any workspace whose database cannot be read is preserved untouched
+    /// so outstanding attention items are never erroneously resolved.
+    pub fn reconcile_on_startup(&self) -> Result<ReconcileInboxSummary, HostError> {
+        let scan = self.workspaces.scan_workspaces()?;
+        let mut failed_workspace_ids = HashSet::new();
+        for (workspace_id, error) in &scan.failed {
+            eprintln!(
+                "Inbox reconciliation skipped unreadable workspace '{workspace_id}': {error}"
+            );
+            failed_workspace_ids.insert(workspace_id.clone());
+        }
+
+        let mut live_signals = Vec::new();
+        for ws_db in scan.opened {
+            let workspace_id = ws_db.workspace_id().to_owned();
+            let ws_signals = ws_db.with_conn(|conn| {
+                let mut collected = Vec::new();
+
+                // 1. Pending approval/question runtime_requests
+                let mut req_stmt = conn.prepare(
+                    "SELECT rr.runtime_request_id, rr.conversation_id, COALESCE(c.task_id, ''),
+                            rr.kind, rr.title, rr.detail
+                     FROM runtime_requests rr
+                     JOIN conversations c ON c.conversation_id = rr.conversation_id
+                     WHERE rr.status = 'pending'",
+                )?;
+                let mut rows = req_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let kind: String = row.get(3)?;
+                    let raw_title: String = row.get(4)?;
+                    let title = if raw_title.trim().is_empty() {
+                        format!("Pending {kind} request")
+                    } else {
+                        raw_title
+                    };
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(2)?,
+                        conversation_id: row.get(1)?,
+                        source_kind: "runtime_request",
+                        source_id: row.get(0)?,
+                        severity: "attention",
+                        title,
+                        body: row.get(5)?,
+                    });
+                }
+
+                // 2. Unresolved blocked delegations
+                let mut del_stmt = conn.prepare(
+                    "SELECT delegation_id, task_id, child_conversation_id, result_summary
+                     FROM delegations
+                     WHERE status = 'blocked'",
+                )?;
+                let mut rows = del_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let body: String = row.get(3)?;
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(1)?,
+                        conversation_id: row.get(2)?,
+                        source_kind: "delegation_blocker",
+                        source_id: row.get(0)?,
+                        severity: "attention",
+                        title: "Child thread blocked".to_owned(),
+                        body,
+                    });
+                }
+
+                // 3. Uncertain attempts retaining locks or needing operator resolution
+                let mut att_stmt = conn.prepare(
+                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.task_id, ''),
+                            a.error_message, a.locked_repos_json
+                     FROM attempts a
+                     JOIN work_requests wr ON wr.request_id = a.request_id
+                     JOIN conversations c ON c.conversation_id = wr.conversation_id
+                     WHERE a.status = 'uncertain'",
+                )?;
+                let mut rows = att_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let err_msg: String = row.get(3)?;
+                    let locked_json: String = row.get(4)?;
+                    let body = if !err_msg.trim().is_empty() {
+                        err_msg
+                    } else {
+                        format!("Attempt stopped in uncertain state (locked repos: {locked_json})")
+                    };
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(2)?,
+                        conversation_id: row.get(1)?,
+                        source_kind: "uncertain_attempt",
+                        source_id: row.get(0)?,
+                        severity: "error",
+                        title: "Uncertain attempt requires resolution".to_owned(),
+                        body,
+                    });
+                }
+
+                Ok(collected)
+            });
+
+            match ws_signals {
+                Ok(mut signals) => live_signals.append(&mut signals),
+                Err(error) => {
+                    eprintln!(
+                        "Inbox reconciliation skipped workspace '{workspace_id}' after query error: {error}"
+                    );
+                    failed_workspace_ids.insert(workspace_id);
+                }
+            }
+        }
+
+        let live_keys: HashSet<(String, String, String)> = live_signals
+            .iter()
+            .map(|sig| {
+                (
+                    sig.workspace_id.clone(),
+                    sig.source_kind.to_owned(),
+                    sig.source_id.clone(),
+                )
+            })
+            .collect();
+
+        let failed_count = failed_workspace_ids.len();
+        let (summary, _) = self.host_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let mut summary = ReconcileInboxSummary {
+                    upserted: 0,
+                    resolved: 0,
+                    failed_workspaces: failed_count,
+                };
+
+                for sig in &live_signals {
+                    let inbox_item_id = format!("inb-{}", Uuid::new_v4());
+                    tx.execute(
+                        "INSERT INTO inbox_items (
+                             inbox_item_id, workspace_id, task_id, conversation_id,
+                             source_kind, source_id, severity, title, body,
+                             read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?10)
+                         ON CONFLICT(workspace_id, source_kind, source_id) DO UPDATE SET
+                             task_id = excluded.task_id,
+                             conversation_id = excluded.conversation_id,
+                             severity = excluded.severity,
+                             title = excluded.title,
+                             body = excluded.body,
+                             resolved_at_ms = NULL,
+                             updated_at_ms = excluded.updated_at_ms",
+                        params![
+                            inbox_item_id,
+                            sig.workspace_id,
+                            sig.task_id,
+                            sig.conversation_id,
+                            sig.source_kind,
+                            sig.source_id,
+                            sig.severity,
+                            sig.title,
+                            sig.body,
+                            now
+                        ],
+                    )?;
+                    summary.upserted += 1;
+                }
+
+                let mut existing_stmt = tx.prepare(
+                    "SELECT inbox_item_id, workspace_id, source_kind, source_id
+                     FROM inbox_items
+                     WHERE resolved_at_ms IS NULL
+                       AND source_kind IN ('runtime_request', 'delegation_blocker', 'uncertain_attempt')",
+                )?;
+                let stale_ids: Vec<String> = existing_stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .filter(|(_, ws, kind, src)| {
+                        !failed_workspace_ids.contains(ws)
+                            && !live_keys.contains(&(ws.clone(), kind.clone(), src.clone()))
+                    })
+                    .map(|(id, _, _, _)| id)
+                    .collect();
+                drop(existing_stmt);
+
+                for stale_id in stale_ids {
+                    tx.execute(
+                        "UPDATE inbox_items SET resolved_at_ms = ?1, updated_at_ms = ?1 WHERE inbox_item_id = ?2",
+                        params![now, stale_id],
+                    )?;
+                    summary.resolved += 1;
+                }
+
+                let event = if summary.upserted > 0 || summary.resolved > 0 {
+                    Some(append_stream_event(
+                        tx,
+                        INBOX_SCOPE,
+                        "inbox_reconciled",
+                        &json!({
+                            "upserted": summary.upserted,
+                            "resolved": summary.resolved,
+                            "failed_workspaces": summary.failed_workspaces,
+                        }),
+                    )?)
+                } else {
+                    None
+                };
+
+                Ok((summary, event))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(summary)
+    }
+
+    pub fn list(&self, req: &ListInboxRequest) -> Result<ListInboxResponse, HostError> {
+        let limit = if req.limit <= 0 {
+            200
+        } else {
+            req.limit.min(1000)
+        };
+        let workspace_filter = req.workspace_id.trim().to_owned();
+        let high_water_seq = self.host_db.high_water_seq()?;
+
+        let items = self.host_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                        source_kind, source_id, severity, title, body,
+                        read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+                 FROM inbox_items
+                 WHERE (?1 = 1 OR resolved_at_ms IS NULL)
+                   AND (?2 = 0 OR read_at_ms IS NULL)
+                   AND (?3 = '' OR workspace_id = ?3)
+                 ORDER BY updated_at_ms DESC, created_at_ms DESC
+                 LIMIT ?4",
+            )?;
+            let mut rows = stmt.query(params![
+                i64::from(req.include_resolved),
+                i64::from(req.unread_only),
+                workspace_filter,
+                limit
+            ])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(row_to_inbox_item(row)?);
+            }
+            Ok(out)
+        })?;
+
+        Ok(ListInboxResponse {
+            items,
+            high_water_seq,
+        })
+    }
+
+    pub fn mark_read(&self, req: &MarkInboxReadRequest) -> Result<InboxItem, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let inbox_item_id = require_text(&req.inbox_item_id, "inbox_item_id is required")?;
+        let payload_hash = hash_payload(&json!({
+            "inbox_item_id": inbox_item_id,
+            "read": req.read,
+        }));
+
+        let (item, _) = self.host_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, "mark_inbox_read", &payload_hash)?.is_some() {
+                    let item = load_inbox_item(tx, inbox_item_id)?.ok_or_else(|| {
+                        HostError::NotFound(format!("inbox item '{inbox_item_id}' was not found"))
+                    })?;
+                    return Ok((item, None));
+                }
+
+                if load_inbox_item(tx, inbox_item_id)?.is_none() {
+                    return Err(HostError::NotFound(format!(
+                        "inbox item '{inbox_item_id}' was not found"
+                    )));
+                }
+
+                let now = now_ms();
+                let read_at: Option<i64> = if req.read { Some(now) } else { None };
+                tx.execute(
+                    "UPDATE inbox_items
+                     SET read_at_ms = ?1, updated_at_ms = ?2
+                     WHERE inbox_item_id = ?3",
+                    params![read_at, now, inbox_item_id],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    INBOX_SCOPE,
+                    "inbox_item_updated",
+                    &json!({ "inbox_item_id": inbox_item_id, "read": req.read }),
+                )?;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "mark_inbox_read",
+                    &payload_hash,
+                    &json!({ "inbox_item_id": inbox_item_id, "read": req.read }).to_string(),
+                )?;
+                let item = load_inbox_item(tx, inbox_item_id)?.ok_or_else(|| {
+                    HostError::NotFound(format!("inbox item '{inbox_item_id}' was not found"))
+                })?;
+                Ok((item, Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(item)
+    }
+
+    pub fn subscribe(
+        &self,
+        after_seq: i64,
+    ) -> Result<ReceiverStream<Result<EventEnvelope, Status>>, HostError> {
+        let mut live_rx = self.events.subscribe_host();
+        let (resnapshot_required, replay) = self.host_db.replay_events(INBOX_SCOPE, after_seq)?;
+        let (tx, rx) = mpsc::channel(256);
+
+        tokio::spawn(async move {
+            if resnapshot_required {
+                let _ = tx
+                    .send(Ok(EventEnvelope {
+                        seq: 0,
+                        scope: INBOX_SCOPE.to_owned(),
+                        kind: "resnapshot".to_owned(),
+                        payload_json: "{\"reason\":\"cursor_pruned\"}".to_owned(),
+                        resnapshot_required: true,
+                    }))
+                    .await;
+                return;
+            }
+
+            let mut last_seq = after_seq;
+            for evt in replay {
+                if evt.seq > last_seq {
+                    last_seq = evt.seq;
+                }
+                if tx.send(Ok(evt)).await.is_err() {
+                    return;
+                }
+            }
+
+            loop {
+                match live_rx.recv().await {
+                    Ok(evt) => {
+                        if !scope_matches(INBOX_SCOPE, &evt.scope) {
+                            continue;
+                        }
+                        if evt.seq > 0 {
+                            if evt.seq <= last_seq {
+                                continue;
+                            }
+                            last_seq = evt.seq;
+                        }
+                        if tx.send(Ok(evt)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx
+                            .send(Ok(EventEnvelope {
+                                seq: 0,
+                                scope: INBOX_SCOPE.to_owned(),
+                                kind: "resnapshot".to_owned(),
+                                payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
+                                resnapshot_required: true,
+                            }))
+                            .await;
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        Ok(ReceiverStream::new(rx))
+    }
+}
+
+pub fn resolve_for_workspace_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+) -> Result<Option<EventEnvelope>, HostError> {
+    let now = now_ms();
+    let updated = tx.execute(
+        "UPDATE inbox_items
+         SET resolved_at_ms = ?1, updated_at_ms = ?1
+         WHERE workspace_id = ?2 AND resolved_at_ms IS NULL",
+        params![now, workspace_id],
+    )?;
+    if updated > 0 {
+        Ok(Some(append_stream_event(
+            tx,
+            INBOX_SCOPE,
+            "inbox_workspace_resolved",
+            &json!({ "workspace_id": workspace_id, "count": updated }),
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_inbox_item(
+    conn: &rusqlite::Connection,
+    inbox_item_id: &str,
+) -> Result<Option<InboxItem>, HostError> {
+    conn.query_row(
+        "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                source_kind, source_id, severity, title, body,
+                read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+         FROM inbox_items
+         WHERE inbox_item_id = ?1",
+        params![inbox_item_id],
+        row_to_inbox_item,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
+    Ok(InboxItem {
+        inbox_item_id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        task_id: row.get(2)?,
+        conversation_id: row.get(3)?,
+        source_kind: row.get(4)?,
+        source_id: row.get(5)?,
+        severity: row.get(6)?,
+        title: row.get(7)?,
+        body: row.get(8)?,
+        read_at_ms: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+        resolved_at_ms: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
+        created_at_ms: row.get(11)?,
+        updated_at_ms: row.get(12)?,
+    })
+}

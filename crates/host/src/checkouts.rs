@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::store::Store;
+use crate::db::WorkspaceDb;
 
 /// Default checkout strategy locked in Milestone 1 (updated after empirical benchmark).
 pub const DEFAULT_CHECKOUT_STRATEGY_ID: &str = "cow_clone";
@@ -19,6 +19,7 @@ pub struct CheckoutSpec {
     pub repo_name: String,
     pub discovery_path: PathBuf,
     pub canonical_path: PathBuf,
+    pub canonical_rel_path: String,
     pub branch_name: String,
     pub base_ref: String,
     pub base_oid: String,
@@ -263,12 +264,12 @@ fn validate_checkout_git_state(
 }
 
 pub struct CheckoutManager<'a> {
-    store: &'a Store,
+    db: &'a WorkspaceDb,
 }
 
 impl<'a> CheckoutManager<'a> {
-    pub fn new(store: &'a Store) -> Self {
-        Self { store }
+    pub fn new(db: &'a WorkspaceDb) -> Self {
+        Self { db }
     }
 
     pub fn resolve_base_ref(
@@ -310,7 +311,7 @@ impl<'a> CheckoutManager<'a> {
     ) -> Result<PrepareOutcome> {
         let repos_dir = task_root.join("repos");
         fs::create_dir_all(&repos_dir)?;
-        let existing_rows = self.store.list_task_checkouts(task_id)?;
+        let existing_rows = self.db.list_task_repos(task_id)?;
 
         let mut specs = Vec::with_capacity(repos.len());
         let mut failed_repos = Vec::new();
@@ -320,6 +321,7 @@ impl<'a> CheckoutManager<'a> {
                 .find(|row| row.workspace_repo_id == repo.workspace_repo_id);
 
             let canonical_path = repos_dir.join(&repo.repo_name);
+            let canonical_rel_path = format!("tasks/{task_id}/repos/{}", repo.repo_name);
             let branch_name = existing
                 .map(|row| row.branch_name.clone())
                 .unwrap_or_else(|| format!("devcroft-next/{task_id}"));
@@ -336,11 +338,11 @@ impl<'a> CheckoutManager<'a> {
             let (base_ref, base_oid) = match base {
                 Ok(base) => base,
                 Err(error) => {
-                    self.store.upsert_task_checkout(
+                    self.db.upsert_task_repo(
                         task_id,
                         &repo.workspace_repo_id,
                         strategy.id(),
-                        &canonical_path,
+                        &canonical_rel_path,
                         &branch_name,
                         "",
                         "",
@@ -357,17 +359,18 @@ impl<'a> CheckoutManager<'a> {
                 repo_name: repo.repo_name.clone(),
                 discovery_path: repo.discovery_path.clone(),
                 canonical_path,
+                canonical_rel_path,
                 branch_name,
                 base_ref,
                 base_oid,
             };
 
-            if !existing.is_some_and(|row| row.phase == "ready") {
-                self.store.upsert_task_checkout(
+            if !existing.is_some_and(|row| row.checkout_phase == "ready") {
+                self.db.upsert_task_repo(
                     task_id,
                     &spec.workspace_repo_id,
                     strategy.id(),
-                    &spec.canonical_path,
+                    &spec.canonical_rel_path,
                     &spec.branch_name,
                     &spec.base_ref,
                     &spec.base_oid,
@@ -377,8 +380,6 @@ impl<'a> CheckoutManager<'a> {
             }
             specs.push(spec);
         }
-
-        self.store.set_task_prep_phase(task_id, "preparing")?;
 
         let mut reused_repos = Vec::new();
         let mut materialized_repos = Vec::new();
@@ -403,15 +404,11 @@ impl<'a> CheckoutManager<'a> {
             };
             match prepare() {
                 Ok(reused) => {
-                    let canonical = spec
-                        .canonical_path
-                        .canonicalize()
-                        .unwrap_or_else(|_| spec.canonical_path.clone());
-                    self.store.upsert_task_checkout(
+                    self.db.upsert_task_repo(
                         task_id,
                         &spec.workspace_repo_id,
                         strategy.id(),
-                        &canonical,
+                        &spec.canonical_rel_path,
                         &spec.branch_name,
                         &spec.base_ref,
                         &spec.base_oid,
@@ -426,11 +423,11 @@ impl<'a> CheckoutManager<'a> {
                 }
                 Err(error) => {
                     let msg = format!("{error:#}");
-                    self.store.upsert_task_checkout(
+                    self.db.upsert_task_repo(
                         task_id,
                         &spec.workspace_repo_id,
                         strategy.id(),
-                        &spec.canonical_path,
+                        &spec.canonical_rel_path,
                         &spec.branch_name,
                         &spec.base_ref,
                         &spec.base_oid,
@@ -443,9 +440,6 @@ impl<'a> CheckoutManager<'a> {
         }
 
         let ready = failed_repos.is_empty();
-        self.store
-            .set_task_prep_phase(task_id, if ready { "ready" } else { "failed" })?;
-
         Ok(PrepareOutcome {
             ready,
             reused_repos,
@@ -462,11 +456,11 @@ impl<'a> CheckoutManager<'a> {
         strategy: &dyn CheckoutStrategy,
     ) -> Result<PrepareOutcome> {
         let mut selected = Vec::new();
-        for existing in self.store.list_task_checkouts(task_id)? {
+        for existing in self.db.list_task_repos(task_id)? {
             selected.push(RepoSelection {
                 workspace_repo_id: existing.workspace_repo_id,
                 repo_name: existing.repo_name,
-                discovery_path: PathBuf::from(existing.discovery_path),
+                discovery_path: self.db.workspace_dir().join(&existing.discovery_rel_path),
                 default_branch: existing.default_branch,
                 requested_base_ref: Some(existing.base_ref),
             });
@@ -480,12 +474,13 @@ impl<'a> CheckoutManager<'a> {
         self.prepare_task_checkouts(task_id, task_root, &selected, strategy, None)
     }
 
-    /// Captures a hidden Git ref (`refs/devcroft/checkpoints/<run_id>/<phase>`) covering
+    /// Captures a hidden Git ref (`refs/devcroft/checkpoints/<attempt_id>/<phase>`) covering
     /// staged, unstaged, and untracked files without modifying `.git/index` or the worktree.
     pub fn capture_checkpoint(
         &self,
         repo_path: &Path,
-        run_id: &str,
+        canonical_rel_path: &str,
+        attempt_id: &str,
         workspace_repo_id: &str,
         phase: &str,
     ) -> Result<(String, String)> {
@@ -507,16 +502,16 @@ impl<'a> CheckoutManager<'a> {
             .ok()
             .map(|s| s.trim().to_owned());
 
-        let commit_oid = if let Some(parent) = parent_head {
+        let commit_oid = if let Some(parent) = &parent_head {
             git_commit_tree(
                 repo_path,
                 &[
                     "commit-tree",
                     &tree_oid,
                     "-p",
-                    &parent,
+                    parent,
                     "-m",
-                    &format!("devcroft checkpoint {run_id} {phase}"),
+                    &format!("devcroft checkpoint {attempt_id} {phase}"),
                 ],
             )?
         } else {
@@ -526,21 +521,33 @@ impl<'a> CheckoutManager<'a> {
                     "commit-tree",
                     &tree_oid,
                     "-m",
-                    &format!("devcroft checkpoint {run_id} {phase}"),
+                    &format!("devcroft checkpoint {attempt_id} {phase}"),
                 ],
             )?
         };
         let commit_oid = commit_oid.trim().to_owned();
+        let head_oid = parent_head.unwrap_or_else(|| commit_oid.clone());
 
-        let ref_name = format!("refs/devcroft/checkpoints/{run_id}/{phase}");
+        let ref_name = format!("refs/devcroft/checkpoints/{attempt_id}/{phase}");
         git_checked(repo_path, ["update-ref", &ref_name, &commit_oid])?;
 
         if phase == "before" {
-            self.store
-                .record_turn_checkpoint(run_id, workspace_repo_id, &ref_name, None)?;
+            self.db.record_attempt_checkpoint_before(
+                attempt_id,
+                workspace_repo_id,
+                canonical_rel_path,
+                &ref_name,
+                &commit_oid,
+                &head_oid,
+            )?;
         } else {
-            self.store
-                .record_turn_checkpoint(run_id, workspace_repo_id, "", Some(&ref_name))?;
+            self.db.record_attempt_checkpoint_after(
+                attempt_id,
+                workspace_repo_id,
+                &ref_name,
+                &commit_oid,
+                &head_oid,
+            )?;
         }
 
         Ok((ref_name, commit_oid))

@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use devcroft_next_protocol::v1::{
-    OpenTerminalRequest, TerminalExit, TerminalInfo, TerminalOutput, TerminalSnapshot,
-    terminal_output::Payload as OutputPayload,
+    OpenTerminalRequest, TerminalExit, TerminalInfo, TerminalOutput, TerminalScope,
+    TerminalSnapshot, terminal_output::Payload as OutputPayload,
 };
 use libghostty_vt::{
     fmt::{Format, Formatter, FormatterOptions},
@@ -22,6 +22,8 @@ use libghostty_vt::{
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
+
+use crate::db::WorkspaceRegistry;
 
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 30;
@@ -70,13 +72,15 @@ impl Drop for ManagedTerminal {
 
 pub struct TerminalManager {
     default_cwd: PathBuf,
+    workspaces: Arc<WorkspaceRegistry>,
     sessions: Mutex<HashMap<String, Arc<ManagedTerminal>>>,
 }
 
 impl TerminalManager {
-    pub fn new(default_cwd: PathBuf) -> Arc<Self> {
+    pub fn new(default_cwd: PathBuf, workspaces: Arc<WorkspaceRegistry>) -> Arc<Self> {
         Arc::new(Self {
             default_cwd,
+            workspaces,
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -92,11 +96,9 @@ impl TerminalManager {
         } else {
             req.rows.min(u16::MAX as u32) as u16
         };
-        let cwd = if req.cwd.trim().is_empty() {
-            self.default_cwd.clone()
-        } else {
-            PathBuf::from(&req.cwd)
-        };
+
+        let scope = TerminalScope::try_from(req.scope).unwrap_or(TerminalScope::Unspecified);
+        let cwd = self.resolve_cwd(req, scope)?;
         ensure!(
             cwd.exists(),
             "terminal cwd does not exist: {}",
@@ -128,8 +130,6 @@ impl TerminalManager {
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        command.env("TERM_PROGRAM", "devcroft-next");
-        command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
 
         let child = pair
             .slave
@@ -137,160 +137,219 @@ impl TerminalManager {
             .context("spawn terminal process")?;
         drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
-        let writer = Arc::new(Mutex::new(
-            pair.master.take_writer().context("open PTY writer")?,
-        ));
+        let reader = pair.master.try_clone_reader().context("clone PTY reader")?;
+        let writer = pair.master.take_writer().context("take PTY writer")?;
 
         let terminal_id = format!("term-{}", Uuid::new_v4());
         let label = if req.label.trim().is_empty() {
-            terminal_id.clone()
+            cwd.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("shell")
+                .to_owned()
         } else {
             req.label.clone()
         };
 
-        let alive = Arc::new(AtomicBool::new(true));
-        let exit_code = Arc::new(Mutex::new(None));
-        let stream_offset = Arc::new(AtomicU64::new(0));
-        let (broadcast_tx, _) = broadcast::channel(512);
-        let (vt_tx, vt_rx) = std_mpsc::channel::<VtCommand>();
-
-        let vt_writer = Arc::clone(&writer);
-        let grid_size = Arc::new(Mutex::new((cols, rows)));
-        let vt_grid_size = Arc::clone(&grid_size);
-
-        thread::Builder::new()
-            .name(format!("vt-{}", &terminal_id[..12.min(terminal_id.len())]))
-            .spawn(move || {
-                run_vt_thread(cols, rows, vt_rx, vt_writer, vt_grid_size);
-            })
-            .context("spawn host libghostty-vt thread")?;
-
-        let reader_vt_tx = vt_tx.clone();
-        let reader_broadcast_tx = broadcast_tx.clone();
-        let reader_offset = Arc::clone(&stream_offset);
-        let reader_alive = Arc::clone(&alive);
-        let reader_exit = Arc::clone(&exit_code);
-        thread::Builder::new()
-            .name(format!(
-                "pty-read-{}",
-                &terminal_id[..12.min(terminal_id.len())]
-            ))
-            .spawn(move || {
-                let mut buffer = [0_u8; 16 * 1024];
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(len) => {
-                            let bytes = buffer[..len].to_vec();
-                            let _ = reader_vt_tx.send(VtCommand::Feed(bytes.clone()));
-                            let offset = reader_offset.fetch_add(1, Ordering::AcqRel) + 1;
-                            let _ =
-                                reader_broadcast_tx.send(TerminalBroadcast::Data { offset, bytes });
-                        }
-                    }
-                }
-                reader_alive.store(false, Ordering::Release);
-                let exit = TerminalExit {
-                    exit_code: 0,
-                    has_exit_code: false,
-                };
-                *reader_exit.lock().expect("exit lock") = Some(exit);
-                let _ = reader_broadcast_tx.send(TerminalBroadcast::Exit { exit_code: None });
-            })
-            .context("spawn PTY reader thread")?;
-
         let info = TerminalInfo {
             terminal_id: terminal_id.clone(),
+            scope: scope as i32,
+            workspace_id: req.workspace_id.clone(),
+            task_id: req.task_id.clone(),
+            repo_name: req.repo_name.clone(),
             cwd: cwd.to_string_lossy().into_owned(),
             cols: cols as u32,
             rows: rows as u32,
             label,
             alive: true,
         };
-        let session = Arc::new(ManagedTerminal {
+
+        let writer = Arc::new(Mutex::new(writer));
+        let grid_size = Arc::new(Mutex::new((cols, rows)));
+        let (vt_tx, vt_rx) = std_mpsc::channel::<VtCommand>();
+        let vt_writer = Arc::clone(&writer);
+        let vt_grid = Arc::clone(&grid_size);
+        thread::Builder::new()
+            .name("devcroft-ghostty-vt".to_owned())
+            .spawn(move || run_vt_thread(cols, rows, vt_rx, vt_writer, vt_grid))
+            .context("spawn ghostty vt worker")?;
+
+        let (broadcast_tx, _) = broadcast::channel::<TerminalBroadcast>(1024);
+        let alive = Arc::new(AtomicBool::new(true));
+        let exit_code = Arc::new(Mutex::new(None::<TerminalExit>));
+        let stream_offset = Arc::new(AtomicU64::new(0));
+
+        let managed = Arc::new(ManagedTerminal {
             info: Mutex::new(info.clone()),
-            alive,
-            exit_code,
-            stream_offset,
+            alive: Arc::clone(&alive),
+            exit_code: Arc::clone(&exit_code),
+            stream_offset: Arc::clone(&stream_offset),
             master: Mutex::new(pair.master),
             writer,
-            vt_tx,
-            broadcast_tx,
+            vt_tx: vt_tx.clone(),
+            broadcast_tx: broadcast_tx.clone(),
             child: Mutex::new(Some(child)),
         });
 
         self.sessions
             .lock()
-            .expect("sessions lock")
-            .insert(terminal_id, session);
+            .expect("terminal sessions lock")
+            .insert(terminal_id.clone(), Arc::clone(&managed));
+
+        spawn_pty_reader(
+            reader,
+            Arc::clone(&managed),
+            vt_tx,
+            broadcast_tx,
+            alive,
+            exit_code,
+            stream_offset,
+        );
+
         Ok(info)
     }
 
-    pub fn list(&self) -> Vec<TerminalInfo> {
-        let guard = self.sessions.lock().expect("sessions lock");
-        guard
+    fn resolve_cwd(&self, req: &OpenTerminalRequest, scope: TerminalScope) -> Result<PathBuf> {
+        if !req.cwd.trim().is_empty() {
+            return Ok(PathBuf::from(req.cwd.trim()));
+        }
+        match scope {
+            TerminalScope::WorkspaceRoot => {
+                ensure!(
+                    !req.workspace_id.trim().is_empty(),
+                    "workspace_id is required for workspace_root terminal"
+                );
+                let ws_dir = self
+                    .workspaces
+                    .workspace_dir(req.workspace_id.trim())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let repos_dir = ws_dir.join("repos");
+                if req.repo_name.trim().is_empty() {
+                    Ok(repos_dir)
+                } else {
+                    Ok(repos_dir.join(req.repo_name.trim()))
+                }
+            }
+            TerminalScope::TaskScoped => {
+                ensure!(
+                    !req.workspace_id.trim().is_empty() && !req.task_id.trim().is_empty(),
+                    "workspace_id and task_id are required for task_scoped terminal"
+                );
+                let ws_dir = self
+                    .workspaces
+                    .workspace_dir(req.workspace_id.trim())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let task_repos_dir = ws_dir.join("tasks").join(req.task_id.trim()).join("repos");
+                if req.repo_name.trim().is_empty() {
+                    Ok(task_repos_dir)
+                } else {
+                    Ok(task_repos_dir.join(req.repo_name.trim()))
+                }
+            }
+            TerminalScope::Unspecified => Ok(self.default_cwd.clone()),
+        }
+    }
+
+    pub fn list(&self, workspace_id: &str, task_id: &str) -> Vec<TerminalInfo> {
+        let ws_filter = workspace_id.trim();
+        let task_filter = task_id.trim();
+        self.sessions
+            .lock()
+            .expect("terminal sessions lock")
             .values()
-            .map(|session| {
-                let mut info = session.info.lock().expect("info lock").clone();
-                info.alive = session.alive.load(Ordering::Acquire);
-                info
+            .filter_map(|sess| {
+                let mut info = sess.info.lock().expect("info lock").clone();
+                info.alive = sess.alive.load(Ordering::SeqCst);
+                if !ws_filter.is_empty() && info.workspace_id != ws_filter {
+                    return None;
+                }
+                if !task_filter.is_empty() && info.task_id != task_filter {
+                    return None;
+                }
+                Some(info)
             })
             .collect()
     }
 
-    pub fn close(&self, terminal_id: &str) -> bool {
-        let removed = self
-            .sessions
+    pub fn has_active_for_repo(&self, workspace_id: &str, repo_name: &str) -> bool {
+        self.sessions
             .lock()
-            .expect("sessions lock")
-            .remove(terminal_id);
-        removed.is_some()
+            .expect("terminal sessions lock")
+            .values()
+            .any(|sess| {
+                if !sess.alive.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let info = sess.info.lock().expect("info lock");
+                info.workspace_id == workspace_id
+                    && (info.repo_name == repo_name
+                        || info.scope == TerminalScope::WorkspaceRoot as i32
+                            && info.repo_name.is_empty())
+            })
+    }
+
+    pub fn close_for_workspace(&self, workspace_id: &str) -> usize {
+        let mut guard = self.sessions.lock().expect("terminal sessions lock");
+        let ids: Vec<String> = guard
+            .iter()
+            .filter_map(|(id, sess)| {
+                let info = sess.info.lock().expect("info lock");
+                (info.workspace_id == workspace_id).then(|| id.clone())
+            })
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            guard.remove(&id);
+        }
+        count
+    }
+
+    pub fn close(&self, terminal_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("terminal sessions lock")
+            .remove(terminal_id)
+            .is_some()
     }
 
     pub fn close_all(&self) {
-        self.sessions.lock().expect("sessions lock").clear();
+        self.sessions
+            .lock()
+            .expect("terminal sessions lock")
+            .clear();
     }
 
-    pub async fn attach(
-        &self,
-        terminal_id: &str,
-        initial_cols: u32,
-        initial_rows: u32,
-    ) -> Result<AttachState> {
+    pub async fn attach(&self, terminal_id: &str, cols: u32, rows: u32) -> Result<AttachState> {
         let session = self
             .sessions
             .lock()
-            .expect("sessions lock")
+            .expect("terminal sessions lock")
             .get(terminal_id)
             .cloned()
             .with_context(|| format!("terminal {terminal_id} not found"))?;
 
-        if initial_cols > 0 && initial_rows > 0 {
-            let _ = self.resize(terminal_id, initial_cols, initial_rows);
+        if cols > 0 && rows > 0 {
+            let _ = self.resize(terminal_id, cols, rows);
         }
 
-        // Subscribe before capturing the VT snapshot so no byte between snapshot and live stream is lost.
         let stream_rx = session.broadcast_tx.subscribe();
-        let stream_offset = session.stream_offset.load(Ordering::Acquire);
         let (tx, rx) = oneshot::channel();
         session
             .vt_tx
             .send(VtCommand::Snapshot(tx))
-            .context("send VT snapshot request")?;
-        let (cols, rows, vt_bytes) = rx.await.context("await VT snapshot")??;
-        let exit = if !session.alive.load(Ordering::Acquire) {
-            *session.exit_code.lock().expect("exit lock")
-        } else {
-            None
-        };
+            .map_err(|_| anyhow::anyhow!("terminal emulator worker stopped"))?;
+        let (snap_cols, snap_rows, vt_bytes) = rx
+            .await
+            .context("wait for terminal snapshot")?
+            .context("render terminal snapshot")?;
+        let offset = session.stream_offset.load(Ordering::SeqCst);
+        let exit = session.exit_code.lock().expect("exit lock").clone();
 
         Ok(AttachState {
             snapshot: TerminalSnapshot {
-                cols: cols as u32,
-                rows: rows as u32,
+                cols: snap_cols as u32,
+                rows: snap_rows as u32,
                 vt_bytes,
-                stream_offset,
+                stream_offset: offset,
             },
             stream_rx,
             exit,
@@ -301,27 +360,26 @@ impl TerminalManager {
         let session = self
             .sessions
             .lock()
-            .expect("sessions lock")
+            .expect("terminal sessions lock")
             .get(terminal_id)
             .cloned()
             .with_context(|| format!("terminal {terminal_id} not found"))?;
-        let mut writer = session.writer.lock().expect("pty writer lock");
+        let mut writer = session.writer.lock().expect("writer lock");
         writer.write_all(data)?;
         writer.flush()?;
         Ok(())
     }
 
     pub fn resize(&self, terminal_id: &str, cols: u32, rows: u32) -> Result<()> {
-        let cols = cols.clamp(1, u16::MAX as u32) as u16;
+        let cols = cols.clamp(2, u16::MAX as u32) as u16;
         let rows = rows.clamp(1, u16::MAX as u32) as u16;
         let session = self
             .sessions
             .lock()
-            .expect("sessions lock")
+            .expect("terminal sessions lock")
             .get(terminal_id)
             .cloned()
             .with_context(|| format!("terminal {terminal_id} not found"))?;
-
         session
             .master
             .lock()
@@ -337,21 +395,6 @@ impl TerminalManager {
         info.cols = cols as u32;
         info.rows = rows as u32;
         Ok(())
-    }
-}
-
-pub fn broadcast_to_output(evt: TerminalBroadcast, min_offset: u64) -> Option<TerminalOutput> {
-    match evt {
-        TerminalBroadcast::Data { offset, bytes } if offset > min_offset => Some(TerminalOutput {
-            payload: Some(OutputPayload::Data(bytes)),
-        }),
-        TerminalBroadcast::Data { .. } => None,
-        TerminalBroadcast::Exit { exit_code } => Some(TerminalOutput {
-            payload: Some(OutputPayload::Exit(TerminalExit {
-                exit_code: exit_code.unwrap_or(0),
-                has_exit_code: exit_code.is_some(),
-            })),
-        }),
     }
 }
 
@@ -418,4 +461,72 @@ fn snapshot_vt(terminal: &Terminal<'_, '_>) -> Result<(u16, u16, Vec<u8>)> {
     let mut formatter = Formatter::new(terminal, opts)?;
     let bytes = formatter.format_alloc(None)?;
     Ok((cols, rows, bytes.to_vec()))
+}
+
+fn spawn_pty_reader(
+    mut reader: Box<dyn Read + Send>,
+    session: Arc<ManagedTerminal>,
+    vt_tx: std_mpsc::Sender<VtCommand>,
+    broadcast_tx: broadcast::Sender<TerminalBroadcast>,
+    alive: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<TerminalExit>>>,
+    stream_offset: Arc<AtomicU64>,
+) {
+    thread::Builder::new()
+        .name("devcroft-pty-reader".to_owned())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = buf[..n].to_vec();
+                        let end_offset =
+                            stream_offset.fetch_add(n as u64, Ordering::SeqCst) + n as u64;
+                        let _ = vt_tx.send(VtCommand::Feed(chunk.clone()));
+                        let _ = broadcast_tx.send(TerminalBroadcast::Data {
+                            offset: end_offset,
+                            bytes: chunk,
+                        });
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let code = session
+                .child
+                .lock()
+                .expect("child lock")
+                .as_mut()
+                .and_then(|child| child.wait().ok())
+                .map(|status| status.exit_code() as i32);
+
+            let exit = TerminalExit {
+                exit_code: code.unwrap_or_default(),
+                has_exit_code: code.is_some(),
+            };
+            *exit_code.lock().expect("exit lock") = Some(exit);
+            alive.store(false, Ordering::SeqCst);
+            let _ = broadcast_tx.send(TerminalBroadcast::Exit { exit_code: code });
+        })
+        .expect("spawn PTY reader thread");
+}
+
+pub fn broadcast_to_output(evt: TerminalBroadcast, min_offset: u64) -> Option<TerminalOutput> {
+    match evt {
+        TerminalBroadcast::Data { offset, bytes } => {
+            if offset <= min_offset {
+                return None;
+            }
+            Some(TerminalOutput {
+                payload: Some(OutputPayload::Data(bytes)),
+            })
+        }
+        TerminalBroadcast::Exit { exit_code } => Some(TerminalOutput {
+            payload: Some(OutputPayload::Exit(TerminalExit {
+                exit_code: exit_code.unwrap_or_default(),
+                has_exit_code: exit_code.is_some(),
+            })),
+        }),
+    }
 }

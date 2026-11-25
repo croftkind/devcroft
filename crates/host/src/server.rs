@@ -8,26 +8,47 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use devcroft_next_client::Paths;
+use devcroft_next_client::{Paths, save_data_dir_selection};
 use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
     v1::{
-        AnswerRequestRequest, AnswerRequestResponse, CancelRunRequest, CancelRunResponse,
-        CloseTerminalRequest, CloseTerminalResponse, CreateTaskRequest, CreateWorkspaceRequest,
-        EventEnvelope, GetTaskRequest, GetThreadRequest, GetWorkspaceRequest, ListTerminalsRequest,
-        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, OpenTerminalRequest,
-        SampleDiffRequest, SampleDiffResponse, StartRunRequest, StartRunResponse,
-        SubscribeEventsRequest, Task, TerminalInfo, TerminalInput, TerminalOutput, ThreadSnapshot,
-        Workspace,
+        AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse, CancelAttemptRequest,
+        CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
+        CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
+        CreateWorkspaceRequest, DataDirectoryInfo, DeleteProfileRequest, DeleteProfileResponse,
+        DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse,
+        EventEnvelope, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
+        GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
+        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceRequest, HealthRequest, HealthResponse,
+        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactsRequest,
+        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
+        ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
+        ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
+        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
+        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
+        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
+        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
+        RetryAttemptResponse, SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest,
+        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse,
+        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
+        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
+        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskStateRequest, UpsertArtifactRequest,
+        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
+        inbox_service_server::{InboxService, InboxServiceServer},
+        profile_service_server::{ProfileService, ProfileServiceServer},
         terminal_input::Payload as InputPayload,
         terminal_output::Payload as OutputPayload,
         terminal_service_server::{TerminalService, TerminalServiceServer},
         thread_service_server::{ThreadService, ThreadServiceServer},
+        workspace_content_service_server::{
+            WorkspaceContentService, WorkspaceContentServiceServer,
+        },
         workspace_service_server::{WorkspaceService, WorkspaceServiceServer},
     },
 };
@@ -43,13 +64,17 @@ use uuid::Uuid;
 
 use crate::{
     checkouts::DEFAULT_CHECKOUT_STRATEGY_ID,
-    runs::RunOrchestrator,
-    store::{Store, StoreError},
+    db::{EventBus, HostDb, WorkspaceRegistry},
+    error::HostError,
+    inbox::InboxManager,
+    profiles::ProfileManager,
     terminal::{TerminalManager, broadcast_to_output},
+    threads::ThreadManager,
     workspaces::WorkspaceManager,
 };
 
 pub fn serve(paths: &Paths) -> Result<()> {
+    let started_at = Instant::now();
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -83,14 +108,49 @@ pub fn serve(paths: &Paths) -> Result<()> {
 
     paths.create_runtime()?;
     let host_id = load_host_id(&paths.root)?;
-    let store = Arc::new(Store::open(&paths.root)?);
-    let orchestrator = RunOrchestrator::new(Arc::clone(&store));
-    let workspace_manager = WorkspaceManager::new(store, paths.root.clone());
-    if let Err(error) = workspace_manager.recover_interrupted_creations() {
+    let host_db = Arc::new(HostDb::open(&paths.root)?);
+    let event_bus = EventBus::new();
+    let registry = Arc::new(WorkspaceRegistry::new(
+        paths.root.clone(),
+        Arc::clone(&host_db),
+    ));
+    let profile_manager = Arc::new(ProfileManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&event_bus),
+    ));
+    let inbox_manager = InboxManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&event_bus),
+    );
+    let terminal_cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
+    let terminal_manager = TerminalManager::new(terminal_cwd, Arc::clone(&registry));
+    let workspace_manager = Arc::new(WorkspaceManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&profile_manager),
+        Arc::clone(&terminal_manager),
+        Arc::clone(&event_bus),
+    ));
+    let thread_manager = ThreadManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&profile_manager),
+        Arc::clone(&event_bus),
+    );
+
+    if let Err(error) = workspace_manager.recover_interrupted_operations() {
         eprintln!("Recover interrupted workspace setup: {error:#}");
     }
-    let terminal_cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
-    let terminal_manager = TerminalManager::new(terminal_cwd);
+    if let Err(error) = inbox_manager.reconcile_on_startup() {
+        eprintln!("Reconcile inbox on startup: {error:#}");
+    }
+
+    let active_data_dir = paths.root.clone();
+    let overridden_by_env = std::env::var_os("DEVCROFT_NEXT_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .is_some();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -98,33 +158,42 @@ pub fn serve(paths: &Paths) -> Result<()> {
         .context("create host Tokio runtime")?;
 
     runtime.block_on(async move {
-        orchestrator
-            .reconcile_and_resume()
-            .context("reconcile persisted runs on host startup")?;
-
         let (listener, _socket_guard) = bind_unix_listener(&paths.socket)?;
         let shutdown = Arc::new(Notify::new());
 
         let host_svc = HostServiceImpl {
             host_id,
+            started_at,
+            active_data_dir,
+            overridden_by_env,
             shutdown: Arc::clone(&shutdown),
         };
+        let profile_svc = ProfileServiceImpl {
+            manager: Arc::clone(&profile_manager),
+        };
+        let inbox_svc = InboxServiceImpl {
+            manager: Arc::clone(&inbox_manager),
+        };
+        let workspace_svc = WorkspaceServiceImpl {
+            manager: Arc::clone(&workspace_manager),
+        };
         let thread_svc = ThreadServiceImpl {
-            orchestrator: Arc::clone(&orchestrator),
+            manager: Arc::clone(&thread_manager),
         };
         let terminal_svc = TerminalServiceImpl {
             manager: Arc::clone(&terminal_manager),
         };
-        let workspace_svc = WorkspaceServiceImpl {
-            manager: Arc::new(workspace_manager),
-        };
+        let content_svc = WorkspaceContentServiceImpl;
 
         let server_shutdown = Arc::clone(&shutdown);
         let server_future = Server::builder()
             .add_service(HostServiceServer::new(host_svc))
+            .add_service(ProfileServiceServer::new(profile_svc))
+            .add_service(InboxServiceServer::new(inbox_svc))
+            .add_service(WorkspaceServiceServer::new(workspace_svc))
             .add_service(ThreadServiceServer::new(thread_svc))
             .add_service(TerminalServiceServer::new(terminal_svc))
-            .add_service(WorkspaceServiceServer::new(workspace_svc))
+            .add_service(WorkspaceContentServiceServer::new(content_svc))
             .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
                 server_shutdown.notified().await;
             });
@@ -223,6 +292,9 @@ fn check_client_version(version: &ProtocolVersion) -> Result<(), Status> {
 
 struct HostServiceImpl {
     host_id: String,
+    started_at: Instant,
+    active_data_dir: PathBuf,
+    overridden_by_env: bool,
     shutdown: Arc<Notify>,
 }
 
@@ -232,6 +304,8 @@ impl HostServiceImpl {
             version: Some(ProtocolVersion::current()),
             host_id: self.host_id.clone(),
             checkout_strategy: DEFAULT_CHECKOUT_STRATEGY_ID.to_owned(),
+            data_dir: self.active_data_dir.to_string_lossy().into_owned(),
+            data_dir_overridden_by_env: self.overridden_by_env,
         }
     }
 }
@@ -241,6 +315,17 @@ impl HostService for HostServiceImpl {
     async fn hello(&self, request: Request<ProtocolVersion>) -> Result<Response<HostInfo>, Status> {
         check_client_version(request.get_ref())?;
         Ok(Response::new(self.host_info()))
+    }
+
+    async fn health(
+        &self,
+        _request: Request<HealthRequest>,
+    ) -> Result<Response<HealthResponse>, Status> {
+        Ok(Response::new(HealthResponse {
+            ok: true,
+            host_id: self.host_id.clone(),
+            uptime_ms: self.started_at.elapsed().as_millis() as i64,
+        }))
     }
 
     async fn stop(&self, request: Request<ProtocolVersion>) -> Result<Response<HostInfo>, Status> {
@@ -253,10 +338,291 @@ impl HostService for HostServiceImpl {
         });
         Ok(Response::new(info))
     }
+
+    async fn get_data_directory(
+        &self,
+        _request: Request<GetDataDirectoryRequest>,
+    ) -> Result<Response<DataDirectoryInfo>, Status> {
+        let resolved = Paths::resolve_from_environment()
+            .map_err(|error| Status::internal(format!("{error:#}")))?;
+        Ok(Response::new(DataDirectoryInfo {
+            active_dir: self.active_data_dir.to_string_lossy().into_owned(),
+            saved_dir: resolved
+                .saved_dir
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            default_dir: resolved.default_dir.to_string_lossy().into_owned(),
+            overridden_by_env: resolved.overridden_by_env,
+            restart_required: resolved.paths.root != self.active_data_dir,
+        }))
+    }
+
+    async fn set_data_directory(
+        &self,
+        request: Request<SetDataDirectoryRequest>,
+    ) -> Result<Response<DataDirectoryInfo>, Status> {
+        let raw = request.into_inner().data_dir;
+        let trimmed = raw.trim();
+        let selected = if trimmed.is_empty() {
+            None
+        } else {
+            Some(Path::new(trimmed))
+        };
+        let resolved = save_data_dir_selection(selected)
+            .map_err(|error| Status::invalid_argument(format!("{error:#}")))?;
+        Ok(Response::new(DataDirectoryInfo {
+            active_dir: self.active_data_dir.to_string_lossy().into_owned(),
+            saved_dir: resolved
+                .saved_dir
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            default_dir: resolved.default_dir.to_string_lossy().into_owned(),
+            overridden_by_env: resolved.overridden_by_env,
+            restart_required: resolved.paths.root != self.active_data_dir,
+        }))
+    }
+}
+
+struct ProfileServiceImpl {
+    manager: Arc<ProfileManager>,
+}
+
+#[tonic::async_trait]
+impl ProfileService for ProfileServiceImpl {
+    async fn list_profiles(
+        &self,
+        _request: Request<ListProfilesRequest>,
+    ) -> Result<Response<ListProfilesResponse>, Status> {
+        let profiles = self.manager.list().map_err(Status::from)?;
+        Ok(Response::new(ListProfilesResponse { profiles }))
+    }
+
+    async fn get_profile(
+        &self,
+        request: Request<GetProfileRequest>,
+    ) -> Result<Response<Profile>, Status> {
+        self.manager
+            .get(&request.into_inner().profile_id)
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn upsert_profile(
+        &self,
+        request: Request<UpsertProfileRequest>,
+    ) -> Result<Response<Profile>, Status> {
+        self.manager
+            .upsert(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn delete_profile(
+        &self,
+        request: Request<DeleteProfileRequest>,
+    ) -> Result<Response<DeleteProfileResponse>, Status> {
+        self.manager
+            .delete(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn get_usage_summary(
+        &self,
+        request: Request<GetUsageSummaryRequest>,
+    ) -> Result<Response<UsageSummaryResponse>, Status> {
+        self.manager
+            .usage_summary(&request.into_inner().profile_id)
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+}
+
+struct InboxServiceImpl {
+    manager: Arc<InboxManager>,
+}
+
+#[tonic::async_trait]
+impl InboxService for InboxServiceImpl {
+    type SubscribeInboxStream =
+        Pin<Box<dyn Stream<Item = Result<EventEnvelope, Status>> + Send + 'static>>;
+
+    async fn list_inbox(
+        &self,
+        request: Request<ListInboxRequest>,
+    ) -> Result<Response<ListInboxResponse>, Status> {
+        self.manager
+            .list(request.get_ref())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn mark_inbox_read(
+        &self,
+        request: Request<MarkInboxReadRequest>,
+    ) -> Result<Response<InboxItem>, Status> {
+        self.manager
+            .mark_read(request.get_ref())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn subscribe_inbox(
+        &self,
+        request: Request<SubscribeInboxRequest>,
+    ) -> Result<Response<Self::SubscribeInboxStream>, Status> {
+        let stream = self
+            .manager
+            .subscribe(request.into_inner().after_seq)
+            .map_err(Status::from)?;
+        Ok(Response::new(Box::pin(stream)))
+    }
+}
+
+struct WorkspaceServiceImpl {
+    manager: Arc<WorkspaceManager>,
+}
+
+impl WorkspaceServiceImpl {
+    async fn execute<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&WorkspaceManager) -> Result<T, HostError> + Send + 'static,
+    ) -> Result<Response<T>, Status> {
+        let manager = Arc::clone(&self.manager);
+        tokio::task::spawn_blocking(move || action(&manager))
+            .await
+            .map_err(|error| Status::internal(format!("Workspace worker: {error}")))?
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+}
+
+#[tonic::async_trait]
+impl WorkspaceService for WorkspaceServiceImpl {
+    async fn list_workspaces(
+        &self,
+        request: Request<ListWorkspacesRequest>,
+    ) -> Result<Response<ListWorkspacesResponse>, Status> {
+        let profile_id = request.into_inner().profile_id;
+        self.execute(move |manager| {
+            Ok(ListWorkspacesResponse {
+                workspaces: manager.list(&profile_id)?,
+            })
+        })
+        .await
+    }
+
+    async fn get_workspace(
+        &self,
+        request: Request<GetWorkspaceRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let workspace_id = request.into_inner().workspace_id;
+        self.execute(move |manager| manager.get(&workspace_id))
+            .await
+    }
+
+    async fn create_workspace(
+        &self,
+        request: Request<CreateWorkspaceRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.create(req)).await
+    }
+
+    async fn delete_workspace(
+        &self,
+        request: Request<DeleteWorkspaceRequest>,
+    ) -> Result<Response<DeleteWorkspaceResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.delete(req)).await
+    }
+
+    async fn add_workspace_repo(
+        &self,
+        request: Request<AddWorkspaceRepoRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.add_repo(req)).await
+    }
+
+    async fn remove_workspace_repo(
+        &self,
+        request: Request<RemoveWorkspaceRepoRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.remove_repo(req)).await
+    }
+
+    async fn refresh_repo_index(
+        &self,
+        _request: Request<RefreshRepoIndexRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        Err(Status::unimplemented(
+            "RefreshRepoIndex is scheduled for Milestone 2 task 2.2",
+        ))
+    }
+
+    async fn create_task(
+        &self,
+        request: Request<CreateTaskRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.create_task(req)).await
+    }
+
+    async fn get_task(&self, request: Request<GetTaskRequest>) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_task(&req)).await
+    }
+
+    async fn retry_task_checkouts(
+        &self,
+        request: Request<GetTaskRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.prepare_task(&req, &[]))
+            .await
+    }
+
+    async fn update_task_state(
+        &self,
+        request: Request<UpdateTaskStateRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update_task_state(req))
+            .await
+    }
+
+    async fn archive_task(
+        &self,
+        _request: Request<CleanupTaskRequest>,
+    ) -> Result<Response<CleanupTaskResponse>, Status> {
+        Err(Status::unimplemented(
+            "ArchiveTask is scheduled for Milestone 2 task 2.2",
+        ))
+    }
+
+    async fn delete_task(
+        &self,
+        _request: Request<CleanupTaskRequest>,
+    ) -> Result<Response<CleanupTaskResponse>, Status> {
+        Err(Status::unimplemented(
+            "DeleteTask is scheduled for Milestone 2 task 2.2",
+        ))
+    }
+
+    async fn get_task_diff(
+        &self,
+        _request: Request<GetTaskDiffRequest>,
+    ) -> Result<Response<GetTaskDiffResponse>, Status> {
+        Err(Status::unimplemented(
+            "GetTaskDiff is scheduled for Milestone 2 task 2.6",
+        ))
+    }
 }
 
 struct ThreadServiceImpl {
-    orchestrator: Arc<RunOrchestrator>,
+    manager: Arc<ThreadManager>,
 }
 
 #[tonic::async_trait]
@@ -264,55 +630,98 @@ impl ThreadService for ThreadServiceImpl {
     type SubscribeEventsStream =
         Pin<Box<dyn Stream<Item = Result<EventEnvelope, Status>> + Send + 'static>>;
 
-    async fn get_thread(
+    async fn list_conversations(
         &self,
-        request: Request<GetThreadRequest>,
-    ) -> Result<Response<ThreadSnapshot>, Status> {
-        self.orchestrator
-            .get_thread(request.get_ref())
+        request: Request<ListConversationsRequest>,
+    ) -> Result<Response<ListConversationsResponse>, Status> {
+        self.manager
+            .list_conversations(request.get_ref())
             .map(Response::new)
-            .map_err(store_error_to_status)
+            .map_err(Status::from)
     }
 
-    async fn start_run(
+    async fn get_conversation(
         &self,
-        request: Request<StartRunRequest>,
-    ) -> Result<Response<StartRunResponse>, Status> {
-        self.orchestrator
-            .start_run(request.get_ref())
+        request: Request<GetConversationRequest>,
+    ) -> Result<Response<ConversationSnapshot>, Status> {
+        self.manager
+            .get_conversation(request.get_ref())
             .map(Response::new)
-            .map_err(store_error_to_status)
+            .map_err(Status::from)
     }
 
-    async fn cancel_run(
+    async fn create_conversation(
         &self,
-        request: Request<CancelRunRequest>,
-    ) -> Result<Response<CancelRunResponse>, Status> {
-        self.orchestrator
-            .cancel_run(request.get_ref())
+        request: Request<CreateConversationRequest>,
+    ) -> Result<Response<ConversationSnapshot>, Status> {
+        self.manager
+            .create_conversation(request.into_inner())
             .map(Response::new)
-            .map_err(store_error_to_status)
+            .map_err(Status::from)
+    }
+
+    async fn enqueue_work(
+        &self,
+        _request: Request<EnqueueWorkRequest>,
+    ) -> Result<Response<EnqueueWorkResponse>, Status> {
+        Err(Status::unimplemented(
+            "EnqueueWork is scheduled for Milestone 2 task 2.4",
+        ))
+    }
+
+    async fn cancel_attempt(
+        &self,
+        _request: Request<CancelAttemptRequest>,
+    ) -> Result<Response<CancelAttemptResponse>, Status> {
+        Err(Status::unimplemented(
+            "CancelAttempt is scheduled for Milestone 2 task 2.4",
+        ))
+    }
+
+    async fn retry_attempt(
+        &self,
+        _request: Request<RetryAttemptRequest>,
+    ) -> Result<Response<RetryAttemptResponse>, Status> {
+        Err(Status::unimplemented(
+            "RetryAttempt is scheduled for Milestone 2 task 2.4",
+        ))
+    }
+
+    async fn resolve_uncertain_attempt(
+        &self,
+        _request: Request<ResolveUncertainAttemptRequest>,
+    ) -> Result<Response<ResolveUncertainAttemptResponse>, Status> {
+        Err(Status::unimplemented(
+            "ResolveUncertainAttempt is scheduled for Milestone 2 task 2.4",
+        ))
+    }
+
+    async fn start_review(
+        &self,
+        _request: Request<StartReviewRequest>,
+    ) -> Result<Response<StartReviewResponse>, Status> {
+        Err(Status::unimplemented(
+            "StartReview is scheduled for Milestone 2 task 2.9",
+        ))
     }
 
     async fn answer_request(
         &self,
-        request: Request<AnswerRequestRequest>,
+        _request: Request<AnswerRequestRequest>,
     ) -> Result<Response<AnswerRequestResponse>, Status> {
-        self.orchestrator
-            .answer_request(request.get_ref())
-            .map(Response::new)
-            .map_err(store_error_to_status)
+        Err(Status::unimplemented(
+            "AnswerRequest is scheduled for Milestone 2 task 2.4",
+        ))
     }
 
     async fn subscribe_events(
         &self,
         request: Request<SubscribeEventsRequest>,
     ) -> Result<Response<Self::SubscribeEventsStream>, Status> {
-        let req = request.into_inner();
         let stream = self
-            .orchestrator
-            .subscribe_events(req.scope, req.after_seq)
-            .map_err(store_error_to_status)?;
+            .manager
+            .subscribe_events(request.into_inner())
+            .map_err(Status::from)?;
         Ok(Response::new(Box::pin(stream)))
     }
 }
@@ -338,10 +747,11 @@ impl TerminalService for TerminalServiceImpl {
 
     async fn list_terminals(
         &self,
-        _request: Request<ListTerminalsRequest>,
+        request: Request<ListTerminalsRequest>,
     ) -> Result<Response<ListTerminalsResponse>, Status> {
+        let req = request.into_inner();
         Ok(Response::new(ListTerminalsResponse {
-            terminals: self.manager.list(),
+            terminals: self.manager.list(&req.workspace_id, &req.task_id),
         }))
     }
 
@@ -427,9 +837,7 @@ impl TerminalService for TerminalServiceImpl {
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // Continue streaming newer output frames without breaking the pipe.
-                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -439,129 +847,115 @@ impl TerminalService for TerminalServiceImpl {
     }
 }
 
-struct WorkspaceServiceImpl {
-    manager: Arc<WorkspaceManager>,
-}
-
-impl WorkspaceServiceImpl {
-    async fn execute<T: Send + 'static>(
-        &self,
-        action: impl FnOnce(&WorkspaceManager) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<Response<T>, Status> {
-        let manager = Arc::clone(&self.manager);
-        tokio::task::spawn_blocking(move || action(&manager))
-            .await
-            .map_err(|error| Status::internal(format!("Workspace worker: {error}")))?
-            .map(Response::new)
-            .map_err(store_error_to_status)
-    }
-}
+struct WorkspaceContentServiceImpl;
 
 #[tonic::async_trait]
-impl WorkspaceService for WorkspaceServiceImpl {
-    async fn get_sample_diff(
+impl WorkspaceContentService for WorkspaceContentServiceImpl {
+    async fn read_file(
         &self,
-        _request: Request<SampleDiffRequest>,
-    ) -> Result<Response<SampleDiffResponse>, Status> {
-        Ok(Response::new(SampleDiffResponse {
-            title: "Multi-repo task diff preview (api + client)".to_owned(),
-            unified_patch: SAMPLE_UNIFIED_PATCH.to_owned(),
-        }))
+        _request: Request<ReadFileRequest>,
+    ) -> Result<Response<ReadFileResponse>, Status> {
+        Err(Status::unimplemented(
+            "ReadFile is scheduled for Milestone 2 task 2.6",
+        ))
     }
 
-    async fn list_workspaces(
+    async fn save_file(
         &self,
-        _request: Request<ListWorkspacesRequest>,
-    ) -> Result<Response<ListWorkspacesResponse>, Status> {
-        self.execute(|manager| {
-            Ok(ListWorkspacesResponse {
-                workspaces: manager.list()?,
-            })
-        })
-        .await
+        _request: Request<SaveFileRequest>,
+    ) -> Result<Response<SaveFileResponse>, Status> {
+        Err(Status::unimplemented(
+            "SaveFile is scheduled for Milestone 2 task 2.6",
+        ))
     }
 
-    async fn get_workspace(
+    async fn list_artifacts(
         &self,
-        request: Request<GetWorkspaceRequest>,
-    ) -> Result<Response<Workspace>, Status> {
-        let request = request.into_inner();
-        self.execute(move |manager| manager.get(&request.workspace_id))
-            .await
+        _request: Request<ListArtifactsRequest>,
+    ) -> Result<Response<ListArtifactsResponse>, Status> {
+        Err(Status::unimplemented(
+            "Artifacts are scheduled for Milestone 3",
+        ))
     }
 
-    async fn create_workspace(
+    async fn get_artifact(
         &self,
-        request: Request<CreateWorkspaceRequest>,
-    ) -> Result<Response<Workspace>, Status> {
-        let request = request.into_inner();
-        self.execute(move |manager| manager.create(request)).await
+        _request: Request<GetArtifactRequest>,
+    ) -> Result<Response<GetArtifactResponse>, Status> {
+        Err(Status::unimplemented(
+            "Artifacts are scheduled for Milestone 3",
+        ))
     }
 
-    async fn create_task(
+    async fn upsert_artifact(
         &self,
-        request: Request<CreateTaskRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let request = request.into_inner();
-        self.execute(move |manager| manager.create_task(request))
-            .await
+        _request: Request<UpsertArtifactRequest>,
+    ) -> Result<Response<GetArtifactResponse>, Status> {
+        Err(Status::unimplemented(
+            "Artifacts are scheduled for Milestone 3",
+        ))
     }
 
-    async fn get_task(&self, request: Request<GetTaskRequest>) -> Result<Response<Task>, Status> {
-        let request = request.into_inner();
-        self.execute(move |manager| manager.get_task(&request))
-            .await
+    async fn link_task_artifact(
+        &self,
+        _request: Request<LinkTaskArtifactRequest>,
+    ) -> Result<Response<LinkTaskArtifactResponse>, Status> {
+        Err(Status::unimplemented(
+            "Artifacts are scheduled for Milestone 3",
+        ))
     }
 
-    async fn retry_task_checkouts(
+    async fn list_pull_requests(
         &self,
-        request: Request<GetTaskRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let request = request.into_inner();
-        self.execute(move |manager| manager.prepare_task(&request))
-            .await
+        _request: Request<ListPullRequestsRequest>,
+    ) -> Result<Response<ListPullRequestsResponse>, Status> {
+        Err(Status::unimplemented(
+            "Pull requests are scheduled for Milestone 3/4",
+        ))
+    }
+
+    async fn sync_pull_requests(
+        &self,
+        _request: Request<SyncPullRequestsRequest>,
+    ) -> Result<Response<SyncPullRequestsResponse>, Status> {
+        Err(Status::unimplemented(
+            "Pull requests are scheduled for Milestone 3/4",
+        ))
+    }
+
+    async fn set_pull_request_watched(
+        &self,
+        _request: Request<SetPullRequestWatchedRequest>,
+    ) -> Result<Response<PullRequestRecord>, Status> {
+        Err(Status::unimplemented(
+            "Pull requests are scheduled for Milestone 4",
+        ))
+    }
+
+    async fn list_pr_draft_comments(
+        &self,
+        _request: Request<ListPrDraftCommentsRequest>,
+    ) -> Result<Response<ListPrDraftCommentsResponse>, Status> {
+        Err(Status::unimplemented(
+            "PR draft comments are scheduled for Milestone 4",
+        ))
+    }
+
+    async fn upsert_pr_draft_comment(
+        &self,
+        _request: Request<UpsertPrDraftCommentRequest>,
+    ) -> Result<Response<PrDraftCommentRecord>, Status> {
+        Err(Status::unimplemented(
+            "PR draft comments are scheduled for Milestone 4",
+        ))
+    }
+
+    async fn submit_pr_review(
+        &self,
+        _request: Request<SubmitPrReviewRequest>,
+    ) -> Result<Response<SubmitPrReviewResponse>, Status> {
+        Err(Status::unimplemented(
+            "PR review submission is scheduled for Milestone 4",
+        ))
     }
 }
-
-fn store_error_to_status(error: StoreError) -> Status {
-    match error {
-        StoreError::CommandConflict(msg) | StoreError::InvalidArgument(msg) => {
-            Status::invalid_argument(msg)
-        }
-        StoreError::NotFound(msg) => Status::not_found(msg),
-        StoreError::InvalidState(msg) => Status::failed_precondition(msg),
-        StoreError::Internal(err) => Status::internal(format!("{err:#}")),
-    }
-}
-
-const SAMPLE_UNIFIED_PATCH: &str = r#"diff --git a/crates/api/src/routes.rs b/crates/api/src/routes.rs
-index 1122334..5566778 100644
---- a/crates/api/src/routes.rs
-+++ b/crates/api/src/routes.rs
-@@ -12,6 +12,11 @@ pub fn register_routes(router: &mut Router) {
-     router.get("/health", health_check);
-+    router.post("/tasks/:id/promote", promote_task_handler);
- }
- 
-+pub async fn promote_task_handler(task_id: String) -> Result<String, &'static str> {
-+    Ok(format!("promoted:{task_id}"))
-+}
-+
- pub async fn health_check() -> &'static str {
-     "ok"
- }
-diff --git a/crates/client/src/task_view.ts b/crates/client/src/task_view.ts
-index 89abcde..fedcba9 100644
---- a/crates/client/src/task_view.ts
-+++ b/crates/client/src/task_view.ts
-@@ -4,7 +4,8 @@ export interface TaskSummary {
-   id: string;
-   title: string;
-+  checkoutStrategy: "cow_clone" | "linked_worktree";
- }
- 
- export function formatTaskBadge(task: TaskSummary): string {
--  return `${task.id}: ${task.title}`;
-+  return `${task.id} (${task.checkoutStrategy}): ${task.title}`;
- }
-"#;

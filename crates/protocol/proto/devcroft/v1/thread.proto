@@ -2,31 +2,56 @@ syntax = "proto3";
 
 package devcroft.v1;
 
-enum ThreadKind {
-  THREAD_KIND_UNSPECIFIED = 0;
-  THREAD_KIND_DISCOVERY = 1;
-  THREAD_KIND_TASK_PARENT = 2;
-  THREAD_KIND_ANCHORED_REPLY = 3;
-  THREAD_KIND_GENERAL = 4;
+import "devcroft/v1/host.proto";
+
+enum ConversationKind {
+  CONVERSATION_KIND_UNSPECIFIED = 0;
+  CONVERSATION_KIND_WORKSPACE_CHAT = 1;
+  CONVERSATION_KIND_TASK_MAIN = 2;
+  CONVERSATION_KIND_TASK_CHILD = 3;
+  CONVERSATION_KIND_TASK_REVIEW = 4;
+  CONVERSATION_KIND_PR_REVIEW = 5;
+  CONVERSATION_KIND_GENERAL = 6;
 }
 
-enum WriteMode {
-  WRITE_MODE_UNSPECIFIED = 0;
-  WRITE_MODE_READ_ONLY = 1;
-  WRITE_MODE_WRITE = 2;
+enum WorkRequestSource {
+  WORK_REQUEST_SOURCE_UNSPECIFIED = 0;
+  WORK_REQUEST_SOURCE_USER = 1;
+  WORK_REQUEST_SOURCE_PARENT_DELEGATION = 2;
+  WORK_REQUEST_SOURCE_CHILD_COMPLETION_WAKE = 3;
 }
 
-enum RunStatus {
-  RUN_STATUS_UNSPECIFIED = 0;
-  RUN_STATUS_QUEUED = 1;
-  RUN_STATUS_DISPATCHING = 2;
-  RUN_STATUS_RUNNING = 3;
-  RUN_STATUS_WAITING_FOR_INPUT = 4;
-  RUN_STATUS_COMPLETED = 5;
-  RUN_STATUS_FAILED = 6;
-  RUN_STATUS_CANCELLED = 7;
-  RUN_STATUS_INTERRUPTED = 8;
-  RUN_STATUS_UNCERTAIN = 9;
+enum WorkRequestStatus {
+  WORK_REQUEST_STATUS_UNSPECIFIED = 0;
+  WORK_REQUEST_STATUS_QUEUED = 1;
+  WORK_REQUEST_STATUS_RUNNING = 2;
+  WORK_REQUEST_STATUS_COMPLETED = 3;
+  WORK_REQUEST_STATUS_FAILED = 4;
+  WORK_REQUEST_STATUS_CANCELLED = 5;
+  WORK_REQUEST_STATUS_INTERRUPTED = 6;
+  WORK_REQUEST_STATUS_UNCERTAIN = 7;
+}
+
+enum AttemptStatus {
+  ATTEMPT_STATUS_UNSPECIFIED = 0;
+  ATTEMPT_STATUS_DISPATCHING = 1;
+  ATTEMPT_STATUS_RUNNING = 2;
+  ATTEMPT_STATUS_WAITING_FOR_INPUT = 3;
+  ATTEMPT_STATUS_CANCELLING = 4;
+  ATTEMPT_STATUS_COMPLETED = 5;
+  ATTEMPT_STATUS_FAILED = 6;
+  ATTEMPT_STATUS_CANCELLED = 7;
+  ATTEMPT_STATUS_INTERRUPTED = 8;
+  ATTEMPT_STATUS_UNCERTAIN = 9;
+}
+
+enum DelegationStatus {
+  DELEGATION_STATUS_UNSPECIFIED = 0;
+  DELEGATION_STATUS_ACTIVE = 1;
+  DELEGATION_STATUS_COMPLETED = 2;
+  DELEGATION_STATUS_BLOCKED = 3;
+  DELEGATION_STATUS_FAILED = 4;
+  DELEGATION_STATUS_CANCELLED = 5;
 }
 
 enum RuntimeRequestKind {
@@ -43,105 +68,235 @@ enum RuntimeRequestStatus {
   RUNTIME_REQUEST_STATUS_CANCELLED = 4;
 }
 
+message ConversationSummary {
+  string conversation_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string task_id = 4;
+  string parent_conversation_id = 5;
+  string pull_request_id = 6;
+  ConversationKind kind = 7;
+  string title = 8;
+  string provider_instance_id = 9;
+  string pinned_refs_json = 10;
+  AttemptStatus active_attempt_status = 11;
+  int32 queued_count = 12;
+  int32 pending_request_count = 13;
+  bool blocked = 14;
+  int64 revision = 15;
+  int64 created_at_ms = 16;
+  int64 updated_at_ms = 17;
+}
+
 message TimelineItem {
   string item_id = 1;
-  string thread_id = 2;
+  string conversation_id = 2;
   int64 item_seq = 3;
   string role = 4;
   string kind = 5;
   string content = 6;
-  string run_id = 7;
-  int64 created_at_ms = 8;
+  string anchors_json = 7;
+  string attempt_id = 8;
   string metadata_json = 9;
+  int64 created_at_ms = 10;
 }
 
-message RunRecord {
-  string run_id = 1;
-  string thread_id = 2;
-  string task_id = 3;
-  string provider_instance_id = 4;
-  string model = 5;
-  WriteMode write_mode = 6;
-  RunStatus status = 7;
-  string prompt = 8;
-  string attempt_id = 9;
-  string attempt_status = 10;
-  string native_conversation_id = 11;
-  string native_turn_id = 12;
+message WorkRequestRecord {
+  string request_id = 1;
+  string command_id = 2;
+  string conversation_id = 3;
+  WorkRequestSource source_kind = 4;
+  string provider_instance_id = 5;
+  string model = 6;
+  string effort = 7;
+  string options_json = 8;
+  repeated string target_repos = 9;
+  string anchors_json = 10;
+  string prompt = 11;
+  int32 wake_depth = 12;
+  WorkRequestStatus status = 13;
+  int64 created_at_ms = 14;
+  int64 updated_at_ms = 15;
+}
+
+message AttemptRecord {
+  string attempt_id = 1;
+  string request_id = 2;
+  int32 attempt_no = 3;
+  AttemptStatus status = 4;
+  string cwd = 5;
+  string temp_dir = 6;
+  repeated string locked_repos = 7;
+  int64 process_pid = 8;
+  int64 process_start_ms = 9;
+  string native_conversation_id = 10;
+  string native_turn_id = 11;
+  string summary = 12;
   string error_message = 13;
   int64 created_at_ms = 14;
   int64 acknowledged_at_ms = 15;
   int64 completed_at_ms = 16;
 }
 
-message RuntimeRequestRecord {
-  string request_id = 1;
-  string run_id = 2;
-  string attempt_id = 3;
-  string thread_id = 4;
-  string native_request_id = 5;
-  RuntimeRequestKind kind = 6;
-  RuntimeRequestStatus status = 7;
-  string title = 8;
-  string detail = 9;
-  repeated string options = 10;
-  string decision = 11;
-  string answer_json = 12;
-  int64 created_at_ms = 13;
-  int64 resolved_at_ms = 14;
-}
-
-message GetThreadRequest {
-  string thread_id = 1;
-  int32 limit = 2;
-  int64 before_item_seq = 3;
-}
-
-message ThreadSnapshot {
-  string thread_id = 1;
+message DelegationRecord {
+  string delegation_id = 1;
   string task_id = 2;
-  ThreadKind kind = 3;
-  int64 revision = 4;
-  int64 high_water_seq = 5;
-  repeated TimelineItem items = 6;
-  repeated RunRecord runs = 7;
-  repeated RuntimeRequestRecord pending_requests = 8;
+  string parent_conversation_id = 3;
+  string parent_attempt_id = 4;
+  string child_conversation_id = 5;
+  string child_request_id = 6;
+  string batch_id = 7;
+  bool wake_parent = 8;
+  DelegationStatus status = 9;
+  string result_summary = 10;
+  int64 created_at_ms = 11;
+  int64 settled_at_ms = 12;
 }
 
-message StartRunRequest {
-  string command_id = 1;
-  string thread_id = 2;
+message RuntimeRequestRecord {
+  string runtime_request_id = 1;
+  string attempt_id = 2;
+  string conversation_id = 3;
+  string native_request_id = 4;
+  RuntimeRequestKind kind = 5;
+  RuntimeRequestStatus status = 6;
+  string title = 7;
+  string detail = 8;
+  repeated string options = 9;
+  string decision = 10;
+  string answer_json = 11;
+  int64 created_at_ms = 12;
+  int64 resolved_at_ms = 13;
+}
+
+message ListConversationsRequest {
+  string workspace_id = 1;
+  string profile_id = 2;
   string task_id = 3;
-  string provider_instance_id = 4;
-  string model = 5;
-  WriteMode write_mode = 6;
-  string prompt = 7;
-  int64 expected_revision = 8;
-  string script_spec_json = 9;
+  ConversationKind kind = 4;
 }
 
-message StartRunResponse {
-  RunRecord run = 1;
-  TimelineItem user_item = 2;
-  int64 thread_revision = 3;
-  bool deduplicated = 4;
+message ListConversationsResponse {
+  repeated ConversationSummary conversations = 1;
 }
 
-message CancelRunRequest {
+message GetConversationRequest {
+  string workspace_id = 1;
+  string profile_id = 2;
+  string conversation_id = 3;
+  int32 limit = 4;
+  int64 before_item_seq = 5;
+}
+
+message ConversationSnapshot {
+  ConversationSummary summary = 1;
+  int64 high_water_seq = 2;
+  repeated TimelineItem items = 3;
+  repeated WorkRequestRecord work_requests = 4;
+  repeated AttemptRecord attempts = 5;
+  repeated RuntimeRequestRecord pending_requests = 6;
+  repeated DelegationRecord delegations = 7;
+}
+
+message CreateConversationRequest {
   string command_id = 1;
-  string run_id = 2;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string task_id = 4;
+  string parent_conversation_id = 5;
+  string pull_request_id = 6;
+  ConversationKind kind = 7;
+  string title = 8;
+  string provider_instance_id = 9;
 }
 
-message CancelRunResponse {
-  RunRecord run = 1;
+message EnqueueWorkRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string conversation_id = 4;
+  string provider_instance_id = 5;
+  string model = 6;
+  string effort = 7;
+  string options_json = 8;
+  string prompt = 9;
+  repeated string target_repos = 10;
+  string anchors_json = 11;
+  int64 expected_revision = 12;
+}
+
+message EnqueueWorkResponse {
+  WorkRequestRecord work_request = 1;
+  AttemptRecord attempt = 2;
+  TimelineItem user_item = 3;
+  int64 conversation_revision = 4;
+  bool deduplicated = 5;
+}
+
+message CancelAttemptRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string attempt_id = 4;
+}
+
+message CancelAttemptResponse {
+  AttemptRecord attempt = 1;
   bool deduplicated = 2;
+}
+
+message RetryAttemptRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string request_id = 4;
+}
+
+message RetryAttemptResponse {
+  WorkRequestRecord work_request = 1;
+  AttemptRecord attempt = 2;
+  bool deduplicated = 3;
+}
+
+message ResolveUncertainAttemptRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string attempt_id = 4;
+  string resolution = 5;
+  string note = 6;
+}
+
+message ResolveUncertainAttemptResponse {
+  AttemptRecord attempt = 1;
+  repeated string released_repos = 2;
+  bool deduplicated = 3;
+}
+
+message StartReviewRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string prompt = 4;
+  string provider_instance_id = 5;
+  string model = 6;
+  string effort = 7;
+  repeated string target_repos = 8;
+}
+
+message StartReviewResponse {
+  ConversationSnapshot conversation = 1;
+  WorkRequestRecord work_request = 2;
+  bool deduplicated = 3;
 }
 
 message AnswerRequestRequest {
   string command_id = 1;
-  string request_id = 2;
-  string decision = 3;
-  string answer_json = 4;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string runtime_request_id = 4;
+  string decision = 5;
+  string answer_json = 6;
 }
 
 message AnswerRequestResponse {
@@ -150,22 +305,21 @@ message AnswerRequestResponse {
 }
 
 message SubscribeEventsRequest {
-  string scope = 1;
-  int64 after_seq = 2;
-}
-
-message EventEnvelope {
-  int64 seq = 1;
-  string scope = 2;
-  string kind = 3;
-  string payload_json = 4;
-  bool resnapshot_required = 5;
+  string workspace_id = 1;
+  string profile_id = 2;
+  string scope = 3;
+  int64 after_seq = 4;
 }
 
 service ThreadService {
-  rpc GetThread(GetThreadRequest) returns (ThreadSnapshot);
-  rpc StartRun(StartRunRequest) returns (StartRunResponse);
-  rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
+  rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
+  rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
+  rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
+  rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
+  rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
+  rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);
+  rpc StartReview(StartReviewRequest) returns (StartReviewResponse);
   rpc AnswerRequest(AnswerRequestRequest) returns (AnswerRequestResponse);
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream EventEnvelope);
 }

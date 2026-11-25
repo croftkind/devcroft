@@ -1,7 +1,10 @@
 pub mod checkouts;
+pub mod db;
+pub mod error;
+pub mod inbox;
+pub mod profiles;
 pub mod providers;
-pub mod runs;
 pub mod server;
-pub mod store;
 pub mod terminal;
-mod workspaces;
+pub mod threads;
+pub mod workspaces;

@@ -1,5 +1,5 @@
 pub const CHANNEL: &str = "next";
-pub const PROTOCOL_MAJOR: u32 = 1;
+pub const PROTOCOL_MAJOR: u32 = 2;
 
 pub mod v1 {
     tonic::include_proto!("devcroft.v1");
@@ -45,27 +45,31 @@ mod tests {
     }
 
     #[test]
-    fn prost_round_trip_preserves_host_info_and_thread_messages() {
+    fn prost_round_trip_preserves_host_info_and_events() {
         let info = HostInfo {
             version: Some(ProtocolVersion::current()),
             host_id: "host-123".to_owned(),
             checkout_strategy: "cow_clone".to_owned(),
+            data_dir: "/tmp/devcroft-next-test".to_owned(),
+            data_dir_overridden_by_env: true,
         };
         let bytes = info.encode_to_vec();
         let decoded = HostInfo::decode(&bytes[..]).unwrap();
         assert_eq!(decoded.host_id, "host-123");
         assert_eq!(decoded.checkout_strategy, "cow_clone");
+        assert_eq!(decoded.data_dir, "/tmp/devcroft-next-test");
+        assert!(decoded.data_dir_overridden_by_env);
         assert!(decoded.version.as_ref().unwrap().is_compatible());
 
         let event = v1::EventEnvelope {
             seq: 42,
-            scope: "thread:main".to_owned(),
-            kind: "run_updated".to_owned(),
+            scope: "conversation:conv-1".to_owned(),
+            kind: "attempt_updated".to_owned(),
             payload_json: "{\"status\":\"running\"}".to_owned(),
             resnapshot_required: false,
         };
         let decoded_event = v1::EventEnvelope::decode(&event.encode_to_vec()[..]).unwrap();
         assert_eq!(decoded_event.seq, 42);
-        assert_eq!(decoded_event.scope, "thread:main");
+        assert_eq!(decoded_event.scope, "conversation:conv-1");
     }
 }

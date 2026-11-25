@@ -165,6 +165,8 @@ dependencies = [
  "devcroft-next-protocol",
  "hyper-util",
  "libc",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",

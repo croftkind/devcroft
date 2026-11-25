@@ -15,8 +15,8 @@ use devcroft_next_host::{
         CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, LinkedWorktreeStrategy,
         RepoSelection, repo_status_porcelain,
     },
+    db::WorkspaceDb,
     providers::accounts::{ProviderDriver, github_env_vars},
-    store::Store,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -178,8 +178,15 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
     fs::create_dir_all(&remotes_dir)?;
     fs::create_dir_all(ws_root.join("repos"))?;
 
-    let store = Store::open(&data_dir)?;
-    store.create_workspace("ws-bench", "Bench WS", "profile-1", &ws_root)?;
+    let ws_db = WorkspaceDb::open("ws-bench", ws_root.clone())?;
+    ws_db.with_tx(|tx| {
+        tx.execute(
+            "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+             VALUES ('ws-bench', 'profile-1', 'Bench WS', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
 
     let mut selections = Vec::new();
     for name in ["api", "client", "shared"] {
@@ -233,14 +240,17 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
         git_cmd(&discovery, ["config", "user.email", "bench@devcroft.local"])?;
 
         let repo_id = format!("repo-{name}");
-        store.register_workspace_repo(
-            &repo_id,
-            "ws-bench",
-            name,
-            &bare.to_string_lossy(),
-            &discovery,
-            "main",
-        )?;
+        let bare_url = bare.to_string_lossy().into_owned();
+        let rel_path = format!("repos/{name}");
+        ws_db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO workspace_repos (
+                     workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, 'main', 1)",
+                rusqlite::params![repo_id, name, bare_url, rel_path],
+            )?;
+            Ok(())
+        })?;
         selections.push(RepoSelection {
             workspace_repo_id: repo_id,
             repo_name: name.to_owned(),
@@ -250,10 +260,10 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
         });
     }
 
-    let manager = CheckoutManager::new(&store);
+    let manager = CheckoutManager::new(&ws_db);
     let iterations = 5;
     let linked_worktree = benchmark_strategy(
-        &store,
+        &ws_db,
         &manager,
         temp.path(),
         "linked",
@@ -262,7 +272,7 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
         iterations,
     )?;
     let cow_clone = benchmark_strategy(
-        &store,
+        &ws_db,
         &manager,
         temp.path(),
         "cow",
@@ -280,7 +290,7 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
 }
 
 fn benchmark_strategy(
-    store: &Store,
+    ws_db: &WorkspaceDb,
     manager: &CheckoutManager<'_>,
     root: &Path,
     tag: &str,
@@ -296,7 +306,15 @@ fn benchmark_strategy(
     for i in 0..iterations {
         let task_id = format!("bench-{tag}-{i}");
         let task_root = root.join(format!("task-{tag}-{i}"));
-        store.create_task(&task_id, "ws-bench", &task_id, "bench", &task_root)?;
+        let rel = format!("tasks/{task_id}");
+        ws_db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?1, ?2, 1, 1)",
+                rusqlite::params![task_id, rel],
+            )?;
+            Ok(())
+        })?;
         let start = Instant::now();
         let outcome =
             manager.prepare_task_checkouts(&task_id, &task_root, selections, strategy, None)?;
@@ -413,18 +431,30 @@ impl ProviderSandboxFixture {
         )?;
         fs::write(discovery_path.join("DISCOVERY_SENTINEL.txt"), "untouched\n")?;
 
-        let store = Store::open(&data_dir)?;
-        store.create_workspace("ws-probe", "Probe WS", "profile-1", &ws_root)?;
-        store.register_workspace_repo(
-            "repo-app",
-            "ws-probe",
-            "app",
-            &bare.to_string_lossy(),
-            &discovery_path,
-            "main",
-        )?;
+        let ws_db = WorkspaceDb::open("ws-probe", ws_root.clone())?;
+        let bare_url = bare.to_string_lossy().into_owned();
+        ws_db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                 VALUES ('ws-probe', 'profile-1', 'Probe WS', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workspace_repos (
+                     workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
+                 ) VALUES ('repo-app', 'app', ?1, 'repos/app', 'main', 1)",
+                rusqlite::params![bare_url],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                 VALUES ('task-wt', 'wt', 'tasks/task-wt', 1, 1),
+                        ('task-cow', 'cow', 'tasks/task-cow', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })?;
 
-        let manager = CheckoutManager::new(&store);
+        let manager = CheckoutManager::new(&ws_db);
         let selections = [RepoSelection {
             workspace_repo_id: "repo-app".into(),
             repo_name: "app".into(),
@@ -437,7 +467,6 @@ impl ProviderSandboxFixture {
         fs::write(&outside_secret, "OUTSIDE_UNTOUCHED\n")?;
 
         let wt_root = root.join("task-worktree");
-        store.create_task("task-wt", "ws-probe", "wt", "wt", &wt_root)?;
         manager.prepare_task_checkouts(
             "task-wt",
             &wt_root,
@@ -449,7 +478,6 @@ impl ProviderSandboxFixture {
         create_escape_symlink(&worktree_checkout, &outside_secret)?;
 
         let cow_root = root.join("task-cow");
-        store.create_task("task-cow", "ws-probe", "cow", "cow", &cow_root)?;
         manager.prepare_task_checkouts(
             "task-cow",
             &cow_root,

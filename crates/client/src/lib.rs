@@ -14,8 +14,10 @@ use anyhow::{Context, Result, ensure};
 use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
     v1::{
-        host_service_client::HostServiceClient, terminal_service_client::TerminalServiceClient,
-        thread_service_client::ThreadServiceClient,
+        host_service_client::HostServiceClient, inbox_service_client::InboxServiceClient,
+        profile_service_client::ProfileServiceClient,
+        terminal_service_client::TerminalServiceClient, thread_service_client::ThreadServiceClient,
+        workspace_content_service_client::WorkspaceContentServiceClient,
         workspace_service_client::WorkspaceServiceClient,
     },
 };
@@ -24,7 +26,7 @@ use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use paths::Paths;
+pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir_selection_at};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,6 +45,18 @@ impl HostClient {
         HostServiceClient::new(self.channel.clone())
     }
 
+    pub fn profile_service(&self) -> ProfileServiceClient<Channel> {
+        ProfileServiceClient::new(self.channel.clone())
+    }
+
+    pub fn inbox_service(&self) -> InboxServiceClient<Channel> {
+        InboxServiceClient::new(self.channel.clone())
+    }
+
+    pub fn workspace_service(&self) -> WorkspaceServiceClient<Channel> {
+        WorkspaceServiceClient::new(self.channel.clone())
+    }
+
     pub fn thread_service(&self) -> ThreadServiceClient<Channel> {
         ThreadServiceClient::new(self.channel.clone())
     }
@@ -51,8 +65,8 @@ impl HostClient {
         TerminalServiceClient::new(self.channel.clone())
     }
 
-    pub fn workspace_service(&self) -> WorkspaceServiceClient<Channel> {
-        WorkspaceServiceClient::new(self.channel.clone())
+    pub fn content_service(&self) -> WorkspaceContentServiceClient<Channel> {
+        WorkspaceContentServiceClient::new(self.channel.clone())
     }
 
     /// Connects to an already-running preview host over the private UDS.
