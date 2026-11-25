@@ -158,6 +158,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "devcroft-next-agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "devcroft-next-client"
 version = "0.1.0"
 dependencies = [
@@ -180,6 +193,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "devcroft-next-agent-runtime",
  "devcroft-next-client",
  "devcroft-next-protocol",
  "futures-core",

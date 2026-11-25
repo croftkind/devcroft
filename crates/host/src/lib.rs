@@ -3,7 +3,6 @@ pub mod db;
 pub mod error;
 pub mod inbox;
 pub mod profiles;
-pub mod providers;
 pub mod server;
 pub mod terminal;
 pub mod threads;

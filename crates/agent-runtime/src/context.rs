@@ -1,0 +1,476 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::canonical_or_normalized;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKindContext {
+    WorkspaceChat,
+    TaskMain,
+    TaskChild,
+    TaskReview,
+    PrReview,
+    General,
+}
+
+impl ConversationKindContext {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceChat => "workspace_chat",
+            Self::TaskMain => "task_main",
+            Self::TaskChild => "task_child",
+            Self::TaskReview => "task_review",
+            Self::PrReview => "pr_review",
+            Self::General => "general",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingOverride {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// Parsed view of `workspace_meta.routing_rules_json` used both for host routing resolution
+/// and for summarizing workspace provider/model routing defaults to agents (e.g., `delegate_child`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingDefaults {
+    #[serde(default)]
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub default_provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub by_kind: BTreeMap<String, RoutingOverride>,
+    #[serde(default)]
+    pub by_repo: BTreeMap<String, RoutingOverride>,
+    #[serde(default)]
+    pub raw_json: String,
+}
+
+impl RoutingDefaults {
+    pub fn parse(routing_rules_json: &str) -> Result<Self> {
+        let trimmed = routing_rules_json.trim();
+        if trimmed.is_empty() || trimmed == "{}" {
+            return Ok(Self {
+                raw_json: "{}".to_owned(),
+                ..Self::default()
+            });
+        }
+        let value: Value =
+            serde_json::from_str(trimmed).context("parse workspace routing_rules_json")?;
+        let mut parsed: Self =
+            serde_json::from_value(value.clone()).context("decode workspace routing defaults")?;
+        parsed.raw_json = serde_json::to_string_pretty(&value)?;
+        Ok(parsed)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.default_provider.is_none()
+            && self.default_provider_instance_id.is_none()
+            && self.default_model.is_none()
+            && self.default_effort.is_none()
+            && self.by_kind.is_empty()
+            && self.by_repo.is_empty()
+            && (self.raw_json.trim().is_empty() || self.raw_json.trim() == "{}")
+    }
+
+    pub fn resolve_for(
+        &self,
+        kind: Option<ConversationKindContext>,
+        repo_name: Option<&str>,
+    ) -> RoutingOverride {
+        let mut resolved = RoutingOverride {
+            provider: self.default_provider.clone(),
+            provider_instance_id: self.default_provider_instance_id.clone(),
+            model: self.default_model.clone(),
+            effort: self.default_effort.clone(),
+        };
+        if let Some(kind) = kind
+            && let Some(ov) = self.by_kind.get(kind.as_str())
+        {
+            apply_override(&mut resolved, ov);
+        }
+        if let Some(repo) = repo_name
+            && let Some(ov) = self.by_repo.get(repo)
+        {
+            apply_override(&mut resolved, ov);
+        }
+        resolved
+    }
+}
+
+fn apply_override(target: &mut RoutingOverride, source: &RoutingOverride) {
+    if source.provider.is_some() {
+        target.provider = source.provider.clone();
+    }
+    if source.provider_instance_id.is_some() {
+        target.provider_instance_id = source.provider_instance_id.clone();
+    }
+    if source.model.is_some() {
+        target.model = source.model.clone();
+    }
+    if source.effort.is_some() {
+        target.effort = source.effort.clone();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredSkill {
+    pub name: String,
+    pub description: String,
+    pub path: PathBuf,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LaunchContextInput {
+    pub conversation_kind: Option<ConversationKindContext>,
+    pub profile_instructions_md: String,
+    pub profile_skills_dir: Option<PathBuf>,
+    pub workspace_dir: Option<PathBuf>,
+    pub workspace_routing_rules_json: String,
+    pub repo_index_md: String,
+    pub task_repos_root: Option<PathBuf>,
+    pub locked_repos: Vec<String>,
+    pub read_only_sibling_repos: Vec<String>,
+    /// Bounded role-attributed conversation history used when starting a fresh native session
+    /// (for example, when `cwd` changes or `thread/resume` is unavailable).
+    pub conversation_handoff: Option<String>,
+    /// Turn- or kind-specific extra guidance (e.g., review manifest / task goal).
+    pub extra_instructions_md: Option<String>,
+}
+
+/// Provider-neutral launch context materialized strictly in memory (zero writes to any Git checkout).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaterializedLaunchContext {
+    /// Combined developer instructions for the active turn (excludes `conversation_handoff`,
+    /// which is appended only when starting a fresh native session rather than resuming).
+    pub developer_instructions: String,
+    /// Optional bounded history handoff to append only on fresh native session creation.
+    pub conversation_handoff: Option<String>,
+    pub routing_defaults: RoutingDefaults,
+    pub skills: Vec<DiscoveredSkill>,
+    pub skill_roots: Vec<PathBuf>,
+    pub env_vars: BTreeMap<String, String>,
+}
+
+impl MaterializedLaunchContext {
+    /// Returns the final developer instructions string for either a resumed session or a fresh
+    /// session (which appends bounded `conversation_handoff` when present).
+    pub fn instructions_for_session(&self, is_fresh_session: bool) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.developer_instructions.trim().is_empty() {
+            parts.push(self.developer_instructions.trim().to_owned());
+        }
+        if is_fresh_session
+            && let Some(handoff) = self
+                .conversation_handoff
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("## Prior Conversation Context\n\n{handoff}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n\n"))
+        }
+    }
+}
+
+pub struct LaunchContextMaterializer;
+
+impl LaunchContextMaterializer {
+    /// Composes Profile + Workspace `AGENTS.md`, routing defaults, Repository Index, skills, and
+    /// task repo-lock scope into a `MaterializedLaunchContext` without touching any Git checkout.
+    pub fn materialize(input: &LaunchContextInput) -> Result<MaterializedLaunchContext> {
+        let routing_defaults = RoutingDefaults::parse(&input.workspace_routing_rules_json)?;
+
+        let workspace_agents_md = match &input.workspace_dir {
+            Some(ws_dir) => read_optional_text(&ws_dir.join("AGENTS.md"))?,
+            None => None,
+        };
+
+        let mut skill_roots = Vec::new();
+        let mut skills_by_name: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
+
+        if let Some(profile_skills_dir) = input
+            .profile_skills_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        {
+            let canonical = canonical_or_normalized(profile_skills_dir);
+            skill_roots.push(canonical.clone());
+            for skill in discover_skills_in_dir(&canonical, "profile")? {
+                skills_by_name.insert(skill.name.clone(), skill);
+            }
+        }
+
+        if let Some(ws_dir) = input.workspace_dir.as_ref() {
+            let ws_skills_dir = ws_dir.join("skills");
+            if ws_skills_dir.is_dir() {
+                let canonical = canonical_or_normalized(&ws_skills_dir);
+                if !skill_roots.contains(&canonical) {
+                    skill_roots.push(canonical.clone());
+                }
+                // Workspace skills override profile skills with the same name.
+                for skill in discover_skills_in_dir(&canonical, "workspace")? {
+                    skills_by_name.insert(skill.name.clone(), skill);
+                }
+            }
+        }
+
+        let skills: Vec<DiscoveredSkill> = skills_by_name.into_values().collect();
+        let mut env_vars = BTreeMap::new();
+        let mut sections = Vec::new();
+
+        if let Some(task_root) = input
+            .task_repos_root
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let canonical_task_root = canonical_or_normalized(task_root);
+            env_vars.insert(
+                "DEVCROFT_TASK_ROOT".to_owned(),
+                canonical_task_root.to_string_lossy().into_owned(),
+            );
+            let mut scope_lines = vec![
+                "## Devcroft Task Execution Scope".to_owned(),
+                format!(
+                    "- Task repositories root (`DEVCROFT_TASK_ROOT`): `{}`",
+                    canonical_task_root.display()
+                ),
+            ];
+            if let Some(kind) = input.conversation_kind {
+                scope_lines.push(format!("- Conversation kind: `{}`", kind.as_str()));
+            }
+            if input.locked_repos.is_empty() {
+                scope_lines.push(
+                    "- Write authority: read-only (no repository write locks held for this turn)."
+                        .to_owned(),
+                );
+            } else {
+                scope_lines.push(format!(
+                    "- Writable (locked) repositories: {}",
+                    input
+                        .locked_repos
+                        .iter()
+                        .map(|r| format!("`{r}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if !input.read_only_sibling_repos.is_empty() {
+                scope_lines.push(format!(
+                    "- Read-only sibling repositories (readable via `$DEVCROFT_TASK_ROOT/<repo>` or `../<repo>`, never writable): {}",
+                    input
+                        .read_only_sibling_repos
+                        .iter()
+                        .map(|r| format!("`{r}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            sections.push(scope_lines.join("\n"));
+        } else if let Some(kind) = input.conversation_kind {
+            sections.push(format!(
+                "## Devcroft Runtime Context\n- Conversation kind: `{}`",
+                kind.as_str()
+            ));
+        }
+
+        let profile_md = input.profile_instructions_md.trim();
+        if !profile_md.is_empty() {
+            sections.push(format!("## Profile Instructions\n\n{profile_md}"));
+        }
+
+        if let Some(ws_md) = workspace_agents_md
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sections.push(format!("## Workspace Instructions (AGENTS.md)\n\n{ws_md}"));
+        }
+
+        if !routing_defaults.is_empty() {
+            sections.push(format!(
+                "## Workspace Provider Routing Defaults\n\n```json\n{}\n```",
+                routing_defaults.raw_json
+            ));
+        }
+
+        let repo_index = input.repo_index_md.trim();
+        if !repo_index.is_empty() {
+            sections.push(format!("## Workspace Repository Index\n\n{repo_index}"));
+        }
+
+        if !skills.is_empty() {
+            let mut lines = vec![
+                "## Available Skills".to_owned(),
+                "Read a skill's `SKILL.md` file when relevant to the current task:".to_owned(),
+            ];
+            for skill in &skills {
+                if skill.description.is_empty() {
+                    lines.push(format!(
+                        "- `{}` ({}): `{}`",
+                        skill.name,
+                        skill.scope,
+                        skill.path.display()
+                    ));
+                } else {
+                    lines.push(format!(
+                        "- `{}` ({}): {} (`{}`)",
+                        skill.name,
+                        skill.scope,
+                        skill.description,
+                        skill.path.display()
+                    ));
+                }
+            }
+            sections.push(lines.join("\n"));
+        }
+
+        if let Some(extra) = input
+            .extra_instructions_md
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sections.push(extra.to_owned());
+        }
+
+        let conversation_handoff = input
+            .conversation_handoff
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        Ok(MaterializedLaunchContext {
+            developer_instructions: sections.join("\n\n"),
+            conversation_handoff,
+            routing_defaults,
+            skills,
+            skill_roots,
+            env_vars,
+        })
+    }
+}
+
+fn read_optional_text(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+fn discover_skills_in_dir(root: &Path, scope: &str) -> Result<Vec<DiscoveredSkill>> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in
+        fs::read_dir(root).with_context(|| format!("read skills dir {}", root.display()))?
+    {
+        entries.push(entry?.path());
+    }
+    entries.sort();
+
+    let mut skills = Vec::new();
+    for path in entries {
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            let skill_md = path.join("SKILL.md");
+            if skill_md.is_file() {
+                let raw = fs::read_to_string(&skill_md)
+                    .with_context(|| format!("read {}", skill_md.display()))?;
+                let (fm_name, fm_desc) = parse_frontmatter(&raw);
+                let name = fm_name.unwrap_or_else(|| file_name.to_owned());
+                skills.push(DiscoveredSkill {
+                    name,
+                    description: fm_desc.unwrap_or_default(),
+                    path: canonical_or_normalized(&skill_md),
+                    scope: scope.to_owned(),
+                });
+            }
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            let raw =
+                fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+            let (fm_name, fm_desc) = parse_frontmatter(&raw);
+            let name = fm_name.unwrap_or_else(|| stem.to_owned());
+            skills.push(DiscoveredSkill {
+                name,
+                description: fm_desc.unwrap_or_default(),
+                path: canonical_or_normalized(&path),
+                scope: scope.to_owned(),
+            });
+        }
+    }
+    Ok(skills)
+}
+
+fn parse_frontmatter(raw: &str) -> (Option<String>, Option<String>) {
+    let mut lines = raw.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+    let mut name = None;
+    let mut description = None;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            let value = unquote_yaml_scalar(rest);
+            if !value.is_empty() {
+                name = Some(value);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("description:") {
+            let value = unquote_yaml_scalar(rest);
+            if !value.is_empty() {
+                description = Some(value);
+            }
+        }
+    }
+    (name, description)
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}

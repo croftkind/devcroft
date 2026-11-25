@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use devcroft_next_agent_runtime::{cleanup_orphaned_scratch_dirs_in_root, default_scratch_root};
 use devcroft_next_client::{Paths, save_data_dir_selection};
 use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
@@ -146,6 +147,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
     if let Err(error) = inbox_manager.reconcile_on_startup() {
         eprintln!("Reconcile inbox on startup: {error:#}");
     }
+    if let Err(error) = reconcile_orphaned_scratch_dirs(&host_id, &host_db, &registry) {
+        eprintln!("Skipped orphaned scratch temp directory cleanup: {error:#}");
+    }
 
     let active_data_dir = paths.root.clone();
     let overridden_by_env = std::env::var_os("DEVCROFT_NEXT_DATA_DIR")
@@ -211,6 +215,83 @@ pub fn serve(paths: &Paths) -> Result<()> {
         terminal_manager.close_all();
         result
     })
+}
+
+/// Reconciles orphaned scratch directories owned by `host_id` under the default platform scratch
+/// root after verifying complete active-attempt discovery across `host.db` and every workspace DB.
+pub fn reconcile_orphaned_scratch_dirs(
+    host_id: &str,
+    host_db: &HostDb,
+    registry: &WorkspaceRegistry,
+) -> Result<usize> {
+    reconcile_orphaned_scratch_dirs_in_root(&default_scratch_root(), host_id, host_db, registry)
+}
+
+/// Strictly enumerates active/uncertain attempt scratch directories across `host.db` and every
+/// workspace DB owned by `registry`, refusing destructive cleanup if any database or workspace
+/// cannot be inspected.
+pub fn reconcile_orphaned_scratch_dirs_in_root(
+    scratch_root: &Path,
+    host_id: &str,
+    host_db: &HostDb,
+    registry: &WorkspaceRegistry,
+) -> Result<usize> {
+    let active_dirs = collect_live_attempt_temp_dirs_strict(host_db, registry)?;
+    cleanup_orphaned_scratch_dirs_in_root(scratch_root, host_id, &active_dirs)
+}
+
+fn collect_live_attempt_temp_dirs_strict(
+    host_db: &HostDb,
+    registry: &WorkspaceRegistry,
+) -> Result<std::collections::HashSet<PathBuf>> {
+    let mut dirs = std::collections::HashSet::new();
+    let (deleting_ids, committed_creation_ids) = host_db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT temp_dir FROM general_attempts
+             WHERE temp_dir != ''
+               AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let dir: String = row.get(0)?;
+            if !dir.trim().is_empty() {
+                dirs.insert(PathBuf::from(dir));
+            }
+        }
+        Ok((
+            crate::db::host_db::query_pending_workspace_deletion_ids(conn)?,
+            crate::db::host_db::query_committed_creation_workspace_ids(conn)?,
+        ))
+    })?;
+
+    let workspaces = registry
+        .open_all_strict_with_state(&deleting_ids, &committed_creation_ids)
+        .context("complete workspace scan required before scratch cleanup")?;
+    for ws_db in workspaces {
+        ws_db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT temp_dir FROM attempts
+                     WHERE temp_dir != ''
+                       AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let dir: String = row.get(0)?;
+                    if !dir.trim().is_empty() {
+                        dirs.insert(PathBuf::from(dir));
+                    }
+                }
+                Ok(())
+            })
+            .with_context(|| {
+                format!(
+                    "query active attempt temp_dirs for workspace '{}'",
+                    ws_db.workspace_id()
+                )
+            })?;
+    }
+    Ok(dirs)
 }
 
 fn load_host_id(root: &Path) -> Result<String> {

@@ -10,13 +10,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use devcroft_next_agent_runtime::accounts::{ProviderDriver, github_env_vars};
 use devcroft_next_host::{
     checkouts::{
         CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, LinkedWorktreeStrategy,
         RepoSelection, repo_status_porcelain,
     },
     db::WorkspaceDb,
-    providers::accounts::{ProviderDriver, github_env_vars},
 };
 use serde::Serialize;
 use serde_json::{Value, json};

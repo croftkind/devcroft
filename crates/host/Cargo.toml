@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+devcroft-next-agent-runtime.workspace = true
 devcroft-next-client.workspace = true
 devcroft-next-protocol.workspace = true
 futures-core.workspace = true
@@ -23,4 +24,4 @@ tempfile.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/client", "crates/host"]
+members = ["crates/protocol", "crates/client", "crates/agent-runtime", "crates/host"]
 exclude = ["desktop"]
 resolver = "3"
 
@@ -32,8 +32,10 @@ tonic = { version = "0.14", features = ["transport", "codegen"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 tower = "0.5"
+uuid = { version = "1", features = ["v4"] }
 devcroft-next-protocol = { path = "crates/protocol" }
 devcroft-next-client = { path = "crates/client" }
+devcroft-next-agent-runtime = { path = "crates/agent-runtime" }
 
 [profile.dev.package.libghostty-vt]
 opt-level = 3

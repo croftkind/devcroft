@@ -7,11 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use devcroft_next_agent_runtime::ScratchTempDir;
 use devcroft_next_host::{
     db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
     error::{HostError, hash_payload},
     inbox::InboxManager,
     profiles::ProfileManager,
+    server::reconcile_orphaned_scratch_dirs_in_root,
     terminal::TerminalManager,
     threads::ThreadManager,
     workspaces::WorkspaceManager,
@@ -2193,4 +2195,244 @@ fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
             );
         }
     }
+}
+
+#[test]
+fn m2_3_scratch_reconciliation_skips_when_workspace_discovery_fails() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Work");
+
+    let ws_healthy = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-scratch-healthy".to_owned(),
+            profile_id: profile_id.clone(),
+            name: "Healthy WS".to_owned(),
+            clone_urls: urls.clone(),
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_healthy_id = ws_healthy.summary.unwrap().workspace_id;
+
+    let ws_corrupt = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-scratch-corrupt".to_owned(),
+            profile_id,
+            name: "Corrupt WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_corrupt_id = ws_corrupt.summary.unwrap().workspace_id;
+
+    let scratch_root_tmp = tempfile::tempdir().unwrap();
+    let scratch_root = scratch_root_tmp.path().join("devcroft-next-tmp-test");
+
+    let active_dir =
+        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-live"))
+            .unwrap()
+            .keep();
+    let orphan_dir =
+        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-settled"))
+            .unwrap()
+            .keep();
+
+    // Seed an active attempt referencing `active_dir` in the healthy workspace.
+    let ws_db = harness.registry.open(&ws_healthy_id).unwrap();
+    let active_dir_str = active_dir.to_string_lossy().into_owned();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO conversations (
+                     conversation_id, kind, title, provider_instance_id, created_at_ms, updated_at_ms
+                 ) VALUES ('conv-s1', 'workspace_chat', 'Chat', 'pi-1', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO work_requests (
+                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES ('wr-s1', 'cmd-wr-s1', 'conv-s1', 'user', 'pi-1', 'gpt', 'hi', 'running', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
+                 ) VALUES ('att-live', 'wr-s1', 1, 'running', '/tmp', ?1, 1)",
+                rusqlite::params![active_dir_str],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Evict and corrupt `ws_corrupt`'s workspace.db so workspace discovery fails.
+    harness.registry.evict(&ws_corrupt_id);
+    let corrupt_db_path = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_corrupt_id)
+        .join("workspace.db");
+    fs::write(&corrupt_db_path, b"not-a-valid-sqlite-database").unwrap();
+
+    // Incomplete discovery MUST fail and skip destructive scratch cleanup completely.
+    let err = reconcile_orphaned_scratch_dirs_in_root(
+        &scratch_root,
+        "host-a",
+        &harness.host_db,
+        &harness.registry,
+    )
+    .expect_err("reconciliation must fail when any workspace DB is unreadable");
+    assert!(
+        err.to_string().contains("complete workspace scan"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        active_dir.exists(),
+        "active attempt scratch dir must survive"
+    );
+    assert!(
+        orphan_dir.exists(),
+        "no scratch dirs may be deleted when discovery is incomplete"
+    );
+
+    // Once the unreadable workspace is removed, complete discovery cleans ONLY the orphan.
+    fs::remove_dir_all(harness.data_root.join("workspaces").join(&ws_corrupt_id)).unwrap();
+    let removed = reconcile_orphaned_scratch_dirs_in_root(
+        &scratch_root,
+        "host-a",
+        &harness.host_db,
+        &harness.registry,
+    )
+    .expect("healthy reconciliation succeeds");
+    assert_eq!(removed, 1);
+    assert!(
+        active_dir.exists(),
+        "active attempt scratch dir must survive"
+    );
+    assert!(!orphan_dir.exists(), "same-host orphan must be removed");
+}
+
+#[test]
+fn m2_3_scratch_reconciliation_isolates_two_data_roots_with_orphaned_daemon() {
+    let host_a = HostHarness::new();
+    let host_b = HostHarness::new();
+
+    let scratch_root_tmp = tempfile::tempdir().unwrap();
+    let scratch_root = scratch_root_tmp.path().join("devcroft-next-tmp-shared");
+
+    // Host A's daemon died (dead PID in owner metadata) while its provider attempt's scratch dir
+    // is still in use on disk.
+    let host_a_surviving =
+        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-a-surviving"))
+            .unwrap();
+    let host_a_id = host_a_surviving.id().to_owned();
+    let host_a_surviving_path = host_a_surviving.keep();
+    fs::write(
+        scratch_root.join(format!(".owner-{host_a_id}.json")),
+        serde_json::to_vec(&json!({
+            "host_id": "host-a",
+            "host_pid": 999_999_991u32,
+            "host_start_ms": 1,
+            "attempt_id": "att-a-surviving",
+            "created_at_ms": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Seed Host A's surviving `uncertain` attempt in Host A's general_attempts table.
+    let profile_a = host_a.create_profile("Profile A");
+    let host_a_path_str = host_a_surviving_path.to_string_lossy().into_owned();
+    host_a
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO general_conversations (
+                     conversation_id, profile_id, title, provider_instance_id, created_at_ms, updated_at_ms
+                 ) VALUES ('gconv-a', ?1, 'Gen A', 'pi-a', 1, 1)",
+                rusqlite::params![profile_a],
+            )?;
+            tx.execute(
+                "INSERT INTO general_work_requests (
+                     request_id, command_id, conversation_id, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES ('gwr-a', 'cmd-gwr-a', 'gconv-a', 'pi-a', 'gpt', 'hi', 'uncertain', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO general_attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
+                 ) VALUES ('att-a-surviving', 'gwr-a', 1, 'uncertain', '/tmp', ?1, 1)",
+                rusqlite::params![host_a_path_str],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Host B starts on a separate data root with its own orphan and active scratch dirs.
+    let host_b_orphan =
+        ScratchTempDir::create_in_root(&scratch_root, Some("host-b"), Some("att-b-old"))
+            .unwrap()
+            .keep();
+    let host_b_active =
+        ScratchTempDir::create_in_root(&scratch_root, Some("host-b"), Some("att-b-live"))
+            .unwrap()
+            .keep();
+    let profile_b = host_b.create_profile("Profile B");
+    let host_b_active_str = host_b_active.to_string_lossy().into_owned();
+    host_b
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO general_conversations (
+                     conversation_id, profile_id, title, provider_instance_id, created_at_ms, updated_at_ms
+                 ) VALUES ('gconv-b', ?1, 'Gen B', 'pi-b', 1, 1)",
+                rusqlite::params![profile_b],
+            )?;
+            tx.execute(
+                "INSERT INTO general_work_requests (
+                     request_id, command_id, conversation_id, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES ('gwr-b', 'cmd-gwr-b', 'gconv-b', 'pi-b', 'gpt', 'hi', 'running', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO general_attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
+                 ) VALUES ('att-b-live', 'gwr-b', 1, 'running', '/tmp', ?1, 1)",
+                rusqlite::params![host_b_active_str],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Starting Host B reconciles ONLY Host B's orphan; Host A's surviving scratch dir MUST stay
+    // intact despite Host A's dead daemon PID.
+    let removed_b = reconcile_orphaned_scratch_dirs_in_root(
+        &scratch_root,
+        "host-b",
+        &host_b.host_db,
+        &host_b.registry,
+    )
+    .unwrap();
+    assert_eq!(removed_b, 1);
+    assert!(!host_b_orphan.exists());
+    assert!(host_b_active.exists());
+    assert!(
+        host_a_surviving_path.exists(),
+        "Host B must never delete Host A's scratch dir when Host A's daemon PID died"
+    );
+
+    // When Host A later restarts cleanly, it preserves its `uncertain` attempt scratch dir too.
+    let removed_a = reconcile_orphaned_scratch_dirs_in_root(
+        &scratch_root,
+        "host-a",
+        &host_a.host_db,
+        &host_a.registry,
+    )
+    .unwrap();
+    assert_eq!(removed_a, 0);
+    assert!(host_a_surviving_path.exists());
 }
