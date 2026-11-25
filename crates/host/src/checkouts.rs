@@ -1,14 +1,15 @@
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
-use crate::db::WorkspaceDb;
+use crate::{db::WorkspaceDb, error::HostError};
 
-/// Default checkout strategy locked in Milestone 1 (updated after empirical benchmark).
+/// Default checkout strategy locked in Milestone 1 (upgraded to clean `.git`-clone in Milestone 2).
 pub const DEFAULT_CHECKOUT_STRATEGY_ID: &str = "cow_clone";
 const CHECKOUT_CREATION_MARKER: &str = ".devcroft-checkout-creation";
 
@@ -42,6 +43,16 @@ pub struct PrepareOutcome {
     pub failed_repos: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct RepoIndexEntry {
+    pub repo_name: String,
+    pub branch: String,
+    pub head_sha: String,
+    pub heading: Option<String>,
+    pub manifests: Vec<String>,
+    pub top_level_entries: Vec<String>,
+}
+
 pub trait CheckoutStrategy: Send + Sync {
     fn id(&self) -> &'static str;
     fn materialize(&self, spec: &CheckoutSpec) -> Result<()>;
@@ -67,15 +78,20 @@ impl CheckoutStrategy for LinkedWorktreeStrategy {
         if let Some(parent) = spec.canonical_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let no_hooks = tempfile::tempdir()?;
+        let mut hooks_cfg = OsString::from("core.hooksPath=");
+        hooks_cfg.push(no_hooks.path());
         git_checked(
             &spec.discovery_path,
             [
-                "worktree",
-                "add",
-                "-B",
-                &spec.branch_name,
-                &spec.canonical_path.to_string_lossy(),
-                &spec.base_oid,
+                OsStr::new("-c"),
+                hooks_cfg.as_os_str(),
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-B"),
+                OsStr::new(&spec.branch_name),
+                spec.canonical_path.as_os_str(),
+                OsStr::new(&spec.base_oid),
             ],
         )
         .with_context(|| {
@@ -110,6 +126,10 @@ impl CheckoutStrategy for LinkedWorktreeStrategy {
     }
 }
 
+/// Clean `.git`-clone materializer: clones ONLY `<discovery>/.git` (via APFS `clonefile` or
+/// Linux `--reflink=always`, falling back to hardlinked immutable `.git/objects` + copied refs
+/// on Linux ext4 / non-reflink filesystems) and checks out `base_oid` directly into an empty
+/// working tree—never walking or copying large ignored directories (`node_modules/`, `target/`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CopyOnWriteCloneStrategy;
 
@@ -119,51 +139,7 @@ impl CheckoutStrategy for CopyOnWriteCloneStrategy {
     }
 
     fn materialize(&self, spec: &CheckoutSpec) -> Result<()> {
-        let parent = spec
-            .canonical_path
-            .parent()
-            .context("checkout has no parent directory")?;
-        fs::create_dir_all(parent)?;
-        let staging = checkout_staging_directory(parent, &spec.workspace_repo_id)?;
-        let staged_repo = staging.path().join("repo");
-        let cloned_via_cow = try_cow_copy(&spec.discovery_path, &staged_repo);
-        if !cloned_via_cow {
-            if staged_repo.exists() {
-                fs::remove_dir_all(&staged_repo)?;
-            }
-            let status = Command::new("git")
-                .args(["clone", "--local", "--no-hardlinks", "--"])
-                .arg(&spec.discovery_path)
-                .arg(&staged_repo)
-                .output()
-                .context("run git local clone fallback")?;
-            ensure!(
-                status.status.success(),
-                "git clone fallback failed: {}",
-                String::from_utf8_lossy(&status.stderr)
-            );
-        }
-
-        // Never leak uncommitted discovery-clone changes or foreign branches into the task checkout.
-        ensure!(
-            staged_repo.join(".git").is_dir(),
-            "CoW clone {} must have a self-contained .git directory",
-            spec.canonical_path.display()
-        );
-        git_checked(
-            &staged_repo,
-            ["checkout", "-B", &spec.branch_name, &spec.base_oid],
-        )?;
-        git_checked(&staged_repo, ["reset", "--hard", &spec.base_oid])?;
-        git_checked(&staged_repo, ["clean", "-fdx"])?;
-        // Publish only after Git has finished preparing this self-contained clone.
-        ensure!(
-            !checkout_path_exists(&spec.canonical_path)?,
-            "An existing checkout occupies {}",
-            spec.canonical_path.display()
-        );
-        fs::rename(staged_repo, &spec.canonical_path).context("publish task checkout")?;
-        Ok(())
+        materialize_clean_git_clone(spec, true)
     }
 
     fn validate(&self, spec: &CheckoutSpec) -> Result<bool> {
@@ -176,6 +152,255 @@ impl CheckoutStrategy for CopyOnWriteCloneStrategy {
         }
         Ok(())
     }
+}
+
+/// Explicitly exercises the non-reflink (Linux ext4) `.git` hardlink-objects + clean checkout
+/// materializer path for cross-filesystem tests and benchmarks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HardlinkCloneStrategy;
+
+impl CheckoutStrategy for HardlinkCloneStrategy {
+    fn id(&self) -> &'static str {
+        "hardlink_clone"
+    }
+
+    fn materialize(&self, spec: &CheckoutSpec) -> Result<()> {
+        materialize_clean_git_clone(spec, false)
+    }
+
+    fn validate(&self, spec: &CheckoutSpec) -> Result<bool> {
+        validate_checkout_git_state(spec, true)
+    }
+
+    fn cleanup(&self, spec: &CheckoutSpec) -> Result<()> {
+        if spec.canonical_path.exists() {
+            fs::remove_dir_all(&spec.canonical_path)?;
+        }
+        Ok(())
+    }
+}
+
+fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bool) -> Result<()> {
+    let src_git = spec.discovery_path.join(".git");
+    ensure!(
+        fs::symlink_metadata(&src_git).is_ok_and(|m| m.is_dir()),
+        "discovery repository {} must contain a self-contained .git directory",
+        spec.discovery_path.display()
+    );
+
+    let parent = spec
+        .canonical_path
+        .parent()
+        .context("checkout has no parent directory")?;
+    fs::create_dir_all(parent)?;
+    let staging = checkout_staging_directory(parent, &spec.workspace_repo_id)?;
+    let staged_repo = staging.path().join("repo");
+    fs::create_dir(&staged_repo)?;
+    let dst_git = staged_repo.join(".git");
+
+    let cloned_via_reflink = allow_reflink && try_reflink_copy_git_dir(&src_git, &dst_git);
+    if !cloned_via_reflink {
+        if fs::symlink_metadata(&dst_git).is_ok() {
+            fs::remove_dir_all(&dst_git)?;
+        }
+        clone_git_dir_hardlink(&src_git, &dst_git)?;
+    }
+
+    sanitize_cloned_git_dir(&dst_git)?;
+
+    ensure!(
+        dst_git.is_dir(),
+        "clean clone {} must have a self-contained .git directory",
+        spec.canonical_path.display()
+    );
+
+    // Working tree starts completely empty (only `.git` was cloned), so checking out `base_oid`
+    // with hooks suppressed materializes only the pinned tracked files—never copying discovery
+    // dirt, ignored build artifacts, or hook-generated files.
+    let no_hooks = staging.path().join("no-hooks");
+    fs::create_dir(&no_hooks)?;
+    let mut hooks_cfg = OsString::from("core.hooksPath=");
+    hooks_cfg.push(&no_hooks);
+    git_checked(
+        &staged_repo,
+        [
+            OsStr::new("-c"),
+            hooks_cfg.as_os_str(),
+            OsStr::new("checkout"),
+            OsStr::new("--force"),
+            OsStr::new("-B"),
+            OsStr::new(&spec.branch_name),
+            OsStr::new(&spec.base_oid),
+        ],
+    )?;
+
+    ensure!(
+        !checkout_path_exists(&spec.canonical_path)?,
+        "An existing checkout occupies {}",
+        spec.canonical_path.display()
+    );
+    fs::rename(staged_repo, &spec.canonical_path).context("publish task checkout")?;
+    Ok(())
+}
+
+fn try_reflink_copy_git_dir(src_git: &Path, dst_git: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("cp")
+            .arg("-cR")
+            .arg(src_git)
+            .arg(dst_git)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Command::new("cp")
+            .args(["--reflink=always", "-R"])
+            .arg(src_git)
+            .arg(dst_git)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+}
+
+/// Copies a `.git` directory without walking the working tree:
+/// - Hardlinks immutable content-addressed files under `objects/` (falling back to `fs::copy`
+///   across devices) so multi-GB packfiles require near-zero I/O on Linux ext4.
+/// - Copies mutable refs, config, hooks, and metadata so the clone is 100% self-contained.
+/// - Skips transient index, worktrees, lock files, and in-progress merge/rebase state.
+pub fn clone_git_dir_hardlink(src_git: &Path, dst_git: &Path) -> Result<()> {
+    fs::create_dir_all(dst_git)?;
+    copy_git_tree(src_git, dst_git, Path::new(""))
+}
+
+fn copy_git_tree(src_root: &Path, dst_root: &Path, rel: &Path) -> Result<()> {
+    let src_dir = if rel.as_os_str().is_empty() {
+        src_root.to_path_buf()
+    } else {
+        src_root.join(rel)
+    };
+    let dst_dir = if rel.as_os_str().is_empty() {
+        dst_root.to_path_buf()
+    } else {
+        dst_root.join(rel)
+    };
+    fs::create_dir_all(&dst_dir)?;
+
+    for entry in fs::read_dir(&src_dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        let child_rel = if rel.as_os_str().is_empty() {
+            PathBuf::from(&file_name)
+        } else {
+            rel.join(&file_name)
+        };
+
+        if should_skip_git_entry(&child_rel, &name) {
+            continue;
+        }
+
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(&file_name);
+        let file_type = entry.file_type()?;
+
+        if file_type.is_dir() {
+            copy_git_tree(src_root, dst_root, &child_rel)?;
+        } else if file_type.is_file() {
+            if is_immutable_git_object(&child_rel) {
+                if fs::hard_link(&src_path, &dst_path).is_err() {
+                    fs::copy(&src_path, &dst_path)?;
+                }
+            } else {
+                fs::copy(&src_path, &dst_path)?;
+            }
+        } else if file_type.is_symlink() {
+            let target = fs::read_link(&src_path)?;
+            #[cfg(unix)]
+            {
+                let _ = std::os::unix::fs::symlink(target, &dst_path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn should_skip_git_entry(rel: &Path, name: &str) -> bool {
+    if name.ends_with(".lock") {
+        return true;
+    }
+    if rel.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return matches!(
+            name,
+            "index"
+                | "worktrees"
+                | "FETCH_HEAD"
+                | "ORIG_HEAD"
+                | "MERGE_HEAD"
+                | "MERGE_MSG"
+                | "MERGE_MODE"
+                | "CHERRY_PICK_HEAD"
+                | "REVERT_HEAD"
+                | "rebase-merge"
+                | "rebase-apply"
+        );
+    }
+    false
+}
+
+fn is_immutable_git_object(rel: &Path) -> bool {
+    let mut comps = rel.components();
+    let Some(first) = comps.next() else {
+        return false;
+    };
+    if first.as_os_str() != "objects" {
+        return false;
+    }
+    let Some(second) = comps.next() else {
+        return false;
+    };
+    // `objects/info` (alternates, packs, commit-graph) may be rewritten; keep independent copies.
+    second.as_os_str() != "info"
+}
+
+fn sanitize_cloned_git_dir(dst_git: &Path) -> Result<()> {
+    for rel in [
+        "index",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "MERGE_HEAD",
+        "MERGE_MSG",
+        "MERGE_MODE",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        let p = dst_git.join(rel);
+        if fs::symlink_metadata(&p).is_ok() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+    for dir_rel in ["worktrees", "rebase-merge", "rebase-apply"] {
+        let p = dst_git.join(dir_rel);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(&p);
+        }
+    }
+    strip_lock_files(dst_git)?;
+    Ok(())
+}
+
+fn strip_lock_files(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            strip_lock_files(&entry.path())?;
+        } else if ft.is_file() && entry.file_name().to_string_lossy().ends_with(".lock") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
 }
 
 fn checkout_staging_directory(parent: &Path, repository_id: &str) -> Result<tempfile::TempDir> {
@@ -209,28 +434,8 @@ fn checkout_path_exists(path: &Path) -> Result<bool> {
 pub fn strategy_by_id(id: &str) -> Box<dyn CheckoutStrategy> {
     match id {
         "linked_worktree" => Box::new(LinkedWorktreeStrategy),
+        "hardlink_clone" => Box::new(HardlinkCloneStrategy),
         _ => Box::new(CopyOnWriteCloneStrategy),
-    }
-}
-
-fn try_cow_copy(src: &Path, dst: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("cp")
-            .arg("-cR")
-            .arg(src)
-            .arg(dst)
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Command::new("cp")
-            .args(["--reflink=auto", "-R"])
-            .arg(src)
-            .arg(dst)
-            .output()
-            .is_ok_and(|out| out.status.success())
     }
 }
 
@@ -263,6 +468,125 @@ fn validate_checkout_git_state(
     Ok(ancestor.is_ok_and(|s| s.success()))
 }
 
+/// Strict explicit `base_ref` resolver (docs/threading-model.md §3.4):
+/// Resolves strictly in order:
+/// 1. Exact OID / detached `HEAD`
+/// 2. Local branch `refs/heads/<ref>` (or full `refs/...`)
+/// 3. Remote branch `refs/remotes/origin/<ref>`
+///
+/// Fails with `HostError::InvalidArgument` if unresolvable—never silently falling back.
+pub fn resolve_explicit_base_ref(
+    discovery_path: &Path,
+    explicit_ref: &str,
+) -> Result<(String, String), HostError> {
+    let explicit = explicit_ref.trim();
+    if explicit.is_empty() {
+        return Err(HostError::InvalidArgument(
+            "base_ref must not be empty".to_owned(),
+        ));
+    }
+
+    // Offline-tolerant fetch so newly pushed remote refs are visible when online.
+    let _ = git_output(discovery_path, ["fetch", "--quiet", "origin"]);
+
+    // 1. Exact OID / detached HEAD.
+    if explicit == "HEAD" {
+        if let Ok(oid) = git_checked(
+            discovery_path,
+            ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        ) {
+            return Ok(("HEAD".to_owned(), oid.trim().to_owned()));
+        }
+    } else if looks_like_hex_oid(explicit) {
+        let target = format!("{explicit}^{{commit}}");
+        if let Ok(oid) = git_checked(
+            discovery_path,
+            ["rev-parse", "--verify", "--quiet", &target],
+        ) {
+            let oid = oid.trim().to_owned();
+            if oid.starts_with(&explicit.to_ascii_lowercase()) {
+                return Ok((oid.clone(), oid));
+            }
+        }
+    }
+
+    // 2. Local branch `refs/heads/<ref>` (or explicit full `refs/...`).
+    if explicit.starts_with("refs/") {
+        let target = format!("{explicit}^{{commit}}");
+        if let Ok(oid) = git_checked(
+            discovery_path,
+            ["rev-parse", "--verify", "--quiet", &target],
+        ) {
+            return Ok((explicit.to_owned(), oid.trim().to_owned()));
+        }
+        return Err(HostError::InvalidArgument(format!(
+            "unable to resolve explicit base_ref '{explicit}' in {}",
+            discovery_path.display()
+        )));
+    }
+    let local_target = format!("refs/heads/{explicit}^{{commit}}");
+    if let Ok(oid) = git_checked(
+        discovery_path,
+        ["rev-parse", "--verify", "--quiet", &local_target],
+    ) {
+        return Ok((explicit.to_owned(), oid.trim().to_owned()));
+    }
+
+    // 3. Remote branch `refs/remotes/origin/<ref>`.
+    let remote_branch = explicit.strip_prefix("origin/").unwrap_or(explicit);
+    let remote_target = format!("refs/remotes/origin/{remote_branch}^{{commit}}");
+    if let Ok(oid) = git_checked(
+        discovery_path,
+        ["rev-parse", "--verify", "--quiet", &remote_target],
+    ) {
+        return Ok((format!("origin/{remote_branch}"), oid.trim().to_owned()));
+    }
+
+    Err(HostError::InvalidArgument(format!(
+        "unable to resolve explicit base_ref '{explicit}' in {}",
+        discovery_path.display()
+    )))
+}
+
+/// Default base commit resolution when no explicit `base_ref` is requested:
+/// `origin/<default_branch>` -> local `<default_branch>` -> `HEAD`.
+pub fn resolve_default_base_ref(
+    discovery_path: &Path,
+    default_branch: &str,
+) -> Result<(String, String), HostError> {
+    let _ = git_output(discovery_path, ["fetch", "--quiet", "origin"]);
+
+    let candidates = [
+        (
+            format!("origin/{default_branch}"),
+            format!("refs/remotes/origin/{default_branch}^{{commit}}"),
+        ),
+        (
+            default_branch.to_owned(),
+            format!("refs/heads/{default_branch}^{{commit}}"),
+        ),
+        ("HEAD".to_owned(), "HEAD^{commit}".to_owned()),
+    ];
+
+    for (display_ref, target) in candidates {
+        if let Ok(oid) = git_checked(
+            discovery_path,
+            ["rev-parse", "--verify", "--quiet", &target],
+        ) {
+            return Ok((display_ref, oid.trim().to_owned()));
+        }
+    }
+
+    Err(HostError::FailedPrecondition(format!(
+        "unable to resolve default base commit for {}",
+        discovery_path.display()
+    )))
+}
+
+fn looks_like_hex_oid(value: &str) -> bool {
+    (4..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub struct CheckoutManager<'a> {
     db: &'a WorkspaceDb,
 }
@@ -277,28 +601,12 @@ impl<'a> CheckoutManager<'a> {
         discovery_path: &Path,
         default_branch: &str,
         requested_base_ref: Option<&str>,
-    ) -> Result<(String, String)> {
-        // Offline-tolerant fetch: proceed cleanly with local refs if remote is unreachable.
-        let _ = git_output(discovery_path, ["fetch", "--quiet", "origin"]);
-
-        let mut candidates = Vec::new();
-        if let Some(explicit) = requested_base_ref {
-            candidates.push(explicit.to_owned());
+    ) -> Result<(String, String), HostError> {
+        if let Some(explicit) = requested_base_ref.filter(|r| !r.trim().is_empty()) {
+            resolve_explicit_base_ref(discovery_path, explicit)
+        } else {
+            resolve_default_base_ref(discovery_path, default_branch)
         }
-        candidates.push(format!("origin/{default_branch}"));
-        candidates.push(default_branch.to_owned());
-        candidates.push("HEAD".to_owned());
-
-        for candidate in candidates {
-            let target = format!("{candidate}^{{commit}}");
-            if let Ok(oid) = git_checked(discovery_path, ["rev-parse", "--verify", &target]) {
-                return Ok((candidate, oid.trim().to_owned()));
-            }
-        }
-        bail!(
-            "unable to resolve base commit for {}",
-            discovery_path.display()
-        )
     }
 
     pub fn prepare_task_checkouts(
@@ -554,6 +862,120 @@ impl<'a> CheckoutManager<'a> {
     }
 }
 
+/// Inspects a task checkout for uncommitted changes (staged, unstaged, untracked) and
+/// unpushed local-only commits across `HEAD` and all user-owned refs (`refs/heads/*`,
+/// `refs/tags/*`, `refs/stash`, etc.) ahead of remotes and the task's pinned `base_oid`,
+/// while excluding internal `refs/devcroft/*` checkpoint/review refs.
+pub fn inspect_repo_cleanup_warnings(repo_path: &Path, base_oid: &str) -> Result<(bool, i32)> {
+    if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
+        return Ok((false, 0));
+    }
+    let has_uncommitted = !repo_status_porcelain(repo_path)?.trim().is_empty();
+
+    let mut args = vec![
+        "rev-list",
+        "--count",
+        "--exclude=refs/devcroft/*",
+        "--exclude=refs/remotes/*",
+        "--all",
+        "HEAD",
+        "--not",
+        "--remotes",
+    ];
+    if !base_oid.trim().is_empty() {
+        args.push(base_oid.trim());
+    }
+    let local_commits = git_output(repo_path, args)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+
+    Ok((has_uncommitted, local_commits))
+}
+
+/// Inspects a discovery repository to produce a concise staleness-aware Repository Index entry.
+pub fn inspect_repo_index_entry(repo_name: &str, repo_path: &Path) -> Result<RepoIndexEntry> {
+    let head_sha = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let branch = git_output(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| "HEAD".to_owned());
+
+    let heading = read_readme_heading(repo_path);
+    let mut manifests = Vec::new();
+    for candidate in [
+        "Cargo.toml",
+        "package.json",
+        "go.mod",
+        "pyproject.toml",
+        "Makefile",
+        "mise.toml",
+    ] {
+        if repo_path.join(candidate).is_file() {
+            manifests.push(candidate.to_owned());
+        }
+    }
+
+    let mut top_level_entries = Vec::new();
+    if let Ok(entries) = fs::read_dir(repo_path) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || matches!(
+                    name.as_str(),
+                    "node_modules" | "target" | "dist" | "build" | "__pycache__"
+                )
+            {
+                continue;
+            }
+            let suffix = if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                "/"
+            } else {
+                ""
+            };
+            top_level_entries.push(format!("{name}{suffix}"));
+        }
+    }
+    top_level_entries.sort();
+    top_level_entries.truncate(24);
+
+    Ok(RepoIndexEntry {
+        repo_name: repo_name.to_owned(),
+        branch,
+        head_sha,
+        heading,
+        manifests,
+        top_level_entries,
+    })
+}
+
+fn read_readme_heading(repo_path: &Path) -> Option<String> {
+    for name in ["README.md", "readme.md", "README"] {
+        let path = repo_path.join(name);
+        if let Ok(contents) = fs::read_to_string(&path) {
+            for line in contents.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix('#') {
+                    let heading = rest.trim_start_matches('#').trim();
+                    if !heading.is_empty() {
+                        return Some(heading.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn repo_head_oid(repo_path: &Path) -> Result<String> {
+    Ok(
+        git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{commit}"])?
+            .trim()
+            .to_owned(),
+    )
+}
+
 pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {
     git_checked(
         repo_path,
@@ -579,6 +1001,7 @@ where
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .with_context(|| format!("execute git in {}", repo_path.display()))?;

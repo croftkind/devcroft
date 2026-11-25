@@ -478,6 +478,30 @@ pub fn resolve_for_workspace_in_tx(
     }
 }
 
+pub fn resolve_for_task_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    task_id: &str,
+) -> Result<Option<EventEnvelope>, HostError> {
+    let now = now_ms();
+    let updated = tx.execute(
+        "UPDATE inbox_items
+         SET resolved_at_ms = ?1, updated_at_ms = ?1
+         WHERE workspace_id = ?2 AND task_id = ?3 AND resolved_at_ms IS NULL",
+        params![now, workspace_id, task_id],
+    )?;
+    if updated > 0 {
+        Ok(Some(append_stream_event(
+            tx,
+            INBOX_SCOPE,
+            "inbox_task_resolved",
+            &json!({ "workspace_id": workspace_id, "task_id": task_id, "count": updated }),
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn load_inbox_item(
     conn: &rusqlite::Connection,
     inbox_item_id: &str,

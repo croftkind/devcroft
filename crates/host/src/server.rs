@@ -555,11 +555,11 @@ impl WorkspaceService for WorkspaceServiceImpl {
 
     async fn refresh_repo_index(
         &self,
-        _request: Request<RefreshRepoIndexRequest>,
+        request: Request<RefreshRepoIndexRequest>,
     ) -> Result<Response<Workspace>, Status> {
-        Err(Status::unimplemented(
-            "RefreshRepoIndex is scheduled for Milestone 2 task 2.2",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.refresh_repo_index(req))
+            .await
     }
 
     async fn create_task(
@@ -595,20 +595,18 @@ impl WorkspaceService for WorkspaceServiceImpl {
 
     async fn archive_task(
         &self,
-        _request: Request<CleanupTaskRequest>,
+        request: Request<CleanupTaskRequest>,
     ) -> Result<Response<CleanupTaskResponse>, Status> {
-        Err(Status::unimplemented(
-            "ArchiveTask is scheduled for Milestone 2 task 2.2",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.archive_task(req)).await
     }
 
     async fn delete_task(
         &self,
-        _request: Request<CleanupTaskRequest>,
+        request: Request<CleanupTaskRequest>,
     ) -> Result<Response<CleanupTaskResponse>, Status> {
-        Err(Status::unimplemented(
-            "DeleteTask is scheduled for Milestone 2 task 2.2",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.delete_task(req)).await
     }
 
     async fn get_task_diff(
@@ -742,7 +740,7 @@ impl TerminalService for TerminalServiceImpl {
         self.manager
             .open(request.get_ref())
             .map(Response::new)
-            .map_err(|e| Status::invalid_argument(format!("{e:#}")))
+            .map_err(Status::from)
     }
 
     async fn list_terminals(

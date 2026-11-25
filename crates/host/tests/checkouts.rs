@@ -6,10 +6,12 @@ use std::{
 
 use devcroft_next_host::{
     checkouts::{
-        CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, LinkedWorktreeStrategy,
-        RepoSelection, repo_diff_against_ref, repo_status_porcelain,
+        CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
+        LinkedWorktreeStrategy, RepoSelection, repo_diff_against_ref, repo_status_porcelain,
+        resolve_default_base_ref, resolve_explicit_base_ref,
     },
     db::WorkspaceDb,
+    error::HostError,
 };
 
 struct MultiRepoFixture {
@@ -353,7 +355,273 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
 }
 
 #[test]
-fn checkout_lifecycle_passes_for_linked_worktrees_and_cow_clones() {
+fn checkout_lifecycle_passes_for_linked_worktrees_cow_and_hardlink_clones() {
     verify_checkout_fixture_with_strategy(&LinkedWorktreeStrategy);
     verify_checkout_fixture_with_strategy(&CopyOnWriteCloneStrategy);
+    verify_checkout_fixture_with_strategy(&HardlinkCloneStrategy);
+}
+
+#[test]
+fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = MultiRepoFixture::create("ignored");
+    let api_discovery = &fixture.repos[0].discovery_path;
+
+    // Seed .gitignore + large ignored directories + staged change in discovery clone.
+    fs::write(api_discovery.join(".gitignore"), "node_modules/\ntarget/\n").unwrap();
+    let nm_dir = api_discovery.join("node_modules/heavy-pkg");
+    let target_dir = api_discovery.join("target/debug/deps");
+    fs::create_dir_all(&nm_dir).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    let payload = "x".repeat(32 * 1024);
+    for i in 0..40 {
+        fs::write(nm_dir.join(format!("mod_{i}.js")), &payload).unwrap();
+        fs::write(target_dir.join(format!("artifact_{i}.rlib")), &payload).unwrap();
+    }
+    fs::write(api_discovery.join("README.md"), "# staged dirty change\n").unwrap();
+    run_git(api_discovery, ["add", "README.md"]);
+
+    let ws_db = WorkspaceDb::open("ws-ignored", fixture.workspace_root.clone()).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                 VALUES ('ws-ignored', 'prof-1', 'Ignored WS', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workspace_repos (
+                     workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
+                 ) VALUES ('repo-api', 'api', ?1, 'repos/api', 'main', 1)",
+                rusqlite::params![api_discovery.to_string_lossy()],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                 VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
+                        ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let manager = CheckoutManager::new(&ws_db);
+    let sel = [fixture.selection("api")];
+
+    let cow_root = fixture.workspace_root.join("tasks/task-cow");
+    let cow_out = manager
+        .prepare_task_checkouts("task-cow", &cow_root, &sel, &CopyOnWriteCloneStrategy, None)
+        .unwrap();
+    assert!(cow_out.ready);
+
+    let hl_root = fixture.workspace_root.join("tasks/task-hl");
+    let hl_out = manager
+        .prepare_task_checkouts("task-hl", &hl_root, &sel, &HardlinkCloneStrategy, None)
+        .unwrap();
+    assert!(hl_out.ready);
+
+    let expected_origin = run_git(api_discovery, ["remote", "get-url", "origin"]);
+    for checkout_dir in [cow_root.join("repos/api"), hl_root.join("repos/api")] {
+        assert!(!checkout_dir.join("node_modules").exists());
+        assert!(!checkout_dir.join("target").exists());
+        assert!(!checkout_dir.join("DISCOVERY_DIRTY.txt").exists());
+        assert_eq!(repo_status_porcelain(&checkout_dir).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(checkout_dir.join("README.md")).unwrap(),
+            "# api\ninitial line\n"
+        );
+        assert_eq!(
+            run_git(&checkout_dir, ["remote", "get-url", "origin"]),
+            expected_origin
+        );
+    }
+
+    // Discovery ignored directories and staged edit remain untouched.
+    assert!(nm_dir.join("mod_0.js").is_file());
+    assert!(target_dir.join("artifact_0.rlib").is_file());
+    assert!(
+        repo_status_porcelain(api_discovery)
+            .unwrap()
+            .contains("M  README.md")
+    );
+
+    // Verify HardlinkCloneStrategy hardlinked immutable objects while isolating mutable HEAD/config.
+    let src_head = fs::metadata(api_discovery.join(".git/HEAD")).unwrap().ino();
+    let hl_head = fs::metadata(hl_root.join("repos/api/.git/HEAD"))
+        .unwrap()
+        .ino();
+    assert_ne!(src_head, hl_head, "HEAD must be an independent copy");
+
+    let mut found_hardlinked_object = false;
+    for entry in fs::read_dir(api_discovery.join(".git/objects")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.len() == 2 && name_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            for obj in fs::read_dir(entry.path()).unwrap() {
+                let obj = obj.unwrap();
+                let dst_obj = hl_root
+                    .join("repos/api/.git/objects")
+                    .join(&name)
+                    .join(obj.file_name());
+                if dst_obj.is_file()
+                    && fs::metadata(obj.path()).unwrap().ino()
+                        == fs::metadata(&dst_obj).unwrap().ino()
+                {
+                    found_hardlinked_object = true;
+                    break;
+                }
+            }
+        }
+        if found_hardlinked_object {
+            break;
+        }
+    }
+    assert!(
+        found_hardlinked_object,
+        "HardlinkCloneStrategy must hardlink immutable git objects"
+    );
+}
+
+#[test]
+fn strict_explicit_base_ref_resolution_order_and_invalid_argument() {
+    let fixture = MultiRepoFixture::create("strict-ref");
+    let repo = &fixture.repos[0].discovery_path;
+    let initial_oid = fixture.repos[0].base_oid.clone();
+
+    // Create a remote-only branch `remote-feat` on origin.
+    run_git(repo, ["checkout", "-b", "remote-feat"]);
+    fs::write(repo.join("remote.txt"), "remote only\n").unwrap();
+    run_git(repo, ["add", "remote.txt"]);
+    run_git(
+        repo,
+        ["-c", "commit.gpgsign=false", "commit", "-m", "remote feat"],
+    );
+    let remote_only_oid = run_git(repo, ["rev-parse", "HEAD"]).trim().to_owned();
+    run_git(repo, ["push", "-u", "origin", "remote-feat"]);
+    run_git(repo, ["checkout", "main"]);
+    run_git(repo, ["branch", "-D", "remote-feat"]);
+
+    // Advance local `main` ahead of `origin/main` to verify local branch takes precedence over origin.
+    fs::write(repo.join("local_main.txt"), "local ahead\n").unwrap();
+    run_git(repo, ["add", "local_main.txt"]);
+    run_git(
+        repo,
+        [
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "local main ahead",
+        ],
+    );
+    let local_main_oid = run_git(repo, ["rev-parse", "HEAD"]).trim().to_owned();
+    assert_ne!(local_main_oid, initial_oid);
+
+    // 1. Exact OID (full & short) and HEAD.
+    let (_, oid_full) = resolve_explicit_base_ref(repo, &initial_oid).unwrap();
+    assert_eq!(oid_full, initial_oid);
+    let (_, oid_short) = resolve_explicit_base_ref(repo, &initial_oid[..8]).unwrap();
+    assert_eq!(oid_short, initial_oid);
+    let (head_ref, head_oid) = resolve_explicit_base_ref(repo, "HEAD").unwrap();
+    assert_eq!(head_ref, "HEAD");
+    assert_eq!(head_oid, local_main_oid);
+
+    // 2. Local branch beats origin/<branch>.
+    let (local_ref, local_oid) = resolve_explicit_base_ref(repo, "main").unwrap();
+    assert_eq!(local_ref, "main");
+    assert_eq!(local_oid, local_main_oid);
+
+    // Explicit `origin/main` resolves remote tracking ref.
+    let (origin_ref, origin_oid) = resolve_explicit_base_ref(repo, "origin/main").unwrap();
+    assert_eq!(origin_ref, "origin/main");
+    assert_eq!(origin_oid, initial_oid);
+
+    // 3. Remote-only branch resolves via refs/remotes/origin/<ref>.
+    let (rem_ref, rem_oid) = resolve_explicit_base_ref(repo, "remote-feat").unwrap();
+    assert_eq!(rem_ref, "origin/remote-feat");
+    assert_eq!(rem_oid, remote_only_oid);
+
+    // 4. Unresolvable explicit ref MUST fail with InvalidArgument (never fall back!).
+    let missing = resolve_explicit_base_ref(repo, "nonexistent-branch-xyz").unwrap_err();
+    assert!(matches!(missing, HostError::InvalidArgument(_)));
+    let bad_oid = resolve_explicit_base_ref(repo, "deadbeefdeadbeef").unwrap_err();
+    assert!(matches!(bad_oid, HostError::InvalidArgument(_)));
+
+    // Default resolution (no explicit ref) still prefers origin/<default_branch>.
+    let (def_ref, def_oid) = resolve_default_base_ref(repo, "main").unwrap();
+    assert_eq!(def_ref, "origin/main");
+    assert_eq!(def_oid, initial_oid);
+}
+
+#[test]
+fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = MultiRepoFixture::create("hooks");
+    let api_discovery = &fixture.repos[0].discovery_path;
+
+    // Install an executable post-checkout hook that mutates a tracked file and creates an untracked file.
+    let hook_path = api_discovery.join(".git/hooks/post-checkout");
+    fs::write(
+        &hook_path,
+        "#!/bin/sh\necho 'hook dirty mutation' >> README.md\necho 'untracked' > hook-generated.txt\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ws_db = WorkspaceDb::open("ws-hooks", fixture.workspace_root.clone()).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                 VALUES ('ws-hooks', 'prof-1', 'Hooks WS', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO workspace_repos (
+                     workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
+                 ) VALUES ('repo-api', 'api', ?1, 'repos/api', 'main', 1)",
+                rusqlite::params![api_discovery.to_string_lossy()],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                 VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
+                        ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1),
+                        ('task-wt', 'Worktree', 'tasks/task-wt', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let manager = CheckoutManager::new(&ws_db);
+    let sel = [fixture.selection("api")];
+    let cases: [(&str, &dyn CheckoutStrategy); 3] = [
+        ("task-cow", &CopyOnWriteCloneStrategy),
+        ("task-hl", &HardlinkCloneStrategy),
+        ("task-wt", &LinkedWorktreeStrategy),
+    ];
+
+    for (task_id, strategy) in cases {
+        let root = fixture.workspace_root.join("tasks").join(task_id);
+        let outcome = manager
+            .prepare_task_checkouts(task_id, &root, &sel, strategy, None)
+            .unwrap();
+        assert!(outcome.ready, "strategy {} failed", strategy.id());
+
+        let checkout = root.join("repos/api");
+        assert_eq!(
+            repo_status_porcelain(&checkout).unwrap(),
+            "",
+            "strategy {} must publish a clean checkout despite post-checkout hook",
+            strategy.id()
+        );
+        assert_eq!(
+            fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "# api\ninitial line\n"
+        );
+        assert!(!checkout.join("hook-generated.txt").exists());
+    }
 }

@@ -8,8 +8,9 @@ use std::{
 
 use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
-    DeleteWorkspaceResponse, GetTaskRequest, RemoveWorkspaceRepoRequest, RepoBasePin, Task,
+    AddWorkspaceRepoRequest, CleanupDirtyRepoWarning, CleanupTaskRequest, CleanupTaskResponse,
+    CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
+    GetTaskRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, Task,
     TaskArtifactLink, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskStateRequest,
     Workspace, WorkspaceRepo, WorkspaceSummary,
 };
@@ -19,13 +20,20 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    checkouts::{CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoSelection, strategy_by_id},
+    checkouts::{
+        CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry, RepoSelection,
+        inspect_repo_cleanup_warnings, inspect_repo_index_entry, repo_head_oid,
+        resolve_explicit_base_ref, strategy_by_id,
+    },
     db::{
         EventBus, HostDb, WORKSPACE_CREATION_MARKER, WORKSPACE_DB_FILE, WorkspaceDb,
         WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
+        workspace_db::{
+            has_active_attempts_for_task_conn, has_root_writable_attempt_for_task_conn,
+        },
     },
     error::{HostError, hash_payload, now_ms, require_text},
-    inbox::resolve_for_workspace_in_tx,
+    inbox::{resolve_for_task_in_tx, resolve_for_workspace_in_tx},
     profiles::ProfileManager,
     terminal::TerminalManager,
     threads::load_workspace_conversation_summaries,
@@ -37,12 +45,72 @@ struct CreationMarker {
     command_id: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredCleanupReceipt {
+    task_id: String,
+    cleanup_op: String,
+    cleanup_phase: String,
+    deleted: bool,
+    warnings: Vec<StoredCleanupWarning>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredCleanupWarning {
+    workspace_repo_id: String,
+    repo_name: String,
+    has_uncommitted_changes: bool,
+    local_only_commit_count: i32,
+}
+
+impl From<&CleanupTaskResponse> for StoredCleanupReceipt {
+    fn from(resp: &CleanupTaskResponse) -> Self {
+        Self {
+            task_id: resp.task_id.clone(),
+            cleanup_op: resp.cleanup_op.clone(),
+            cleanup_phase: resp.cleanup_phase.clone(),
+            deleted: resp.deleted,
+            warnings: resp
+                .warnings
+                .iter()
+                .map(|w| StoredCleanupWarning {
+                    workspace_repo_id: w.workspace_repo_id.clone(),
+                    repo_name: w.repo_name.clone(),
+                    has_uncommitted_changes: w.has_uncommitted_changes,
+                    local_only_commit_count: w.local_only_commit_count,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<StoredCleanupReceipt> for CleanupTaskResponse {
+    fn from(stored: StoredCleanupReceipt) -> Self {
+        Self {
+            task_id: stored.task_id,
+            cleanup_op: stored.cleanup_op,
+            cleanup_phase: stored.cleanup_phase,
+            deleted: stored.deleted,
+            warnings: stored
+                .warnings
+                .into_iter()
+                .map(|w| CleanupDirtyRepoWarning {
+                    workspace_repo_id: w.workspace_repo_id,
+                    repo_name: w.repo_name,
+                    has_uncommitted_changes: w.has_uncommitted_changes,
+                    local_only_commit_count: w.local_only_commit_count,
+                })
+                .collect(),
+        }
+    }
+}
+
 pub struct WorkspaceManager {
     host_db: Arc<HostDb>,
     registry: Arc<WorkspaceRegistry>,
     profiles: Arc<ProfileManager>,
     terminals: Arc<TerminalManager>,
     events: Arc<EventBus>,
+    repo_locks: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
     checkout_preparation: Mutex<()>,
 }
 
@@ -60,16 +128,48 @@ impl WorkspaceManager {
             profiles,
             terminals,
             events,
+            repo_locks: Mutex::new(HashMap::new()),
             checkout_preparation: Mutex::new(()),
         }
     }
 
+    fn with_repo_locks<R>(
+        &self,
+        workspace_id: &str,
+        repo_ids: &[String],
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let mut unique: Vec<String> = repo_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+
+        let mutexes: Vec<Arc<Mutex<()>>> = {
+            let mut map = self.repo_locks.lock().expect("workspace_repo_locks map");
+            unique
+                .into_iter()
+                .map(|repo_id| {
+                    map.entry((workspace_id.to_owned(), repo_id))
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone()
+                })
+                .collect()
+        };
+
+        let _guards: Vec<_> = mutexes
+            .iter()
+            .map(|m| m.lock().expect("workspace repo lock"))
+            .collect();
+        f()
+    }
+
     /// Recovers interrupted workspace deletions (persisted in `host.db.workspace_deletions`,
-    /// outside the directory being removed) and interrupted workspace creations (reconciled
-    /// strictly against `host.db.command_receipts` so publication and receipt never diverge).
+    /// outside the directory being removed), interrupted workspace creations (reconciled
+    /// strictly against `host.db.command_receipts`), and interrupted task archive/delete cleanups
+    /// (rolling back `'confirming'` to `'active'` and resuming `'deleting_files'` to `'archived'`
+    /// or deletion).
     ///
-    /// Continues recovering independent workspaces even if one workspace encounters a filesystem
-    /// or database error, reporting any accumulated recovery errors at the end.
+    /// Continues recovering independent workspaces and tasks even if one fails, reporting any
+    /// accumulated recovery errors at the end.
     pub fn recover_interrupted_operations(&self) -> anyhow::Result<()> {
         let mut errors: Vec<String> = Vec::new();
 
@@ -143,6 +243,113 @@ impl WorkspaceManager {
                     }
                     Err(error) => errors.push(format!("list workspaces directory: {error}")),
                 }
+            }
+        }
+
+        // 3. Reconcile interrupted task archive/delete cleanups across all healthy workspaces.
+        match self.registry.scan_workspaces() {
+            Ok(scan) => {
+                for (ws_id, error) in scan.failed {
+                    errors.push(format!(
+                        "scan workspace '{ws_id}' for task cleanup: {error}"
+                    ));
+                }
+                for ws_db in scan.opened {
+                    if let Err(error) = self.recover_workspace_task_cleanups(&ws_db) {
+                        errors.push(format!(
+                            "recover task cleanups in workspace '{}': {error:#}",
+                            ws_db.workspace_id()
+                        ));
+                    }
+                }
+            }
+            Err(error) => errors.push(format!("scan workspaces for task cleanup: {error}")),
+        }
+
+        if !errors.is_empty() {
+            anyhow::bail!("{}", errors.join("; "));
+        }
+        Ok(())
+    }
+
+    fn recover_workspace_task_cleanups(&self, ws_db: &WorkspaceDb) -> anyhow::Result<()> {
+        let workspace_id = ws_db.workspace_id().to_owned();
+        let mut errors = Vec::new();
+
+        // Roll back `'confirming'` tasks to `'active'` so user confirmation is never stuck across restart.
+        let rolled_back_events = ws_db.with_tx_post_commit(
+            |tx| {
+                let mut stmt =
+                    tx.prepare("SELECT task_id FROM tasks WHERE cleanup_phase = 'confirming'")?;
+                let task_ids: Vec<String> = stmt
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                let now = now_ms();
+                let mut evts = Vec::new();
+                for task_id in task_ids {
+                    tx.execute(
+                        "UPDATE tasks
+                         SET cleanup_op = NULL, cleanup_phase = 'active',
+                             cleanup_command_id = NULL, cleanup_payload_hash = NULL,
+                             updated_at_ms = ?1
+                         WHERE task_id = ?2",
+                        params![now, task_id],
+                    )?;
+                    // Reconcile abandoned confirmation preview receipts so retrying the same
+                    // command_id after rollback re-enters confirmation accurately instead of
+                    // returning a stale `confirming` response for an `active` task.
+                    tx.execute(
+                        "DELETE FROM command_receipts
+                         WHERE command_kind IN ('archive_task', 'delete_task')
+                           AND json_extract(response_json, '$.task_id') = ?1
+                           AND json_extract(response_json, '$.cleanup_phase') = 'confirming'",
+                        params![task_id],
+                    )?;
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "task_cleanup_rolled_back",
+                        &json!({ "task_id": task_id }),
+                    )?);
+                }
+                Ok(evts)
+            },
+            |evts| {
+                for evt in evts {
+                    self.events.publish_workspace(&workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        let _ = rolled_back_events;
+
+        // Resume `'deleting_files'` tasks cleanly to `'archived'` or deleted.
+        let pending_cleanups: Vec<(String, String, Option<String>, Option<String>)> = ws_db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT task_id, cleanup_op, cleanup_command_id, cleanup_payload_hash
+                     FROM tasks
+                     WHERE cleanup_phase = 'deleting_files'",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })?;
+
+        for (task_id, cleanup_op, cmd_id, payload_hash) in pending_cleanups {
+            let receipt_meta = match (cmd_id.as_deref(), payload_hash.as_deref()) {
+                (Some(c), Some(h)) if !c.is_empty() && !h.is_empty() => Some((c, h)),
+                _ => None,
+            };
+            if let Err(error) =
+                self.finish_task_cleanup(ws_db, &workspace_id, &task_id, &cleanup_op, receipt_meta)
+            {
+                errors.push(format!("resume {cleanup_op} for task '{task_id}': {error}"));
             }
         }
 
@@ -234,8 +441,6 @@ impl WorkspaceManager {
         }
 
         // Publication ALREADY committed in host.db: NEVER delete this workspace's data!
-        // Verify its workspace.db is readable and contains workspace_meta before stripping the
-        // crash-left marker; otherwise preserve all files and surface the recovery error.
         let db_file = dir.join(WORKSPACE_DB_FILE);
         ensure!(
             fs::symlink_metadata(&db_file).is_ok_and(|m| m.is_file()),
@@ -377,7 +582,6 @@ impl WorkspaceManager {
             }
         }
 
-        // Fast fail before cloning if the profile does not exist.
         if !self.profiles.exists(profile_id)? {
             return Err(HostError::NotFound(format!(
                 "profile '{profile_id}' was not found"
@@ -459,9 +663,6 @@ impl WorkspaceManager {
             )
         })?;
 
-        // Atomic publication boundary coordinated with `DeleteProfile` under the `host.db` lock:
-        // re-verify the profile exists, commit the receipt, then remove the creation marker and
-        // register the workspace before releasing the `host.db` lock.
         let mut temp_dir = Some(directory);
         let mut ws_db_holder = Some(db);
         let (winner_id, _) = self.host_db.with_tx_post_commit(
@@ -560,9 +761,6 @@ impl WorkspaceManager {
         let ws_dir = ws_db.workspace_dir().to_path_buf();
         validate_directory_prefix(self.registry.data_root(), &ws_dir)?;
 
-        // Close active terminals, then durably record deletion intent + command receipt + inbox
-        // resolution in `host.db` BEFORE removing files so a crash mid-`remove_dir_all` always
-        // hides the workspace and resumes cleanly without losing the retry receipt.
         self.terminals.close_for_workspace(workspace_id);
 
         self.host_db.with_tx_post_commit(
@@ -699,10 +897,12 @@ impl WorkspaceManager {
 
         let repo_id = format!("repo-{}", Uuid::new_v4());
         let discovery_rel_path = format!("repos/{repo_name}");
+        let ws_dir = ws_db.workspace_dir().to_path_buf();
+
         let insert_res = ws_db.with_tx_post_commit(
             |tx| {
                 if lookup_receipt(tx, command_id, "add_workspace_repo", &payload_hash)?.is_some() {
-                    return Ok(None);
+                    return Ok((None, Vec::new()));
                 }
                 let now = now_ms();
                 tx.execute(
@@ -720,6 +920,59 @@ impl WorkspaceManager {
                     ],
                 )?;
                 tx.execute("UPDATE workspace_meta SET updated_at_ms = ?1", params![now])?;
+
+                // Add `task_repos` rows (`pending`) for active tasks that do NOT already hold
+                // a checkout at `tasks/<task-id>/repos/<repo_name>` (preserving remove/re-add
+                // isolation). Materialize immediately unless the task has a live root-writable
+                // attempt, in which case materialization is deferred until settlement.
+                let mut tasks_stmt = tx.prepare(
+                    "SELECT task_id, task_rel_path FROM tasks WHERE cleanup_phase = 'active'",
+                )?;
+                let active_tasks: Vec<(String, String)> = tasks_stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(tasks_stmt);
+
+                let mut tasks_to_materialize = Vec::new();
+                for (task_id, task_rel_path) in active_tasks {
+                    let canonical_rel = format!("tasks/{task_id}/repos/{repo_name}");
+                    let occupied_in_db: Option<i64> = tx
+                        .query_row(
+                            "SELECT 1 FROM task_repos
+                             WHERE task_id = ?1 AND canonical_rel_path = ?2 COLLATE NOCASE
+                             LIMIT 1",
+                            params![task_id, canonical_rel],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let occupied_on_disk =
+                        fs::symlink_metadata(ws_dir.join(&canonical_rel)).is_ok();
+                    if occupied_in_db.is_some() || occupied_on_disk {
+                        continue;
+                    }
+
+                    tx.execute(
+                        "INSERT INTO task_repos (
+                             task_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
+                             base_ref, base_oid, checkout_phase, checkout_error,
+                             write_lock_attempt_id, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, '', '', 'pending', NULL, NULL, ?6)",
+                        params![
+                            task_id,
+                            repo_id,
+                            DEFAULT_CHECKOUT_STRATEGY_ID,
+                            canonical_rel,
+                            format!("devcroft-next/{task_id}"),
+                            now
+                        ],
+                    )?;
+
+                    let task_repos_dir = ws_dir.join(&task_rel_path).join("repos");
+                    if !has_root_writable_attempt_for_task_conn(tx, &task_id, &task_repos_dir)? {
+                        tasks_to_materialize.push((task_id, task_rel_path));
+                    }
+                }
+
                 let evt = append_stream_event(
                     tx,
                     &format!("workspace:{workspace_id}"),
@@ -733,19 +986,69 @@ impl WorkspaceManager {
                     &payload_hash,
                     &json!({ "workspace_repo_id": repo_id }).to_string(),
                 )?;
-                Ok(Some(evt))
+                Ok((Some(evt), tasks_to_materialize))
             },
-            |evt| {
+            |(evt, _)| {
                 if let Some(evt) = evt {
                     self.events.publish_workspace(workspace_id, evt.clone());
                 }
                 Ok(())
             },
         );
-        if insert_res.is_err() {
-            let _ = fs::remove_dir_all(&destination);
+
+        let tasks_to_materialize = match insert_res {
+            Ok((_, tasks)) => tasks,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&destination);
+                return Err(error);
+            }
+        };
+
+        if !tasks_to_materialize.is_empty() {
+            let selection = RepoSelection {
+                workspace_repo_id: repo_id.clone(),
+                repo_name,
+                discovery_path: destination,
+                default_branch,
+                requested_base_ref: None,
+            };
+            let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
+            let _prep_guard = self
+                .checkout_preparation
+                .lock()
+                .expect("checkout preparation lock");
+            self.with_repo_locks(
+                workspace_id,
+                std::slice::from_ref(&repo_id),
+                || -> Result<(), HostError> {
+                    for (task_id, task_rel_path) in tasks_to_materialize {
+                        let is_active = ws_db.with_conn(|conn| {
+                            let phase: Option<String> = conn
+                                .query_row(
+                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                    params![task_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?;
+                            Ok(phase.as_deref() == Some("active"))
+                        })?;
+                        if !is_active || ws_db.has_root_writable_attempt_for_task(&task_id)? {
+                            continue;
+                        }
+                        let task_root = ws_db.workspace_dir().join(&task_rel_path);
+                        let _ = CheckoutManager::new(&ws_db).prepare_task_checkouts(
+                            &task_id,
+                            &task_root,
+                            std::slice::from_ref(&selection),
+                            strategy.as_ref(),
+                            None,
+                        )?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
-        insert_res?;
+
         self.get(workspace_id)
     }
 
@@ -770,79 +1073,256 @@ impl WorkspaceManager {
             return self.get(workspace_id);
         }
 
-        let (repo_name, discovery_rel_path) = ws_db.with_conn(|conn| {
-            conn.query_row(
-                "SELECT repo_name, discovery_rel_path
-                 FROM workspace_repos
-                 WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
-                params![workspace_repo_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| {
-                HostError::NotFound(format!(
-                    "active workspace repository '{workspace_repo_id}' was not found"
-                ))
-            })
+        self.with_repo_locks(workspace_id, &[workspace_repo_id.to_owned()], || {
+            let (repo_name, discovery_rel_path) = ws_db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT repo_name, discovery_rel_path
+                     FROM workspace_repos
+                     WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
+                    params![workspace_repo_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    HostError::NotFound(format!(
+                        "active workspace repository '{workspace_repo_id}' was not found"
+                    ))
+                })
+            })?;
+
+            if ws_db.has_active_attempts_for_repo(workspace_repo_id, &repo_name)? {
+                return Err(HostError::FailedPrecondition(format!(
+                    "cannot remove repository '{repo_name}' while an active attempt references it"
+                )));
+            }
+            if self.terminals.has_active_for_repo(workspace_id, &repo_name) {
+                return Err(HostError::FailedPrecondition(format!(
+                    "cannot remove repository '{repo_name}' while an active terminal references it"
+                )));
+            }
+
+            let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
+            validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
+            if fs::symlink_metadata(&discovery_path).is_ok() {
+                fs::remove_dir_all(&discovery_path)
+                    .context("remove workspace repository discovery clone")?;
+            }
+
+            ws_db.with_tx_post_commit(
+                |tx| {
+                    if lookup_receipt(tx, command_id, "remove_workspace_repo", &payload_hash)?
+                        .is_some()
+                    {
+                        return Ok(None);
+                    }
+                    let now = now_ms();
+                    tx.execute(
+                        "UPDATE workspace_repos
+                         SET removed_at_ms = ?1
+                         WHERE workspace_repo_id = ?2",
+                        params![now, workspace_repo_id],
+                    )?;
+                    tx.execute("UPDATE workspace_meta SET updated_at_ms = ?1", params![now])?;
+                    let evt = append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "workspace_repo_removed",
+                        &json!({ "workspace_repo_id": workspace_repo_id, "repo_name": repo_name }),
+                    )?;
+                    insert_receipt(
+                        tx,
+                        command_id,
+                        "remove_workspace_repo",
+                        &payload_hash,
+                        &json!({ "workspace_repo_id": workspace_repo_id, "removed_at_ms": now })
+                            .to_string(),
+                    )?;
+                    Ok(Some(evt))
+                },
+                |evt| {
+                    if let Some(evt) = evt {
+                        self.events.publish_workspace(workspace_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )?;
+
+            Ok(())
         })?;
 
-        if ws_db.has_active_attempts_for_repo(workspace_repo_id, &repo_name)? {
-            return Err(HostError::FailedPrecondition(format!(
-                "cannot remove repository '{repo_name}' while an active attempt references it"
-            )));
-        }
-        if self.terminals.has_active_for_repo(workspace_id, &repo_name) {
-            return Err(HostError::FailedPrecondition(format!(
-                "cannot remove repository '{repo_name}' while an active terminal references it"
-            )));
+        self.get(workspace_id)
+    }
+
+    pub fn refresh_repo_index(&self, req: RefreshRepoIndexRequest) -> Result<Workspace, HostError> {
+        let command_id = require_text(&req.command_id, "A command ID is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+
+        let payload_hash = hash_payload(&json!({ "workspace_id": workspace_id }));
+        if ws_db
+            .with_conn(|conn| {
+                lookup_receipt(conn, command_id, "refresh_repo_index", &payload_hash)
+            })?
+            .is_some()
+        {
+            return self.get(workspace_id);
         }
 
-        let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
-        validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-        if fs::symlink_metadata(&discovery_path).is_ok() {
-            fs::remove_dir_all(&discovery_path)
-                .context("remove workspace repository discovery clone")?;
-        }
+        let candidate_repo_ids: Vec<String> = ws_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id
+                 FROM workspace_repos
+                 WHERE removed_at_ms IS NULL
+                 ORDER BY workspace_repo_id ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
 
-        ws_db.with_tx_post_commit(
-            |tx| {
-                if lookup_receipt(tx, command_id, "remove_workspace_repo", &payload_hash)?.is_some()
-                {
-                    return Ok(None);
+        self.with_repo_locks(
+            workspace_id,
+            &candidate_repo_ids,
+            || -> Result<(), HostError> {
+                let locked_set: HashSet<&str> =
+                    candidate_repo_ids.iter().map(String::as_str).collect();
+                // Re-read active repos under the held locks so any repo removed before we
+                // acquired its lock is excluded, and keep locks held through DB commit so
+                // `RemoveWorkspaceRepo` cannot interleave and leave an obsolete fresh index.
+                let active_repos: Vec<(String, String, String)> = ws_db.with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT workspace_repo_id, repo_name, discovery_rel_path
+                         FROM workspace_repos
+                         WHERE removed_at_ms IS NULL
+                         ORDER BY repo_name ASC",
+                    )?;
+                    let rows: Vec<(String, String, String)> = stmt
+                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows
+                        .into_iter()
+                        .filter(|(id, _, _)| locked_set.contains(id.as_str()))
+                        .collect())
+                })?;
+
+                let mut entries = Vec::with_capacity(active_repos.len());
+                for (repo_id, repo_name, rel_path) in &active_repos {
+                    let repo_path = ws_db.workspace_dir().join(rel_path);
+                    validate_directory_prefix(ws_db.workspace_dir(), &repo_path)?;
+                    let entry = inspect_repo_index_entry(repo_name, &repo_path)?;
+                    entries.push((repo_id.clone(), entry));
                 }
-                let now = now_ms();
-                tx.execute(
-                    "UPDATE workspace_repos
-                     SET removed_at_ms = ?1
-                     WHERE workspace_repo_id = ?2",
-                    params![now, workspace_repo_id],
+
+                let rendered_md = render_repo_index_markdown(&entries);
+                ws_db.with_tx_post_commit(
+                    |tx| {
+                        if lookup_receipt(tx, command_id, "refresh_repo_index", &payload_hash)?
+                            .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        let now = now_ms();
+                        tx.execute(
+                            "UPDATE workspace_meta
+                             SET repo_index_md = ?1, repo_index_updated_at_ms = ?2, updated_at_ms = ?2",
+                            params![rendered_md, now],
+                        )?;
+                        for (repo_id, entry) in &entries {
+                            tx.execute(
+                                "UPDATE workspace_repos
+                                 SET indexed_commit_sha = ?1
+                                 WHERE workspace_repo_id = ?2",
+                                params![entry.head_sha, repo_id],
+                            )?;
+                        }
+                        // Clear indexed SHAs on soft-removed repos so `is_repo_index_stale` reflects
+                        // membership removals accurately until the index is refreshed.
+                        tx.execute(
+                            "UPDATE workspace_repos
+                             SET indexed_commit_sha = NULL
+                             WHERE removed_at_ms IS NOT NULL AND indexed_commit_sha IS NOT NULL",
+                            [],
+                        )?;
+                        let evt = append_stream_event(
+                            tx,
+                            &format!("workspace:{workspace_id}"),
+                            "repo_index_refreshed",
+                            &json!({
+                                "workspace_id": workspace_id,
+                                "repo_count": entries.len(),
+                                "updated_at_ms": now,
+                            }),
+                        )?;
+                        insert_receipt(
+                            tx,
+                            command_id,
+                            "refresh_repo_index",
+                            &payload_hash,
+                            &json!({ "updated_at_ms": now }).to_string(),
+                        )?;
+                        Ok(Some(evt))
+                    },
+                    |evt| {
+                        if let Some(evt) = evt {
+                            self.events.publish_workspace(workspace_id, evt.clone());
+                        }
+                        Ok(())
+                    },
                 )?;
-                tx.execute("UPDATE workspace_meta SET updated_at_ms = ?1", params![now])?;
-                let evt = append_stream_event(
-                    tx,
-                    &format!("workspace:{workspace_id}"),
-                    "workspace_repo_removed",
-                    &json!({ "workspace_repo_id": workspace_repo_id, "repo_name": repo_name }),
-                )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "remove_workspace_repo",
-                    &payload_hash,
-                    &json!({ "workspace_repo_id": workspace_repo_id, "removed_at_ms": now })
-                        .to_string(),
-                )?;
-                Ok(Some(evt))
-            },
-            |evt| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(workspace_id, evt.clone());
-                }
                 Ok(())
             },
         )?;
 
         self.get(workspace_id)
+    }
+
+    /// Returns true if the workspace's Repository Index has never been built, if repository
+    /// membership changed (added unindexed repo or removed previously-indexed repo), or if
+    /// any active repository's live `HEAD` has moved since `indexed_commit_sha`.
+    pub fn is_repo_index_stale(&self, workspace_id: &str) -> Result<bool, HostError> {
+        let ws_db = self.registry.open(workspace_id)?;
+        let (updated_at, has_stale_removed, repos): (
+            Option<i64>,
+            bool,
+            Vec<(String, String, Option<String>)>,
+        ) = ws_db.with_conn(|conn| {
+            let updated: Option<i64> = conn.query_row(
+                "SELECT repo_index_updated_at_ms FROM workspace_meta LIMIT 1",
+                [],
+                |row| row.get(0),
+            )?;
+            let stale_removed: bool = conn.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM workspace_repos
+                     WHERE removed_at_ms IS NOT NULL AND indexed_commit_sha IS NOT NULL
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? != 0;
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id, discovery_rel_path, indexed_commit_sha
+                 FROM workspace_repos
+                 WHERE removed_at_ms IS NULL",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((updated, stale_removed, rows))
+        })?;
+        if updated_at.is_none() || has_stale_removed {
+            return Ok(true);
+        }
+        for (_, rel_path, indexed_sha) in repos {
+            let Some(indexed) = indexed_sha.filter(|s| !s.is_empty()) else {
+                return Ok(true);
+            };
+            let head = repo_head_oid(&ws_db.workspace_dir().join(&rel_path))?;
+            if head != indexed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<Task, HostError> {
@@ -864,6 +1344,86 @@ impl WorkspaceManager {
             "artifact_ids": req.artifact_ids,
             "initial_prompt": req.initial_prompt,
         }));
+
+        // Fast-path idempotent replay before resolving refs.
+        if let Some(receipt_json) = ws_db
+            .with_conn(|conn| lookup_receipt(conn, command_id, "create_task", &payload_hash))?
+        {
+            let receipt: serde_json::Value = serde_json::from_str(&receipt_json)?;
+            if let Some(id) = receipt.get("task_id").and_then(|v| v.as_str()) {
+                return self.get_task(&GetTaskRequest {
+                    workspace_id: workspace_id.to_owned(),
+                    task_id: id.to_owned(),
+                });
+            }
+        }
+
+        // Load active repos and strictly validate + resolve any explicit `base_pins` BEFORE
+        // creating the task row so unresolvable `base_ref`s fail cleanly with `InvalidArgument`.
+        let active_repos: Vec<(String, String, String)> = ws_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id, repo_name, discovery_rel_path
+                 FROM workspace_repos
+                 WHERE removed_at_ms IS NULL
+                 ORDER BY repo_name ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        if active_repos.is_empty() {
+            return Err(HostError::FailedPrecondition(
+                "workspace has no active repositories".to_owned(),
+            ));
+        }
+
+        let active_by_id: HashMap<&str, (&str, &str)> = active_repos
+            .iter()
+            .map(|(id, name, rel)| (id.as_str(), (name.as_str(), rel.as_str())))
+            .collect();
+
+        let mut explicit_pin_refs: Vec<(String, String)> = Vec::new();
+        let mut seen_pin_repos = HashSet::new();
+        for pin in &req.base_pins {
+            let repo_id = require_text(
+                &pin.workspace_repo_id,
+                "base_pin workspace_repo_id is required",
+            )?;
+            let base_ref = require_text(&pin.base_ref, "base_pin base_ref is required")?;
+            if !seen_pin_repos.insert(repo_id.to_owned()) {
+                return Err(invalid(format!(
+                    "duplicate base_pin for workspace_repo_id '{repo_id}'"
+                )));
+            }
+            if !active_by_id.contains_key(repo_id) {
+                return Err(invalid(format!(
+                    "base_pin references unknown or inactive workspace_repo_id '{repo_id}'"
+                )));
+            }
+            explicit_pin_refs.push((repo_id.to_owned(), base_ref.to_owned()));
+        }
+
+        let resolved_pins: HashMap<String, (String, String)> = if explicit_pin_refs.is_empty() {
+            HashMap::new()
+        } else {
+            let pin_repo_ids: Vec<String> =
+                explicit_pin_refs.iter().map(|(id, _)| id.clone()).collect();
+            self.with_repo_locks(
+                workspace_id,
+                &pin_repo_ids,
+                || -> Result<HashMap<String, (String, String)>, HostError> {
+                    let mut map = HashMap::with_capacity(explicit_pin_refs.len());
+                    for (repo_id, explicit_ref) in &explicit_pin_refs {
+                        let (_, rel_path) = active_by_id[repo_id.as_str()];
+                        let discovery_path = ws_db.workspace_dir().join(rel_path);
+                        let resolved = resolve_explicit_base_ref(&discovery_path, explicit_ref)?;
+                        map.insert(repo_id.clone(), resolved);
+                    }
+                    Ok(map)
+                },
+            )?
+        };
 
         let (task_id, deduplicated, _) = ws_db.with_tx_post_commit(
             |tx| {
@@ -897,11 +1457,11 @@ impl WorkspaceManager {
                      WHERE removed_at_ms IS NULL
                      ORDER BY repo_name ASC",
                 )?;
-                let active_repos: Vec<(String, String)> = active_repos_stmt
+                let tx_active_repos: Vec<(String, String)> = active_repos_stmt
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(active_repos_stmt);
-                if active_repos.is_empty() {
+                if tx_active_repos.is_empty() {
                     return Err(HostError::FailedPrecondition(
                         "workspace has no active repositories".to_owned(),
                     ));
@@ -929,19 +1489,25 @@ impl WorkspaceManager {
                     params![main_conv_id, task_id, title, now],
                 )?;
 
-                for (repo_id, repo_name) in &active_repos {
+                for (repo_id, repo_name) in &tx_active_repos {
+                    let (base_ref, base_oid) = resolved_pins
+                        .get(repo_id)
+                        .map(|(r, o)| (r.as_str(), o.as_str()))
+                        .unwrap_or(("", ""));
                     tx.execute(
                         "INSERT INTO task_repos (
                              task_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
                              base_ref, base_oid, checkout_phase, checkout_error, write_lock_attempt_id,
                              updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, '', '', 'pending', NULL, NULL, ?6)",
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, NULL, ?8)",
                         params![
                             task_id,
                             repo_id,
                             DEFAULT_CHECKOUT_STRATEGY_ID,
                             format!("tasks/{task_id}/repos/{repo_name}"),
                             format!("devcroft-next/{task_id}"),
+                            base_ref,
+                            base_oid,
                             now
                         ],
                     )?;
@@ -1014,6 +1580,22 @@ impl WorkspaceManager {
         let ws_db = self.registry.open(workspace_id)?;
         let task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
 
+        let cleanup_phase = task
+            .summary
+            .as_ref()
+            .map(|s| s.cleanup_phase.as_str())
+            .unwrap_or("active");
+        if cleanup_phase != "active" {
+            return Err(HostError::FailedPrecondition(format!(
+                "cannot prepare checkouts for task '{task_id}' while cleanup_phase is '{cleanup_phase}'"
+            )));
+        }
+        if ws_db.has_root_writable_attempt_for_task(task_id)? {
+            return Err(HostError::FailedPrecondition(format!(
+                "cannot materialize checkouts for task '{task_id}' while a root-writable attempt is active"
+            )));
+        }
+
         let all_ready =
             !task.repos.is_empty() && task.repos.iter().all(|repo| repo.checkout_phase == "ready");
         if all_ready {
@@ -1035,6 +1617,7 @@ impl WorkspaceManager {
             return Err(invalid("This task has no repositories"));
         }
 
+        let repo_ids: Vec<String> = rows.iter().map(|r| r.workspace_repo_id.clone()).collect();
         let mut selections = Vec::with_capacity(rows.len());
         for row in rows {
             validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
@@ -1053,13 +1636,15 @@ impl WorkspaceManager {
         }
 
         let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-        CheckoutManager::new(&ws_db).prepare_task_checkouts(
-            task_id,
-            &task_root,
-            &selections,
-            strategy.as_ref(),
-            None,
-        )?;
+        self.with_repo_locks(workspace_id, &repo_ids, || {
+            CheckoutManager::new(&ws_db).prepare_task_checkouts(
+                task_id,
+                &task_root,
+                &selections,
+                strategy.as_ref(),
+                None,
+            )
+        })?;
         self.get_task(req)
     }
 
@@ -1136,6 +1721,406 @@ impl WorkspaceManager {
             task_id: task_id.to_owned(),
         })
     }
+
+    pub fn archive_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
+        self.cleanup_task(req, "archive")
+    }
+
+    pub fn delete_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
+        self.cleanup_task(req, "delete")
+    }
+
+    fn cleanup_task(
+        &self,
+        req: CleanupTaskRequest,
+        op: &'static str,
+    ) -> Result<CleanupTaskResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let command_kind = if op == "archive" {
+            "archive_task"
+        } else {
+            "delete_task"
+        };
+
+        let ws_db = self.registry.open(workspace_id)?;
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "op": op,
+            "confirm": req.confirm,
+        }));
+
+        if let Some(receipt_json) =
+            ws_db.with_conn(|conn| lookup_receipt(conn, command_id, command_kind, &payload_hash))?
+        {
+            let stored: StoredCleanupReceipt = serde_json::from_str(&receipt_json)?;
+            return Ok(stored.into());
+        }
+
+        if ws_db.has_active_attempts_for_task(task_id)? {
+            return Err(HostError::FailedPrecondition(format!(
+                "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+            )));
+        }
+
+        if !req.confirm {
+            // Phase 1: serialize with task terminal admission so no new task terminal can slip
+            // across the transition into `confirming`, then inspect dirty/unpushed repos.
+            let (already_archived_phase, task_repos_to_inspect) = {
+                let _terminal_fence = self.terminals.lock_task_cleanup_fence();
+                if self.terminals.has_active_for_task(workspace_id, task_id) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot {op} task '{task_id}' while task terminals are open"
+                    )));
+                }
+                ws_db
+                    .with_tx_post_commit(
+                        |tx| {
+                            let row: Option<(Option<String>, String)> = tx
+                                .query_row(
+                                    "SELECT cleanup_op, cleanup_phase FROM tasks WHERE task_id = ?1",
+                                    params![task_id],
+                                    |row| Ok((row.get(0)?, row.get(1)?)),
+                                )
+                                .optional()?;
+                            let Some((existing_op, cleanup_phase)) = row else {
+                                return Err(HostError::NotFound(format!(
+                                    "task '{task_id}' was not found"
+                                )));
+                            };
+
+                            if cleanup_phase == "archived" {
+                                // Already archived: files are already deleted, no warnings.
+                                return Ok((Some("archived".to_owned()), Vec::new(), None));
+                            }
+                            if cleanup_phase == "deleting_files" {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task '{task_id}' is already deleting files"
+                                )));
+                            }
+                            if cleanup_phase == "confirming" && existing_op.as_deref() != Some(op)
+                            {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task '{task_id}' is already confirming a different cleanup operation"
+                                )));
+                            }
+                            if has_active_attempts_for_task_conn(tx, task_id)? {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+                                )));
+                            }
+
+                            let now = now_ms();
+                            tx.execute(
+                                "UPDATE tasks
+                                 SET cleanup_op = ?1, cleanup_phase = 'confirming', updated_at_ms = ?2
+                                 WHERE task_id = ?3",
+                                params![op, now, task_id],
+                            )?;
+                            let evt = append_stream_event(
+                                tx,
+                                &format!("workspace:{workspace_id}"),
+                                "task_cleanup_confirming",
+                                &json!({ "task_id": task_id, "cleanup_op": op }),
+                            )?;
+
+                            let mut stmt = tx.prepare(
+                                "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path, tr.base_oid
+                                 FROM task_repos tr
+                                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                                 WHERE tr.task_id = ?1
+                                 ORDER BY wr.repo_name ASC",
+                            )?;
+                            let repos: Vec<(String, String, String, String)> = stmt
+                                .query_map(params![task_id], |r| {
+                                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                                })?
+                                .collect::<Result<Vec<_>, _>>()?;
+                            drop(stmt);
+
+                            Ok((None, repos, Some(evt)))
+                        },
+                        |(_, _, evt)| {
+                            if let Some(evt) = evt {
+                                self.events.publish_workspace(workspace_id, evt.clone());
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map(|(phase, repos, _)| (phase, repos))?
+            };
+
+            let mut warnings = Vec::new();
+            for (repo_id, repo_name, canonical_rel, base_oid) in task_repos_to_inspect {
+                let repo_path = ws_db.workspace_dir().join(&canonical_rel);
+                let (has_uncommitted, local_commits) =
+                    inspect_repo_cleanup_warnings(&repo_path, &base_oid)?;
+                if has_uncommitted || local_commits > 0 {
+                    warnings.push(CleanupDirtyRepoWarning {
+                        workspace_repo_id: repo_id,
+                        repo_name,
+                        has_uncommitted_changes: has_uncommitted,
+                        local_only_commit_count: local_commits,
+                    });
+                }
+            }
+
+            let response = CleanupTaskResponse {
+                task_id: task_id.to_owned(),
+                cleanup_op: op.to_owned(),
+                cleanup_phase: already_archived_phase.unwrap_or_else(|| "confirming".to_owned()),
+                deleted: false,
+                warnings,
+            };
+            let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
+            ws_db.with_tx(|tx| {
+                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_none() {
+                    insert_receipt(tx, command_id, command_kind, &payload_hash, &stored_json)?;
+                }
+                Ok(())
+            })?;
+            return Ok(response);
+        }
+
+        // Phase 2 (`confirm == true`): commit durable `deleting_files` BEFORE removing files,
+        // fenced against task terminal admission.
+        let already_archived = {
+            let _terminal_fence = self.terminals.lock_task_cleanup_fence();
+            if self.terminals.has_active_for_task(workspace_id, task_id) {
+                return Err(HostError::FailedPrecondition(format!(
+                    "cannot {op} task '{task_id}' while task terminals are open"
+                )));
+            }
+            ws_db.with_tx_post_commit(
+                |tx| {
+                    let row: Option<(Option<String>, String)> = tx
+                        .query_row(
+                            "SELECT cleanup_op, cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![task_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((existing_op, cleanup_phase)) = row else {
+                        return Err(HostError::NotFound(format!(
+                            "task '{task_id}' was not found"
+                        )));
+                    };
+
+                    if op == "archive" && cleanup_phase == "archived" {
+                        let resp = CleanupTaskResponse {
+                            task_id: task_id.to_owned(),
+                            cleanup_op: "archive".to_owned(),
+                            cleanup_phase: "archived".to_owned(),
+                            deleted: false,
+                            warnings: Vec::new(),
+                        };
+                        let stored_json =
+                            serde_json::to_string(&StoredCleanupReceipt::from(&resp))?;
+                        if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_none() {
+                            insert_receipt(
+                                tx,
+                                command_id,
+                                command_kind,
+                                &payload_hash,
+                                &stored_json,
+                            )?;
+                        }
+                        return Ok((true, None));
+                    }
+
+                    let valid_transition = if op == "archive" {
+                        matches!(cleanup_phase.as_str(), "confirming" | "deleting_files")
+                            && existing_op.as_deref() == Some("archive")
+                    } else {
+                        cleanup_phase == "archived"
+                            || (matches!(cleanup_phase.as_str(), "confirming" | "deleting_files")
+                                && existing_op.as_deref() == Some("delete"))
+                    };
+                    if !valid_transition {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task '{task_id}' must be in 'confirming' phase for '{op}' before confirming"
+                        )));
+                    }
+                    if has_active_attempts_for_task_conn(tx, task_id)? {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+                        )));
+                    }
+
+                    let now = now_ms();
+                    tx.execute(
+                        "UPDATE tasks
+                         SET cleanup_op = ?1, cleanup_phase = 'deleting_files',
+                             cleanup_command_id = ?2, cleanup_payload_hash = ?3,
+                             updated_at_ms = ?4
+                         WHERE task_id = ?5",
+                        params![op, command_id, payload_hash, now, task_id],
+                    )?;
+                    let evt = append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "task_cleanup_deleting",
+                        &json!({ "task_id": task_id, "cleanup_op": op }),
+                    )?;
+                    Ok((false, Some(evt)))
+                },
+                |(_, evt)| {
+                    if let Some(evt) = evt {
+                        self.events.publish_workspace(workspace_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )?
+        };
+
+        if already_archived.0 {
+            return Ok(CleanupTaskResponse {
+                task_id: task_id.to_owned(),
+                cleanup_op: "archive".to_owned(),
+                cleanup_phase: "archived".to_owned(),
+                deleted: false,
+                warnings: Vec::new(),
+            });
+        }
+
+        self.finish_task_cleanup(
+            &ws_db,
+            workspace_id,
+            task_id,
+            op,
+            Some((command_id, &payload_hash)),
+        )
+    }
+
+    fn finish_task_cleanup(
+        &self,
+        ws_db: &WorkspaceDb,
+        workspace_id: &str,
+        task_id: &str,
+        op: &str,
+        receipt: Option<(&str, &str)>,
+    ) -> Result<CleanupTaskResponse, HostError> {
+        let task_rel_path: String = ws_db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT task_rel_path FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))
+        })?;
+
+        {
+            let _prep_guard = self
+                .checkout_preparation
+                .lock()
+                .expect("checkout preparation lock");
+            let task_dir = ws_db.workspace_dir().join(&task_rel_path);
+            validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
+            if fs::symlink_metadata(&task_dir).is_ok() {
+                fs::remove_dir_all(&task_dir)
+                    .with_context(|| format!("remove task directory {}", task_dir.display()))?;
+            }
+        }
+
+        let is_delete = op == "delete";
+        let response = CleanupTaskResponse {
+            task_id: task_id.to_owned(),
+            cleanup_op: op.to_owned(),
+            cleanup_phase: if is_delete {
+                "deleted".to_owned()
+            } else {
+                "archived".to_owned()
+            },
+            deleted: is_delete,
+            warnings: Vec::new(),
+        };
+        let command_kind = if is_delete {
+            "delete_task"
+        } else {
+            "archive_task"
+        };
+        let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
+
+        ws_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let evt = if is_delete {
+                    tx.execute("DELETE FROM tasks WHERE task_id = ?1", params![task_id])?;
+                    append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "task_deleted",
+                        &json!({ "task_id": task_id }),
+                    )?
+                } else {
+                    tx.execute(
+                        "UPDATE tasks
+                         SET cleanup_op = 'archive', cleanup_phase = 'archived',
+                             cleanup_command_id = NULL, cleanup_payload_hash = NULL,
+                             updated_at_ms = ?1
+                         WHERE task_id = ?2",
+                        params![now, task_id],
+                    )?;
+                    append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "task_archived",
+                        &json!({ "task_id": task_id }),
+                    )?
+                };
+                if let Some((cmd_id, payload_hash)) = receipt {
+                    if lookup_receipt(tx, cmd_id, command_kind, payload_hash)?.is_none() {
+                        insert_receipt(tx, cmd_id, command_kind, payload_hash, &stored_json)?;
+                    }
+                }
+                Ok(evt)
+            },
+            |evt| {
+                self.events.publish_workspace(workspace_id, evt.clone());
+                Ok(())
+            },
+        )?;
+
+        let _ = self.host_db.with_tx_post_commit(
+            |tx| resolve_for_task_in_tx(tx, workspace_id, task_id),
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        );
+
+        Ok(response)
+    }
+}
+
+fn render_repo_index_markdown(entries: &[(String, RepoIndexEntry)]) -> String {
+    let mut out = String::from("# Workspace Repository Index\n\n");
+    for (_, entry) in entries {
+        let short_sha = &entry.head_sha[..entry.head_sha.len().min(12)];
+        out.push_str(&format!(
+            "## {} (`{}` @ `{}`)\n",
+            entry.repo_name, entry.branch, short_sha
+        ));
+        if let Some(heading) = &entry.heading {
+            out.push_str(&format!("- Summary: {heading}\n"));
+        }
+        if !entry.manifests.is_empty() {
+            out.push_str(&format!("- Manifests: {}\n", entry.manifests.join(", ")));
+        }
+        if !entry.top_level_entries.is_empty() {
+            out.push_str(&format!(
+                "- Top-level: {}\n",
+                entry.top_level_entries.join(", ")
+            ));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn parse_creation_marker(raw: &str) -> Option<(String, Option<String>)> {

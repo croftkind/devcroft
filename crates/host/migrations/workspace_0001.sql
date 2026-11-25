@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     task_rel_path TEXT NOT NULL,
     cleanup_op TEXT CHECK(cleanup_op IN ('archive', 'delete')),
     cleanup_phase TEXT NOT NULL DEFAULT 'active' CHECK(cleanup_phase IN ('active', 'confirming', 'deleting_files', 'archived')),
+    cleanup_command_id TEXT,
+    cleanup_payload_hash TEXT,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     CHECK(

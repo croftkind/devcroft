@@ -133,6 +133,17 @@ impl WorkspaceDb {
         })
     }
 
+    pub fn has_active_attempts_for_task(&self, task_id: &str) -> Result<bool, HostError> {
+        self.with_conn(|conn| has_active_attempts_for_task_conn(conn, task_id))
+    }
+
+    pub fn has_root_writable_attempt_for_task(&self, task_id: &str) -> Result<bool, HostError> {
+        let task_repos_dir = self.workspace_dir.join("tasks").join(task_id).join("repos");
+        self.with_conn(|conn| {
+            has_root_writable_attempt_for_task_conn(conn, task_id, &task_repos_dir)
+        })
+    }
+
     pub fn has_active_attempts_for_repo(
         &self,
         workspace_repo_id: &str,
@@ -334,4 +345,56 @@ impl WorkspaceDb {
     pub fn high_water_seq(&self) -> Result<i64, HostError> {
         self.with_conn(query_high_water_seq)
     }
+}
+
+pub fn has_active_attempts_for_task_conn(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<bool, HostError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM attempts a
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             JOIN conversations c ON c.conversation_id = wr.conversation_id
+             WHERE c.task_id = ?1
+               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+             LIMIT 1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+pub fn has_root_writable_attempt_for_task_conn(
+    conn: &Connection,
+    task_id: &str,
+    task_repos_dir: &Path,
+) -> Result<bool, HostError> {
+    let expected_canonical =
+        std::fs::canonicalize(task_repos_dir).unwrap_or_else(|_| task_repos_dir.to_path_buf());
+    let mut stmt = conn.prepare(
+        "SELECT a.cwd, a.locked_repos_json
+         FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.task_id = ?1
+           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+    )?;
+    let mut rows = stmt.query(params![task_id])?;
+    while let Some(row) = rows.next()? {
+        let cwd: String = row.get(0)?;
+        let locked_json: String = row.get(1)?;
+        let locked_repos: Vec<String> = serde_json::from_str(&locked_json).unwrap_or_default();
+        if locked_repos.is_empty() {
+            continue;
+        }
+        let cwd_path = PathBuf::from(&cwd);
+        let cwd_canonical = std::fs::canonicalize(&cwd_path).unwrap_or(cwd_path);
+        if cwd_canonical == expected_canonical || cwd == task_repos_dir.to_string_lossy() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

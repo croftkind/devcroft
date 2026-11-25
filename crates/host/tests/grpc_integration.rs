@@ -9,16 +9,16 @@ use devcroft_next_client::{HostClient, Paths, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AddWorkspaceRepoRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
-        CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest,
+        AddWorkspaceRepoRequest, CleanupTaskRequest, ConversationKind, CreateConversationRequest,
+        CreateTaskRequest, CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest,
         GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskRequest,
         GetUsageSummaryRequest, GetWorkspaceRequest, HealthRequest, ListConversationsRequest,
         ListInboxRequest, ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest,
         MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
-        RemoveWorkspaceRepoRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
-        SubscribeInboxRequest, TerminalAttachInit, TerminalInput, TerminalScope,
-        UpdateTaskStateRequest, UpsertProfileRequest, terminal_input::Payload as InputPayload,
-        terminal_output::Payload as OutputPayload,
+        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, SetDataDirectoryRequest,
+        SubscribeEventsRequest, SubscribeInboxRequest, TerminalAttachInit, TerminalInput,
+        TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest,
+        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
     },
 };
 use tokio_stream::StreamExt;
@@ -1318,6 +1318,203 @@ async fn conversations_workspace_and_general_and_terminal_scopes() {
     assert!(saw_snapshot);
     assert!(saw_exit);
     assert!(String::from_utf8_lossy(&collected).contains("DEVCROFT_V2_OK"));
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, bases) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile_id = create_default_profile(&client, "Work").await;
+    let mut service = client.workspace_service();
+
+    let ws = service
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-22".to_owned(),
+            profile_id,
+            name: "M2.2 WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    // RefreshRepoIndex over gRPC populates repo_index_md and indexed_commit_sha.
+    let indexed = service
+        .refresh_repo_index(RefreshRepoIndexRequest {
+            command_id: "cmd-refresh-22".to_owned(),
+            workspace_id: ws_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(indexed.repo_index_updated_at_ms > 0);
+    assert!(indexed.repo_index_md.contains("## api"));
+    assert_eq!(
+        indexed
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .indexed_commit_sha,
+        bases[0]
+    );
+
+    // Unresolvable explicit base_ref fails with gRPC InvalidArgument.
+    let bad_pin = service
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-bad-pin-grpc".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Invalid ref task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: vec![RepoBasePin {
+                workspace_repo_id: api_id.clone(),
+                base_ref: "no-such-branch".to_owned(),
+            }],
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_pin.code(), tonic::Code::InvalidArgument);
+
+    // Valid explicit OID pin succeeds.
+    let task = service
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-good-pin-grpc".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Pinned task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: vec![RepoBasePin {
+                workspace_repo_id: api_id,
+                base_ref: bases[0].clone(),
+            }],
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    assert_eq!(
+        task.repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .base_oid,
+        bases[0]
+    );
+
+    // ArchiveTask two-phase flow over gRPC.
+    let task_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+    fs::write(task_dir.join("repos/api/dirty.txt"), "uncommitted").unwrap();
+
+    let confirm_arch = service
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-grpc-arch-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(confirm_arch.cleanup_phase, "confirming");
+    assert_eq!(confirm_arch.warnings.len(), 1);
+    assert!(confirm_arch.warnings[0].has_uncommitted_changes);
+
+    // Opening a task-scoped terminal over gRPC while confirming MUST be rejected with FailedPrecondition
+    // (both with TaskScoped metadata and with explicit task cwd + default Unspecified scope).
+    let mut term_svc = client.terminal_service();
+    let blocked_term = term_svc
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::TaskScoped as i32,
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            repo_name: "api".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+            label: "blocked-grpc".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_term.code(), tonic::Code::FailedPrecondition);
+
+    let blocked_explicit_cwd = term_svc
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::Unspecified as i32,
+            workspace_id: String::new(),
+            task_id: String::new(),
+            repo_name: String::new(),
+            cwd: task_dir.join("repos/api").to_string_lossy().into_owned(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+            label: "blocked-explicit-cwd-grpc".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_explicit_cwd.code(), tonic::Code::FailedPrecondition);
+
+    let archived = service
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-grpc-arch-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(archived.cleanup_phase, "archived");
+    assert!(!archived.deleted);
+    assert!(!task_dir.exists());
+
+    // DeleteTask on the already-archived task removes the task record cleanly.
+    let deleted = service
+        .delete_task(CleanupTaskRequest {
+            command_id: "cmd-grpc-del-archived".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(deleted.deleted);
+    assert_eq!(
+        service
+            .get_task(GetTaskRequest {
+                workspace_id: ws_id,
+                task_id,
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
 
     stop_async(&fixture.paths()).await.unwrap();
 }

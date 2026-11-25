@@ -16,4 +16,5 @@ jobs:
       - run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt
       - run: cargo +1.98.0 fmt --all -- --check
       - run: cargo +1.98.0 test --workspace --locked
+      - run: cargo +1.98.0 run --release --locked -p devcroft-next-host --example checkout_bench
       - run: python3 scripts/test_preview_install.py
