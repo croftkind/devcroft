@@ -11,16 +11,17 @@ use devcroft_next_agent_runtime::{
     ScratchTempDir, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
 };
 use devcroft_next_host::{
-    checkouts::{CheckoutIoLocks, capture_baseline_checkpoint},
+    checkouts::{CheckoutIoLocks, capture_baseline_checkpoint, checkout_discovery_repo_ref},
     db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
     error::{HostError, hash_payload},
     inbox::InboxManager,
+    mcp::{McpAttemptContext, McpServer, McpTestHooks},
     orchestrator::{Orchestrator, OrchestratorTestHooks},
     profiles::ProfileManager,
     server::reconcile_orphaned_scratch_dirs_in_root,
     terminal::TerminalManager,
     threads::ThreadManager,
-    workspaces::WorkspaceManager,
+    workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
@@ -44,6 +45,7 @@ struct HostHarness {
     inbox: Arc<InboxManager>,
     terminals: Arc<TerminalManager>,
     workspaces: Arc<WorkspaceManager>,
+    mcp: Arc<McpServer>,
     orchestrator: Arc<Orchestrator>,
     threads: Arc<ThreadManager>,
 }
@@ -83,6 +85,7 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         ));
+        let mcp = McpServer::new(Arc::clone(&workspaces));
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
             Arc::clone(&registry),
@@ -91,6 +94,7 @@ impl HostHarness {
             Arc::clone(&inbox),
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
+            Arc::clone(&mcp),
         );
         let threads = ThreadManager::new(
             Arc::clone(&host_db),
@@ -109,6 +113,7 @@ impl HostHarness {
             inbox,
             terminals,
             workspaces,
+            mcp,
             orchestrator,
             threads,
         }
@@ -125,12 +130,15 @@ impl HostHarness {
             inbox,
             terminals,
             workspaces,
+            mcp,
             orchestrator,
             threads,
         } = self;
+        mcp.shutdown();
         drop((
             threads,
             orchestrator,
+            mcp,
             workspaces,
             terminals,
             inbox,
@@ -5124,4 +5132,2716 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
         &[WorkRequestStatus::Completed],
     )
     .await;
+}
+
+async fn send_raw_mcp_http(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> (u16, String, Vec<u8>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect MCP server");
+    let body_bytes = body.unwrap_or(&[]);
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body_bytes.len()
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).await.unwrap();
+    }
+    stream.flush().await.unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).await.unwrap();
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .expect("HTTP status code")
+        .parse()
+        .unwrap();
+
+    let mut headers_raw = String::new();
+    let mut content_length: usize = 0;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await.unwrap();
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = v.trim().parse().unwrap_or(0);
+        }
+        headers_raw.push_str(&line);
+    }
+
+    let mut resp_body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut resp_body).await.unwrap();
+    }
+    (status_code, headers_raw, resp_body)
+}
+
+async fn mcp_post_json(
+    addr: std::net::SocketAddr,
+    token: &str,
+    payload: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let path = format!("/mcp/{token}");
+    let auth = format!("Bearer {token}");
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let (status, _, resp_bytes) = send_raw_mcp_http(
+        addr,
+        "POST",
+        &path,
+        &[("Authorization", auth.as_str())],
+        Some(&bytes),
+    )
+    .await;
+    let body = if resp_bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&resp_bytes).expect("parse MCP JSON response")
+    };
+    (status, body)
+}
+
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Test User")
+        .env("GIT_AUTHOR_EMAIL", "test@devcroft.local")
+        .env("GIT_COMMITTER_NAME", "Test User")
+        .env("GIT_COMMITTER_EMAIL", "test@devcroft.local")
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed in {}: {}",
+        args,
+        repo.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn init_source_repo(root: &Path, name: &str) -> PathBuf {
+    let repo = root.join(name);
+    fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("README.md"), format!("# {name}\n")).unwrap();
+    git_in(&repo, &["add", "README.md"]);
+    git_in(&repo, &["commit", "-qm", "Seed"]);
+    repo
+}
+
+fn create_scripted_profile(harness: &HostHarness) -> (String, String) {
+    let profile = harness
+        .profiles
+        .upsert(UpsertProfileRequest {
+            command_id: format!("cmd-prof-scripted-{}", uuid::Uuid::new_v4()),
+            profile_id: String::new(),
+            name: "Scripted MCP Profile".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Test User".to_owned(),
+            git_author_email: "test@devcroft.local".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Scripted as i32,
+                display_name: "Scripted".to_owned(),
+                home_dir: String::new(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "scripted".to_owned(),
+                default_effort: String::new(),
+                config_json: "{}".to_owned(),
+            }],
+        })
+        .unwrap();
+    let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+    (profile.profile_id, pi_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+    let init_api_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+
+    // Add a feature branch in the upstream `api` origin so workspace_chat can switch to it.
+    git_in(&api_src, &["checkout", "-b", "feature/auth"]);
+    fs::write(api_src.join("auth.txt"), "auth v1\n").unwrap();
+    git_in(&api_src, &["add", "auth.txt"]);
+    git_in(&api_src, &["commit", "-m", "Add auth"]);
+    let feature_api_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+    git_in(&api_src, &["checkout", "main"]);
+
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-mcp-ws".to_owned(),
+            profile_id,
+            name: "MCP Exploration WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    // Create an active Task BEFORE workspace_chat runs to prove workspace_chat git ops never
+    // disturb active task checkouts.
+    let existing_task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-mcp-existing-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Active background task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let existing_task_id = existing_task.summary.unwrap().task_id;
+    let existing_task_api = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&existing_task_id)
+        .join("repos/api");
+    let existing_task_api_before_oid = git_in(&existing_task_api, &["rev-parse", "HEAD"]);
+    let existing_task_api_before_branch =
+        git_in(&existing_task_api, &["rev-parse", "--abbrev-ref", "HEAD"]);
+
+    // Advance upstream `api` `main` AFTER workspace creation so `sync_repo` has commits to pull!
+    fs::write(api_src.join("upstream.txt"), "new upstream commit\n").unwrap();
+    git_in(&api_src, &["add", "upstream.txt"]);
+    git_in(&api_src, &["commit", "-m", "Upstream main update"]);
+    let upstream_main_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+
+    // Create a workspace_chat and start an attempt paused on a permission request so its MCP
+    // endpoint stays live while we exercise all Streamable HTTP methods and tools.
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-mcp-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Explore auth".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    let hold_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-hold-chat".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Pause workspace_chat".to_owned(),
+            detail: "hold open for MCP tests".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-mcp-chat-turn1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec,
+            prompt: "Explore workspace repos".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let rr_id = snap.pending_requests[0].runtime_request_id.clone();
+
+    let (_url, token) = harness
+        .mcp
+        .active_endpoint_for_attempt(&att_id)
+        .expect("active MCP endpoint registered for workspace_chat attempt");
+
+    // 1. Auth & Streamable HTTP transport checks.
+    let (unauth_status, _, unauth_body) = send_raw_mcp_http(
+        mcp_addr,
+        "POST",
+        "/mcp/not-a-valid-token",
+        &[],
+        Some(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(unauth_status, 401);
+    let unauth_json: serde_json::Value = serde_json::from_slice(&unauth_body).unwrap();
+    assert_eq!(unauth_json["error"]["code"], -32001);
+
+    // Conflicting URL token vs Authorization header must be rejected with 401.
+    let (conflict_status, _, _) = send_raw_mcp_http(
+        mcp_addr,
+        "POST",
+        &format!("/mcp/{token}"),
+        &[("Authorization", "Bearer wrong-other-token")],
+        Some(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(conflict_status, 401);
+
+    // `initialize` + `notifications/initialized` + `GET` (405) + `DELETE` (204).
+    let (init_status, init_body) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+    )
+    .await;
+    assert_eq!(init_status, 200);
+    assert_eq!(init_body["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(
+        init_body["result"]["serverInfo"]["name"],
+        "devcroft-next-host"
+    );
+
+    let (notif_status, notif_body) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    )
+    .await;
+    assert_eq!(notif_status, 202);
+    assert!(notif_body.is_null());
+
+    let (get_status, _, _) =
+        send_raw_mcp_http(mcp_addr, "GET", &format!("/mcp/{token}"), &[], None).await;
+    assert_eq!(get_status, 405);
+
+    let (del_status, _, _) =
+        send_raw_mcp_http(mcp_addr, "DELETE", &format!("/mcp/{token}"), &[], None).await;
+    assert_eq!(del_status, 204);
+
+    // 2. Per-conversation-kind tool scoping (`workspace_chat` vs `task_main`).
+    let (list_status, list_body) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    assert_eq!(list_status, 200);
+    let tool_names: Vec<&str> = list_body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec![
+            "query_repo_index",
+            "refresh_repo_index",
+            "git_status",
+            "sync_repo",
+            "checkout_ref",
+            "create_task",
+        ]
+    );
+
+    // Register a synthetic `task_main` attempt lease to verify strict tool filtering.
+    let task_main_lease = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            workspace_id: ws_id.clone(),
+            conversation_id: existing_task.main_conversation_id.clone(),
+            conversation_kind: "task_main".to_owned(),
+            task_id: Some(existing_task_id.clone()),
+            attempt_id: "att-task-main-scope-check".to_owned(),
+        })
+        .unwrap();
+    let (_, tm_list) = mcp_post_json(
+        mcp_addr,
+        &task_main_lease.token,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let tm_tools: Vec<&str> = tm_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tm_tools, vec!["query_repo_index"]);
+    let (_, tm_denied) = mcp_post_json(
+        mcp_addr,
+        &task_main_lease.token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "main" } }
+        }),
+    )
+    .await;
+    assert_eq!(tm_denied["error"]["code"], -32601);
+    harness.mcp.fence_attempt_immediate(
+        &existing_task.main_conversation_id,
+        "att-task-main-scope-check",
+        true,
+    );
+
+    // 3. `query_repo_index` -> `refresh_repo_index` (+ idempotency).
+    let (_, q1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "query_repo_index", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(q1["result"]["isError"], false);
+    assert_eq!(q1["result"]["structuredContent"]["stale"], true);
+
+    let (_, ref1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(ref1["result"]["isError"], false);
+    assert_eq!(ref1["result"]["structuredContent"]["stale"], false);
+    assert_eq!(ref1["result"]["structuredContent"]["deduplicated"], false);
+    let updated_at_1 = ref1["result"]["structuredContent"]["repo_index_updated_at_ms"]
+        .as_i64()
+        .unwrap();
+
+    let (_, ref1_replay) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(
+        ref1_replay["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+    assert_eq!(
+        ref1_replay["result"]["structuredContent"]["repo_index_updated_at_ms"]
+            .as_i64()
+            .unwrap(),
+        updated_at_1
+    );
+
+    // 4. `git_status` + `sync_repo` (+ idempotency + conflict check).
+    let (_, gs1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "git_status", "arguments": { "repo": "api" } }
+        }),
+    )
+    .await;
+    assert_eq!(gs1["result"]["structuredContent"]["branch"], "main");
+    assert_eq!(gs1["result"]["structuredContent"]["dirty"], false);
+    assert_eq!(gs1["result"]["structuredContent"]["head_oid"], init_api_oid);
+
+    let (_, sync1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "sync_repo", "arguments": { "repo": "api", "tool_call_id": "tc-sync-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(sync1["result"]["isError"], false);
+    assert_eq!(sync1["result"]["structuredContent"]["updated"], true);
+    assert_eq!(
+        sync1["result"]["structuredContent"]["head_oid"],
+        upstream_main_oid
+    );
+    assert_eq!(sync1["result"]["structuredContent"]["deduplicated"], false);
+
+    // Replaying the earlier refresh after `sync_repo` moved `api` must not claim a fresh index:
+    // the deduplicated result reuses the old index, so it reports live staleness.
+    let (_, ref1_stale_replay) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "tools/call",
+            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(
+        ref1_stale_replay["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+    assert_eq!(
+        ref1_stale_replay["result"]["structuredContent"]["stale"], true,
+        "replayed refresh must report the index as stale after sync moved HEAD: {ref1_stale_replay}"
+    );
+
+    let (_, sync1_replay) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "sync_repo", "arguments": { "repo": "api", "tool_call_id": "tc-sync-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(
+        sync1_replay["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+    assert_eq!(
+        sync1_replay["result"]["structuredContent"]["head_oid"],
+        upstream_main_oid
+    );
+
+    let (_, sync1_conflict) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "sync_repo", "arguments": { "repo": "web", "tool_call_id": "tc-sync-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(sync1_conflict["result"]["isError"], true);
+    assert_eq!(
+        sync1_conflict["result"]["structuredContent"]["error"]["code"],
+        "command_conflict"
+    );
+
+    // Reusing the exact same `(attempt_id, tool_call_id)` across DIFFERENT mutating tools MUST
+    // also produce `command_conflict` (shared per-attempt receipt namespace).
+    for (rpc_id, tool_name, arguments) in [
+        (
+            901,
+            "checkout_ref",
+            json!({ "repo": "api", "ref": "feature/auth", "tool_call_id": "tc-sync-1" }),
+        ),
+        (
+            902,
+            "refresh_repo_index",
+            json!({ "tool_call_id": "tc-sync-1" }),
+        ),
+        (
+            903,
+            "create_task",
+            json!({ "title": "Cross-tool reuse must fail", "tool_call_id": "tc-sync-1" }),
+        ),
+    ] {
+        let (_, cross_conflict) = mcp_post_json(
+            mcp_addr,
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(
+            cross_conflict["result"]["isError"], true,
+            "expected command_conflict when reusing tc-sync-1 on {tool_name}"
+        );
+        assert_eq!(
+            cross_conflict["result"]["structuredContent"]["error"]["code"], "command_conflict",
+            "unexpected error for {tool_name}: {cross_conflict}"
+        );
+    }
+
+    // 5. `checkout_ref` (+ strict missing ref error + dirty tree protection + task isolation).
+    let (_, co_bad) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "does-not-exist" } }
+        }),
+    )
+    .await;
+    assert_eq!(co_bad["result"]["isError"], true);
+    assert_eq!(
+        co_bad["result"]["structuredContent"]["error"]["code"],
+        "invalid_argument"
+    );
+
+    let (_, co1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "feature/auth", "tool_call_id": "tc-co-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(co1["result"]["isError"], false);
+    assert_eq!(
+        co1["result"]["structuredContent"]["ref_name"],
+        "feature/auth"
+    );
+    assert_eq!(
+        co1["result"]["structuredContent"]["head_oid"],
+        feature_api_oid
+    );
+    assert_eq!(co1["result"]["structuredContent"]["detached"], false);
+    assert_eq!(co1["result"]["structuredContent"]["deduplicated"], false);
+
+    // Existing active task checkout must be completely unaffected by workspace_chat branch switch.
+    assert_eq!(
+        git_in(&existing_task_api, &["rev-parse", "HEAD"]),
+        existing_task_api_before_oid
+    );
+    assert_eq!(
+        git_in(&existing_task_api, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        existing_task_api_before_branch
+    );
+
+    // Verify `workspace_chat_repo_refs` preserves `turn_start_oid` while updating `discussed_*`.
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    let (turn_start_oid, discussed_ref, discussed_oid): (String, String, String) = ws_db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT wcr.turn_start_oid, wcr.discussed_ref_name, wcr.discussed_oid
+                 FROM workspace_chat_repo_refs wcr
+                 JOIN workspace_repos wr ON wr.workspace_repo_id = wcr.workspace_repo_id
+                 WHERE wcr.conversation_id = ?1 AND wcr.attempt_id = ?2 AND wr.repo_name = 'api'",
+                rusqlite::params![chat_id, att_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(turn_start_oid, init_api_oid);
+    assert_eq!(discussed_ref, "feature/auth");
+    assert_eq!(discussed_oid, feature_api_oid);
+
+    // Dirty tree protection: never clobber uncommitted changes in `<workspace>/repos/api`.
+    let discovery_api = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos/api");
+    let dirty_file = discovery_api.join("uncommitted.tmp");
+    fs::write(&dirty_file, "keep me safe\n").unwrap();
+    let (_, co_dirty) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "main" } }
+        }),
+    )
+    .await;
+    assert_eq!(co_dirty["result"]["isError"], true);
+    assert_eq!(
+        co_dirty["result"]["structuredContent"]["error"]["code"],
+        "failed_precondition"
+    );
+    let (_, sync_dirty) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": { "name": "sync_repo", "arguments": { "repo": "api" } }
+        }),
+    )
+    .await;
+    assert_eq!(sync_dirty["result"]["isError"], true);
+    assert_eq!(
+        sync_dirty["result"]["structuredContent"]["error"]["code"],
+        "failed_precondition"
+    );
+    assert_eq!(fs::read_to_string(&dirty_file).unwrap(), "keep me safe\n");
+
+    // 6. `create_task` via MCP (idempotency + conflict + live dirty drift disclosure + 0..N tasks).
+    let (_, ct1) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "title": "Auth Task 1",
+                    "initial_prompt": "Wire OAuth flow",
+                    "tool_call_id": "tc-task-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ct1["result"]["isError"], false);
+    assert_eq!(ct1["result"]["structuredContent"]["deduplicated"], false);
+    let task1_id = ct1["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let disclosures1 = ct1["result"]["structuredContent"]["drift_disclosures"]
+        .as_array()
+        .unwrap();
+    assert_eq!(disclosures1.len(), 1);
+    assert_eq!(disclosures1[0]["repo_name"], "api");
+    assert_eq!(disclosures1[0]["head_moved"], false);
+    assert_eq!(disclosures1[0]["has_uncommitted_changes"], true);
+
+    // Replay same `(attempt_id, tc-task-1)` -> deduplicated without creating a 2nd task.
+    let (_, ct1_replay) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "title": "Auth Task 1",
+                    "initial_prompt": "Wire OAuth flow",
+                    "tool_call_id": "tc-task-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        ct1_replay["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+    assert_eq!(
+        ct1_replay["result"]["structuredContent"]["task_id"],
+        task1_id
+    );
+    assert_eq!(
+        ct1_replay["result"]["structuredContent"]["drift_disclosures"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Same `tool_call_id` with conflicting payload must fail cleanly.
+    let (_, ct1_conflict) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "title": "Different Title",
+                    "tool_call_id": "tc-task-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ct1_conflict["result"]["isError"], true);
+    assert_eq!(
+        ct1_conflict["result"]["structuredContent"]["error"]["code"],
+        "command_conflict"
+    );
+
+    // Spawn a 2nd task from the SAME open workspace_chat turn (`0..N` tasks).
+    let (_, ct2) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "title": "Auth Task 2",
+                    "tool_call_id": "tc-task-2"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ct2["result"]["isError"], false);
+    assert_ne!(ct2["result"]["structuredContent"]["task_id"], task1_id);
+
+    // Finish the workspace_chat turn cleanly.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-mcp-chat-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_next_attempt() {
+    use std::sync::{Condvar, Mutex as StdMutex};
+
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-fence-ws".to_owned(),
+            profile_id,
+            name: "MCP Fence WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-fence-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Fence chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    // Install a barrier hook on `query_repo_index` so Attempt A has a genuinely in-flight MCP
+    // handler when Attempt A's provider completes!
+    let tool_entered = Arc::new((StdMutex::new(false), Condvar::new()));
+    let release_tool = Arc::new((StdMutex::new(false), Condvar::new()));
+    let entered_hook = Arc::clone(&tool_entered);
+    let release_hook = Arc::clone(&release_tool);
+    harness.mcp.set_test_hooks(Some(Arc::new(McpTestHooks {
+        before_tool_execute: Some(Arc::new(move |_att_id, tool_name| {
+            if tool_name == "query_repo_index" {
+                let (l, cv) = &*entered_hook;
+                *l.lock().unwrap() = true;
+                cv.notify_all();
+                let (rl, rcv) = &*release_hook;
+                let mut g = rl.lock().unwrap();
+                while !*g {
+                    g = rcv.wait(g).unwrap();
+                }
+            }
+        })),
+    })));
+
+    // Enqueue Turn A (pauses on permission request) and Turn B (also pauses on permission request
+    // once admitted so we can fire delayed Attempt A calls while Attempt B is live!).
+    let hold_a = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-hold-a".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold A".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let hold_b = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-hold-b".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold B".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+
+    let enq_a = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-fence-enq-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_a,
+            prompt: "Attempt A".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_a_id = enq_a.attempt.unwrap().attempt_id;
+    let snap_a = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_a_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let rr_a_id = snap_a.pending_requests[0].runtime_request_id.clone();
+
+    let enq_b = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-fence-enq-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_b,
+            prompt: "Attempt B".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let req_b_id = enq_b.work_request.unwrap().request_id;
+    assert!(enq_b.attempt.is_none());
+
+    let (_url_a, token_a) = harness
+        .mcp
+        .active_endpoint_for_attempt(&att_a_id)
+        .expect("Attempt A MCP token");
+
+    // Register a session-scoped token on the same conversation to test idle/drain rejection and
+    // revocation on non-clean stop.
+    let session_lease = harness
+        .mcp
+        .register_session(&ws_id, &chat_id, "workspace_chat", None);
+
+    // Start an in-flight MCP call on Attempt A and wait until it enters the barrier.
+    let inflight_call = tokio::spawn({
+        let tok = token_a.clone();
+        async move {
+            mcp_post_json(
+                mcp_addr,
+                &tok,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 100,
+                    "method": "tools/call",
+                    "params": { "name": "query_repo_index", "arguments": {} }
+                }),
+            )
+            .await
+        }
+    });
+    tokio::task::spawn_blocking({
+        let entered = Arc::clone(&tool_entered);
+        move || {
+            let (l, cv) = &*entered;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                g = cv.wait(g).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(harness.mcp.in_flight_count(&chat_id), 1);
+
+    // Complete Attempt A's provider turn while the MCP handler is still in flight!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-fence-approve-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_a_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    // Give settlement loop a moment to enter `fence_and_drain_attempt` and verify:
+    // 1) New calls with Attempt A's token OR the session token are IMMEDIATELY rejected (403)
+    //    during the drain window (`active_attempt_id IS NULL`),
+    // 2) Attempt B is STILL queued (NOT admitted until the in-flight handler drains!).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (status_during_drain, _) = mcp_post_json(
+            mcp_addr,
+            &session_lease.token,
+            json!({ "jsonrpc": "2.0", "id": 101, "method": "ping" }),
+        )
+        .await;
+        if status_during_drain == 403 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected Attempt A to enter MCP fence/drain window"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Wait long enough that buggy early settlement would have committed Attempt A and admitted B,
+    // proving `fence_and_drain_attempt` genuinely blocks while `in_flight == 1`!
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.mcp.in_flight_count(&chat_id), 1);
+    assert!(
+        !harness
+            .mcp
+            .fence_and_drain_attempt(&chat_id, &att_a_id, true, Duration::from_millis(60))
+            .await,
+        "fence_and_drain_attempt must return false while in-flight handler is still running"
+    );
+
+    let snap_mid = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            before_item_seq: 0,
+            limit: 50,
+        })
+        .unwrap();
+    let att_a_mid = snap_mid
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att_a_id)
+        .unwrap();
+    assert_eq!(
+        att_a_mid.status,
+        AttemptStatus::Running as i32,
+        "Attempt A must NOT settle while its in-flight MCP handler is still running"
+    );
+    let wr_b_mid = snap_mid
+        .work_requests
+        .iter()
+        .find(|w| w.request_id == req_b_id)
+        .unwrap();
+    assert_eq!(
+        wr_b_mid.status,
+        WorkRequestStatus::Queued as i32,
+        "Attempt B must NOT be admitted while Attempt A's in-flight MCP handler has not drained"
+    );
+    assert!(
+        !snap_mid.attempts.iter().any(|a| a.request_id == req_b_id),
+        "Attempt B must have zero attempts while Attempt A's MCP handler is still in flight"
+    );
+
+    // Release the barrier -> in-flight handler drains cleanly -> Attempt A settles -> Attempt B admits!
+    harness.mcp.set_test_hooks(None);
+    {
+        let (rl, rcv) = &*release_tool;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let (inflight_status, inflight_body) = inflight_call.await.unwrap();
+    assert_eq!(inflight_status, 200);
+    assert_eq!(inflight_body["result"]["isError"], false);
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_a_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Wait for Attempt B to reach WaitingForInput.
+    let att_b_id = loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: chat_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if let Some(att) = snap.attempts.iter().find(|a| a.request_id == req_b_id)
+            && att.status == AttemptStatus::WaitingForInput as i32
+        {
+            break att.attempt_id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    // Delayed MCP call from Attempt A arriving WHILE Attempt B is active MUST be rejected (403)!
+    let (delayed_status, delayed_body) = mcp_post_json(
+        mcp_addr,
+        &token_a,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "title": "Should never be created" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(delayed_status, 403);
+    assert_eq!(delayed_body["error"]["code"], -32001);
+    assert!(
+        harness.workspaces.get(&ws_id).unwrap().tasks.is_empty(),
+        "delayed Attempt A MCP call must never create a task during Attempt B"
+    );
+
+    // Session token still works after Attempt A's clean stop (now bound to Attempt B).
+    let (sess_b_status, _) = mcp_post_json(
+        mcp_addr,
+        &session_lease.token,
+        json!({ "jsonrpc": "2.0", "id": 201, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(sess_b_status, 200);
+
+    // Non-clean stop of Attempt B (CancelAttempt) MUST immediately revoke both Attempt B's token
+    // AND the session token permanently—even after Attempt C starts!
+    let (_url_b, token_b) = harness
+        .mcp
+        .active_endpoint_for_attempt(&att_b_id)
+        .expect("Attempt B MCP token");
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-fence-cancel-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_b_id.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_b_id,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+
+    // Start Attempt C on the same conversation -> old Attempt B token AND revoked session token
+    // MUST both stay rejected (403)!
+    let hold_c = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-hold-c".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold C".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq_c = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-fence-enq-c".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_c,
+            prompt: "Attempt C".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_c_id = enq_c.attempt.unwrap().attempt_id;
+    let snap_c = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_c_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    let (old_b_status, _) = mcp_post_json(
+        mcp_addr,
+        &token_b,
+        json!({ "jsonrpc": "2.0", "id": 300, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(old_b_status, 403);
+
+    let (revoked_sess_status, _) = mcp_post_json(
+        mcp_addr,
+        &session_lease.token,
+        json!({ "jsonrpc": "2.0", "id": 301, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(
+        revoked_sess_status, 403,
+        "session token must remain revoked after non-clean stop even when Attempt C starts"
+    );
+
+    // Attempt C's fresh token works cleanly.
+    let (_url_c, token_c) = harness
+        .mcp
+        .active_endpoint_for_attempt(&att_c_id)
+        .expect("Attempt C MCP token");
+    let (c_status, _) = mcp_post_json(
+        mcp_addr,
+        &token_c,
+        json!({ "jsonrpc": "2.0", "id": 302, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(c_status, 200);
+
+    // Finish Attempt C.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-fence-approve-c".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: snap_c.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_c_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+    let main_oid_1 = git_in(&api_src, &["rev-parse", "HEAD"]);
+
+    git_in(&api_src, &["checkout", "-b", "feature-a"]);
+    fs::write(api_src.join("feat_a.txt"), "feature a\n").unwrap();
+    git_in(&api_src, &["add", "feat_a.txt"]);
+    git_in(&api_src, &["commit", "-m", "Feature A"]);
+    let feat_a_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+    git_in(&api_src, &["checkout", "main"]);
+
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-drift-ws".to_owned(),
+            profile_id,
+            name: "Drift Disclosure WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-drift-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Drift chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    // Turn 1: starts at main_oid_1, switches `api` to `feature-a` via MCP, then completes.
+    let hold_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-drift-t1".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold T1".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq1 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-drift-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec,
+            prompt: "Inspect feature-a".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att1_id = enq1.attempt.unwrap().attempt_id;
+    let snap1 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att1_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let (_u1, tok1) = harness.mcp.active_endpoint_for_attempt(&att1_id).unwrap();
+
+    let (co_status, co_body) = mcp_post_json(
+        mcp_addr,
+        &tok1,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "feature-a" } }
+        }),
+    )
+    .await;
+    assert_eq!(co_status, 200);
+    assert_eq!(
+        co_body["result"]["structuredContent"]["head_oid"],
+        feat_a_oid
+    );
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-drift-t1-done".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: snap1.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att1_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Externally move `<workspace>/repos/api` to `main` with a new commit AND dirty a file!
+    let discovery_api = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos/api");
+    git_in(&discovery_api, &["checkout", "main"]);
+    fs::write(discovery_api.join("external_commit.txt"), "external\n").unwrap();
+    git_in(&discovery_api, &["add", "external_commit.txt"]);
+    git_in(&discovery_api, &["commit", "-m", "External move on main"]);
+    let main_oid_2 = git_in(&discovery_api, &["rev-parse", "HEAD"]);
+    fs::write(discovery_api.join("local_dirty.txt"), "uncommitted edit\n").unwrap();
+
+    // Run Turn 2 on the same chat (completes immediately on main_oid_2). Verify Turn 1's
+    // `workspace_chat_repo_refs` row was NEVER overwritten by external switches or Turn 2!
+    let quick_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Turn 2 complete".to_owned(),
+            delay_ms: 5,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq2 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-drift-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: quick_spec,
+            prompt: "Check main".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att2_id = enq2.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Spawn Task 1 from Turn 1 explicitly -> must pin `api` to `feat_a_oid`, disclose BOTH
+    // `head_moved = true` AND `has_uncommitted_changes = true`, carry `initial_prompt`, and
+    // replay identically!
+    let req_t1 = CreateTaskRequest {
+        command_id: "cmd-drift-create-t1".to_owned(),
+        workspace_id: ws_id.clone(),
+        title: "Task from Turn 1".to_owned(),
+        source_chat_id: chat_id.clone(),
+        source_attempt_id: att1_id.clone(),
+        base_pins: Vec::new(),
+        artifact_ids: Vec::new(),
+        initial_prompt: "Carry feature-a context into main thread".to_owned(),
+    };
+    let task1 = harness.workspaces.create_task(req_t1.clone()).unwrap();
+    let task1_id = task1.summary.as_ref().unwrap().task_id.clone();
+    let task1_api = task1.repos.iter().find(|r| r.repo_name == "api").unwrap();
+    assert_eq!(task1_api.base_ref, "feature-a");
+    assert_eq!(task1_api.base_oid, feat_a_oid);
+    assert_eq!(task1_api.checkout_phase, "ready");
+
+    let task1_api_path = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join(&task1_api.canonical_rel_path);
+    assert_eq!(git_in(&task1_api_path, &["rev-parse", "HEAD"]), feat_a_oid);
+    assert!(
+        !task1_api_path.join("local_dirty.txt").exists(),
+        "dirty workspace clone edits must not leak into clean task checkout"
+    );
+
+    assert_eq!(task1.drift_disclosures.len(), 1);
+    let d1 = &task1.drift_disclosures[0];
+    assert_eq!(d1.repo_name, "api");
+    assert_eq!(d1.discussed_ref_name, "feature-a");
+    assert_eq!(d1.discussed_oid, feat_a_oid);
+    assert_eq!(d1.live_ref_name, "main");
+    assert_eq!(d1.live_oid, main_oid_2);
+    assert!(d1.head_moved);
+    assert!(d1.has_uncommitted_changes);
+    assert!(d1.summary.contains("feature-a"));
+    assert!(d1.summary.contains("uncommitted"));
+
+    // Idempotent replay returns identical task_id AND identical drift disclosures.
+    let task1_replay = harness.workspaces.create_task(req_t1).unwrap();
+    assert_eq!(task1_replay.summary.unwrap().task_id, task1_id);
+    assert_eq!(task1_replay.drift_disclosures.len(), 1);
+    assert_eq!(task1_replay.drift_disclosures[0].discussed_oid, feat_a_oid);
+    assert_eq!(task1_replay.drift_disclosures[0].live_oid, main_oid_2);
+
+    // Verify `initial_prompt` was seeded cleanly into `task_main`.
+    let main_snap = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task1.main_conversation_id.clone(),
+            before_item_seq: 0,
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(main_snap.items.len(), 1);
+    assert_eq!(main_snap.items[0].kind, "task_seed");
+    assert_eq!(
+        main_snap.items[0].content,
+        "Carry feature-a context into main thread"
+    );
+
+    // Spawn Task 2 with empty `source_attempt_id` (UI "Create Task" referencing latest completed
+    // Turn 2) -> pins `api` to `main_oid_2`, discloses dirty working tree (`head_moved == false`),
+    // and proves Turn 1's `turn_start_oid == main_oid_1` stayed intact.
+    let task2 = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-drift-create-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task from latest Turn 2".to_owned(),
+            source_chat_id: chat_id.clone(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task2_api = task2.repos.iter().find(|r| r.repo_name == "api").unwrap();
+    assert_eq!(task2_api.base_ref, "main");
+    assert_eq!(task2_api.base_oid, main_oid_2);
+    assert_eq!(task2.drift_disclosures.len(), 1);
+    assert!(!task2.drift_disclosures[0].head_moved);
+    assert!(task2.drift_disclosures[0].has_uncommitted_changes);
+
+    // Explicit `base_pin` with unresolvable ref fails strictly with InvalidArgument.
+    let err = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-drift-bad-pin".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Bad pin".to_owned(),
+            source_chat_id: chat_id.clone(),
+            source_attempt_id: String::new(),
+            base_pins: vec![RepoBasePin {
+                workspace_repo_id: task2_api.workspace_repo_id.clone(),
+                base_ref: "nonexistent-branch-xyz".to_owned(),
+            }],
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap_err();
+    assert!(matches!(err, HostError::InvalidArgument(_)));
+
+    // Confirm Turn 1's original `turn_start_oid` and `discussed_oid` are completely unchanged.
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    let (t1_start, t1_discussed): (String, String) = ws_db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT wcr.turn_start_oid, wcr.discussed_oid
+                 FROM workspace_chat_repo_refs wcr
+                 JOIN workspace_repos wr ON wr.workspace_repo_id = wcr.workspace_repo_id
+                 WHERE wcr.conversation_id = ?1 AND wcr.attempt_id = ?2 AND wr.repo_name = 'api'",
+                rusqlite::params![chat_id, att1_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(t1_start, main_oid_1);
+    assert_eq!(t1_discussed, feat_a_oid);
+
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_5_review_checkout_and_sync_preserve_ignored_local_files() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+
+    // Ignore `local.env` on `main`.
+    fs::write(api_src.join(".gitignore"), "local.env\n").unwrap();
+    git_in(&api_src, &["add", ".gitignore"]);
+    git_in(&api_src, &["commit", "-m", "Ignore local.env"]);
+    let base_main_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+
+    // Create branch `feature/tracked-env` where `local.env` is tracked!
+    git_in(&api_src, &["checkout", "-b", "feature/tracked-env"]);
+    fs::write(api_src.join("local.env"), "tracked-from-branch\n").unwrap();
+    git_in(&api_src, &["add", "-f", "local.env"]);
+    git_in(&api_src, &["commit", "-m", "Track local.env on branch"]);
+    git_in(&api_src, &["checkout", "main"]);
+
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ignore-ws".to_owned(),
+            profile_id,
+            name: "Ignore Protection WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    // Advance upstream `main` with a commit that ALSO tracks `local.env`!
+    fs::write(api_src.join("local.env"), "tracked-from-upstream-main\n").unwrap();
+    git_in(&api_src, &["add", "-f", "local.env"]);
+    git_in(
+        &api_src,
+        &["commit", "-m", "Track local.env on upstream main"],
+    );
+
+    // Write an ignored local `local.env` inside `<workspace>/repos/api`.
+    let discovery_api = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos/api");
+    let local_env = discovery_api.join("local.env");
+    fs::write(&local_env, "my-secret-local-env\n").unwrap();
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-ignore-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Ignore check chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    let hold_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-ignore-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-ignore-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec,
+            prompt: "Test ignored file safety".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let (_u, token) = harness.mcp.active_endpoint_for_attempt(&att_id).unwrap();
+
+    // `git_status` reports clean because `local.env` is gitignored.
+    let (_, gs) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "git_status", "arguments": { "repo": "api" } }
+        }),
+    )
+    .await;
+    assert_eq!(gs["result"]["structuredContent"]["dirty"], false);
+
+    // 1. `checkout_ref` MUST refuse to overwrite ignored `local.env` (`--no-overwrite-ignore`).
+    let (_, co_res) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "checkout_ref",
+                "arguments": { "repo": "api", "ref": "feature/tracked-env", "tool_call_id": "tc-ign-co" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(co_res["result"]["isError"], true);
+    assert_eq!(
+        co_res["result"]["structuredContent"]["error"]["code"],
+        "failed_precondition"
+    );
+    assert_eq!(
+        fs::read_to_string(&local_env).unwrap(),
+        "my-secret-local-env\n"
+    );
+    assert_eq!(
+        git_in(&discovery_api, &["rev-parse", "HEAD"]),
+        base_main_oid
+    );
+
+    // 2. `sync_repo` MUST refuse to overwrite ignored `local.env` (`--no-overwrite-ignore`).
+    let (_, sync_res) = mcp_post_json(
+        mcp_addr,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "sync_repo",
+                "arguments": { "repo": "api", "tool_call_id": "tc-ign-sync" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(sync_res["result"]["isError"], true);
+    assert_eq!(
+        sync_res["result"]["structuredContent"]["error"]["code"],
+        "failed_precondition"
+    );
+    assert_eq!(
+        fs::read_to_string(&local_env).unwrap(),
+        "my-secret-local-env\n"
+    );
+    assert_eq!(
+        git_in(&discovery_api, &["rev-parse", "HEAD"]),
+        base_main_oid
+    );
+
+    // Finish turn cleanly.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-ignore-done".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_5_review_create_task_reads_discussed_refs_under_repo_locks() {
+    use std::sync::{Condvar, Mutex as StdMutex};
+
+    let harness = HostHarness::new();
+    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+
+    git_in(&api_src, &["checkout", "-b", "feature/concurrent"]);
+    fs::write(api_src.join("conc.txt"), "concurrent checkout\n").unwrap();
+    git_in(&api_src, &["add", "conc.txt"]);
+    git_in(&api_src, &["commit", "-m", "Concurrent branch"]);
+    let feature_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+    git_in(&api_src, &["checkout", "main"]);
+
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-conc-ws".to_owned(),
+            profile_id,
+            name: "Concurrent Ref WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_repo_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-conc-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Concurrent chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    let hold_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-conc-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-conc-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec,
+            prompt: "Explore".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    // Hold `api`'s `workspace_repo_locks` mutex to simulate a same-attempt `checkout_ref` in
+    // progress while `create_task` begins, runs its pre-lock validation, and waits on the lock!
+    let lock_acquired = Arc::new((StdMutex::new(false), Condvar::new()));
+    let release_lock = Arc::new((StdMutex::new(false), Condvar::new()));
+    let lock_thread = {
+        let workspaces = Arc::clone(&harness.workspaces);
+        let registry = Arc::clone(&harness.registry);
+        let ws_id = ws_id.clone();
+        let api_repo_id = api_repo_id.clone();
+        let chat_id = chat_id.clone();
+        let att_id = att_id.clone();
+        let discovery_api = harness
+            .data_root
+            .join("workspaces")
+            .join(&ws_id)
+            .join("repos/api");
+        let feature_oid = feature_oid.clone();
+        let lock_acquired = Arc::clone(&lock_acquired);
+        let release_lock = Arc::clone(&release_lock);
+        thread::spawn(move || {
+            workspaces.hold_repo_lock_for_test(&ws_id, &api_repo_id, || {
+                {
+                    let (l, cv) = &*lock_acquired;
+                    *l.lock().unwrap() = true;
+                    cv.notify_all();
+                }
+                {
+                    let (rl, rcv) = &*release_lock;
+                    let mut g = rl.lock().unwrap();
+                    while !*g {
+                        g = rcv.wait(g).unwrap();
+                    }
+                }
+                // Simulate same-attempt `checkout_ref` finishing git checkout + updating
+                // `workspace_chat_repo_refs` right before releasing `workspace_repo_locks`!
+                git_in(
+                    &discovery_api,
+                    &[
+                        "checkout",
+                        "-b",
+                        "feature/concurrent",
+                        "origin/feature/concurrent",
+                    ],
+                );
+                let ws_db = registry.open(&ws_id).unwrap();
+                ws_db
+                    .with_tx(|tx| {
+                        tx.execute(
+                            "UPDATE workspace_chat_repo_refs
+                             SET discussed_ref_name = 'feature/concurrent',
+                                 discussed_oid = ?1,
+                                 updated_at_ms = 999999
+                             WHERE conversation_id = ?2
+                               AND attempt_id = ?3
+                               AND workspace_repo_id = ?4",
+                            rusqlite::params![feature_oid, chat_id, att_id, api_repo_id],
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            });
+        })
+    };
+
+    // Wait until the repo lock is held.
+    tokio::task::spawn_blocking({
+        let lock_acquired = Arc::clone(&lock_acquired);
+        move || {
+            let (l, cv) = &*lock_acquired;
+            let mut g = l.lock().unwrap();
+            while !*g {
+                g = cv.wait(g).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Launch `create_task` while `workspace_chat_repo_refs` STILL points at `main`!
+    let create_task_handle = tokio::task::spawn_blocking({
+        let workspaces = Arc::clone(&harness.workspaces);
+        let ws_id = ws_id.clone();
+        let chat_id = chat_id.clone();
+        let att_id = att_id.clone();
+        move || {
+            workspaces
+                .create_task(CreateTaskRequest {
+                    command_id: "cmd-conc-create-task".to_owned(),
+                    workspace_id: ws_id,
+                    title: "Concurrent Task".to_owned(),
+                    source_chat_id: chat_id,
+                    source_attempt_id: att_id,
+                    base_pins: Vec::new(),
+                    artifact_ids: Vec::new(),
+                    initial_prompt: String::new(),
+                })
+                .unwrap()
+        }
+    });
+
+    // Give `create_task` time to finish its pre-lock DB reads and block on `workspace_repo_locks`.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    {
+        let (rl, rcv) = &*release_lock;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    lock_thread.join().unwrap();
+
+    let created = create_task_handle.await.unwrap();
+    let created_api = created.repos.iter().find(|r| r.repo_name == "api").unwrap();
+    assert_eq!(
+        created_api.base_ref, "feature/concurrent",
+        "create_task must read updated discussed_ref_name under workspace_repo_locks"
+    );
+    assert_eq!(
+        created_api.base_oid, feature_oid,
+        "create_task must pin updated discussed_oid under workspace_repo_locks"
+    );
+    assert!(
+        created.drift_disclosures.is_empty(),
+        "create_task must not report same-attempt checkout as external drift: {:?}",
+        created.drift_disclosures
+    );
+
+    // Finish turn cleanly.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-conc-done".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_5_review_concurrent_conflicting_call_ids_leave_losing_repo_unchanged() {
+    let harness = HostHarness::new();
+    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+    for src in [&api_src, &web_src] {
+        git_in(src, &["checkout", "-qb", "feature/x"]);
+        fs::write(src.join("x.txt"), "x\n").unwrap();
+        git_in(src, &["add", "x.txt"]);
+        git_in(src, &["commit", "-qm", "Feature x"]);
+        git_in(src, &["checkout", "-q", "main"]);
+    }
+
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-cmdlock-ws".to_owned(),
+            profile_id,
+            name: "Command Lock WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_repo_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let repos_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos");
+    let web_before = git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]);
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-cmdlock-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Command lock chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+    let hold_spec = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-cmdlock-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold".to_owned(),
+            detail: "hold".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-cmdlock-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec,
+            prompt: "Explore".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    let shared_command_id = format!("mcp:{att_id}:tc-shared");
+    let turn_ctx = WorkspaceChatTurnContext {
+        conversation_id: chat_id.clone(),
+        attempt_id: att_id.clone(),
+    };
+    let checkout = |repo: &'static str| {
+        let workspaces = Arc::clone(&harness.workspaces);
+        let ws_id = ws_id.clone();
+        let command_id = shared_command_id.clone();
+        let turn_ctx = turn_ctx.clone();
+        move || {
+            workspaces.workspace_chat_checkout_ref(
+                &ws_id,
+                repo,
+                "feature/x",
+                &command_id,
+                &turn_ctx,
+            )
+        }
+    };
+
+    // Hold `api`'s repo lock so the first call (api) is stuck mid-operation after claiming the
+    // shared command key; the conflicting second call (web) must wait on that key rather than
+    // mutate `web` through its own, disjoint repo lock.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let lock_thread = {
+        let workspaces = Arc::clone(&harness.workspaces);
+        let ws_id = ws_id.clone();
+        let api_repo_id = api_repo_id.clone();
+        thread::spawn(move || {
+            workspaces.hold_repo_lock_for_test(&ws_id, &api_repo_id, || {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+        })
+    };
+    held_rx.recv().unwrap();
+
+    let api_call = tokio::task::spawn_blocking(checkout("api"));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let web_call = tokio::task::spawn_blocking(checkout("web"));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !web_call.is_finished(),
+        "conflicting call must wait for the in-flight call sharing its command key"
+    );
+    assert_eq!(
+        git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]),
+        web_before
+    );
+
+    release_tx.send(()).unwrap();
+    lock_thread.join().unwrap();
+
+    let api_out = api_call.await.unwrap().expect("first call wins");
+    assert_eq!(api_out.ref_name, "feature/x");
+    assert!(!api_out.detached);
+    let web_err = web_call
+        .await
+        .unwrap()
+        .expect_err("second call must conflict");
+    assert!(
+        matches!(web_err, HostError::CommandConflict(_)),
+        "unexpected error: {web_err:?}"
+    );
+    assert_eq!(
+        git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]),
+        web_before,
+        "losing repository must stay unchanged"
+    );
+    assert_eq!(
+        git_in(&repos_dir.join("web"), &["symbolic-ref", "HEAD"]),
+        "refs/heads/main"
+    );
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-cmdlock-done".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[test]
+fn m2_5_review_checkout_ref_honors_resolved_local_branch_kind() {
+    let root = tempfile::tempdir().unwrap();
+    let src = init_source_repo(root.path(), "src");
+    git_in(&src, &["checkout", "-qb", "topic"]);
+    fs::write(src.join("topic.txt"), "topic\n").unwrap();
+    git_in(&src, &["add", "topic.txt"]);
+    git_in(&src, &["commit", "-qm", "Topic"]);
+    git_in(&src, &["checkout", "-qb", "remote-only"]);
+    fs::write(src.join("remote.txt"), "remote\n").unwrap();
+    git_in(&src, &["add", "remote.txt"]);
+    git_in(&src, &["commit", "-qm", "Remote only"]);
+    git_in(&src, &["checkout", "-q", "main"]);
+
+    let clone = root.path().join("clone");
+    let out = Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&src)
+        .arg(&clone)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    git_in(&clone, &["config", "user.name", "Test User"]);
+    git_in(&clone, &["config", "user.email", "test@devcroft.local"]);
+
+    // Local branch named like an abbreviated object ID, on a distinct commit.
+    git_in(&clone, &["checkout", "-qb", "2026"]);
+    fs::write(clone.join("year.txt"), "2026\n").unwrap();
+    git_in(&clone, &["add", "year.txt"]);
+    git_in(&clone, &["commit", "-qm", "Year branch"]);
+    let year_oid = git_in(&clone, &["rev-parse", "HEAD"]);
+    // Local branch named like a remote-tracking ref, on a commit distinct from `origin/topic`.
+    git_in(&clone, &["checkout", "-qb", "origin/topic", "main"]);
+    fs::write(clone.join("local-topic.txt"), "local\n").unwrap();
+    git_in(&clone, &["add", "local-topic.txt"]);
+    git_in(&clone, &["commit", "-qm", "Local origin/topic"]);
+    let local_topic_oid = git_in(&clone, &["rev-parse", "refs/heads/origin/topic"]);
+    git_in(&clone, &["checkout", "-q", "main"]);
+
+    let all_oids = git_in(&clone, &["rev-list", "--all"]);
+    assert!(
+        all_oids.lines().all(|oid| !oid.starts_with("2026")),
+        "precondition: no commit abbreviation may match '2026'"
+    );
+
+    let symbolic_head = || git_in(&clone, &["symbolic-ref", "-q", "HEAD"]);
+
+    let year = checkout_discovery_repo_ref(&clone, "2026").unwrap();
+    assert!(!year.detached, "local branch `2026` must not detach HEAD");
+    assert_eq!(year.head_oid, year_oid);
+    assert_eq!(symbolic_head(), "refs/heads/2026");
+
+    let full = checkout_discovery_repo_ref(&clone, "refs/heads/main").unwrap();
+    assert!(!full.detached);
+    assert_eq!(symbolic_head(), "refs/heads/main");
+
+    let local_topic = checkout_discovery_repo_ref(&clone, "origin/topic").unwrap();
+    assert!(
+        !local_topic.detached,
+        "local branch `origin/topic` must not detach HEAD"
+    );
+    assert_eq!(local_topic.head_oid, local_topic_oid);
+    assert_eq!(symbolic_head(), "refs/heads/origin/topic");
+
+    // A remote-only branch requested by bare name creates a tracking branch.
+    let remote_only = checkout_discovery_repo_ref(&clone, "remote-only").unwrap();
+    assert!(!remote_only.detached);
+    assert_eq!(symbolic_head(), "refs/heads/remote-only");
+    assert_eq!(
+        git_in(&clone, &["rev-parse", "--abbrev-ref", "remote-only@{u}"]),
+        "origin/remote-only"
+    );
+
+    // An explicit `origin/<branch>` with no same-named local branch inspects it detached.
+    let remote_explicit = checkout_discovery_repo_ref(&clone, "origin/remote-only").unwrap();
+    assert!(remote_explicit.detached);
+    assert_eq!(
+        remote_explicit.head_oid,
+        git_in(&clone, &["rev-parse", "refs/remotes/origin/remote-only"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
+    use std::sync::{Condvar, Mutex as StdMutex};
+
+    let harness = HostHarness::new();
+    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-cancel-reg-ws".to_owned(),
+            profile_id,
+            name: "Cancel Before MCP Reg WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-cancel-reg-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Cancel reg chat".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    // Pause `spawn_dispatched_attempt` right BEFORE `mcp.register_attempt` (at
+    // `before_provider_dispatch`) so `cancel_attempt` runs and fences `att_id` BEFORE `att_id`
+    // has any token registered.
+    let reached_hook = Arc::new((StdMutex::new(None::<String>), Condvar::new()));
+    let release_hook = Arc::new((StdMutex::new(false), Condvar::new()));
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            before_provider_dispatch: Some(Arc::new({
+                let reached = Arc::clone(&reached_hook);
+                let release = Arc::clone(&release_hook);
+                move |att_id: &str| {
+                    {
+                        let (l, cv) = &*reached;
+                        *l.lock().unwrap() = Some(att_id.to_owned());
+                        cv.notify_all();
+                    }
+                    let (rl, rcv) = &*release;
+                    let mut g = rl.lock().unwrap();
+                    while !*g {
+                        g = rcv.wait(g).unwrap();
+                    }
+                }
+            })),
+            ..OrchestratorTestHooks::default()
+        })));
+
+    let enq_task = tokio::spawn({
+        let threads = Arc::clone(&harness.threads);
+        let ws_id = ws_id.clone();
+        let chat_id = chat_id.clone();
+        let scripted_pi = scripted_pi.clone();
+        async move {
+            threads
+                .enqueue_work(EnqueueWorkRequest {
+                    command_id: "cmd-cancel-reg-enq".to_owned(),
+                    workspace_id: ws_id,
+                    profile_id: String::new(),
+                    conversation_id: chat_id,
+                    provider_instance_id: scripted_pi,
+                    model: "scripted".to_owned(),
+                    effort: String::new(),
+                    options_json: serde_json::to_string(&ScriptSpec {
+                        ack_delay_ms: 5,
+                        chunks: vec![ScriptChunk {
+                            text: "should never run".to_owned(),
+                            delay_ms: 5,
+                        }],
+                        ..ScriptSpec::default()
+                    })
+                    .unwrap(),
+                    prompt: "Cancel before MCP register".to_owned(),
+                    target_repos: Vec::new(),
+                    anchors_json: "[]".to_owned(),
+                    expected_revision: 0,
+                })
+                .await
+                .unwrap()
+        }
+    });
+
+    let att_id = tokio::task::spawn_blocking({
+        let reached = Arc::clone(&reached_hook);
+        move || {
+            let (l, cv) = &*reached;
+            let mut g = l.lock().unwrap();
+            loop {
+                if let Some(id) = g.clone() {
+                    return id;
+                }
+                g = cv.wait(g).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Cancel while paused before `mcp.register_attempt`.
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-cancel-reg-cancel".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // `att_id` must already be fenced AND must reject any subsequent `register_attempt`!
+    assert!(harness.mcp.is_attempt_fenced(&att_id));
+    assert!(
+        harness
+            .mcp
+            .register_attempt(McpAttemptContext {
+                workspace_id: ws_id.clone(),
+                conversation_id: chat_id.clone(),
+                conversation_kind: "workspace_chat".to_owned(),
+                task_id: None,
+                attempt_id: att_id.clone(),
+            })
+            .is_err(),
+        "a cancelled/fenced attempt must never be allowed to register a fresh MCP token"
+    );
+
+    // Release dispatch hook -> settles cleanly as Cancelled with zero MCP token minted and zero
+    // assistant response produced.
+    harness.orchestrator.set_test_hooks(None);
+    {
+        let (rl, rcv) = &*release_hook;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let _ = enq_task.await.unwrap();
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &chat_id,
+        &att_id,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+    assert!(harness.mcp.active_endpoint_for_attempt(&att_id).is_none());
+
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires live Codex CLI and ~/.codex/auth.json"]
+async fn live_codex_workspace_chat_mcp_smoke() {
+    let harness = HostHarness::new();
+    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let source_dir = tempfile::tempdir().unwrap();
+    let api_src = init_source_repo(source_dir.path(), "api");
+    let web_src = init_source_repo(source_dir.path(), "web");
+    let shared_src = init_source_repo(source_dir.path(), "shared");
+
+    git_in(&api_src, &["checkout", "-b", "feature-live-mcp"]);
+    fs::write(
+        api_src.join("live_mcp.txt"),
+        "hello from feature-live-mcp\n",
+    )
+    .unwrap();
+    git_in(&api_src, &["add", "live_mcp.txt"]);
+    git_in(&api_src, &["commit", "-m", "Add live mcp marker"]);
+    let feature_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
+    git_in(&api_src, &["checkout", "main"]);
+
+    let codex_home = harness.data_root.join("live-codex-home");
+    fs::create_dir_all(&codex_home).unwrap();
+    let home = std::env::var("HOME").expect("HOME set");
+    let user_auth = PathBuf::from(&home).join(".codex/auth.json");
+    assert!(user_auth.is_file(), "expected ~/.codex/auth.json");
+    fs::copy(&user_auth, codex_home.join("auth.json")).unwrap();
+
+    let profile = harness
+        .profiles
+        .upsert(UpsertProfileRequest {
+            command_id: "cmd-live-mcp-prof".to_owned(),
+            profile_id: String::new(),
+            name: "Live Codex MCP".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Devcroft Probe".to_owned(),
+            git_author_email: "probe@devcroft.local".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: "Be very concise and follow MCP tool instructions directly."
+                .to_owned(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex Live".to_owned(),
+                home_dir: codex_home.to_string_lossy().into_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: String::new(),
+                default_effort: "low".to_owned(),
+                config_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            }],
+        })
+        .unwrap();
+    let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-live-mcp-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "Live MCP WS".to_owned(),
+            clone_urls: vec![
+                api_src.to_string_lossy().into_owned(),
+                web_src.to_string_lossy().into_owned(),
+                shared_src.to_string_lossy().into_owned(),
+            ],
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let chat = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-live-mcp-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Live MCP Exploration".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+        })
+        .unwrap();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-live-mcp-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: codex_pi,
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "Use the devcroft MCP tools to: (1) call checkout_ref on repo 'api' with ref 'feature-live-mcp', and (2) call create_task with title 'Live MCP Task'. Then reply with the created task_id.".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let snap = loop {
+        let s = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: chat_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if let Some(a) = s.attempts.iter().find(|a| a.attempt_id == att_id)
+            && matches!(
+                a.status,
+                x if x == AttemptStatus::Completed as i32
+                    || x == AttemptStatus::Failed as i32
+                    || x == AttemptStatus::Cancelled as i32
+            )
+        {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "live Codex MCP turn timed out");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    let att = snap
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att_id)
+        .unwrap();
+    eprintln!(
+        "LIVE CODEX MCP RESULT: status={:?}, error='{}', summary='{}'",
+        AttemptStatus::try_from(att.status),
+        att.error_message,
+        att.summary
+    );
+    assert_eq!(att.status, AttemptStatus::Completed as i32);
+
+    let ws_after = harness.workspaces.get(&ws_id).unwrap();
+    assert_eq!(
+        ws_after.tasks.len(),
+        1,
+        "expected Codex to create 1 task via embedded MCP server; got {:?}",
+        ws_after.tasks
+    );
+    let task_id = ws_after.tasks[0].task_id.clone();
+    let task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id,
+        })
+        .unwrap();
+    let api_repo = task.repos.iter().find(|r| r.repo_name == "api").unwrap();
+    assert_eq!(api_repo.base_ref, "feature-live-mcp");
+    assert_eq!(api_repo.base_oid, feature_oid);
+
+    harness.mcp.shutdown();
 }

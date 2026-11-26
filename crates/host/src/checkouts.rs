@@ -573,10 +573,35 @@ pub fn resolve_explicit_base_ref(
     discovery_path: &Path,
     explicit_ref: &str,
 ) -> Result<(String, String), HostError> {
+    resolve_explicit_ref(discovery_path, explicit_ref).map(|r| (r.display_ref, r.oid))
+}
+
+/// Which namespace an explicit ref resolved in, so callers act on the resolution rather than
+/// re-guessing from the spelling (a local branch may be named `2026` or `origin/topic`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedRefKind {
+    /// `HEAD`, an object ID, or a non-branch full ref: check out detached at the OID.
+    Detached,
+    /// Local branch `refs/heads/<name>`.
+    LocalBranch(String),
+    /// Remote-tracking branch `refs/remotes/origin/<name>`.
+    RemoteBranch(String),
+}
+
+struct ResolvedRef {
+    display_ref: String,
+    oid: String,
+    kind: ResolvedRefKind,
+}
+
+fn resolve_explicit_ref(
+    discovery_path: &Path,
+    explicit_ref: &str,
+) -> Result<ResolvedRef, HostError> {
     let explicit = explicit_ref.trim();
-    if explicit.is_empty() {
+    if explicit.is_empty() || explicit.starts_with('-') {
         return Err(HostError::InvalidArgument(
-            "base_ref must not be empty".to_owned(),
+            "base_ref must not be empty or start with '-'".to_owned(),
         ));
     }
 
@@ -589,7 +614,11 @@ pub fn resolve_explicit_base_ref(
             discovery_path,
             ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         ) {
-            return Ok(("HEAD".to_owned(), oid.trim().to_owned()));
+            return Ok(ResolvedRef {
+                display_ref: "HEAD".to_owned(),
+                oid: oid.trim().to_owned(),
+                kind: ResolvedRefKind::Detached,
+            });
         }
     } else if looks_like_hex_oid(explicit) {
         let target = format!("{explicit}^{{commit}}");
@@ -599,7 +628,11 @@ pub fn resolve_explicit_base_ref(
         ) {
             let oid = oid.trim().to_owned();
             if oid.starts_with(&explicit.to_ascii_lowercase()) {
-                return Ok((oid.clone(), oid));
+                return Ok(ResolvedRef {
+                    display_ref: oid.clone(),
+                    oid,
+                    kind: ResolvedRefKind::Detached,
+                });
             }
         }
     }
@@ -611,7 +644,15 @@ pub fn resolve_explicit_base_ref(
             discovery_path,
             ["rev-parse", "--verify", "--quiet", &target],
         ) {
-            return Ok((explicit.to_owned(), oid.trim().to_owned()));
+            let kind = match explicit.strip_prefix("refs/heads/") {
+                Some(branch) => ResolvedRefKind::LocalBranch(branch.to_owned()),
+                None => ResolvedRefKind::Detached,
+            };
+            return Ok(ResolvedRef {
+                display_ref: explicit.to_owned(),
+                oid: oid.trim().to_owned(),
+                kind,
+            });
         }
         return Err(HostError::InvalidArgument(format!(
             "unable to resolve explicit base_ref '{explicit}' in {}",
@@ -623,7 +664,11 @@ pub fn resolve_explicit_base_ref(
         discovery_path,
         ["rev-parse", "--verify", "--quiet", &local_target],
     ) {
-        return Ok((explicit.to_owned(), oid.trim().to_owned()));
+        return Ok(ResolvedRef {
+            display_ref: explicit.to_owned(),
+            oid: oid.trim().to_owned(),
+            kind: ResolvedRefKind::LocalBranch(explicit.to_owned()),
+        });
     }
 
     // 3. Remote branch `refs/remotes/origin/<ref>`.
@@ -633,7 +678,11 @@ pub fn resolve_explicit_base_ref(
         discovery_path,
         ["rev-parse", "--verify", "--quiet", &remote_target],
     ) {
-        return Ok((format!("origin/{remote_branch}"), oid.trim().to_owned()));
+        return Ok(ResolvedRef {
+            display_ref: format!("origin/{remote_branch}"),
+            oid: oid.trim().to_owned(),
+            kind: ResolvedRefKind::RemoteBranch(remote_branch.to_owned()),
+        });
     }
 
     Err(HostError::InvalidArgument(format!(
@@ -1272,6 +1321,271 @@ pub fn repo_head_oid(repo_path: &Path) -> Result<String> {
             .trim()
             .to_owned(),
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoRefState {
+    pub ref_name: String,
+    pub head_oid: String,
+    pub detached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoGitStatus {
+    pub branch: String,
+    pub detached: bool,
+    pub head_oid: String,
+    pub upstream: Option<String>,
+    pub ahead: i32,
+    pub behind: i32,
+    pub dirty: bool,
+    pub entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSyncResult {
+    pub ref_name: String,
+    pub previous_oid: String,
+    pub head_oid: String,
+    pub updated: bool,
+    pub fetched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoCheckoutResult {
+    pub ref_name: String,
+    pub previous_ref_name: String,
+    pub previous_oid: String,
+    pub head_oid: String,
+    pub detached: bool,
+}
+
+pub fn inspect_repo_head(repo_path: &Path) -> Result<RepoRefState> {
+    let head_oid = repo_head_oid(repo_path)?;
+    match git_output(repo_path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        Ok(branch) => {
+            let trimmed = branch.trim();
+            if trimmed.is_empty() {
+                Ok(RepoRefState {
+                    ref_name: "HEAD".to_owned(),
+                    head_oid,
+                    detached: true,
+                })
+            } else {
+                Ok(RepoRefState {
+                    ref_name: trimmed.to_owned(),
+                    head_oid,
+                    detached: false,
+                })
+            }
+        }
+        Err(_) => Ok(RepoRefState {
+            ref_name: "HEAD".to_owned(),
+            head_oid,
+            detached: true,
+        }),
+    }
+}
+
+pub fn inspect_repo_git_status(repo_path: &Path) -> Result<RepoGitStatus> {
+    let head = inspect_repo_head(repo_path)?;
+    let upstream = if head.detached {
+        None
+    } else {
+        git_output(
+            repo_path,
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        )
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    };
+    let (ahead, behind) = if let Some(up) = upstream.as_deref() {
+        git_output(
+            repo_path,
+            [
+                "rev-list",
+                "--left-right",
+                "--count",
+                &format!("HEAD...{up}"),
+            ],
+        )
+        .ok()
+        .and_then(|s| {
+            let mut parts = s.split_whitespace();
+            let a = parts.next()?.parse::<i32>().ok()?;
+            let b = parts.next()?.parse::<i32>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let porcelain = repo_status_porcelain(repo_path)?;
+    let entries: Vec<String> = porcelain
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    let dirty = !entries.is_empty();
+    Ok(RepoGitStatus {
+        branch: head.ref_name,
+        detached: head.detached,
+        head_oid: head.head_oid,
+        upstream,
+        ahead,
+        behind,
+        dirty,
+        entries,
+    })
+}
+
+/// Fetches from `origin` (`--prune`) and fast-forwards the current branch on a workspace discovery
+/// clone. Never clobbers uncommitted edits or performs non-fast-forward merges.
+pub fn sync_discovery_repo(repo_path: &Path) -> Result<RepoSyncResult, HostError> {
+    let before = inspect_repo_head(repo_path)?;
+    let porcelain = repo_status_porcelain(repo_path)?;
+    if !porcelain.trim().is_empty() {
+        return Err(HostError::FailedPrecondition(
+            "repository has uncommitted changes; refusing to sync and risk clobbering edits"
+                .to_owned(),
+        ));
+    }
+
+    git_output(
+        repo_path,
+        [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "fetch",
+            "--prune",
+            "origin",
+        ],
+    )
+    .map_err(|err| HostError::FailedPrecondition(format!("git fetch origin failed: {err:#}")))?;
+
+    if before.detached {
+        return Err(HostError::FailedPrecondition(
+            "repository is in detached HEAD state; use checkout_ref to switch to a branch before syncing"
+                .to_owned(),
+        ));
+    }
+
+    let ff_target = if git_output(
+        repo_path,
+        ["rev-parse", "--verify", "--quiet", "@{u}^{commit}"],
+    )
+    .is_ok()
+    {
+        Some("@{u}".to_owned())
+    } else {
+        let remote_ref = format!("refs/remotes/origin/{}", before.ref_name);
+        if git_output(
+            repo_path,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{remote_ref}^{{commit}}"),
+            ],
+        )
+        .is_ok()
+        {
+            Some(remote_ref)
+        } else {
+            None
+        }
+    };
+
+    if let Some(target) = ff_target {
+        git_output(
+            repo_path,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "merge",
+                "--ff-only",
+                "--no-overwrite-ignore",
+                target.as_str(),
+            ],
+        )
+        .map_err(|err| {
+            HostError::FailedPrecondition(format!(
+                "cannot fast-forward branch '{}' from '{target}': {err:#}",
+                before.ref_name
+            ))
+        })?;
+    }
+
+    let after = inspect_repo_head(repo_path)?;
+    Ok(RepoSyncResult {
+        ref_name: after.ref_name,
+        updated: after.head_oid != before.head_oid,
+        previous_oid: before.head_oid,
+        head_oid: after.head_oid,
+        fetched: true,
+    })
+}
+
+/// Switches a workspace discovery clone to `target_ref` using strict explicit ref resolution
+/// (exact OID / detached `HEAD`, local `refs/heads/<ref>`, remote `refs/remotes/origin/<ref>`).
+/// Refuses to clobber uncommitted or ignored local files and disables repository checkout hooks.
+pub fn checkout_discovery_repo_ref(
+    repo_path: &Path,
+    target_ref: &str,
+) -> Result<RepoCheckoutResult, HostError> {
+    let explicit = target_ref.trim();
+    if explicit.is_empty() || explicit.starts_with('-') {
+        return Err(HostError::InvalidArgument(
+            "ref must not be empty or start with '-'".to_owned(),
+        ));
+    }
+
+    let before = inspect_repo_head(repo_path)?;
+    let porcelain = repo_status_porcelain(repo_path)?;
+    if !porcelain.trim().is_empty() {
+        return Err(HostError::FailedPrecondition(
+            "repository has uncommitted changes; refusing to switch refs and clobber edits"
+                .to_owned(),
+        ));
+    }
+
+    let resolved = resolve_explicit_ref(repo_path, explicit)?;
+    let checkout = |extra: &[&str]| -> Result<(), HostError> {
+        let mut args = vec![
+            "-c",
+            "core.hooksPath=/dev/null",
+            "checkout",
+            "--no-overwrite-ignore",
+        ];
+        args.extend_from_slice(extra);
+        git_output(repo_path, args)
+            .map(|_| ())
+            .map_err(|err| HostError::FailedPrecondition(format!("git checkout failed: {err:#}")))
+    };
+
+    match &resolved.kind {
+        ResolvedRefKind::Detached => checkout(&["--detach", resolved.oid.as_str()])?,
+        // Trailing `--` keeps git from reinterpreting the branch name as a path or abbreviation.
+        ResolvedRefKind::LocalBranch(branch) => checkout(&[branch.as_str(), "--"])?,
+        // Explicit `origin/<branch>` requests inspect the remote commit detached; a bare name
+        // that only exists remotely creates a local tracking branch (no local branch exists, or
+        // the resolver would have returned `LocalBranch`).
+        ResolvedRefKind::RemoteBranch(branch) if !explicit.starts_with("origin/") => {
+            let remote_tracking = format!("refs/remotes/origin/{branch}");
+            checkout(&["-b", branch.as_str(), "--track", remote_tracking.as_str()])?
+        }
+        ResolvedRefKind::RemoteBranch(_) => checkout(&["--detach", resolved.oid.as_str()])?,
+    }
+
+    let after = inspect_repo_head(repo_path)?;
+    Ok(RepoCheckoutResult {
+        ref_name: after.ref_name,
+        previous_ref_name: before.ref_name,
+        previous_oid: before.head_oid,
+        head_oid: after.head_oid,
+        detached: after.detached,
+    })
 }
 
 pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {

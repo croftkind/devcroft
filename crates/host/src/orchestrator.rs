@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::{
     checkouts::{
         BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
-        delete_checkpoint_ref, finalize_checkpoint_on_disk,
+        delete_checkpoint_ref, finalize_checkpoint_on_disk, inspect_repo_head,
     },
     db::{
         AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
@@ -41,6 +41,7 @@ use crate::{
     },
     error::{HostError, hash_payload, now_ms, require_text},
     inbox::InboxManager,
+    mcp::{DEFAULT_MCP_DRAIN_TIMEOUT, McpAttemptContext, McpServer},
     profiles::ProfileManager,
     threads::{
         load_attempt_record, load_runtime_request_record, load_timeline_item_record,
@@ -256,6 +257,7 @@ pub struct Orchestrator {
     inbox: Arc<InboxManager>,
     events: Arc<EventBus>,
     checkout_io_locks: Arc<CheckoutIoLocks>,
+    mcp: Arc<McpServer>,
     scripted: ScriptedProvider,
     codex: CodexAdapter,
     active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
@@ -272,6 +274,7 @@ impl Orchestrator {
         inbox: Arc<InboxManager>,
         events: Arc<EventBus>,
         checkout_io_locks: Arc<CheckoutIoLocks>,
+        mcp: Arc<McpServer>,
     ) -> Arc<Self> {
         Arc::new(Self {
             host_id,
@@ -281,11 +284,16 @@ impl Orchestrator {
             inbox,
             events,
             checkout_io_locks,
+            mcp,
             scripted: ScriptedProvider,
             codex: CodexAdapter::new(),
             active_attempts: Mutex::new(HashMap::new()),
             test_hooks: Mutex::new(None),
         })
+    }
+
+    pub fn mcp_server(&self) -> &Arc<McpServer> {
+        &self.mcp
     }
 
     #[doc(hidden)]
@@ -298,6 +306,7 @@ impl Orchestrator {
     }
 
     pub fn terminate_in_memory_handles(&self) {
+        self.mcp.shutdown();
         let runtimes: Vec<Arc<ActiveAttemptRuntime>> = self
             .active_attempts
             .lock()
@@ -865,89 +874,93 @@ impl Orchestrator {
             hook(&attempt_id);
         }
 
-        let ((attempt, should_signal, deduplicated), _) = ws_db.with_tx_post_commit(
-            |tx| {
-                if lookup_receipt(tx, &command_id, "cancel_attempt", &payload_hash)?.is_some() {
-                    let att = load_attempt_record(tx, &attempt_id)?;
-                    return Ok(((att, false, true), None));
-                }
-
-                let row: Option<(String, String, Option<i64>, Option<i64>)> = tx
-                    .query_row(
-                        "SELECT a.status, wr.conversation_id, a.process_pid, a.process_start_ms
-                         FROM attempts a
-                         JOIN work_requests wr ON wr.request_id = a.request_id
-                         WHERE a.attempt_id = ?1",
-                        params![attempt_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                let Some((status, conversation_id, db_pid, db_start_ms)) = row else {
-                    return Err(HostError::NotFound(format!(
-                        "attempt '{attempt_id}' was not found"
-                    )));
-                };
-
-                match status.as_str() {
-                    "dispatching" | "running" | "waiting_for_input" => {
-                        let pid = db_pid.or_else(|| pre_tx_pid.map(|(p, _)| p as i64));
-                        let start_ms = db_start_ms.or_else(|| pre_tx_pid.map(|(_, s)| s));
-                        tx.execute(
-                            "UPDATE attempts
-                             SET status = 'cancelling',
-                                 process_pid = COALESCE(process_pid, ?1),
-                                 process_start_ms = COALESCE(process_start_ms, ?2)
-                             WHERE attempt_id = ?3",
-                            params![pid, start_ms, attempt_id],
-                        )?;
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("conversation:{conversation_id}"),
-                            "attempt_cancelling",
-                            &json!({
-                                "conversation_id": conversation_id,
-                                "attempt_id": attempt_id,
-                                "process_pid": pid.unwrap_or(0),
-                                "process_start_ms": start_ms.unwrap_or(0),
-                            }),
-                        )?;
-                        insert_receipt(
-                            tx,
-                            &command_id,
-                            "cancel_attempt",
-                            &payload_hash,
-                            &json!({ "attempt_id": attempt_id }).to_string(),
-                        )?;
+        let ((attempt, conversation_id_opt, should_signal, deduplicated), _) = ws_db
+            .with_tx_post_commit(
+                |tx| {
+                    if lookup_receipt(tx, &command_id, "cancel_attempt", &payload_hash)?.is_some() {
                         let att = load_attempt_record(tx, &attempt_id)?;
-                        Ok(((att, true, false), Some(evt)))
+                        return Ok(((att, None, false, true), None));
                     }
-                    "cancelling" | "cancelled" => {
-                        insert_receipt(
-                            tx,
-                            &command_id,
-                            "cancel_attempt",
-                            &payload_hash,
-                            &json!({ "attempt_id": attempt_id }).to_string(),
-                        )?;
-                        let att = load_attempt_record(tx, &attempt_id)?;
-                        Ok(((att, status == "cancelling", false), None))
-                    }
-                    other => Err(HostError::FailedPrecondition(format!(
-                        "attempt '{attempt_id}' is already in terminal state '{other}'"
-                    ))),
-                }
-            },
-            |(_, evt)| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(&ws_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
 
-        // Re-resolve `active_attempts` AFTER persisting `status = 'cancelling'` so any runtime
-        // registered concurrently before the launch-start DB boundary is guaranteed to receive the
-        // interrupt and start the cancel watchdog.
+                    let row: Option<(String, String, Option<i64>, Option<i64>)> = tx
+                        .query_row(
+                            "SELECT a.status, wr.conversation_id, a.process_pid, a.process_start_ms
+                             FROM attempts a
+                             JOIN work_requests wr ON wr.request_id = a.request_id
+                             WHERE a.attempt_id = ?1",
+                            params![attempt_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?;
+                    let Some((status, conversation_id, db_pid, db_start_ms)) = row else {
+                        return Err(HostError::NotFound(format!(
+                            "attempt '{attempt_id}' was not found"
+                        )));
+                    };
+
+                    match status.as_str() {
+                        "dispatching" | "running" | "waiting_for_input" => {
+                            let pid = db_pid.or_else(|| pre_tx_pid.map(|(p, _)| p as i64));
+                            let start_ms = db_start_ms.or_else(|| pre_tx_pid.map(|(_, s)| s));
+                            tx.execute(
+                                "UPDATE attempts
+                                 SET status = 'cancelling',
+                                     process_pid = COALESCE(process_pid, ?1),
+                                     process_start_ms = COALESCE(process_start_ms, ?2)
+                                 WHERE attempt_id = ?3",
+                                params![pid, start_ms, attempt_id],
+                            )?;
+                            let evt = append_stream_event(
+                                tx,
+                                &format!("conversation:{conversation_id}"),
+                                "attempt_cancelling",
+                                &json!({
+                                    "conversation_id": conversation_id,
+                                    "attempt_id": attempt_id,
+                                    "process_pid": pid.unwrap_or(0),
+                                    "process_start_ms": start_ms.unwrap_or(0),
+                                }),
+                            )?;
+                            insert_receipt(
+                                tx,
+                                &command_id,
+                                "cancel_attempt",
+                                &payload_hash,
+                                &json!({ "attempt_id": attempt_id }).to_string(),
+                            )?;
+                            let att = load_attempt_record(tx, &attempt_id)?;
+                            Ok(((att, Some(conversation_id), true, false), Some(evt)))
+                        }
+                        "cancelling" | "cancelled" => {
+                            insert_receipt(
+                                tx,
+                                &command_id,
+                                "cancel_attempt",
+                                &payload_hash,
+                                &json!({ "attempt_id": attempt_id }).to_string(),
+                            )?;
+                            let att = load_attempt_record(tx, &attempt_id)?;
+                            Ok((
+                                (att, Some(conversation_id), status == "cancelling", false),
+                                None,
+                            ))
+                        }
+                        other => Err(HostError::FailedPrecondition(format!(
+                            "attempt '{attempt_id}' is already in terminal state '{other}'"
+                        ))),
+                    }
+                },
+                |(_, evt)| {
+                    if let Some(evt) = evt {
+                        self.events.publish_workspace(&ws_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )?;
+
+        // Signal cancel and immediately fence MCP (recording the attempt ID in `fenced_attempts`
+        // even if token registration has not happened yet) so a cancelling attempt can never mint
+        // a fresh MCP token or start new host MCP mutations while shutting down.
         if should_signal {
             let live_runtime = self
                 .active_attempts
@@ -955,8 +968,14 @@ impl Orchestrator {
                 .expect("active_attempts lock")
                 .get(&attempt_id)
                 .cloned();
-            if let Some(rt) = live_runtime {
+            if let Some(rt) = &live_runtime {
                 rt.request_cancel();
+            }
+            if let Some(conv_id) = conversation_id_opt.as_deref() {
+                self.mcp
+                    .fence_attempt_immediate(conv_id, &attempt_id, false);
+            }
+            if let Some(rt) = live_runtime {
                 self.ensure_cancel_watchdog(rt);
             }
         }
@@ -1246,6 +1265,17 @@ impl Orchestrator {
                     "process {pid} for uncertain attempt '{attempt_id}' is still alive; stop it before releasing write locks"
                 )));
             }
+        }
+
+        let drain_timeout = mcp_drain_timeout();
+        if !self
+            .mcp
+            .fence_and_drain_attempt(&info.conversation_id, &attempt_id, false, drain_timeout)
+            .await
+        {
+            return Err(HostError::FailedPrecondition(format!(
+                "in-flight MCP handler for uncertain attempt '{attempt_id}' is still running; wait for it to drain before releasing write locks"
+            )));
         }
 
         let ws_dir = ws_db.workspace_dir().to_path_buf();
@@ -1819,6 +1849,7 @@ impl Orchestrator {
         let host_id = self.host_id.clone();
         let ws_id_owned = workspace_id.to_owned();
         let conv_id_owned = conversation_id.to_owned();
+        let workspace_manager = Arc::clone(&self.workspace_manager);
         let checkout_locks = Arc::clone(&self.checkout_io_locks);
         let events = Arc::clone(&self.events);
         let admission_hook = self
@@ -1835,6 +1866,7 @@ impl Orchestrator {
                     &ws_id_owned,
                     &conv_id_owned,
                     &ws_db,
+                    &workspace_manager,
                     &profile,
                     &routing_rules_json,
                     &repo_index_md,
@@ -2068,6 +2100,99 @@ impl Orchestrator {
                 return;
             }
 
+            if let Err(err) = self.mcp.ensure_started().await
+                && dispatch.driver != ProviderDriver::Scripted
+            {
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                if runtime.try_claim_settlement() {
+                    self.settle_confirmed_attempt(
+                        &dispatch,
+                        SettlementOutcome::Failed {
+                            message: format!("failed to start embedded MCP server: {err:#}"),
+                            partial_text: String::new(),
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+
+            let mcp_lease = match self.mcp.register_attempt(McpAttemptContext {
+                workspace_id: dispatch.workspace_id.clone(),
+                conversation_id: dispatch.conversation_id.clone(),
+                conversation_kind: dispatch.conversation_kind.clone(),
+                task_id: dispatch.task_id.clone(),
+                attempt_id: dispatch.attempt_id.clone(),
+            }) {
+                Ok(lease) => lease,
+                Err(err) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        let outcome = if runtime.cancel_requested.load(Ordering::Acquire)
+                            || self.mcp.is_attempt_fenced(&dispatch.attempt_id)
+                        {
+                            SettlementOutcome::Cancelled {
+                                partial_text: String::new(),
+                            }
+                        } else {
+                            SettlementOutcome::Failed {
+                                message: format!("failed to register attempt MCP fence: {err}"),
+                                partial_text: String::new(),
+                            }
+                        };
+                        self.settle_confirmed_attempt(&dispatch, outcome).await;
+                    }
+                    return;
+                }
+            };
+            // Re-check cancellation/settlement AFTER registering the MCP lease so a concurrent
+            // `cancel_attempt` that flipped `cancel_requested` right before `fence_attempt_immediate`
+            // never leaks a live token into `dispatch_turn`.
+            if runtime.is_settled() {
+                self.mcp.fence_attempt_immediate(
+                    &dispatch.conversation_id,
+                    &dispatch.attempt_id,
+                    false,
+                );
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                return;
+            }
+            if runtime.cancel_requested.load(Ordering::Acquire) {
+                self.mcp.fence_attempt_immediate(
+                    &dispatch.conversation_id,
+                    &dispatch.attempt_id,
+                    false,
+                );
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                if runtime.try_claim_settlement() {
+                    self.settle_confirmed_attempt(
+                        &dispatch,
+                        SettlementOutcome::Cancelled {
+                            partial_text: String::new(),
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+            let mcp_servers = mcp_lease.server_spec.into_iter().collect();
+
             let turn_req = DispatchTurnRequest {
                 attempt_id: dispatch.attempt_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
@@ -2082,7 +2207,7 @@ impl Orchestrator {
                 prompt: dispatch.prompt.clone(),
                 launch_context,
                 resume_session: dispatch.resume_session.clone(),
-                mcp_servers: Vec::new(),
+                mcp_servers,
                 options_json: dispatch.options_json.clone(),
                 ephemeral: false,
             };
@@ -2100,6 +2225,11 @@ impl Orchestrator {
             let handle = match dispatch_res {
                 Ok(handle) => handle,
                 Err(err) => {
+                    self.mcp.fence_attempt_immediate(
+                        &dispatch.conversation_id,
+                        &dispatch.attempt_id,
+                        false,
+                    );
                     runtime.mark_provider_stopped();
                     self.active_attempts
                         .lock()
@@ -2127,6 +2257,11 @@ impl Orchestrator {
                 // Intentionally leave `workspace.db` with `launch_started_at_ms IS NOT NULL` and
                 // `process_pid IS NULL` without driving events, simulating a host crash right
                 // between provider spawn and PID persistence.
+                self.mcp.fence_attempt_immediate(
+                    &dispatch.conversation_id,
+                    &dispatch.attempt_id,
+                    false,
+                );
                 self.active_attempts
                     .lock()
                     .expect("active_attempts lock")
@@ -2662,8 +2797,41 @@ impl Orchestrator {
         outcome: SettlementOutcome,
     ) {
         let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) else {
+            self.mcp.fence_attempt_immediate(
+                &dispatch.conversation_id,
+                &dispatch.attempt_id,
+                outcome.is_clean_completion(),
+            );
             return;
         };
+
+        // Fence this attempt's MCP token immediately and drain all in-flight MCP handlers BEFORE
+        // committing settlement, releasing repo locks, or admitting a subsequent attempt.
+        let drained = self
+            .mcp
+            .fence_and_drain_attempt(
+                &dispatch.conversation_id,
+                &dispatch.attempt_id,
+                outcome.is_clean_completion(),
+                mcp_drain_timeout(),
+            )
+            .await;
+        if !drained {
+            let _ = self.mark_attempt_uncertain_db(
+                &ws_db,
+                &dispatch.workspace_id,
+                dispatch.task_id.as_deref(),
+                &dispatch.conversation_id,
+                &dispatch.request_id,
+                &dispatch.attempt_id,
+                &dispatch.provider_instance_id,
+                &dispatch.cwd.to_string_lossy(),
+                None,
+                "in-flight MCP handler did not drain before settlement timeout",
+            );
+            return;
+        }
+
         let ws_dir = ws_db.workspace_dir().to_path_buf();
         let ws_id = dispatch.workspace_id.clone();
         let task_id = dispatch.task_id.clone();
@@ -2915,6 +3083,8 @@ impl Orchestrator {
         process_pid: Option<i64>,
         reason: &str,
     ) -> Result<(), HostError> {
+        self.mcp
+            .fence_attempt_immediate(conversation_id, attempt_id, false);
         let (expired_rr_ids, _) = ws_db.with_tx_post_commit(
             |tx| {
                 let now = now_ms();
@@ -2985,6 +3155,15 @@ struct SettledResult {
     expired_runtime_request_ids: Vec<String>,
 }
 
+fn mcp_drain_timeout() -> Duration {
+    std::env::var("DEVCROFT_NEXT_MCP_DRAIN_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_MCP_DRAIN_TIMEOUT)
+}
+
 /// Core atomic admission function executed under `task_layout_lock` (for task conversations) and
 /// `checkout_io_locks` (for all repos being locked). Captures pre-dispatch `before` checkpoints
 /// before committing `work_requests.status = 'running'`, `attempts`, `task_repos.write_lock_attempt_id`,
@@ -2995,6 +3174,7 @@ fn admit_conversation_locked(
     workspace_id: &str,
     conversation_id: &str,
     ws_db: &WorkspaceDb,
+    workspace_manager: &WorkspaceManager,
     profile: &Profile,
     routing_rules_json: &str,
     repo_index_md: &str,
@@ -3040,65 +3220,148 @@ fn admit_conversation_locked(
             )
         })?;
 
-        let (attempt_record, _) = ws_db.with_tx_post_commit(
-            |tx| {
-                if !is_conversation_free_and_request_queued(
-                    tx,
-                    conversation_id,
-                    &candidate.request_id,
-                )? {
-                    return Ok((None, None));
+        let candidate_repo_ids: Vec<String> = if candidate.conversation_kind == "workspace_chat" {
+            ws_db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT workspace_repo_id
+                     FROM workspace_repos
+                     WHERE removed_at_ms IS NULL
+                     ORDER BY workspace_repo_id ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })?
+        } else {
+            Vec::new()
+        };
+        let locked_repo_set: HashSet<&str> =
+            candidate_repo_ids.iter().map(String::as_str).collect();
+
+        // Capture turn-scoped `workspace_chat_repo_refs` under `workspace_repo_locks` BEFORE
+        // entering the SQLite admission transaction (preserving global lock order).
+        let attempt_record = workspace_manager.with_repo_locks(
+            workspace_id,
+            &candidate_repo_ids,
+            || -> Result<Option<AttemptRecord>, HostError> {
+                let mut turn_start_refs: Vec<(String, String, String)> = Vec::new();
+                if candidate.conversation_kind == "workspace_chat" && !candidate_repo_ids.is_empty()
+                {
+                    let active_repos: Vec<(String, String)> = ws_db.with_conn(|conn| {
+                        let mut stmt = conn.prepare(
+                            "SELECT workspace_repo_id, discovery_rel_path
+                             FROM workspace_repos
+                             WHERE removed_at_ms IS NULL
+                             ORDER BY repo_name ASC",
+                        )?;
+                        let rows: Vec<(String, String)> = stmt
+                            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(rows
+                            .into_iter()
+                            .filter(|(id, _)| locked_repo_set.contains(id.as_str()))
+                            .collect())
+                    })?;
+
+                    for (repo_id, rel_path) in active_repos {
+                        let head = inspect_repo_head(&ws_dir.join(&rel_path))?;
+                        turn_start_refs.push((repo_id, head.ref_name, head.head_oid));
+                    }
                 }
-                let attempt_no: i32 = tx.query_row(
-                    "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
-                    params![candidate.request_id],
-                    |r| r.get(0),
+
+                let (record, _) = ws_db.with_tx_post_commit(
+                    |tx| {
+                        if !is_conversation_free_and_request_queued(
+                            tx,
+                            conversation_id,
+                            &candidate.request_id,
+                        )? {
+                            return Ok((None, None));
+                        }
+                        let attempt_no: i32 = tx.query_row(
+                            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
+                            params![candidate.request_id],
+                            |r| r.get(0),
+                        )?;
+                        let now = now_ms();
+                        tx.execute(
+                            "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
+                            params![now, candidate.request_id],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO attempts (
+                                 attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                                 locked_repos_json, created_at_ms
+                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '', '[]', ?5)",
+                            params![
+                                attempt_id,
+                                candidate.request_id,
+                                attempt_no,
+                                canonical_cwd.to_string_lossy(),
+                                now
+                            ],
+                        )?;
+                        for (repo_id, ref_name, head_oid) in &turn_start_refs {
+                            tx.execute(
+                                "INSERT INTO workspace_chat_repo_refs (
+                                     conversation_id, attempt_id, workspace_repo_id,
+                                     turn_start_oid, discussed_ref_name, discussed_oid, updated_at_ms
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                params![
+                                    conversation_id,
+                                    attempt_id,
+                                    repo_id,
+                                    head_oid,
+                                    ref_name,
+                                    head_oid,
+                                    now
+                                ],
+                            )?;
+                        }
+                        let evt = append_stream_event(
+                            tx,
+                            &format!("conversation:{conversation_id}"),
+                            "attempt_started",
+                            &json!({
+                                "conversation_id": conversation_id,
+                                "request_id": candidate.request_id,
+                                "attempt_id": attempt_id,
+                                "attempt_no": attempt_no,
+                                "status": "dispatching",
+                                "locked_repos": [],
+                                "cwd": canonical_cwd.to_string_lossy(),
+                            }),
+                        )?;
+                        let rec = load_attempt_record(tx, &attempt_id)?;
+                        Ok((Some(rec), Some(evt)))
+                    },
+                    |(_, evt)| {
+                        if let Some(evt) = evt {
+                            events.publish_workspace(workspace_id, evt.clone());
+                        }
+                        Ok(())
+                    },
                 )?;
-                let now = now_ms();
-                tx.execute(
-                    "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
-                    params![now, candidate.request_id],
-                )?;
-                tx.execute(
-                    "INSERT INTO attempts (
-                         attempt_id, request_id, attempt_no, status, cwd, temp_dir,
-                         locked_repos_json, created_at_ms
-                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '', '[]', ?5)",
-                    params![
-                        attempt_id,
-                        candidate.request_id,
-                        attempt_no,
-                        canonical_cwd.to_string_lossy(),
-                        now
-                    ],
-                )?;
-                let evt = append_stream_event(
-                    tx,
-                    &format!("conversation:{conversation_id}"),
-                    "attempt_started",
-                    &json!({
-                        "conversation_id": conversation_id,
-                        "request_id": candidate.request_id,
-                        "attempt_id": attempt_id,
-                        "attempt_no": attempt_no,
-                        "status": "dispatching",
-                        "locked_repos": [],
-                        "cwd": canonical_cwd.to_string_lossy(),
-                    }),
-                )?;
-                let rec = load_attempt_record(tx, &attempt_id)?;
-                Ok((Some(rec), Some(evt)))
-            },
-            |(_, evt)| {
-                if let Some(evt) = evt {
-                    events.publish_workspace(workspace_id, evt.clone());
-                }
-                Ok(())
+                Ok(record)
             },
         )?;
 
         let Some(attempt_record) = attempt_record else {
             return Ok(None);
+        };
+        let extra_instructions_md = if candidate.conversation_kind == "workspace_chat" {
+            Some(
+                "You are running in a read-only Devcroft Workspace Chat rooted at `<workspace>/repos`. \
+                 Do not attempt to edit repository files directly. Use the `devcroft` MCP server tools \
+                 (`query_repo_index`, `refresh_repo_index`, `git_status`, `sync_repo`, `checkout_ref`, \
+                 `create_task`) to inspect or refresh the Repository Index, check Git status, pull or \
+                 switch branches safely without disturbing active Tasks, and spawn one or more isolated \
+                 Tasks while keeping this chat open."
+                    .to_owned(),
+            )
+        } else {
+            None
         };
         return Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
@@ -3126,7 +3389,7 @@ fn admit_conversation_locked(
             task_repos_root: None,
             locked_repos: Vec::new(),
             read_only_sibling_repos: Vec::new(),
-            extra_instructions_md: None,
+            extra_instructions_md,
             resume_session,
             conversation_handoff: handoff,
             cancel_grace_ms,

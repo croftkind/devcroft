@@ -1654,7 +1654,9 @@ async fn wait_grpc_request_status(
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for work_request {request_id} to reach {expected_status:?}"
+            "timed out waiting for work_request {request_id} to reach {expected_status:?}; work_requests={:?}; attempts={:?}",
+            snap.work_requests,
+            snap.attempts
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -3376,6 +3378,351 @@ for raw in sys.stdin:
     // Turn 4 (Prompt D on same `client` cwd): resumes C's native session!
     assert_eq!(entries[3]["thread_method"], "thread/resume");
     assert_eq!(entries[3]["prompt"], "FOURTH_QUEUED_PROMPT_D");
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_workspace_chat_codex_mcp_exploration_and_delayed_call_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
+    let api_src = PathBuf::from(&source_paths[0]);
+
+    // Add a feature branch in upstream `api` for Codex MCP `checkout_ref`.
+    let run_git = |dir: &Path, args: &[&str]| -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "test@devcroft.local")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test@devcroft.local")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    run_git(&api_src, &["checkout", "-b", "feature-mcp"]);
+    fs::write(api_src.join("mcp.txt"), "from feature-mcp\n").unwrap();
+    run_git(&api_src, &["add", "mcp.txt"]);
+    run_git(&api_src, &["commit", "-m", "Add mcp feature"]);
+    let feature_mcp_oid = run_git(&api_src, &["rev-parse", "HEAD"]);
+    run_git(&api_src, &["checkout", "main"]);
+
+    let codex_home = fixture.root.join("codex-home-mcp");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
+
+    let state_file = fixture.root.join("fake-codex-mcp-state.json");
+    let log_file = fixture.root.join("fake-codex-mcp-log.jsonl");
+    let fake_codex = fixture.root.join("fake-codex-mcp");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, urllib.request, urllib.error
+
+STATE_PATH = {state_path:?}
+LOG_PATH = {log_path:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_entry(entry):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def mcp_call(url, auth_header, payload):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {{"Content-Type": "application/json"}}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        return e.code, (json.loads(raw) if raw else None)
+
+mcp_url = ""
+mcp_auth = ""
+sandbox = ""
+cwd = ""
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        cwd = params.get("cwd", "")
+        sandbox = params.get("sandbox", "")
+        cfg = params.get("config") or {{}}
+        devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
+        mcp_url = devcroft.get("url", "")
+        mcp_auth = (devcroft.get("http_headers") or {{}}).get("Authorization", "")
+        tid = params.get("threadId") or f"thread-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
+    elif method == "turn/start":
+        prompt_text = params["input"][0]["text"]
+        turn_id = f"turn-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+
+        if prompt_text == "TURN_1_EXPLORE":
+            with open(STATE_PATH, "w") as f:
+                json.dump({{"attempt1_url": mcp_url, "attempt1_auth": mcp_auth}}, f)
+            s_init, b_init = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocolVersion": "2025-03-26"}}}})
+            s_notif, _ = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "method": "notifications/initialized"}})
+            s_list, b_list = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {{}}}})
+            s_ref, b_ref = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {{"name": "refresh_repo_index", "arguments": {{"tool_call_id": "codex-idx-1"}}}}}})
+            s_co, b_co = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {{"name": "checkout_ref", "arguments": {{"repo": "api", "ref": "feature-mcp", "tool_call_id": "codex-co-1"}}}}}})
+            s_ct1, b_ct1 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "initial_prompt": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
+            s_ct1_dup, b_ct1_dup = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "initial_prompt": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
+            log_entry({{
+                "turn": 1,
+                "cwd": cwd,
+                "sandbox": sandbox,
+                "init_status": s_init,
+                "notif_status": s_notif,
+                "tool_count": len(b_list["result"]["tools"]),
+                "refresh_stale": b_ref["result"]["structuredContent"]["stale"],
+                "checkout_oid": b_co["result"]["structuredContent"]["head_oid"],
+                "task_id": b_ct1["result"]["structuredContent"]["task_id"],
+                "task_dup_id": b_ct1_dup["result"]["structuredContent"]["task_id"],
+                "task_dup_flag": b_ct1_dup["result"]["structuredContent"]["deduplicated"],
+            }})
+        elif prompt_text == "TURN_2_DELAYED_CHECK":
+            with open(STATE_PATH) as f:
+                saved = json.load(f)
+            # Replay Attempt 1's old token during Attempt 2 -> MUST be rejected with HTTP 403!
+            s_old_co, b_old_co = mcp_call(saved["attempt1_url"], saved["attempt1_auth"], {{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {{"name": "checkout_ref", "arguments": {{"repo": "api", "ref": "feature-mcp"}}}}}})
+            s_old_ct, b_old_ct = mcp_call(saved["attempt1_url"], saved["attempt1_auth"], {{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "Stale attempt task"}}}}}})
+            # Attempt 2's own fresh token MUST succeed!
+            s_cur_q, b_cur_q = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {{"name": "query_repo_index", "arguments": {{}}}}}})
+            log_entry({{
+                "turn": 2,
+                "old_co_status": s_old_co,
+                "old_co_code": b_old_co["error"]["code"],
+                "old_ct_status": s_old_ct,
+                "old_ct_code": b_old_ct["error"]["code"],
+                "cur_q_status": s_cur_q,
+                "cur_q_error": b_cur_q["result"]["isError"],
+            }})
+
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": f"DONE:{{prompt_text}}"}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+        break
+"#,
+        state_path = state_file.to_string_lossy().as_ref(),
+        log_path = log_file.to_string_lossy().as_ref()
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_bin_str = fake_codex.to_string_lossy().into_owned();
+    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
+    let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+    let _guard = ChildGuard(Some(child));
+
+    let (profile_id, _scripted_pi, codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-grpc-mcp-ws".to_owned(),
+            profile_id,
+            name: "gRPC MCP Exploration WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let chat = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-grpc-mcp-chat".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "MCP Chat".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    // Turn 1: Codex explores via embedded HTTP MCP, switches `api` to `feature-mcp`, and creates a task.
+    let enq1 = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-grpc-mcp-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "TURN_1_EXPLORE".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req1_id = enq1.work_request.unwrap().request_id;
+    let att1_id = enq1.attempt.unwrap().attempt_id;
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &chat_id,
+        &req1_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+
+    // Externally move `<workspace>/repos/api` back to `main` and dirty a file before Turn 2!
+    let discovery_api = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos/api");
+    run_git(&discovery_api, &["checkout", "main"]);
+    let live_main_oid = run_git(&discovery_api, &["rev-parse", "HEAD"]);
+    fs::write(discovery_api.join("dirty.txt"), "external dirty\n").unwrap();
+
+    // Turn 2: Fake Codex attempts delayed MCP calls using Attempt 1's old token during Attempt 2.
+    let enq2 = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-grpc-mcp-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: codex_pi,
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "TURN_2_DELAYED_CHECK".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req2_id = enq2.work_request.unwrap().request_id;
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &chat_id,
+        &req2_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+
+    let logs: Vec<serde_json::Value> = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(logs.len(), 2);
+
+    // Verify Turn 1 MCP actions & read-only `<workspace>/repos` cwd.
+    let expected_repos_cwd =
+        fs::canonicalize(fixture.root.join("workspaces").join(&ws_id).join("repos")).unwrap();
+    assert_eq!(
+        PathBuf::from(logs[0]["cwd"].as_str().unwrap()),
+        expected_repos_cwd
+    );
+    assert_eq!(logs[0]["sandbox"], "read-only");
+    assert_eq!(logs[0]["init_status"], 200);
+    assert_eq!(logs[0]["notif_status"], 202);
+    assert_eq!(logs[0]["tool_count"], 6);
+    assert_eq!(logs[0]["refresh_stale"], false);
+    assert_eq!(logs[0]["checkout_oid"], feature_mcp_oid);
+    assert_eq!(logs[0]["task_id"], logs[0]["task_dup_id"]);
+    assert_eq!(logs[0]["task_dup_flag"], true);
+
+    // Verify Turn 2 rejected delayed calls from Attempt 1 with HTTP 403 / JSON-RPC -32001!
+    assert_eq!(logs[1]["old_co_status"], 403);
+    assert_eq!(logs[1]["old_co_code"], -32001);
+    assert_eq!(logs[1]["old_ct_status"], 403);
+    assert_eq!(logs[1]["old_ct_code"], -32001);
+    assert_eq!(logs[1]["cur_q_status"], 200);
+    assert_eq!(logs[1]["cur_q_error"], false);
+
+    // Spawn a 2nd task over gRPC referencing Turn 1's `source_attempt_id` -> receives live
+    // drift disclosure over protobuf while pinning `api` to `feature_mcp_oid`!
+    let grpc_task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-grpc-mcp-create-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "From gRPC Turn 1 ref".to_owned(),
+            source_chat_id: chat_id.clone(),
+            source_attempt_id: att1_id,
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: "Follow up on feature-mcp".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let api_repo = grpc_task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap();
+    assert_eq!(api_repo.base_ref, "feature-mcp");
+    assert_eq!(api_repo.base_oid, feature_mcp_oid);
+    assert_eq!(grpc_task.drift_disclosures.len(), 1);
+    let d = &grpc_task.drift_disclosures[0];
+    assert_eq!(d.repo_name, "api");
+    assert_eq!(d.discussed_oid, feature_mcp_oid);
+    assert_eq!(d.live_oid, live_main_oid);
+    assert!(d.head_moved);
+    assert!(d.has_uncommitted_changes);
+
+    // Confirm workspace now has exactly 2 tasks (neither delayed call nor idempotent replay
+    // created an extra task) and workspace_chat remains open!
+    let ws_after = client
+        .workspace_service()
+        .get_workspace(GetWorkspaceRequest {
+            workspace_id: ws_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ws_after.tasks.len(), 2);
+    assert_eq!(ws_after.workspace_chats.len(), 1);
 
     stop_async(&fixture.paths()).await.unwrap();
 }

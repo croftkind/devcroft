@@ -2,6 +2,7 @@ pub mod checkouts;
 pub mod db;
 pub mod error;
 pub mod inbox;
+pub mod mcp;
 pub mod orchestrator;
 pub mod profiles;
 pub mod server;

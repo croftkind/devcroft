@@ -68,6 +68,7 @@ use crate::{
     db::{EventBus, HostDb, WorkspaceRegistry},
     error::HostError,
     inbox::InboxManager,
+    mcp::McpServer,
     orchestrator::Orchestrator,
     profiles::ProfileManager,
     terminal::{TerminalManager, broadcast_to_output},
@@ -137,6 +138,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&event_bus),
         Arc::clone(&checkout_io_locks),
     ));
+    let mcp_server = McpServer::new(Arc::clone(&workspace_manager));
     let orchestrator = Orchestrator::new(
         host_id.clone(),
         Arc::clone(&registry),
@@ -145,6 +147,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&inbox_manager),
         Arc::clone(&event_bus),
         Arc::clone(&checkout_io_locks),
+        Arc::clone(&mcp_server),
     );
     let thread_manager = ThreadManager::new(
         Arc::clone(&host_db),
@@ -179,6 +182,10 @@ pub fn serve(paths: &Paths) -> Result<()> {
 
     runtime.block_on(async move {
         let (listener, _socket_guard) = bind_unix_listener(&paths.socket)?;
+        mcp_server
+            .start()
+            .await
+            .context("start embedded local MCP server")?;
         let shutdown = Arc::new(Notify::new());
 
         let startup_threads = Arc::clone(&thread_manager);
@@ -233,6 +240,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             res = &mut server_future => res.context("serve preview host gRPC server"),
             _ = force_deadline => Ok(()),
         };
+        mcp_server.shutdown();
         thread_manager.terminate_in_memory_handles();
         terminal_manager.close_all();
         result

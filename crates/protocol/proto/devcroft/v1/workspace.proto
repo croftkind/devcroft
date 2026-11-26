@@ -98,6 +98,18 @@ message TaskPullRequestSummary {
   int64 synced_at_ms = 13;
 }
 
+message RepoDriftDisclosure {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string discussed_ref_name = 3;
+  string discussed_oid = 4;
+  string live_ref_name = 5;
+  string live_oid = 6;
+  bool head_moved = 7;
+  bool has_uncommitted_changes = 8;
+  string summary = 9;
+}
+
 message Task {
   TaskSummary summary = 1;
   string task_rel_path = 2;
@@ -107,6 +119,7 @@ message Task {
   repeated TaskRepo repos = 6;
   repeated TaskArtifactLink artifacts = 7;
   repeated TaskPullRequestSummary pull_requests = 8;
+  repeated RepoDriftDisclosure drift_disclosures = 9;
 }
 
 message RepoBasePin {

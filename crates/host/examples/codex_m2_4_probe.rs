@@ -92,6 +92,7 @@ async fn main() -> Result<()> {
         Arc::clone(&events),
         Arc::clone(&checkout_io_locks),
     ));
+    let mcp = devcroft_next_host::mcp::McpServer::new(Arc::clone(&workspaces));
     let orchestrator = Orchestrator::new(
         "live-m24-probe".to_owned(),
         Arc::clone(&registry),
@@ -100,6 +101,7 @@ async fn main() -> Result<()> {
         Arc::clone(&inbox),
         Arc::clone(&events),
         Arc::clone(&checkout_io_locks),
+        Arc::clone(&mcp),
     );
     let threads = ThreadManager::new(
         Arc::clone(&host_db),
