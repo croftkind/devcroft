@@ -1,0 +1,1362 @@
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use anyhow::Context;
+use devcroft_next_protocol::v1::{
+    FileScope, ReadFileRequest, ReadFileResponse, SaveFileRequest, SaveFileResponse,
+    WorkspaceFileRef,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    checkouts::CheckoutIoLocks,
+    db::{
+        EventBus, WorkspaceDb, WorkspaceRegistry, append_stream_event, insert_receipt,
+        lookup_receipt,
+    },
+    error::{HostError, hash_payload, require_text},
+    workspaces::WorkspaceManager,
+};
+
+/// Optional test hooks allowing deterministic concurrency and crash-recovery tests of `SaveFile`.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ContentTestHooks {
+    /// Invoked inside the active write lock (`checkout_io_lock`, `workspace_repo_locks`, or
+    /// `workspace_root_locks`) after reserving the `command_id` receipt and verifying
+    /// preconditions + `expected_content_sha256`, right before writing the file to disk.
+    pub before_save_write: Option<Arc<dyn Fn(&str, &str, &str) + Send + Sync>>,
+    /// Invoked after `atomic_write_file` has renamed the new bytes into place and right before
+    /// finalizing the `command_receipts` row and emitting `file_saved`. Returning `Err(...)`
+    /// simulates a crash or SQLite failure between disk rename and receipt commit.
+    pub before_save_commit:
+        Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HostError> + Send + Sync>>,
+}
+
+fn default_receipt_status() -> String {
+    "committed".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSaveFileReceipt {
+    #[serde(default = "default_receipt_status")]
+    status: String,
+    content_sha256: String,
+    #[serde(default)]
+    previous_sha256: Option<String>,
+    /// Immutable `workspace_repo_id` bound when the save was first reserved (critical for
+    /// path-addressed `repos/<name>/...` saves so recovery never writes into a replacement repo
+    /// added under the same name after the original repo was removed).
+    #[serde(default)]
+    resolved_workspace_repo_id: Option<String>,
+    workspace_id: String,
+    scope: i32,
+    task_id: String,
+    workspace_repo_id: String,
+    rel_path: String,
+}
+
+enum SaveReceiptLookup {
+    None,
+    Committed(SaveFileResponse),
+    Pending(StoredSaveFileReceipt),
+}
+
+enum ParsedFileTarget {
+    TaskRepo {
+        normalized_ref: WorkspaceFileRef,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_components: Vec<String>,
+    },
+    WorkspaceRepoById {
+        normalized_ref: WorkspaceFileRef,
+        workspace_repo_id: String,
+        rel_components: Vec<String>,
+    },
+    WorkspaceRepoByPath {
+        normalized_ref: WorkspaceFileRef,
+        repo_name: String,
+        repo_rel_components: Vec<String>,
+    },
+    WorkspaceRootOther {
+        normalized_ref: WorkspaceFileRef,
+        rel_components: Vec<String>,
+    },
+}
+
+impl ParsedFileTarget {
+    fn normalized_ref(&self) -> &WorkspaceFileRef {
+        match self {
+            Self::TaskRepo { normalized_ref, .. }
+            | Self::WorkspaceRepoById { normalized_ref, .. }
+            | Self::WorkspaceRepoByPath { normalized_ref, .. }
+            | Self::WorkspaceRootOther { normalized_ref, .. } => normalized_ref,
+        }
+    }
+}
+
+pub struct ContentManager {
+    registry: Arc<WorkspaceRegistry>,
+    workspaces: Arc<WorkspaceManager>,
+    events: Arc<EventBus>,
+    checkout_io_locks: Arc<CheckoutIoLocks>,
+    command_locks: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
+    workspace_root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    test_hooks: Mutex<Option<Arc<ContentTestHooks>>>,
+}
+
+impl ContentManager {
+    pub fn new(
+        registry: Arc<WorkspaceRegistry>,
+        workspaces: Arc<WorkspaceManager>,
+        events: Arc<EventBus>,
+        checkout_io_locks: Arc<CheckoutIoLocks>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            registry,
+            workspaces,
+            events,
+            checkout_io_locks,
+            command_locks: Mutex::new(HashMap::new()),
+            workspace_root_locks: Mutex::new(HashMap::new()),
+            test_hooks: Mutex::new(None),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_hooks(&self, hooks: Option<Arc<ContentTestHooks>>) {
+        *self.test_hooks.lock().expect("content test hooks lock") = hooks;
+    }
+
+    fn test_hooks(&self) -> Option<Arc<ContentTestHooks>> {
+        self.test_hooks
+            .lock()
+            .expect("content test hooks lock")
+            .clone()
+    }
+
+    fn with_command_lock<R>(
+        &self,
+        workspace_id: &str,
+        command_id: &str,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let key = (workspace_id.trim().to_owned(), command_id.trim().to_owned());
+        let mutex = {
+            let mut map = self
+                .command_locks
+                .lock()
+                .expect("content command locks map");
+            Arc::clone(map.entry(key.clone()).or_default())
+        };
+        let result = {
+            let _guard = mutex.lock().expect("content command lock");
+            f()
+        };
+        let mut map = self
+            .command_locks
+            .lock()
+            .expect("content command locks map");
+        if Arc::strong_count(&mutex) == 2 {
+            map.remove(&key);
+        }
+        result
+    }
+
+    /// Serializes reads/writes of non-repo workspace-root files (e.g., `AGENTS.md`, `skills/...`)
+    /// per workspace so concurrent `SaveFile` calls enforce `expected_content_sha256` atomically
+    /// and never race on nested directory creation.
+    fn with_workspace_root_lock<R>(&self, workspace_id: &str, f: impl FnOnce() -> R) -> R {
+        let mutex = {
+            let mut map = self
+                .workspace_root_locks
+                .lock()
+                .expect("workspace root locks map");
+            Arc::clone(map.entry(workspace_id.to_owned()).or_default())
+        };
+        let _guard = mutex.lock().expect("workspace root lock");
+        f()
+    }
+
+    pub fn read_file(&self, req: &ReadFileRequest) -> Result<ReadFileResponse, HostError> {
+        let file_ref = req
+            .file_ref
+            .as_ref()
+            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".to_owned()))?;
+        let target = parse_file_target(file_ref)?;
+        let workspace_id = target.normalized_ref().workspace_id.clone();
+        let ws_db = self.registry.open(&workspace_id)?;
+
+        match target {
+            ParsedFileTarget::TaskRepo {
+                normalized_ref,
+                task_id,
+                workspace_repo_id,
+                rel_components,
+            } => self.checkout_io_locks.with_repo_io_locks(
+                &workspace_id,
+                &task_id,
+                std::slice::from_ref(&workspace_repo_id),
+                || {
+                    let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                    if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task '{task_id}' checkouts are unavailable while cleanup_phase is '{}'",
+                            state.cleanup_phase
+                        )));
+                    }
+                    if state.checkout_phase != "ready" {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                            state.checkout_phase
+                        )));
+                    }
+                    let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
+                    let target_path =
+                        resolve_existing_file_path(&ws_db, &repo_root, &rel_components)?;
+                    let content = read_regular_file_nofollow(&target_path)?;
+                    let content_sha256 = sha256_hex(&content);
+                    let read_only =
+                        state.cleanup_phase != "active" || state.locked_by_attempt_id.is_some();
+
+                    Ok(ReadFileResponse {
+                        file_ref: Some(normalized_ref),
+                        content,
+                        content_sha256,
+                        read_only,
+                        locked_by_attempt_id: state.locked_by_attempt_id.unwrap_or_default(),
+                        locked_by_conversation_id: state
+                            .locked_by_conversation_id
+                            .unwrap_or_default(),
+                    })
+                },
+            ),
+            ParsedFileTarget::WorkspaceRepoById {
+                normalized_ref,
+                workspace_repo_id,
+                rel_components,
+            } => self.read_workspace_repo_file(
+                &ws_db,
+                &workspace_id,
+                &workspace_repo_id,
+                normalized_ref,
+                &rel_components,
+            ),
+            ParsedFileTarget::WorkspaceRepoByPath {
+                normalized_ref,
+                repo_name,
+                repo_rel_components,
+            } => {
+                let workspace_repo_id = resolve_active_repo_id_by_name(&ws_db, &repo_name)?;
+                self.read_workspace_repo_file(
+                    &ws_db,
+                    &workspace_id,
+                    &workspace_repo_id,
+                    normalized_ref,
+                    &repo_rel_components,
+                )
+            }
+            ParsedFileTarget::WorkspaceRootOther {
+                normalized_ref,
+                rel_components,
+            } => self.with_workspace_root_lock(&workspace_id, || {
+                let root_dir = ws_db.workspace_dir().to_path_buf();
+                let target_path =
+                    resolve_existing_file_path(&ws_db, &root_dir, &rel_components)?;
+                let content = read_regular_file_nofollow(&target_path)?;
+                let content_sha256 = sha256_hex(&content);
+                Ok(ReadFileResponse {
+                    file_ref: Some(normalized_ref),
+                    content,
+                    content_sha256,
+                    read_only: false,
+                    locked_by_attempt_id: String::new(),
+                    locked_by_conversation_id: String::new(),
+                })
+            }),
+        }
+    }
+
+    fn read_workspace_repo_file(
+        &self,
+        ws_db: &WorkspaceDb,
+        workspace_id: &str,
+        workspace_repo_id: &str,
+        normalized_ref: WorkspaceFileRef,
+        rel_components: &[String],
+    ) -> Result<ReadFileResponse, HostError> {
+        self.workspaces
+            .with_repo_locks(workspace_id, &[workspace_repo_id.to_owned()], || {
+                // Re-verify `removed_at_ms IS NULL` inside `workspace_repo_locks` to eliminate
+                // TOCTOU races with `RemoveWorkspaceRepo` (and remove+re-add of the same name).
+                let discovery_rel_path =
+                    load_active_repo_discovery_rel_path(ws_db, workspace_repo_id)?;
+                let root_dir = ws_db.workspace_dir().join(discovery_rel_path);
+                let target_path = resolve_existing_file_path(ws_db, &root_dir, rel_components)?;
+                let content = read_regular_file_nofollow(&target_path)?;
+                let content_sha256 = sha256_hex(&content);
+                Ok(ReadFileResponse {
+                    file_ref: Some(normalized_ref),
+                    content,
+                    content_sha256,
+                    read_only: false,
+                    locked_by_attempt_id: String::new(),
+                    locked_by_conversation_id: String::new(),
+                })
+            })
+    }
+
+    pub fn save_file(&self, req: SaveFileRequest) -> Result<SaveFileResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let file_ref = req
+            .file_ref
+            .as_ref()
+            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".to_owned()))?;
+        let target = parse_file_target(file_ref)?;
+        let workspace_id = target.normalized_ref().workspace_id.clone();
+        let ws_db = self.registry.open(&workspace_id)?;
+        let expected_sha = normalize_expected_sha(&req.expected_content_sha256)?;
+        let new_sha = sha256_hex(&req.content);
+
+        let normalized_ref = target.normalized_ref().clone();
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": normalized_ref.workspace_id,
+            "scope": normalized_ref.scope,
+            "task_id": normalized_ref.task_id,
+            "workspace_repo_id": normalized_ref.workspace_repo_id,
+            "rel_path": normalized_ref.rel_path,
+            "content_sha256": new_sha,
+            "expected_content_sha256": expected_sha.as_deref().unwrap_or(""),
+        }));
+
+        self.with_command_lock(&workspace_id, &command_id, || {
+            // Check idempotency receipt BEFORE inspecting live repo/task rows so retries of an
+            // already-committed `SaveFile` still deduplicate cleanly after repo removal or archive,
+            // and retries of a pending path-addressed repo save stay pinned to the original repo ID.
+            let initial_receipt = lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
+            let initial_pending_repo_id = match initial_receipt {
+                SaveReceiptLookup::Committed(resp) => return Ok(resp),
+                SaveReceiptLookup::Pending(pending) => pending.resolved_workspace_repo_id,
+                SaveReceiptLookup::None => None,
+            };
+
+            match target {
+                ParsedFileTarget::TaskRepo {
+                    normalized_ref,
+                    task_id,
+                    workspace_repo_id,
+                    rel_components,
+                } => self.checkout_io_locks.with_repo_io_locks(
+                    &workspace_id,
+                    &task_id,
+                    std::slice::from_ref(&workspace_repo_id),
+                    || {
+                        let receipt_state =
+                            lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
+                        if let SaveReceiptLookup::Committed(resp) = receipt_state {
+                            return Ok(resp);
+                        }
+                        let pending = match receipt_state {
+                            SaveReceiptLookup::Pending(p) => Some(p),
+                            SaveReceiptLookup::None => None,
+                            SaveReceiptLookup::Committed(_) => unreachable!(),
+                        };
+
+                        let state =
+                            load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                        let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
+
+                        // If recovering from a post-rename failure and the disk already contains
+                        // the exact target bytes, finalize the pending receipt without re-writing.
+                        if pending.is_some()
+                            && matches!(state.cleanup_phase.as_str(), "active" | "confirming")
+                            && state.checkout_phase == "ready"
+                        {
+                            if let Ok(target_path) =
+                                resolve_existing_file_path(&ws_db, &repo_root, &rel_components)
+                            {
+                                if read_existing_sha_on_disk(&target_path)?.as_deref()
+                                    == Some(new_sha.as_str())
+                                {
+                                    return self.finalize_pending_save_receipt(
+                                        &ws_db,
+                                        &workspace_id,
+                                        &command_id,
+                                        normalized_ref,
+                                        new_sha,
+                                        &task_id,
+                                        &workspace_repo_id,
+                                    );
+                                }
+                            }
+                        }
+
+                        if state.cleanup_phase != "active" {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "cannot save file in task '{task_id}' while cleanup_phase is '{}'",
+                                state.cleanup_phase
+                            )));
+                        }
+                        if state.checkout_phase != "ready" {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                                state.checkout_phase
+                            )));
+                        }
+                        if let Some(attempt_id) = state.locked_by_attempt_id {
+                            let conv_suffix = state
+                                .locked_by_conversation_id
+                                .map(|c| format!(" (conversation '{c}')"))
+                                .unwrap_or_default();
+                            return Err(HostError::FailedPrecondition(format!(
+                                "repo_locked_by_agent: repository '{workspace_repo_id}' is write-locked by attempt '{attempt_id}'{conv_suffix}"
+                            )));
+                        }
+
+                        self.execute_reserved_write_and_commit(
+                            &ws_db,
+                            &workspace_id,
+                            &command_id,
+                            &payload_hash,
+                            normalized_ref,
+                            &repo_root,
+                            &rel_components,
+                            &req.content,
+                            expected_sha.as_deref(),
+                            new_sha,
+                            pending,
+                            &task_id,
+                            &workspace_repo_id,
+                        )
+                    },
+                ),
+                ParsedFileTarget::WorkspaceRepoById {
+                    normalized_ref,
+                    workspace_repo_id,
+                    rel_components,
+                } => self.save_workspace_repo_file(
+                    &ws_db,
+                    &workspace_id,
+                    &workspace_repo_id,
+                    &command_id,
+                    &payload_hash,
+                    normalized_ref,
+                    &rel_components,
+                    &req.content,
+                    expected_sha.as_deref(),
+                    new_sha,
+                ),
+                ParsedFileTarget::WorkspaceRepoByPath {
+                    normalized_ref,
+                    repo_name,
+                    repo_rel_components,
+                } => {
+                    // When recovering a pending path-addressed save, stay bound to the immutable
+                    // `workspace_repo_id` that received the original reservation rather than
+                    // re-resolving `repo_name` (which could now point to a different repo).
+                    let workspace_repo_id = match initial_pending_repo_id {
+                        Some(orig_id) => orig_id,
+                        None => resolve_active_repo_id_by_name(&ws_db, &repo_name)?,
+                    };
+                    self.save_workspace_repo_file(
+                        &ws_db,
+                        &workspace_id,
+                        &workspace_repo_id,
+                        &command_id,
+                        &payload_hash,
+                        normalized_ref,
+                        &repo_rel_components,
+                        &req.content,
+                        expected_sha.as_deref(),
+                        new_sha,
+                    )
+                }
+                ParsedFileTarget::WorkspaceRootOther {
+                    normalized_ref,
+                    rel_components,
+                } => self.with_workspace_root_lock(&workspace_id, || {
+                    let receipt_state =
+                        lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
+                    if let SaveReceiptLookup::Committed(resp) = receipt_state {
+                        return Ok(resp);
+                    }
+                    let pending = match receipt_state {
+                        SaveReceiptLookup::Pending(p) => Some(p),
+                        SaveReceiptLookup::None => None,
+                        SaveReceiptLookup::Committed(_) => unreachable!(),
+                    };
+                    let root_dir = ws_db.workspace_dir().to_path_buf();
+                    self.execute_reserved_write_and_commit(
+                        &ws_db,
+                        &workspace_id,
+                        &command_id,
+                        &payload_hash,
+                        normalized_ref,
+                        &root_dir,
+                        &rel_components,
+                        &req.content,
+                        expected_sha.as_deref(),
+                        new_sha,
+                        pending,
+                        "",
+                        "",
+                    )
+                }),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_workspace_repo_file(
+        &self,
+        ws_db: &WorkspaceDb,
+        workspace_id: &str,
+        workspace_repo_id: &str,
+        command_id: &str,
+        payload_hash: &str,
+        normalized_ref: WorkspaceFileRef,
+        rel_components: &[String],
+        content: &[u8],
+        expected_sha: Option<&str>,
+        new_sha: String,
+    ) -> Result<SaveFileResponse, HostError> {
+        self.workspaces
+            .with_repo_locks(workspace_id, &[workspace_repo_id.to_owned()], || {
+                let receipt_state = lookup_save_receipt_state(ws_db, command_id, payload_hash)?;
+                if let SaveReceiptLookup::Committed(resp) = receipt_state {
+                    return Ok(resp);
+                }
+                let pending = match receipt_state {
+                    SaveReceiptLookup::Pending(p) => Some(p),
+                    SaveReceiptLookup::None => None,
+                    SaveReceiptLookup::Committed(_) => unreachable!(),
+                };
+                // Re-verify `removed_at_ms IS NULL` inside `workspace_repo_locks` so a concurrent
+                // `RemoveWorkspaceRepo` cannot have deleted `<ws>/repos/<repo>` underneath us,
+                // and bind `root_dir` to `<ws>/<discovery_rel_path>` so `atomic_write_file` can
+                // never recreate a removed repo directory.
+                let discovery_rel_path =
+                    load_active_repo_discovery_rel_path(ws_db, workspace_repo_id)?;
+                let root_dir = ws_db.workspace_dir().join(discovery_rel_path);
+                self.execute_reserved_write_and_commit(
+                    ws_db,
+                    workspace_id,
+                    command_id,
+                    payload_hash,
+                    normalized_ref,
+                    &root_dir,
+                    rel_components,
+                    content,
+                    expected_sha,
+                    new_sha,
+                    pending,
+                    "",
+                    workspace_repo_id,
+                )
+            })
+    }
+
+    /// Reserves `command_id` durably in `workspace.db.command_receipts` (`status = "pending"`)
+    /// BEFORE writing to disk, preventing any concurrent RPC sharing `command_receipts` from
+    /// claiming the same `command_id` after preflight, and enabling idempotent recovery if a
+    /// crash or DB failure happens between atomic disk rename and receipt finalization.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_reserved_write_and_commit(
+        &self,
+        ws_db: &WorkspaceDb,
+        workspace_id: &str,
+        command_id: &str,
+        payload_hash: &str,
+        normalized_ref: WorkspaceFileRef,
+        root_dir: &Path,
+        rel_components: &[String],
+        content: &[u8],
+        expected_sha: Option<&str>,
+        new_sha: String,
+        pending: Option<StoredSaveFileReceipt>,
+        hook_task_id: &str,
+        hook_repo_id: &str,
+    ) -> Result<SaveFileResponse, HostError> {
+        let target_path = resolve_writable_file_path(ws_db, root_dir, rel_components)?;
+        let current_sha = read_existing_sha_on_disk(&target_path)?;
+        let resolved_repo_id = (!hook_repo_id.is_empty()).then(|| hook_repo_id.to_owned());
+
+        if let Some(pending_receipt) = pending {
+            if pending_receipt.resolved_workspace_repo_id != resolved_repo_id {
+                return Err(HostError::FailedPrecondition(
+                    "pending save_file belongs to a different repository instance".to_owned(),
+                ));
+            }
+            // Recovering a previously reserved save:
+            if current_sha.as_deref() == Some(new_sha.as_str()) {
+                // Disk write already landed before the previous failure/crash -> finalize only.
+                return self.finalize_pending_save_receipt(
+                    ws_db,
+                    workspace_id,
+                    command_id,
+                    normalized_ref,
+                    new_sha,
+                    hook_task_id,
+                    hook_repo_id,
+                );
+            }
+            if current_sha != pending_receipt.previous_sha256 {
+                return Err(HostError::FailedPrecondition(format!(
+                    "content_sha256_conflict: file changed on disk during save recovery (expected {:?}, actual {:?})",
+                    pending_receipt.previous_sha256, current_sha
+                )));
+            }
+        } else {
+            verify_expected_sha(current_sha.as_deref(), expected_sha)?;
+            // Atomically reserve `command_id` in `workspace.db.command_receipts` BEFORE mutating
+            // disk so any competing RPC (e.g., `UpdateTaskState` with the same `command_id`)
+            // is strictly serialized via SQLite's PRIMARY KEY constraint.
+            let pending_record = StoredSaveFileReceipt {
+                status: "pending".to_owned(),
+                content_sha256: new_sha.clone(),
+                previous_sha256: current_sha.clone(),
+                resolved_workspace_repo_id: resolved_repo_id.clone(),
+                workspace_id: normalized_ref.workspace_id.clone(),
+                scope: normalized_ref.scope,
+                task_id: normalized_ref.task_id.clone(),
+                workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
+                rel_path: normalized_ref.rel_path.clone(),
+            };
+            let pending_json = serde_json::to_string(&pending_record)?;
+            let existing = ws_db.with_tx(|tx| {
+                if let Some(existing_json) =
+                    lookup_receipt(tx, command_id, "save_file", payload_hash)?
+                {
+                    let stored: StoredSaveFileReceipt = serde_json::from_str(&existing_json)?;
+                    return Ok(Some(stored));
+                }
+                insert_receipt(tx, command_id, "save_file", payload_hash, &pending_json)?;
+                Ok(None)
+            })?;
+            if let Some(stored) = existing {
+                if stored.status == "committed" {
+                    return Ok(stored_to_dedup_response(stored));
+                }
+                if stored.resolved_workspace_repo_id != resolved_repo_id {
+                    return Err(HostError::FailedPrecondition(
+                        "pending save_file belongs to a different repository instance".to_owned(),
+                    ));
+                }
+                if current_sha.as_deref() == Some(new_sha.as_str()) {
+                    return self.finalize_pending_save_receipt(
+                        ws_db,
+                        workspace_id,
+                        command_id,
+                        normalized_ref,
+                        new_sha,
+                        hook_task_id,
+                        hook_repo_id,
+                    );
+                }
+            }
+        }
+
+        if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_write.clone()) {
+            hook(hook_task_id, hook_repo_id, &normalized_ref.rel_path);
+        }
+
+        if let Err(err) = atomic_write_file(root_dir, rel_components, content) {
+            // If the disk write failed without landing `new_sha`, clean up the pending
+            // reservation so the caller can fix the issue or retry cleanly.
+            if read_existing_sha_on_disk(&target_path)
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(new_sha.as_str())
+            {
+                let _ = ws_db.with_tx(|tx| {
+                    tx.execute(
+                        "DELETE FROM command_receipts
+                         WHERE command_id = ?1 AND command_kind = 'save_file'
+                           AND json_extract(response_json, '$.status') = 'pending'",
+                        params![command_id],
+                    )?;
+                    Ok(())
+                });
+            }
+            return Err(err);
+        }
+
+        self.finalize_pending_save_receipt(
+            ws_db,
+            workspace_id,
+            command_id,
+            normalized_ref,
+            new_sha,
+            hook_task_id,
+            hook_repo_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_pending_save_receipt(
+        &self,
+        ws_db: &WorkspaceDb,
+        workspace_id: &str,
+        command_id: &str,
+        normalized_ref: WorkspaceFileRef,
+        content_sha256: String,
+        hook_task_id: &str,
+        hook_repo_id: &str,
+    ) -> Result<SaveFileResponse, HostError> {
+        if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_commit.clone()) {
+            hook(hook_task_id, hook_repo_id, &normalized_ref.rel_path)?;
+        }
+
+        let stored = StoredSaveFileReceipt {
+            status: "committed".to_owned(),
+            content_sha256: content_sha256.clone(),
+            previous_sha256: None,
+            resolved_workspace_repo_id: (!hook_repo_id.is_empty()).then(|| hook_repo_id.to_owned()),
+            workspace_id: normalized_ref.workspace_id.clone(),
+            scope: normalized_ref.scope,
+            task_id: normalized_ref.task_id.clone(),
+            workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
+            rel_path: normalized_ref.rel_path.clone(),
+        };
+        let stored_json = serde_json::to_string(&stored)?;
+        let event_payload = json!({
+            "workspace_id": normalized_ref.workspace_id,
+            "scope": normalized_ref.scope,
+            "task_id": normalized_ref.task_id,
+            "workspace_repo_id": normalized_ref.workspace_repo_id,
+            "rel_path": normalized_ref.rel_path,
+            "content_sha256": content_sha256,
+        });
+
+        ws_db.with_tx_post_commit(
+            |tx| {
+                let updated = tx.execute(
+                    "UPDATE command_receipts
+                     SET response_json = ?1
+                     WHERE command_id = ?2 AND command_kind = 'save_file'",
+                    params![stored_json, command_id],
+                )?;
+                if updated == 0 {
+                    return Err(HostError::Internal(anyhow::anyhow!(
+                        "missing pending save_file receipt for command_id '{command_id}'"
+                    )));
+                }
+                let evt = append_stream_event(
+                    tx,
+                    &format!("workspace:{workspace_id}"),
+                    "file_saved",
+                    &event_payload,
+                )?;
+                Ok(evt)
+            },
+            |evt| {
+                self.events.publish_workspace(workspace_id, evt.clone());
+                Ok(())
+            },
+        )?;
+
+        Ok(SaveFileResponse {
+            file_ref: Some(normalized_ref),
+            content_sha256,
+            deduplicated: false,
+        })
+    }
+}
+
+struct TaskRepoFileState {
+    cleanup_phase: String,
+    canonical_rel_path: String,
+    checkout_phase: String,
+    locked_by_attempt_id: Option<String>,
+    locked_by_conversation_id: Option<String>,
+}
+
+fn load_active_repo_discovery_rel_path(
+    ws_db: &WorkspaceDb,
+    workspace_repo_id: &str,
+) -> Result<String, HostError> {
+    let discovery_rel_path: Option<String> = ws_db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT discovery_rel_path
+             FROM workspace_repos
+             WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
+            params![workspace_repo_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(HostError::from)
+    })?;
+    discovery_rel_path.ok_or_else(|| {
+        HostError::NotFound(format!(
+            "active workspace repository '{workspace_repo_id}' was not found"
+        ))
+    })
+}
+
+fn resolve_active_repo_id_by_name(
+    ws_db: &WorkspaceDb,
+    repo_name: &str,
+) -> Result<String, HostError> {
+    let row: Option<(String, String)> = ws_db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT workspace_repo_id, repo_name
+             FROM workspace_repos
+             WHERE LOWER(repo_name) = LOWER(?1) AND removed_at_ms IS NULL",
+            params![repo_name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(HostError::from)
+    })?;
+    match row {
+        Some((id, exact_name)) if exact_name == repo_name => Ok(id),
+        Some((_, exact_name)) => Err(HostError::InvalidArgument(format!(
+            "repository name '{repo_name}' must match exact casing '{exact_name}'"
+        ))),
+        None => Err(HostError::NotFound(format!(
+            "active workspace repository '{repo_name}' was not found"
+        ))),
+    }
+}
+
+fn load_task_repo_file_state(
+    ws_db: &WorkspaceDb,
+    task_id: &str,
+    workspace_repo_id: &str,
+) -> Result<TaskRepoFileState, HostError> {
+    ws_db.with_conn(|conn| {
+        let cleanup_phase: Option<String> = conn
+            .query_row(
+                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(cleanup_phase) = cleanup_phase else {
+            return Err(HostError::NotFound(format!(
+                "task '{task_id}' was not found"
+            )));
+        };
+
+        let row: Option<(String, String, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT tr.canonical_rel_path, tr.checkout_phase, tr.write_lock_attempt_id, wr.conversation_id
+                 FROM task_repos tr
+                 LEFT JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
+                 LEFT JOIN work_requests wr ON wr.request_id = a.request_id
+                 WHERE tr.task_id = ?1 AND tr.workspace_repo_id = ?2",
+                params![task_id, workspace_repo_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((
+            canonical_rel_path,
+            checkout_phase,
+            locked_by_attempt_id,
+            locked_by_conversation_id,
+        )) = row
+        else {
+            return Err(HostError::NotFound(format!(
+                "repository '{workspace_repo_id}' was not found in task '{task_id}'"
+            )));
+        };
+
+        Ok(TaskRepoFileState {
+            cleanup_phase,
+            canonical_rel_path,
+            checkout_phase,
+            locked_by_attempt_id,
+            locked_by_conversation_id,
+        })
+    })
+}
+
+fn stored_to_dedup_response(stored: StoredSaveFileReceipt) -> SaveFileResponse {
+    SaveFileResponse {
+        file_ref: Some(WorkspaceFileRef {
+            workspace_id: stored.workspace_id,
+            scope: stored.scope,
+            task_id: stored.task_id,
+            workspace_repo_id: stored.workspace_repo_id,
+            rel_path: stored.rel_path,
+        }),
+        content_sha256: stored.content_sha256,
+        deduplicated: true,
+    }
+}
+
+fn lookup_save_receipt_state(
+    ws_db: &WorkspaceDb,
+    command_id: &str,
+    payload_hash: &str,
+) -> Result<SaveReceiptLookup, HostError> {
+    let Some(json_str) =
+        ws_db.with_conn(|conn| lookup_receipt(conn, command_id, "save_file", payload_hash))?
+    else {
+        return Ok(SaveReceiptLookup::None);
+    };
+    let stored: StoredSaveFileReceipt = serde_json::from_str(&json_str)?;
+    if stored.status == "pending" {
+        Ok(SaveReceiptLookup::Pending(stored))
+    } else {
+        Ok(SaveReceiptLookup::Committed(stored_to_dedup_response(
+            stored,
+        )))
+    }
+}
+
+fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, HostError> {
+    let scope = FileScope::try_from(file_ref.scope).map_err(|_| {
+        HostError::InvalidArgument(format!("invalid FileScope value {}", file_ref.scope))
+    })?;
+    let workspace_id = require_text(&file_ref.workspace_id, "workspace_id is required")?;
+    let rel_components = parse_safe_rel_path(&file_ref.rel_path)?;
+    let normalized_rel = rel_components.join("/");
+
+    match scope {
+        FileScope::Unspecified => Err(HostError::InvalidArgument(
+            "file_ref.scope must be FILE_SCOPE_WORKSPACE_ROOT or FILE_SCOPE_TASK_REPO".to_owned(),
+        )),
+        FileScope::TaskRepo => {
+            let task_id = require_text(
+                &file_ref.task_id,
+                "task_id is required for FILE_SCOPE_TASK_REPO",
+            )?;
+            let workspace_repo_id = require_text(
+                &file_ref.workspace_repo_id,
+                "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
+            )?;
+            Ok(ParsedFileTarget::TaskRepo {
+                normalized_ref: WorkspaceFileRef {
+                    workspace_id: workspace_id.to_owned(),
+                    scope: FileScope::TaskRepo as i32,
+                    task_id: task_id.to_owned(),
+                    workspace_repo_id: workspace_repo_id.to_owned(),
+                    rel_path: normalized_rel,
+                },
+                task_id: task_id.to_owned(),
+                workspace_repo_id: workspace_repo_id.to_owned(),
+                rel_components,
+            })
+        }
+        FileScope::WorkspaceRoot => {
+            if !file_ref.task_id.trim().is_empty() {
+                return Err(HostError::InvalidArgument(
+                    "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                ));
+            }
+            let repo_id_trimmed = file_ref.workspace_repo_id.trim();
+            if !repo_id_trimmed.is_empty() {
+                return Ok(ParsedFileTarget::WorkspaceRepoById {
+                    normalized_ref: WorkspaceFileRef {
+                        workspace_id: workspace_id.to_owned(),
+                        scope: FileScope::WorkspaceRoot as i32,
+                        task_id: String::new(),
+                        workspace_repo_id: repo_id_trimmed.to_owned(),
+                        rel_path: normalized_rel,
+                    },
+                    workspace_repo_id: repo_id_trimmed.to_owned(),
+                    rel_components,
+                });
+            }
+
+            let first = rel_components[0].as_str();
+            if is_forbidden_workspace_root_entry(first) {
+                return Err(HostError::InvalidArgument(format!(
+                    "path '{normalized_rel}' is not accessible via FILE_SCOPE_WORKSPACE_ROOT"
+                )));
+            }
+
+            // Enforce exact casing on `repos/` so case-insensitive filesystems (macOS APFS)
+            // cannot bypass `workspace_repo_locks` or active-repo validation via `REPOS/...`.
+            if first.eq_ignore_ascii_case("repos") {
+                if first != "repos" {
+                    return Err(HostError::InvalidArgument(format!(
+                        "path '{normalized_rel}' must use lowercase 'repos/' prefix"
+                    )));
+                }
+                if rel_components.len() < 3 {
+                    return Err(HostError::InvalidArgument(
+                        "workspace repos file path must target a file inside a repository"
+                            .to_owned(),
+                    ));
+                }
+                return Ok(ParsedFileTarget::WorkspaceRepoByPath {
+                    normalized_ref: WorkspaceFileRef {
+                        workspace_id: workspace_id.to_owned(),
+                        scope: FileScope::WorkspaceRoot as i32,
+                        task_id: String::new(),
+                        workspace_repo_id: String::new(),
+                        rel_path: normalized_rel,
+                    },
+                    repo_name: rel_components[1].clone(),
+                    repo_rel_components: rel_components[2..].to_vec(),
+                });
+            }
+
+            Ok(ParsedFileTarget::WorkspaceRootOther {
+                normalized_ref: WorkspaceFileRef {
+                    workspace_id: workspace_id.to_owned(),
+                    scope: FileScope::WorkspaceRoot as i32,
+                    task_id: String::new(),
+                    workspace_repo_id: String::new(),
+                    rel_path: normalized_rel,
+                },
+                rel_components,
+            })
+        }
+    }
+}
+
+fn is_forbidden_workspace_root_entry(first_component: &str) -> bool {
+    let lower = first_component.to_ascii_lowercase();
+    matches!(lower.as_str(), "tasks" | "pr-checkouts" | "artifacts")
+        || lower == "workspace.db"
+        || lower.starts_with("workspace.db-")
+        || lower.starts_with(".devcroft-")
+}
+
+/// Validates a relative path while preserving significant leading/trailing whitespace in
+/// filename components (valid POSIX filenames such as `" notes.txt"`).
+fn parse_safe_rel_path(raw: &str) -> Result<Vec<String>, HostError> {
+    if raw.contains('\0') {
+        return Err(HostError::InvalidArgument(
+            "rel_path must not contain NUL bytes".to_owned(),
+        ));
+    }
+    if raw.is_empty() {
+        return Err(HostError::InvalidArgument(
+            "rel_path is required".to_owned(),
+        ));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(HostError::InvalidArgument(
+            "rel_path must be relative".to_owned(),
+        ));
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| {
+                    HostError::InvalidArgument("rel_path must be valid UTF-8".to_owned())
+                })?;
+                if s.eq_ignore_ascii_case(".git") {
+                    return Err(HostError::InvalidArgument(
+                        "access to .git internals is not allowed".to_owned(),
+                    ));
+                }
+                parts.push(s.to_owned());
+            }
+            Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_)
+            | Component::CurDir => {
+                return Err(HostError::InvalidArgument(format!(
+                    "rel_path '{raw}' contains disallowed path components"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(HostError::InvalidArgument(
+            "rel_path is required".to_owned(),
+        ));
+    }
+    Ok(parts)
+}
+
+fn ensure_root_dir_safe(ws_db: &WorkspaceDb, root_dir: &Path) -> Result<(), HostError> {
+    let ws_dir = ws_db.workspace_dir();
+    let rel = root_dir
+        .strip_prefix(ws_dir)
+        .map_err(|_| HostError::InvalidArgument("target root escapes workspace".to_owned()))?;
+    let mut cur = ws_dir.to_path_buf();
+    let ws_meta = fs::symlink_metadata(&cur).map_err(|err| {
+        HostError::FailedPrecondition(format!("workspace directory unavailable: {err}"))
+    })?;
+    if !ws_meta.is_dir() {
+        return Err(HostError::FailedPrecondition(
+            "workspace root is not a real directory".to_owned(),
+        ));
+    }
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(HostError::InvalidArgument(
+                "invalid root directory path".to_owned(),
+            ));
+        };
+        cur.push(seg);
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(HostError::NotFound(format!(
+                    "target root directory '{}' does not exist",
+                    rel.display()
+                )));
+            }
+            Err(err) => return Err(HostError::from(err)),
+        };
+        if !meta.is_dir() {
+            return Err(HostError::InvalidArgument(format!(
+                "path component '{}' is not a real directory",
+                seg.to_string_lossy()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_existing_file_path(
+    ws_db: &WorkspaceDb,
+    root_dir: &Path,
+    rel_components: &[String],
+) -> Result<PathBuf, HostError> {
+    ensure_root_dir_safe(ws_db, root_dir)?;
+    let mut cur = root_dir.to_path_buf();
+    let (parents, file_name) = rel_components.split_at(rel_components.len() - 1);
+    for seg in parents {
+        cur.push(seg);
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(HostError::NotFound(format!(
+                    "file '{}' was not found",
+                    rel_components.join("/")
+                )));
+            }
+            Err(err) => return Err(HostError::from(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(HostError::InvalidArgument(format!(
+                "refusing to traverse symlink at '{seg}'"
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(HostError::NotFound(format!(
+                "file '{}' was not found",
+                rel_components.join("/")
+            )));
+        }
+    }
+    cur.push(&file_name[0]);
+    let meta = match fs::symlink_metadata(&cur) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(HostError::NotFound(format!(
+                "file '{}' was not found",
+                rel_components.join("/")
+            )));
+        }
+        Err(err) => return Err(HostError::from(err)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(HostError::InvalidArgument(format!(
+            "refusing to read symlink '{}'",
+            rel_components.join("/")
+        )));
+    }
+    if !meta.is_file() {
+        return Err(HostError::InvalidArgument(format!(
+            "path '{}' is not a regular file",
+            rel_components.join("/")
+        )));
+    }
+    Ok(cur)
+}
+
+fn resolve_writable_file_path(
+    ws_db: &WorkspaceDb,
+    root_dir: &Path,
+    rel_components: &[String],
+) -> Result<PathBuf, HostError> {
+    ensure_root_dir_safe(ws_db, root_dir)?;
+    let mut cur = root_dir.to_path_buf();
+    let (parents, file_name) = rel_components.split_at(rel_components.len() - 1);
+    for seg in parents {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "refusing to traverse symlink at '{seg}'"
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "parent path '{seg}' is not a directory"
+                    )));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Missing ancestor directories will be created safely during write.
+            }
+            Err(err) => return Err(HostError::from(err)),
+        }
+    }
+    cur.push(&file_name[0]);
+    match fs::symlink_metadata(&cur) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(HostError::InvalidArgument(format!(
+                    "refusing to overwrite symlink '{}'",
+                    rel_components.join("/")
+                )));
+            }
+            if !meta.is_file() {
+                return Err(HostError::InvalidArgument(format!(
+                    "target path '{}' is not a regular file",
+                    rel_components.join("/")
+                )));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(HostError::from(err)),
+    }
+    Ok(cur)
+}
+
+fn read_regular_file_nofollow(path: &Path) -> Result<Vec<u8>, HostError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => HostError::NotFound("file was not found".to_owned()),
+            _ if err.raw_os_error() == Some(libc::ELOOP) => {
+                HostError::InvalidArgument("refusing to follow symlink".to_owned())
+            }
+            _ => HostError::from(err),
+        })?;
+    if !file.metadata()?.is_file() {
+        return Err(HostError::InvalidArgument(
+            "path is not a regular file".to_owned(),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn read_existing_sha_on_disk(target_path: &Path) -> Result<Option<String>, HostError> {
+    match read_regular_file_nofollow(target_path) {
+        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+        Err(HostError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn normalize_expected_sha(raw: &str) -> Result<Option<String>, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(HostError::InvalidArgument(
+            "expected_content_sha256 must be a 64-character hex SHA-256 digest".to_owned(),
+        ));
+    }
+    Ok(Some(trimmed.to_ascii_lowercase()))
+}
+
+fn verify_expected_sha(
+    actual_sha: Option<&str>,
+    expected_sha: Option<&str>,
+) -> Result<(), HostError> {
+    let Some(expected) = expected_sha else {
+        return Ok(());
+    };
+    let Some(actual) = actual_sha else {
+        return Err(HostError::FailedPrecondition(format!(
+            "content_sha256_conflict: file does not exist on disk (expected {expected})"
+        )));
+    };
+    if actual != expected {
+        return Err(HostError::FailedPrecondition(format!(
+            "content_sha256_conflict: file changed on disk (expected {expected}, actual {actual})"
+        )));
+    }
+    Ok(())
+}
+
+fn atomic_write_file(
+    root_dir: &Path,
+    rel_components: &[String],
+    content: &[u8],
+) -> Result<(), HostError> {
+    let mut parent = root_dir.to_path_buf();
+    let (parents, file_name) = rel_components.split_at(rel_components.len() - 1);
+    for seg in parents {
+        parent.push(seg);
+        match fs::symlink_metadata(&parent) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "parent '{seg}' is not a real directory"
+                    )));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&parent)
+                    .with_context(|| format!("create parent directory {}", parent.display()))?;
+            }
+            Err(err) => return Err(HostError::from(err)),
+        }
+    }
+
+    let target = parent.join(&file_name[0]);
+    let existing_mode = match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(HostError::InvalidArgument(format!(
+                    "target '{}' is not a regular file",
+                    rel_components.join("/")
+                )));
+            }
+            Some(meta.permissions().mode())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(HostError::from(err)),
+    };
+
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".devcroft-save-")
+        .tempfile_in(&parent)
+        .with_context(|| format!("create temp file in {}", parent.display()))?;
+    tmp.write_all(content)
+        .with_context(|| format!("write temp file for {}", target.display()))?;
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("fsync temp file for {}", target.display()))?;
+    let mode = existing_mode.unwrap_or(0o644);
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode))
+        .with_context(|| format!("set permissions on temp file for {}", target.display()))?;
+    tmp.persist(&target).map_err(|err| {
+        HostError::Internal(anyhow::anyhow!(
+            "persist {}: {}",
+            target.display(),
+            err.error
+        ))
+    })?;
+    if let Ok(dir) = File::open(&parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    format!("{digest:x}")
+}

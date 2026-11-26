@@ -65,6 +65,7 @@ use uuid::Uuid;
 
 use crate::{
     checkouts::{CheckoutIoLocks, DEFAULT_CHECKOUT_STRATEGY_ID},
+    content::ContentManager,
     db::{EventBus, HostDb, WorkspaceRegistry},
     error::HostError,
     inbox::InboxManager,
@@ -138,6 +139,12 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&event_bus),
         Arc::clone(&checkout_io_locks),
     ));
+    let content_manager = ContentManager::new(
+        Arc::clone(&registry),
+        Arc::clone(&workspace_manager),
+        Arc::clone(&event_bus),
+        Arc::clone(&checkout_io_locks),
+    );
     let mcp_server = McpServer::new(Arc::clone(&workspace_manager));
     let orchestrator = Orchestrator::new(
         host_id.clone(),
@@ -215,7 +222,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
         let terminal_svc = TerminalServiceImpl {
             manager: Arc::clone(&terminal_manager),
         };
-        let content_svc = WorkspaceContentServiceImpl;
+        let content_svc = WorkspaceContentServiceImpl {
+            manager: Arc::clone(&content_manager),
+        };
 
         let server_shutdown = Arc::clone(&shutdown);
         let server_future = Server::builder()
@@ -722,11 +731,11 @@ impl WorkspaceService for WorkspaceServiceImpl {
 
     async fn get_task_diff(
         &self,
-        _request: Request<GetTaskDiffRequest>,
+        request: Request<GetTaskDiffRequest>,
     ) -> Result<Response<GetTaskDiffResponse>, Status> {
-        Err(Status::unimplemented(
-            "GetTaskDiff is scheduled for Milestone 2 task 2.6",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_task_diff(&req))
+            .await
     }
 }
 
@@ -858,8 +867,11 @@ impl TerminalService for TerminalServiceImpl {
         &self,
         request: Request<OpenTerminalRequest>,
     ) -> Result<Response<TerminalInfo>, Status> {
-        self.manager
-            .open(request.get_ref())
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        tokio::task::spawn_blocking(move || manager.open(&req))
+            .await
+            .map_err(|error| Status::internal(format!("Terminal worker: {error}")))?
             .map(Response::new)
             .map_err(Status::from)
     }
@@ -878,7 +890,11 @@ impl TerminalService for TerminalServiceImpl {
         &self,
         request: Request<CloseTerminalRequest>,
     ) -> Result<Response<CloseTerminalResponse>, Status> {
-        let closed = self.manager.close(&request.get_ref().terminal_id);
+        let manager = Arc::clone(&self.manager);
+        let terminal_id = request.into_inner().terminal_id;
+        let closed = tokio::task::spawn_blocking(move || manager.close(&terminal_id))
+            .await
+            .map_err(|error| Status::internal(format!("Terminal worker: {error}")))?;
         Ok(Response::new(CloseTerminalResponse { closed }))
     }
 
@@ -903,7 +919,7 @@ impl TerminalService for TerminalServiceImpl {
             .manager
             .attach(&init.terminal_id, init.cols, init.rows)
             .await
-            .map_err(|e| Status::not_found(format!("{e:#}")))?;
+            .map_err(Status::from)?;
 
         let manager_in = Arc::clone(&self.manager);
         let term_id = init.terminal_id.clone();
@@ -911,10 +927,19 @@ impl TerminalService for TerminalServiceImpl {
             while let Some(Ok(frame)) = inbound.next().await {
                 match frame.payload {
                     Some(InputPayload::Data(bytes)) => {
-                        let _ = manager_in.write_input(&term_id, &bytes);
+                        let manager = Arc::clone(&manager_in);
+                        let tid = term_id.clone();
+                        let _ =
+                            tokio::task::spawn_blocking(move || manager.write_input(&tid, &bytes))
+                                .await;
                     }
                     Some(InputPayload::Resize(resize)) => {
-                        let _ = manager_in.resize(&term_id, resize.cols, resize.rows);
+                        let manager = Arc::clone(&manager_in);
+                        let tid = term_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            manager.resize(&tid, resize.cols, resize.rows)
+                        })
+                        .await;
                     }
                     Some(InputPayload::Attach(_)) | None => {}
                 }
@@ -924,8 +949,10 @@ impl TerminalService for TerminalServiceImpl {
         let (tx, rx) = mpsc::channel(256);
         let mut stream_rx = attach_state.stream_rx;
         let snapshot = attach_state.snapshot;
-        let min_offset = snapshot.stream_offset;
+        let mut min_offset = snapshot.stream_offset;
         let already_exited = attach_state.exit;
+        let manager_out = Arc::clone(&self.manager);
+        let term_id_out = init.terminal_id;
 
         tokio::spawn(async move {
             if tx
@@ -956,7 +983,34 @@ impl TerminalService for TerminalServiceImpl {
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Resynchronize from the host VT actor so dropped raw PTY chunks
+                        // never corrupt the client's local `libghostty-vt` emulator state.
+                        match manager_out.attach(&term_id_out, 0, 0).await {
+                            Ok(resync) => {
+                                stream_rx = resync.stream_rx;
+                                min_offset = resync.snapshot.stream_offset;
+                                if tx
+                                    .send(Ok(TerminalOutput {
+                                        payload: Some(OutputPayload::Snapshot(resync.snapshot)),
+                                    }))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                if let Some(exit) = resync.exit {
+                                    let _ = tx
+                                        .send(Ok(TerminalOutput {
+                                            payload: Some(OutputPayload::Exit(exit)),
+                                        }))
+                                        .await;
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -966,26 +1020,40 @@ impl TerminalService for TerminalServiceImpl {
     }
 }
 
-struct WorkspaceContentServiceImpl;
+struct WorkspaceContentServiceImpl {
+    manager: Arc<ContentManager>,
+}
+
+impl WorkspaceContentServiceImpl {
+    async fn execute<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&ContentManager) -> Result<T, HostError> + Send + 'static,
+    ) -> Result<Response<T>, Status> {
+        let manager = Arc::clone(&self.manager);
+        tokio::task::spawn_blocking(move || action(&manager))
+            .await
+            .map_err(|error| Status::internal(format!("Content worker: {error}")))?
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+}
 
 #[tonic::async_trait]
 impl WorkspaceContentService for WorkspaceContentServiceImpl {
     async fn read_file(
         &self,
-        _request: Request<ReadFileRequest>,
+        request: Request<ReadFileRequest>,
     ) -> Result<Response<ReadFileResponse>, Status> {
-        Err(Status::unimplemented(
-            "ReadFile is scheduled for Milestone 2 task 2.6",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.read_file(&req)).await
     }
 
     async fn save_file(
         &self,
-        _request: Request<SaveFileRequest>,
+        request: Request<SaveFileRequest>,
     ) -> Result<Response<SaveFileResponse>, Status> {
-        Err(Status::unimplemented(
-            "SaveFile is scheduled for Milestone 2 task 2.6",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.save_file(req)).await
     }
 
     async fn list_artifacts(

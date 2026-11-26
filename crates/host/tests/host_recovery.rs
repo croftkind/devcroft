@@ -11,7 +11,11 @@ use devcroft_next_agent_runtime::{
     ScratchTempDir, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
 };
 use devcroft_next_host::{
-    checkouts::{CheckoutIoLocks, capture_baseline_checkpoint, checkout_discovery_repo_ref},
+    checkouts::{
+        CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
+        checkout_discovery_repo_ref, finalize_checkpoint_on_disk,
+    },
+    content::{ContentManager, ContentTestHooks, sha256_hex},
     db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
     error::{HostError, hash_payload},
     inbox::InboxManager,
@@ -27,10 +31,12 @@ use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
     CleanupTaskRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
     CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
-    GetConversationRequest, GetTaskRequest, ListInboxRequest, OpenTerminalRequest,
-    ProviderInstanceInput, ProviderKind, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-    RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SubscribeEventsRequest,
-    TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
+    FileScope, GetConversationRequest, GetTaskDiffRequest, GetTaskRequest, ListInboxRequest,
+    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
+    ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, SubscribeEventsRequest,
+    TaskDiffMode, TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
+    WorkspaceFileRef,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -44,7 +50,9 @@ struct HostHarness {
     profiles: Arc<ProfileManager>,
     inbox: Arc<InboxManager>,
     terminals: Arc<TerminalManager>,
+    checkout_io_locks: Arc<CheckoutIoLocks>,
     workspaces: Arc<WorkspaceManager>,
+    content: Arc<ContentManager>,
     mcp: Arc<McpServer>,
     orchestrator: Arc<Orchestrator>,
     threads: Arc<ThreadManager>,
@@ -85,6 +93,12 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         ));
+        let content = ContentManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&workspaces),
+            Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
+        );
         let mcp = McpServer::new(Arc::clone(&workspaces));
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
@@ -112,7 +126,9 @@ impl HostHarness {
             profiles,
             inbox,
             terminals,
+            checkout_io_locks,
             workspaces,
+            content,
             mcp,
             orchestrator,
             threads,
@@ -129,7 +145,9 @@ impl HostHarness {
             profiles,
             inbox,
             terminals,
+            checkout_io_locks,
             workspaces,
+            content,
             mcp,
             orchestrator,
             threads,
@@ -139,7 +157,9 @@ impl HostHarness {
             threads,
             orchestrator,
             mcp,
+            content,
             workspaces,
+            checkout_io_locks,
             terminals,
             inbox,
             profiles,
@@ -202,6 +222,36 @@ impl HostHarness {
             })
             .unwrap()
             .profile_id
+    }
+
+    fn create_scripted_profile(&self, name: &str) -> (String, String) {
+        let profile = self
+            .profiles
+            .upsert(UpsertProfileRequest {
+                command_id: format!("cmd-scripted-prof-{name}"),
+                profile_id: String::new(),
+                name: name.to_owned(),
+                gh_config_dir: String::new(),
+                git_author_name: String::new(),
+                git_author_email: String::new(),
+                ssh_command: String::new(),
+                instructions_md: String::new(),
+                skills_dir: String::new(),
+                provider_instances: vec![ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted".to_owned(),
+                    home_dir: String::new(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "scripted-1".to_owned(),
+                    default_effort: String::new(),
+                    config_json: "{}".to_owned(),
+                }],
+            })
+            .unwrap();
+        let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+        (profile.profile_id, pi_id)
     }
 }
 
@@ -7844,4 +7894,2603 @@ async fn live_codex_workspace_chat_mcp_smoke() {
     assert_eq!(api_repo.base_oid, feature_oid);
 
     harness.mcp.shutdown();
+}
+
+#[test]
+fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Work");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m26-ws".to_owned(),
+            profile_id,
+            name: "M2.6 Files".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m26-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "M2.6 File Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let task_api_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "README.md".to_owned(),
+    };
+
+    // 1. Read unlocked task file -> writable (`read_only = false`) + accurate sha256.
+    let read1 = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(task_api_ref.clone()),
+        })
+        .unwrap();
+    assert_eq!(read1.content, b"# api\n");
+    assert_eq!(read1.content_sha256, sha256_hex(b"# api\n"));
+    assert!(!read1.read_only);
+    assert!(read1.locked_by_attempt_id.is_empty());
+    assert!(read1.locked_by_conversation_id.is_empty());
+
+    // 2. Save with matching expected_content_sha256 -> succeeds, emits `file_saved` event.
+    let mut evt_rx = harness.events.subscribe_workspace(&ws_id);
+    let save1 = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-save-1".to_owned(),
+            file_ref: Some(task_api_ref.clone()),
+            content: b"# api\nedited-v1\n".to_vec(),
+            expected_content_sha256: read1.content_sha256.clone(),
+        })
+        .unwrap();
+    assert!(!save1.deduplicated);
+    assert_eq!(save1.content_sha256, sha256_hex(b"# api\nedited-v1\n"));
+    let evt = evt_rx.try_recv().expect("expected file_saved event");
+    assert_eq!(evt.kind, "file_saved");
+
+    // 3. Replaying the exact same command_id + payload deduplicates cleanly despite new disk hash.
+    let save1_replay = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-save-1".to_owned(),
+            file_ref: Some(task_api_ref.clone()),
+            content: b"# api\nedited-v1\n".to_vec(),
+            expected_content_sha256: read1.content_sha256.clone(),
+        })
+        .unwrap();
+    assert!(save1_replay.deduplicated);
+    assert_eq!(save1_replay.content_sha256, save1.content_sha256);
+
+    // 4. Reusing command_id with different content -> CommandConflict.
+    let conflict = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-save-1".to_owned(),
+            file_ref: Some(task_api_ref.clone()),
+            content: b"# api\nother\n".to_vec(),
+            expected_content_sha256: save1.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(matches!(conflict, HostError::CommandConflict(_)));
+
+    // 5. Stale expected_content_sha256 -> FailedPrecondition, leaving disk untouched.
+    let stale_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-save-stale".to_owned(),
+            file_ref: Some(task_api_ref.clone()),
+            content: b"# api\nstale-write\n".to_vec(),
+            expected_content_sha256: read1.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(stale_err, HostError::FailedPrecondition(ref m) if m.contains("content_sha256_conflict")),
+        "unexpected error: {stale_err:?}"
+    );
+    let after_stale = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(task_api_ref.clone()),
+        })
+        .unwrap();
+    assert_eq!(after_stale.content, b"# api\nedited-v1\n");
+
+    // 6. Creating a new nested file succeeds when expected_content_sha256 is empty,
+    //    and fails with FailedPrecondition when expected_content_sha256 is non-empty.
+    let new_file_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "src/nested/new.rs".to_owned(),
+    };
+    let missing_expected_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-missing-exp".to_owned(),
+            file_ref: Some(new_file_ref.clone()),
+            content: b"pub fn hi() {}\n".to_vec(),
+            expected_content_sha256: read1.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(matches!(
+        missing_expected_err,
+        HostError::FailedPrecondition(_)
+    ));
+
+    let created = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-create-nested".to_owned(),
+            file_ref: Some(new_file_ref.clone()),
+            content: b"pub fn hi() {}\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    assert_eq!(created.content_sha256, sha256_hex(b"pub fn hi() {}\n"));
+    let read_created = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(new_file_ref),
+        })
+        .unwrap();
+    assert_eq!(read_created.content, b"pub fn hi() {}\n");
+
+    // 7. Workspace-root files: AGENTS.md + repos/api/README.md (by repo_id and by rel_path).
+    let agents_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "AGENTS.md".to_owned(),
+    };
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-agents".to_owned(),
+            file_ref: Some(agents_ref.clone()),
+            content: b"# Workspace Rules\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    let agents_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(agents_ref),
+        })
+        .unwrap();
+    assert_eq!(agents_read.content, b"# Workspace Rules\n");
+    assert!(!agents_read.read_only);
+
+    let ws_repo_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::WorkspaceRoot as i32,
+                task_id: String::new(),
+                workspace_repo_id: api_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+        })
+        .unwrap();
+    assert_eq!(ws_repo_read.content, b"# api\n");
+
+    // 8. Security guards: reject internal workspace paths, `.git`, `..`, and symlinks.
+    for bad_rel in [
+        format!("tasks/{task_id}/repos/api/README.md"),
+        "workspace.db".to_owned(),
+        "workspace.db-wal".to_owned(),
+        ".devcroft-workspace-creation".to_owned(),
+        "../escape.txt".to_owned(),
+    ] {
+        let err = harness
+            .content
+            .read_file(&ReadFileRequest {
+                file_ref: Some(WorkspaceFileRef {
+                    workspace_id: ws_id.clone(),
+                    scope: FileScope::WorkspaceRoot as i32,
+                    task_id: String::new(),
+                    workspace_repo_id: String::new(),
+                    rel_path: bad_rel.clone(),
+                }),
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, HostError::InvalidArgument(_)),
+            "expected InvalidArgument for '{bad_rel}', got {err:?}"
+        );
+    }
+    let git_err = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: api_id.clone(),
+                rel_path: ".git/config".to_owned(),
+            }),
+        })
+        .unwrap_err();
+    assert!(matches!(git_err, HostError::InvalidArgument(_)));
+
+    // Symlink escape inside task repo must be rejected on both ReadFile and SaveFile.
+    let outside_secret = harness._temp.path().join("outside-secret.txt");
+    fs::write(&outside_secret, b"TOP_SECRET").unwrap();
+    let task_api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+    std::os::unix::fs::symlink(&outside_secret, task_api_dir.join("escape.txt")).unwrap();
+    let sym_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "escape.txt".to_owned(),
+    };
+    assert!(matches!(
+        harness
+            .content
+            .read_file(&ReadFileRequest {
+                file_ref: Some(sym_ref.clone()),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    assert!(matches!(
+        harness
+            .content
+            .save_file(SaveFileRequest {
+                command_id: "cmd-m26-sym-write".to_owned(),
+                file_ref: Some(sym_ref),
+                content: b"OVERWRITTEN".to_vec(),
+                expected_content_sha256: String::new(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    assert_eq!(fs::read(&outside_secret).unwrap(), b"TOP_SECRET");
+
+    // 9. Entering cleanup_phase = 'confirming' makes task files read-only and blocks SaveFile.
+    let preview = harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m26-arch-preview".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .unwrap();
+    assert_eq!(preview.cleanup_phase, "confirming");
+    let confirming_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(task_api_ref.clone()),
+        })
+        .unwrap();
+    assert!(confirming_read.read_only);
+    let confirming_save = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-save-confirming".to_owned(),
+            file_ref: Some(task_api_ref),
+            content: b"blocked".to_vec(),
+            expected_content_sha256: confirming_read.content_sha256,
+        })
+        .unwrap_err();
+    assert!(matches!(confirming_save, HostError::FailedPrecondition(_)));
+}
+
+#[tokio::test]
+async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, pi_id) = harness.create_scripted_profile("Work Scripted");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m26-race-ws".to_owned(),
+            profile_id,
+            name: "M2.6 Lock Race".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m26-race-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "M2.6 Race Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    let api_readme_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "README.md".to_owned(),
+    };
+    let initial = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(api_readme_ref.clone()),
+        })
+        .unwrap();
+
+    // Direction A: Pause `SaveFile` inside `checkout_io_lock` BEFORE writing to disk,
+    // then trigger agent admission concurrently. Admission MUST wait on `checkout_io_lock`
+    // and capture `SaveFile`'s exact bytes in its pre-dispatch `before` checkpoint!
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    harness
+        .content
+        .set_test_hooks(Some(Arc::new(ContentTestHooks {
+            before_save_write: Some(Arc::new(move |_task, _repo, _rel| {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv();
+            })),
+            ..Default::default()
+        })));
+
+    let content_for_save = Arc::clone(&harness.content);
+    let save_ref_clone = api_readme_ref.clone();
+    let initial_sha = initial.content_sha256.clone();
+    let save_handle = thread::spawn(move || {
+        content_for_save.save_file(SaveFileRequest {
+            command_id: "cmd-m26-race-save".to_owned(),
+            file_ref: Some(save_ref_clone),
+            content: b"editor-saved-before-agent\n".to_vec(),
+            expected_content_sha256: initial_sha,
+        })
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("SaveFile should enter checkout_io_lock");
+
+    // While SaveFile holds `checkout_io_lock`, enqueue a scripted turn that pauses on a
+    // permission request and then edits `README.md`.
+    let spec = ScriptSpec {
+        chunks: vec![ScriptChunk {
+            text: "Working on api".to_owned(),
+            delay_ms: 5,
+        }],
+        requests: vec![ScriptRequest {
+            native_request_id: "perm-m26-1".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Allow write".to_owned(),
+            detail: "Edit api/README.md".to_owned(),
+            options: vec!["allow".to_owned()],
+            duplicate_once: false,
+            delay_ms: 5,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/README.md".to_owned(),
+            content: "agent-after-editor\n".to_owned(),
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Updated api/README.md".to_owned(),
+            delay_ms: 5,
+        }],
+        ..Default::default()
+    };
+
+    let threads_for_enq = Arc::clone(&harness.threads);
+    let ws_id_enq = ws_id.clone();
+    let conv_id_enq = main_conv_id.clone();
+    let pi_id_enq = pi_id.clone();
+    let enq_task = tokio::spawn(async move {
+        threads_for_enq
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-m26-race-enq".to_owned(),
+                workspace_id: ws_id_enq,
+                profile_id: String::new(),
+                conversation_id: conv_id_enq,
+                provider_instance_id: pi_id_enq,
+                model: "scripted-1".to_owned(),
+                effort: String::new(),
+                options_json: serde_json::to_string(&spec).unwrap(),
+                prompt: "Edit api README".to_owned(),
+                target_repos: vec!["api".to_owned()],
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+    });
+
+    // Give admission a moment to block on `checkout_io_lock`, confirm `api` is NOT locked yet!
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    {
+        let ws_db = harness.registry.open(&ws_id).unwrap();
+        let lock_holder: Option<String> = ws_db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT write_lock_attempt_id FROM task_repos
+                     WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                    rusqlite::params![task_id, api_id],
+                    |r| r.get(0),
+                )
+                .map_err(HostError::from)
+            })
+            .unwrap();
+        assert!(
+            lock_holder.is_none(),
+            "admission must not acquire write_lock_attempt_id while SaveFile holds checkout_io_lock"
+        );
+    }
+
+    // Release SaveFile -> completes its write and drops checkout_io_lock -> admission proceeds!
+    release_tx.send(()).unwrap();
+    let save_res = save_handle.join().unwrap().unwrap();
+    harness.content.set_test_hooks(None);
+    assert_eq!(
+        save_res.content_sha256,
+        sha256_hex(b"editor-saved-before-agent\n")
+    );
+
+    let enq_resp = enq_task.await.unwrap().unwrap();
+    let att_id = enq_resp.attempt.unwrap().attempt_id;
+
+    // Wait for the agent to pause at the permission gate while holding `api`'s write lock.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rr_id = loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if let Some(rr) = snap
+            .pending_requests
+            .iter()
+            .find(|r| r.attempt_id == att_id)
+        {
+            break rr.runtime_request_id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for permission"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    // Direction B: While agent holds `api`'s write lock:
+    // - ReadFile on `api` succeeds with `read_only = true` + lock owner metadata.
+    // - SaveFile on `api` rejects with `FailedPrecondition` (`repo_locked_by_agent`).
+    // - SaveFile on workspace-root `AGENTS.md` still succeeds!
+    let locked_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(api_readme_ref.clone()),
+        })
+        .unwrap();
+    assert!(locked_read.read_only);
+    assert_eq!(locked_read.locked_by_attempt_id, att_id);
+    assert_eq!(locked_read.locked_by_conversation_id, main_conv_id);
+    assert_eq!(locked_read.content, b"editor-saved-before-agent\n");
+
+    let locked_save = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-locked-save".to_owned(),
+            file_ref: Some(api_readme_ref.clone()),
+            content: b"blocked-during-agent\n".to_vec(),
+            expected_content_sha256: locked_read.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(locked_save, HostError::FailedPrecondition(ref m) if m.contains("repo_locked_by_agent")),
+        "expected repo_locked_by_agent, got {locked_save:?}"
+    );
+
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-ws-agents-while-locked".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::WorkspaceRoot as i32,
+                task_id: String::new(),
+                workspace_repo_id: String::new(),
+                rel_path: "AGENTS.md".to_owned(),
+            }),
+            content: b"# Still writable\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+
+    // Approve permission -> agent writes `agent-after-editor\n` and settles!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m26-answer".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .iter()
+            .any(|a| a.attempt_id == att_id && a.status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for completion"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Post-release: ReadFile shows unlocked + agent's content; stale hash rejects (protecting
+    // unsaved drafts), while fresh hash succeeds!
+    let post_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(api_readme_ref.clone()),
+        })
+        .unwrap();
+    assert!(!post_read.read_only);
+    assert!(post_read.locked_by_attempt_id.is_empty());
+    assert!(post_read.locked_by_conversation_id.is_empty());
+    assert_eq!(post_read.content, b"agent-after-editor\n");
+
+    let stale_after_agent = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-stale-draft".to_owned(),
+            file_ref: Some(api_readme_ref.clone()),
+            content: b"unsaved-draft\n".to_vec(),
+            expected_content_sha256: save_res.content_sha256,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        stale_after_agent,
+        HostError::FailedPrecondition(ref m) if m.contains("content_sha256_conflict")
+    ));
+
+    // Verify the attempt's checkpoint diff goes strictly from `editor-saved-before-agent`
+    // to `agent-after-editor` — proving `checkout_io_lock` serialized SaveFile before `before` capture!
+    let cp_diff = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id,
+            task_id,
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_id,
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(cp_diff.repos.len(), 1);
+    assert_eq!(cp_diff.repos[0].repo_name, "api");
+    assert!(
+        cp_diff.repos[0]
+            .unified_patch
+            .contains("-editor-saved-before-agent")
+    );
+    assert!(
+        cp_diff.repos[0]
+            .unified_patch
+            .contains("+agent-after-editor")
+    );
+    assert_eq!(cp_diff.repos[0].lines_added, 1);
+    assert_eq!(cp_diff.repos[0].lines_deleted, 1);
+    assert!(cp_diff.repos[0].dirty);
+}
+
+#[tokio::test]
+async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, pi_id) = harness.create_scripted_profile("Work Scripted");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m26-diff-ws".to_owned(),
+            profile_id,
+            name: "M2.6 Diffs".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let shared_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m26-diff-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task 1".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    let task2 = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m26-diff-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task 2".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task2_id = task2.summary.unwrap().task_id;
+
+    // 1. Clean task: all diff modes return empty, GetTask reports unmodified repos.
+    let clean_base = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::Unspecified as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(clean_base.mode, TaskDiffMode::AgainstBase as i32);
+    assert!(clean_base.repos.is_empty());
+
+    // 2. Make a committed change in `api`, uncommitted SaveFile + untracked file in `client`,
+    //    leave `shared` untouched.
+    let api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+    fs::write(api_dir.join("README.md"), "# api\nline1\nline2\n").unwrap();
+    git(&api_dir, &["add", "README.md"]);
+    git(
+        &api_dir,
+        &[
+            "-c",
+            "user.name=Dev",
+            "-c",
+            "user.email=dev@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Manual api commit",
+        ],
+    );
+
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-diff-client-1".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: client_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+            content: b"# client updated\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-diff-client-2".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: client_id.clone(),
+                rel_path: "untracked.txt".to_owned(),
+            }),
+            content: b"hello\nworld\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+
+    // AGAINST_BASE auto-discovers `api` (committed, clean) and `client` (uncommitted, dirty),
+    // excluding untouched `shared`.
+    let against_base = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    let names: Vec<&str> = against_base
+        .repos
+        .iter()
+        .map(|r| r.repo_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["api", "client"]);
+    let api_diff = &against_base.repos[0];
+    assert!(!api_diff.dirty);
+    assert_ne!(api_diff.base_oid, api_diff.head_oid);
+    assert_eq!(api_diff.lines_added, 2);
+    assert_eq!(api_diff.lines_deleted, 0);
+    assert!(api_diff.unified_patch.contains("+line1"));
+
+    let client_diff = &against_base.repos[1];
+    assert!(client_diff.dirty);
+    assert_eq!(client_diff.base_oid, client_diff.head_oid);
+    assert_eq!(client_diff.lines_added, 3);
+    assert_eq!(client_diff.lines_deleted, 1);
+    assert!(client_diff.unified_patch.contains("untracked.txt"));
+
+    // GetTask live repo stats match auto-discovered diff state!
+    let refreshed_task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    let tr_api = refreshed_task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap();
+    let tr_client = refreshed_task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap();
+    let tr_shared = refreshed_task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap();
+    assert!(tr_api.modified && tr_api.lines_added == 2 && tr_api.lines_deleted == 0);
+    assert!(tr_client.modified && tr_client.lines_added == 3 && tr_client.lines_deleted == 1);
+    assert!(!tr_shared.modified && tr_shared.lines_added == 0 && tr_shared.lines_deleted == 0);
+
+    // UNCOMMITTED returns ONLY `client` (not committed `api`, not untouched `shared`).
+    let uncommitted = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(uncommitted.repos.len(), 1);
+    assert_eq!(uncommitted.repos[0].repo_name, "client");
+    assert!(uncommitted.repos[0].dirty);
+
+    // Single-repo filtering works for modified and unmodified repos.
+    let api_only = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: api_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(api_only.repos.len(), 1);
+    assert_eq!(api_only.repos[0].workspace_repo_id, api_id);
+
+    let shared_only = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: shared_id,
+        })
+        .unwrap();
+    assert!(shared_only.repos.is_empty());
+
+    // 3. Run a scripted attempt editing `api/service.rs`, then make an unrelated manual edit
+    //    `api/later.txt` afterward. ATTEMPT_CHECKPOINT must isolate ONLY the attempt's edit!
+    let spec = ScriptSpec {
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/service.rs".to_owned(),
+            content: "pub fn serve() -> u32 { 42 }\n".to_owned(),
+        }],
+        chunks: vec![ScriptChunk {
+            text: "Added api/service.rs".to_owned(),
+            delay_ms: 5,
+        }],
+        ..Default::default()
+    };
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m26-diff-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: pi_id,
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&spec).unwrap(),
+            prompt: "Add service.rs".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .iter()
+            .any(|a| a.attempt_id == att_id && a.status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "attempt timed out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-diff-later".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: api_id,
+                rel_path: "later.txt".to_owned(),
+            }),
+            content: b"after-attempt\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+
+    let cp_diff = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_id.clone(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(cp_diff.repos.len(), 1);
+    assert_eq!(cp_diff.repos[0].repo_name, "api");
+    assert!(cp_diff.repos[0].unified_patch.contains("service.rs"));
+    assert!(!cp_diff.repos[0].unified_patch.contains("later.txt"));
+    assert_eq!(cp_diff.repos[0].lines_added, 1);
+    assert_eq!(cp_diff.repos[0].lines_deleted, 0);
+
+    // Validation errors on ATTEMPT_CHECKPOINT: missing attempt_id, unknown, wrong task.
+    assert!(matches!(
+        harness
+            .workspaces
+            .get_task_diff(&GetTaskDiffRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task_id.clone(),
+                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                attempt_id: String::new(),
+                workspace_repo_id: String::new(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    assert!(matches!(
+        harness
+            .workspaces
+            .get_task_diff(&GetTaskDiffRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task_id.clone(),
+                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                attempt_id: "att-nonexistent".to_owned(),
+                workspace_repo_id: String::new(),
+            })
+            .unwrap_err(),
+        HostError::NotFound(_)
+    ));
+    assert!(matches!(
+        harness
+            .workspaces
+            .get_task_diff(&GetTaskDiffRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task2_id,
+                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                attempt_id: att_id,
+                workspace_repo_id: String::new(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+
+    // Archiving removes checkouts -> GetTaskDiff rejects with FailedPrecondition.
+    harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m26-diff-arch-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .unwrap();
+    harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m26-diff-arch-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: true,
+        })
+        .unwrap();
+    assert!(matches!(
+        harness
+            .workspaces
+            .get_task_diff(&GetTaskDiffRequest {
+                workspace_id: ws_id,
+                task_id,
+                mode: TaskDiffMode::AgainstBase as i32,
+                attempt_id: String::new(),
+                workspace_repo_id: String::new(),
+            })
+            .unwrap_err(),
+        HostError::FailedPrecondition(_)
+    ));
+}
+
+#[tokio::test]
+async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and_git_edge_cases() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, pi_id) = harness.create_scripted_profile("Review Scripted");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m26-rev-ws".to_owned(),
+            profile_id,
+            name: "M2.6 Review".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m26-rev-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Review Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    // 1. [P0] Case-insensitive bypasses on macOS APFS MUST be rejected.
+    for bad_ws_rel in [
+        format!("TASKS/{task_id}/repos/api/README.md"),
+        "WORKSPACE.DB".to_owned(),
+        "Workspace.db-wal".to_owned(),
+        "REPOS/api/README.md".to_owned(),
+        "repos/API/README.md".to_owned(),
+        "ARTIFACTS/a.md".to_owned(),
+        "PR-CHECKOUTS/api/1/README.md".to_owned(),
+    ] {
+        let err = harness
+            .content
+            .read_file(&ReadFileRequest {
+                file_ref: Some(WorkspaceFileRef {
+                    workspace_id: ws_id.clone(),
+                    scope: FileScope::WorkspaceRoot as i32,
+                    task_id: String::new(),
+                    workspace_repo_id: String::new(),
+                    rel_path: bad_ws_rel.clone(),
+                }),
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, HostError::InvalidArgument(_)),
+            "expected InvalidArgument for '{bad_ws_rel}', got {err:?}"
+        );
+    }
+    let bad_git_case = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: api_id.clone(),
+                rel_path: ".GIT/config".to_owned(),
+            }),
+        })
+        .unwrap_err();
+    assert!(matches!(bad_git_case, HostError::InvalidArgument(_)));
+
+    // 2. Symlinked intermediate directory must be rejected on both ReadFile and SaveFile.
+    let outside_dir = harness._temp.path().join("outside-dir");
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::write(outside_dir.join("secret.txt"), b"SECRET").unwrap();
+    let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
+    let task_api_dir = ws_dir
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+    std::os::unix::fs::symlink(&outside_dir, task_api_dir.join("linked_dir")).unwrap();
+    let linked_dir_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "linked_dir/secret.txt".to_owned(),
+    };
+    assert!(matches!(
+        harness
+            .content
+            .read_file(&ReadFileRequest {
+                file_ref: Some(linked_dir_ref.clone()),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    assert!(matches!(
+        harness
+            .content
+            .save_file(SaveFileRequest {
+                command_id: "cmd-m26-rev-symdir".to_owned(),
+                file_ref: Some(linked_dir_ref),
+                content: b"NOPE".to_vec(),
+                expected_content_sha256: String::new(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    fs::remove_file(task_api_dir.join("linked_dir")).unwrap();
+
+    // 3. [P1 #5] Concurrent SaveFile to AGENTS.md with same expected_content_sha256:
+    //    workspace-root lock ensures strictly one wins and the other gets content_sha256_conflict.
+    let agents_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "AGENTS.md".to_owned(),
+    };
+    let initial_agents = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-agents-init".to_owned(),
+            file_ref: Some(agents_ref.clone()),
+            content: b"v0\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    let c1 = Arc::clone(&harness.content);
+    let c2 = Arc::clone(&harness.content);
+    let r1 = agents_ref.clone();
+    let r2 = agents_ref;
+    let sha_a = initial_agents.content_sha256.clone();
+    let sha_b = initial_agents.content_sha256;
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let b1 = Arc::clone(&barrier);
+    let b2 = Arc::clone(&barrier);
+    let h1 = thread::spawn(move || {
+        b1.wait();
+        c1.save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-agents-c1".to_owned(),
+            file_ref: Some(r1),
+            content: b"v1-a\n".to_vec(),
+            expected_content_sha256: sha_a,
+        })
+    });
+    let h2 = thread::spawn(move || {
+        b2.wait();
+        c2.save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-agents-c2".to_owned(),
+            file_ref: Some(r2),
+            content: b"v1-b\n".to_vec(),
+            expected_content_sha256: sha_b,
+        })
+    });
+    let res1 = h1.join().unwrap();
+    let res2 = h2.join().unwrap();
+    assert_eq!(
+        usize::from(res1.is_ok()) + usize::from(res2.is_ok()),
+        1,
+        "exactly one concurrent SaveFile to AGENTS.md with matching expected sha must win: res1={res1:?}, res2={res2:?}"
+    );
+    let err_res = res1.err().or_else(|| res2.err()).unwrap();
+    assert!(matches!(
+        err_res,
+        HostError::FailedPrecondition(ref m) if m.contains("content_sha256_conflict")
+    ));
+
+    // 4. [P1 #2 + P2 #9] Workspace-repo SaveFile idempotency survives RemoveWorkspaceRepo,
+    //    and a new SaveFile to a removed repo path NEVER recreates `<ws>/repos/<repo>`!
+    let ws_client_file = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "repos/client/note.txt".to_owned(),
+    };
+    let saved_ws_client = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-ws-client".to_owned(),
+            file_ref: Some(ws_client_file.clone()),
+            content: b"before-remove\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    harness
+        .workspaces
+        .remove_repo(RemoveWorkspaceRepoRequest {
+            command_id: "cmd-m26-rev-rm-client".to_owned(),
+            workspace_id: ws_id.clone(),
+            workspace_repo_id: client_id,
+        })
+        .unwrap();
+    assert!(!ws_dir.join("repos").join("client").exists());
+
+    // Idempotent replay of already-committed SaveFile STILL returns deduplicated = true!
+    let replayed = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-ws-client".to_owned(),
+            file_ref: Some(ws_client_file.clone()),
+            content: b"before-remove\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    assert!(replayed.deduplicated);
+    assert_eq!(replayed.content_sha256, saved_ws_client.content_sha256);
+
+    // Fresh SaveFile targeting the removed repo fails NotFound and does NOT recreate the dir.
+    let fresh_removed = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m26-rev-ws-client-2".to_owned(),
+            file_ref: Some(ws_client_file),
+            content: b"should-not-recreate\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap_err();
+    assert!(matches!(fresh_removed, HostError::NotFound(_)));
+    assert!(
+        !ws_dir.join("repos").join("client").exists(),
+        "SaveFile must never recreate a removed workspace repository directory"
+    );
+
+    // 5. [P1 #3 + P1 #4] TerminalManager symlink `repo_name`, mismatched `cwd`/`repo_name`,
+    //    and `WorkspaceRoot` cwd targeting `tasks/` or `<ws>` root must all be rejected!
+    std::os::unix::fs::symlink(&outside_dir, ws_dir.join("repos").join("symrepo")).unwrap();
+    assert!(matches!(
+        harness
+            .terminals
+            .open(&OpenTerminalRequest {
+                scope: TerminalScope::WorkspaceRoot as i32,
+                workspace_id: ws_id.clone(),
+                task_id: String::new(),
+                repo_name: "symrepo".to_owned(),
+                cwd: String::new(),
+                cols: 80,
+                rows: 24,
+                command: vec!["/bin/sh".to_owned()],
+                label: "sym".to_owned(),
+            })
+            .unwrap_err(),
+        HostError::NotFound(_) | HostError::InvalidArgument(_)
+    ));
+    std::os::unix::fs::symlink(
+        &outside_dir,
+        ws_dir
+            .join("tasks")
+            .join(&task_id)
+            .join("repos")
+            .join("symtask"),
+    )
+    .unwrap();
+    assert!(matches!(
+        harness
+            .terminals
+            .open(&OpenTerminalRequest {
+                scope: TerminalScope::TaskScoped as i32,
+                workspace_id: ws_id.clone(),
+                task_id: task_id.clone(),
+                repo_name: "symtask".to_owned(),
+                cwd: String::new(),
+                cols: 80,
+                rows: 24,
+                command: vec!["/bin/sh".to_owned()],
+                label: "symtask".to_owned(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    fs::remove_file(ws_dir.join("repos").join("symrepo")).unwrap();
+    fs::remove_file(
+        ws_dir
+            .join("tasks")
+            .join(&task_id)
+            .join("repos")
+            .join("symtask"),
+    )
+    .unwrap();
+
+    // Mismatched explicit `cwd` (`.../repos/api`) vs `repo_name` (`"shared"`):
+    assert!(matches!(
+        harness
+            .terminals
+            .open(&OpenTerminalRequest {
+                scope: TerminalScope::WorkspaceRoot as i32,
+                workspace_id: ws_id.clone(),
+                task_id: String::new(),
+                repo_name: "shared".to_owned(),
+                cwd: ws_dir
+                    .join("repos")
+                    .join("api")
+                    .to_string_lossy()
+                    .into_owned(),
+                cols: 80,
+                rows: 24,
+                command: vec!["/bin/sh".to_owned()],
+                label: "mismatch".to_owned(),
+            })
+            .unwrap_err(),
+        HostError::InvalidArgument(_)
+    ));
+    // WorkspaceRoot targeting `tasks/<task_id>/repos/api` or `<ws>` root:
+    for bad_ws_cwd in [task_api_dir.clone(), ws_dir.clone()] {
+        assert!(matches!(
+            harness
+                .terminals
+                .open(&OpenTerminalRequest {
+                    scope: TerminalScope::WorkspaceRoot as i32,
+                    workspace_id: ws_id.clone(),
+                    task_id: String::new(),
+                    repo_name: String::new(),
+                    cwd: bad_ws_cwd.to_string_lossy().into_owned(),
+                    cols: 80,
+                    rows: 24,
+                    command: vec!["/bin/sh".to_owned()],
+                    label: "bad-cwd".to_owned(),
+                })
+                .unwrap_err(),
+            HostError::InvalidArgument(_)
+        ));
+    }
+
+    // 6. [P1 #6 + P2 #8] Dirty-start active/unfinalized checkpoint (`after_oid IS NULL`) MUST NOT
+    //    surface untouched repos, and root file named `HEAD` + binary + empty untracked + deleted
+    //    files must all diff cleanly!
+    fs::write(task_api_dir.join("HEAD"), b"file literally named HEAD\n").unwrap();
+    fs::write(task_api_dir.join("empty.txt"), b"").unwrap();
+    fs::write(task_api_dir.join("blob.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+    fs::remove_file(task_api_dir.join("README.md")).unwrap();
+
+    // Against-base and uncommitted both succeed even with a root file named `HEAD`!
+    let edge_diff = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: api_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(edge_diff.repos.len(), 1);
+    assert!(edge_diff.repos[0].unified_patch.contains("README.md"));
+    assert!(edge_diff.repos[0].unified_patch.contains("empty.txt"));
+    assert!(edge_diff.repos[0].unified_patch.contains("blob.bin"));
+    assert!(edge_diff.repos[0].unified_patch.contains("HEAD"));
+    assert_eq!(edge_diff.repos[0].lines_added, 1);
+    assert_eq!(edge_diff.repos[0].lines_deleted, 1);
+
+    // Start an attempt on this dirty tree pausing at a permission request BEFORE writing anything.
+    // While paused (`after_oid IS NULL`), `ATTEMPT_CHECKPOINT` MUST omit `api` because nothing
+    // changed since its dirty-start `before_oid` baseline!
+    let spec = ScriptSpec {
+        requests: vec![ScriptRequest {
+            native_request_id: "perm-dirty-cp".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold".to_owned(),
+            detail: "Wait before editing".to_owned(),
+            options: vec!["allow".to_owned()],
+            duplicate_once: false,
+            delay_ms: 5,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/agent_change.txt".to_owned(),
+            content: "new line from agent\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m26-rev-dirty-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: pi_id,
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&spec).unwrap(),
+            prompt: "Edit api".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rr_id = loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if let Some(rr) = snap
+            .pending_requests
+            .iter()
+            .find(|r| r.attempt_id == att_id)
+        {
+            break rr.runtime_request_id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for permission"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let unfinalized_untouched = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_id.clone(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert!(
+        unfinalized_untouched.repos.is_empty(),
+        "dirty-start unfinalized checkpoint must not report untouched repos; got {:?}",
+        unfinalized_untouched.repos
+    );
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m26-rev-dirty-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .iter()
+            .any(|a| a.attempt_id == att_id && a.status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for completion"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 7. [P2 #12] ReadFile on archived task returns FailedPrecondition (not NotFound with host path).
+    harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m26-rev-arch-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .unwrap();
+    harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m26-rev-arch-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: true,
+        })
+        .unwrap();
+    let archived_read = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id,
+                scope: FileScope::TaskRepo as i32,
+                task_id,
+                workspace_repo_id: api_id,
+                rel_path: "agent_change.txt".to_owned(),
+            }),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(archived_read, HostError::FailedPrecondition(_)),
+        "expected FailedPrecondition for ReadFile on archived task, got {archived_read:?}"
+    );
+}
+
+#[test]
+fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Term EOF");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ynj-term-ws".to_owned(),
+            profile_id,
+            name: "Term EOF WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    // Exact reproduction from art-ynjdsenw: child closes all terminal FDs immediately so the
+    // PTY reader reaches EOF while the child continues running (`sleep 5`).
+    let term = harness
+        .terminals
+        .open(&OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: ws_id,
+            task_id: String::new(),
+            repo_name: "api".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "exec 0</dev/null 1>/dev/null 2>/dev/null; sleep 5".to_owned(),
+            ],
+            label: "eof-sleep".to_owned(),
+        })
+        .unwrap();
+
+    // Give the shell time to close its FDs so the PTY reader hits EOF and enters wait.
+    thread::sleep(Duration::from_millis(300));
+
+    let started = Instant::now();
+    assert!(harness.terminals.close(&term.terminal_id));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "close() must interrupt a post-EOF live child promptly instead of waiting for sleep 5; took {elapsed:?}"
+    );
+}
+
+#[test]
+fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recovery() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Save Recovery");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ynj-save-ws".to_owned(),
+            profile_id,
+            name: "Save Recovery WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-ynj-save-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Save Recovery Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+
+    let agents_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "AGENTS.md".to_owned(),
+    };
+
+    // Subtest A: Cross-RPC collision AFTER SaveFile reserves `command_id` (inside `before_save_write`):
+    // `UpdateTaskState` with the same `command_id` MUST fail with `CommandConflict` while `SaveFile` succeeds.
+    let ws_mgr = Arc::clone(&harness.workspaces);
+    let ws_id_hook = ws_id.clone();
+    let task_id_hook = task_id.clone();
+    let competing_result = Arc::new(std::sync::Mutex::new(None));
+    let competing_result_hook = Arc::clone(&competing_result);
+    harness
+        .content
+        .set_test_hooks(Some(Arc::new(ContentTestHooks {
+            before_save_write: Some(Arc::new(move |_t, _r, _p| {
+                let res = ws_mgr.update_task_state(UpdateTaskStateRequest {
+                    command_id: "cmd-ynj-collision-a".to_owned(),
+                    workspace_id: ws_id_hook.clone(),
+                    task_id: task_id_hook.clone(),
+                    user_state: "in_progress".to_owned(),
+                });
+                *competing_result_hook.lock().unwrap() = Some(res);
+            })),
+            before_save_commit: None,
+        })));
+    let save_a = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-collision-a".to_owned(),
+            file_ref: Some(agents_ref.clone()),
+            content: b"# owned by save_file\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    harness.content.set_test_hooks(None);
+    assert_eq!(save_a.content_sha256, sha256_hex(b"# owned by save_file\n"));
+    let comp_err = competing_result
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(comp_err, HostError::CommandConflict(_)),
+        "competing RPC sharing command_id after SaveFile reservation must get CommandConflict, got {comp_err:?}"
+    );
+
+    // Subtest B: Cross-RPC collision BEFORE SaveFile runs: `UpdateTaskState` claims `cmd-ynj-collision-b`,
+    // then `SaveFile` with `cmd-ynj-collision-b` MUST fail with `CommandConflict` WITHOUT mutating disk!
+    harness
+        .workspaces
+        .update_task_state(UpdateTaskStateRequest {
+            command_id: "cmd-ynj-collision-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            user_state: "in_progress".to_owned(),
+        })
+        .unwrap();
+    let save_b_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-collision-b".to_owned(),
+            file_ref: Some(agents_ref.clone()),
+            content: b"# must not be written\n".to_vec(),
+            expected_content_sha256: save_a.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(matches!(save_b_err, HostError::CommandConflict(_)));
+    let disk_after_b = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(agents_ref),
+        })
+        .unwrap();
+    assert_eq!(disk_after_b.content, b"# owned by save_file\n");
+
+    // Subtest C: Failure AFTER atomic disk rename, BEFORE receipt commit & `file_saved` event:
+    // Retry with the same `command_id` and ORIGINAL `expected_content_sha256` MUST recover cleanly!
+    let readme_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id,
+        workspace_repo_id: api_id,
+        rel_path: "README.md".to_owned(),
+    };
+    let initial = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(readme_ref.clone()),
+        })
+        .unwrap();
+
+    let mut evt_rx = harness.events.subscribe_workspace(&ws_id);
+    harness
+        .content
+        .set_test_hooks(Some(Arc::new(ContentTestHooks {
+            before_save_write: None,
+            before_save_commit: Some(Arc::new(|_t, _r, _p| {
+                Err(HostError::Internal(anyhow::anyhow!(
+                    "simulated crash after disk rename"
+                )))
+            })),
+        })));
+    let first_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-post-write-fail".to_owned(),
+            file_ref: Some(readme_ref.clone()),
+            content: b"# api\nrecovered-bytes\n".to_vec(),
+            expected_content_sha256: initial.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(matches!(first_err, HostError::Internal(_)));
+    // Disk already has the new bytes, and no `file_saved` event has been emitted yet!
+    assert_eq!(
+        harness
+            .content
+            .read_file(&ReadFileRequest {
+                file_ref: Some(readme_ref.clone()),
+            })
+            .unwrap()
+            .content,
+        b"# api\nrecovered-bytes\n"
+    );
+    assert!(evt_rx.try_recv().is_err());
+
+    // Clear simulated failure and retry with the ORIGINAL `expected_content_sha256`!
+    harness.content.set_test_hooks(None);
+    let recovered = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-post-write-fail".to_owned(),
+            file_ref: Some(readme_ref.clone()),
+            content: b"# api\nrecovered-bytes\n".to_vec(),
+            expected_content_sha256: initial.content_sha256.clone(),
+        })
+        .unwrap();
+    assert!(!recovered.deduplicated);
+    assert_eq!(
+        recovered.content_sha256,
+        sha256_hex(b"# api\nrecovered-bytes\n")
+    );
+    let saved_evt = evt_rx.try_recv().expect("expected file_saved on recovery");
+    assert_eq!(saved_evt.kind, "file_saved");
+
+    // Subsequent retry deduplicates cleanly and emits no second `file_saved` event.
+    let replay = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-post-write-fail".to_owned(),
+            file_ref: Some(readme_ref),
+            content: b"# api\nrecovered-bytes\n".to_vec(),
+            expected_content_sha256: initial.content_sha256,
+        })
+        .unwrap();
+    assert!(replay.deduplicated);
+    assert!(evt_rx.try_recv().is_err());
+}
+
+#[test]
+fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Whitespace Paths");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ynj-ws-path".to_owned(),
+            profile_id,
+            name: "Whitespace WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-ynj-ws-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Whitespace Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let task_api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+
+    fs::write(task_api_dir.join("notes.txt"), b"plain\n").unwrap();
+    fs::write(task_api_dir.join(" notes.txt"), b"leading-space\n").unwrap();
+    fs::write(task_api_dir.join("notes.txt "), b"trailing-space\n").unwrap();
+
+    let leading_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: " notes.txt".to_owned(),
+    };
+    let read_leading = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(leading_ref.clone()),
+        })
+        .unwrap();
+    assert_eq!(read_leading.content, b"leading-space\n");
+    assert_eq!(read_leading.file_ref.unwrap().rel_path, " notes.txt");
+
+    // Save to `" notes.txt"` using its digest MUST update ONLY `" notes.txt"`, never `notes.txt`!
+    harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-ynj-save-leading".to_owned(),
+            file_ref: Some(leading_ref),
+            content: b"leading-updated\n".to_vec(),
+            expected_content_sha256: read_leading.content_sha256,
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(task_api_dir.join("notes.txt")).unwrap(),
+        b"plain\n"
+    );
+    assert_eq!(
+        fs::read(task_api_dir.join(" notes.txt")).unwrap(),
+        b"leading-updated\n"
+    );
+
+    let trailing_ref = WorkspaceFileRef {
+        workspace_id: ws_id,
+        scope: FileScope::TaskRepo as i32,
+        task_id,
+        workspace_repo_id: api_id,
+        rel_path: "notes.txt ".to_owned(),
+    };
+    let read_trailing = harness
+        .content
+        .read_file(&ReadFileRequest {
+            file_ref: Some(trailing_ref),
+        })
+        .unwrap();
+    assert_eq!(read_trailing.content, b"trailing-space\n");
+    assert_eq!(read_trailing.file_ref.unwrap().rel_path, "notes.txt ");
+}
+
+#[test]
+fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Opposing Staged");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ynj-staged-ws".to_owned(),
+            profile_id,
+            name: "Opposing Staged WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-ynj-staged-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Opposing Staged Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let task_api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+
+    // Stage a change to README.md, then restore the working tree back to HEAD bytes
+    // without unstaging. Real index still has a staged change that `git commit` would record!
+    fs::write(task_api_dir.join("README.md"), b"# api staged change\n").unwrap();
+    git(&task_api_dir, &["add", "README.md"]);
+    fs::write(task_api_dir.join("README.md"), b"# api\n").unwrap();
+
+    let uncommitted = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(uncommitted.repos.len(), 1);
+    assert_eq!(uncommitted.repos[0].repo_name, "api");
+    assert!(uncommitted.repos[0].dirty);
+    assert_eq!(uncommitted.repos[0].lines_added, 1);
+    assert_eq!(uncommitted.repos[0].lines_deleted, 1);
+    assert!(
+        uncommitted.repos[0]
+            .unified_patch
+            .contains("+# api staged change")
+    );
+
+    let against_base = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(against_base.repos.len(), 1);
+    assert_eq!(against_base.repos[0].repo_name, "api");
+    assert!(against_base.repos[0].dirty);
+    assert_eq!(against_base.repos[0].lines_added, 1);
+    assert_eq!(against_base.repos[0].lines_deleted, 1);
+
+    let refreshed = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id,
+            task_id,
+        })
+        .unwrap();
+    let api_tr = refreshed
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap();
+    assert!(api_tr.modified);
+    assert_eq!(api_tr.lines_added, 1);
+    assert_eq!(api_tr.lines_deleted, 1);
+}
+
+#[test]
+fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lock() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, pi_id) = harness.create_scripted_profile("Checkpoint Race");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ynj-cp-ws".to_owned(),
+            profile_id,
+            name: "Checkpoint Race WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-ynj-cp-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Checkpoint Race Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    let task_repos_dir = ws_db
+        .workspace_dir()
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+    let api_dir = task_repos_dir.join("api");
+    let client_dir = task_repos_dir.join("client");
+    let api_rel = format!("tasks/{task_id}/repos/api");
+    let client_rel = format!("tasks/{task_id}/repos/client");
+
+    // Seed an active work_request + attempt with unfinalized checkpoints (`after_oid = NULL`)
+    // on both `api` (will be finalized) and `client` (will be pruned as no-op).
+    let req_id = "req-ynj-cp-1";
+    let att_id = "att-ynj-cp-1";
+    let now = 1_795_000_000_000i64;
+    let api_before = capture_baseline_checkpoint(&api_dir, att_id).unwrap();
+    let client_before = capture_baseline_checkpoint(&client_dir, att_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests (
+                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, 'user', ?4, 'scripted-1', 'Edit api', 'running', ?5, ?5)",
+                rusqlite::params![req_id, "cmd-req-ynj-1", main_conv_id, pi_id, now],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, created_at_ms
+                 ) VALUES (?1, ?2, 1, 'running', ?3, ?4)",
+                rusqlite::params![att_id, req_id, task_repos_dir.to_string_lossy(), now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    ws_db
+        .record_attempt_checkpoint_before(
+            att_id,
+            &api_id,
+            &api_rel,
+            &api_before.before_ref,
+            &api_before.before_oid,
+            &api_before.before_head_oid,
+        )
+        .unwrap();
+    ws_db
+        .record_attempt_checkpoint_before(
+            att_id,
+            &client_id,
+            &client_rel,
+            &client_before.before_ref,
+            &client_before.before_oid,
+            &client_before.before_head_oid,
+        )
+        .unwrap();
+
+    // Attempt writes `attempt_file.txt` in `api`; `client` remains untouched.
+    fs::write(api_dir.join("attempt_file.txt"), b"from attempt\n").unwrap();
+
+    // Hold `checkout_io_locks` on BOTH `api` and `client` while `GetTaskDiff` starts,
+    // completes its outer query (seeing both rows with `after_oid = NULL`), and blocks on the lock!
+    let mutexes = harness.checkout_io_locks.repo_io_mutexes(
+        &ws_id,
+        &task_id,
+        &[api_id.clone(), client_id.clone()],
+    );
+    let guards: Vec<_> = mutexes.iter().map(|m| m.lock().unwrap()).collect();
+
+    let ws_mgr = Arc::clone(&harness.workspaces);
+    let ws_id_bg = ws_id.clone();
+    let task_id_bg = task_id.clone();
+    let diff_handle = thread::spawn(move || {
+        ws_mgr.get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id_bg,
+            task_id: task_id_bg,
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_id.to_owned(),
+            workspace_repo_id: String::new(),
+        })
+    });
+
+    // Wait until `get_task_diff` has executed its outer query and is waiting on `checkout_io_lock`.
+    thread::sleep(Duration::from_millis(100));
+
+    // Simulate settlement finalizing `api`'s checkpoint and pruning `client`'s no-op row,
+    // followed immediately by post-settlement manual edits in BOTH repos!
+    let finalized = finalize_checkpoint_on_disk(
+        &api_dir,
+        att_id,
+        &api_before.before_oid,
+        &api_before.before_head_oid,
+    )
+    .unwrap();
+    let FinalizedCheckpoint::Changed {
+        after_ref,
+        after_oid,
+        head_oid,
+    } = finalized
+    else {
+        panic!("expected api checkpoint to be changed");
+    };
+    ws_db
+        .record_attempt_checkpoint_after(att_id, &api_id, &after_ref, &after_oid, &head_oid)
+        .unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM attempt_checkpoints WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![att_id, client_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    fs::write(api_dir.join("post_settlement.txt"), b"must not leak\n").unwrap();
+    fs::write(client_dir.join("post_prune.txt"), b"must not leak\n").unwrap();
+
+    // Release locks -> waiting `get_task_diff` MUST reload fresh checkpoint state inside the lock!
+    drop(guards);
+
+    let resp = diff_handle.join().unwrap().unwrap();
+    assert_eq!(
+        resp.repos.len(),
+        1,
+        "pruned client checkpoint must be omitted even when post_prune.txt exists; got {:?}",
+        resp.repos
+    );
+    assert_eq!(resp.repos[0].repo_name, "api");
+    assert!(resp.repos[0].unified_patch.contains("attempt_file.txt"));
+    assert!(
+        !resp.repos[0].unified_patch.contains("post_settlement.txt"),
+        "waiting GetTaskDiff must observe finalized after_oid and exclude post-settlement edits"
+    );
+}
+
+#[test]
+fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_replace() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Repo Binding");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-89z-bind-ws".to_owned(),
+            profile_id,
+            name: "Repo Binding WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let orig_client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
+
+    // Seed initial `notes.txt` in original `client` repo.
+    let client_notes_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "repos/client/notes.txt".to_owned(),
+    };
+    let seeded = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-89z-seed-client".to_owned(),
+            file_ref: Some(client_notes_ref.clone()),
+            content: b"original-bytes\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+
+    // Inject failure right after atomic rename on a path-addressed save to `repos/client/notes.txt`.
+    harness
+        .content
+        .set_test_hooks(Some(Arc::new(ContentTestHooks {
+            before_save_write: None,
+            before_save_commit: Some(Arc::new(|_t, _r, _p| {
+                Err(HostError::Internal(anyhow::anyhow!(
+                    "simulated post-rename failure"
+                )))
+            })),
+        })));
+    let failed = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-89z-pending-client".to_owned(),
+            file_ref: Some(client_notes_ref.clone()),
+            content: b"stale-save-bytes\n".to_vec(),
+            expected_content_sha256: seeded.content_sha256.clone(),
+        })
+        .unwrap_err();
+    assert!(matches!(failed, HostError::Internal(_)));
+    harness.content.set_test_hooks(None);
+
+    // Remove original `client` repo and add a DIFFERENT repo also named `client` whose `notes.txt`
+    // happens to have the original pre-save bytes!
+    harness
+        .workspaces
+        .remove_repo(RemoveWorkspaceRepoRequest {
+            command_id: "cmd-89z-rm-client".to_owned(),
+            workspace_id: ws_id.clone(),
+            workspace_repo_id: orig_client_id,
+        })
+        .unwrap();
+
+    let replacement_seed = harness
+        ._temp
+        .path()
+        .join("replacement-seeds")
+        .join("client");
+    fs::create_dir_all(&replacement_seed).unwrap();
+    git(&replacement_seed, &["init", "-q", "-b", "main"]);
+    fs::write(replacement_seed.join("notes.txt"), b"original-bytes\n").unwrap();
+    git(&replacement_seed, &["add", "notes.txt"]);
+    git(
+        &replacement_seed,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Replacement client seed",
+        ],
+    );
+    harness
+        .workspaces
+        .add_repo(AddWorkspaceRepoRequest {
+            command_id: "cmd-89z-add-replacement".to_owned(),
+            workspace_id: ws_id.clone(),
+            clone_url: replacement_seed.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+
+    // Retrying the pending command MUST NOT write into the replacement repo!
+    let retry_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-89z-pending-client".to_owned(),
+            file_ref: Some(client_notes_ref),
+            content: b"stale-save-bytes\n".to_vec(),
+            expected_content_sha256: seeded.content_sha256,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(retry_err, HostError::NotFound(_)),
+        "pending path-addressed save must fail NotFound after original repo removal, got {retry_err:?}"
+    );
+    assert_eq!(
+        fs::read(ws_dir.join("repos").join("client").join("notes.txt")).unwrap(),
+        b"original-bytes\n",
+        "replacement repository must remain completely untouched"
+    );
+
+    // Meanwhile, normal post-rename recovery on an intact path-addressed repo succeeds and
+    // preserves the caller's public WorkspaceFileRef representation (`workspace_repo_id == ""`).
+    let api_notes_ref = WorkspaceFileRef {
+        workspace_id: ws_id,
+        scope: FileScope::WorkspaceRoot as i32,
+        task_id: String::new(),
+        workspace_repo_id: String::new(),
+        rel_path: "repos/api/notes.txt".to_owned(),
+    };
+    harness
+        .content
+        .set_test_hooks(Some(Arc::new(ContentTestHooks {
+            before_save_write: None,
+            before_save_commit: Some(Arc::new(|_t, _r, _p| {
+                Err(HostError::Internal(anyhow::anyhow!("post-rename fail")))
+            })),
+        })));
+    assert!(
+        harness
+            .content
+            .save_file(SaveFileRequest {
+                command_id: "cmd-89z-pending-api".to_owned(),
+                file_ref: Some(api_notes_ref.clone()),
+                content: b"api-recovered\n".to_vec(),
+                expected_content_sha256: String::new(),
+            })
+            .is_err()
+    );
+    harness.content.set_test_hooks(None);
+    let recovered = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-89z-pending-api".to_owned(),
+            file_ref: Some(api_notes_ref),
+            content: b"api-recovered\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap();
+    let returned_ref = recovered.file_ref.unwrap();
+    assert!(returned_ref.workspace_repo_id.is_empty());
+    assert_eq!(returned_ref.rel_path, "repos/api/notes.txt");
+    assert_eq!(recovered.content_sha256, sha256_hex(b"api-recovered\n"));
+}
+
+#[test]
+fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Literal Pathspecs");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-89z-glob-ws".to_owned(),
+            profile_id,
+            name: "Literal Pathspecs WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-89z-glob-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Literal Pathspecs Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+
+    // Exact reproduction from art-89z7j84e: track literal `*.txt` and `a.txt`, commit both,
+    // stage a one-line replacement in both, then restore ONLY `*.txt` on disk to its HEAD bytes.
+    fs::write(api_dir.join("*.txt"), b"glob-base\n").unwrap();
+    fs::write(api_dir.join("a.txt"), b"a-base\n").unwrap();
+    git(&api_dir, &["add", "--", "*.txt", "a.txt"]);
+    git(
+        &api_dir,
+        &[
+            "-c",
+            "user.name=Dev",
+            "-c",
+            "user.email=dev@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Track literal glob and a.txt",
+        ],
+    );
+
+    fs::write(api_dir.join("*.txt"), b"glob-staged\n").unwrap();
+    fs::write(api_dir.join("a.txt"), b"a-staged\n").unwrap();
+    git(&api_dir, &["add", "--", "*.txt", "a.txt"]);
+    fs::write(api_dir.join("*.txt"), b"glob-base\n").unwrap();
+
+    let uncommitted = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id,
+            task_id,
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(uncommitted.repos.len(), 1);
+    let diff = &uncommitted.repos[0];
+    assert!(diff.dirty);
+    assert_eq!(diff.lines_added, 2);
+    assert_eq!(diff.lines_deleted, 2);
+    assert_eq!(
+        diff.unified_patch.matches("diff --git ").count(),
+        2,
+        "expected exactly 2 file diffs (a.txt and *.txt once each):\n{}",
+        diff.unified_patch
+    );
+    assert_eq!(
+        diff.unified_patch.matches("+a-staged").count(),
+        1,
+        "a.txt must appear exactly once (not duplicated via `*.txt` glob):\n{}",
+        diff.unified_patch
+    );
+    assert_eq!(
+        diff.unified_patch.matches("+glob-staged").count(),
+        1,
+        "literal *.txt staged diff must appear once:\n{}",
+        diff.unified_patch
+    );
+}
+
+#[test]
+fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_restore() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let profile_id = harness.create_profile("Staged Rename");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-89z-ren-ws".to_owned(),
+            profile_id,
+            name: "Staged Rename WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-89z-ren-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Staged Rename Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+
+    // Seed `original.txt`, commit it, then stage `git mv original.txt renamed.txt`.
+    fs::write(api_dir.join("original.txt"), b"hello rename\n").unwrap();
+    git(&api_dir, &["add", "original.txt"]);
+    git(
+        &api_dir,
+        &[
+            "-c",
+            "user.name=Dev",
+            "-c",
+            "user.email=dev@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add original.txt",
+        ],
+    );
+    git(&api_dir, &["mv", "original.txt", "renamed.txt"]);
+
+    // First check normal staged rename (no opposing worktree restore): no duplication!
+    let normal_ren = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(normal_ren.repos.len(), 1);
+    assert_eq!(normal_ren.repos[0].lines_added, 0);
+    assert_eq!(normal_ren.repos[0].lines_deleted, 0);
+    assert_eq!(
+        normal_ren.repos[0]
+            .unified_patch
+            .matches("rename from original.txt")
+            .count(),
+        1
+    );
+
+    // Exact reproduction from art-89z7j84e: move the file back on disk while leaving the
+    // staged rename intact in `.git/index`.
+    fs::rename(api_dir.join("renamed.txt"), api_dir.join("original.txt")).unwrap();
+
+    let restored_ren = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id,
+            task_id,
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(restored_ren.repos.len(), 1);
+    let diff = &restored_ren.repos[0];
+    assert!(diff.dirty);
+    assert_eq!(
+        diff.lines_added, 0,
+        "pure R100 staged rename must report 0 lines added, got patch:\n{}",
+        diff.unified_patch
+    );
+    assert_eq!(diff.lines_deleted, 0);
+    assert!(
+        diff.unified_patch.contains("rename from original.txt")
+            && diff.unified_patch.contains("rename to renamed.txt"),
+        "expected full rename patch preserving both endpoints, got:\n{}",
+        diff.unified_patch
+    );
 }

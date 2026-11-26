@@ -10,17 +10,19 @@ use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CleanupTaskRequest,
-        ConversationKind, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
-        DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest, GetConversationRequest,
-        GetDataDirectoryRequest, GetProfileRequest, GetTaskRequest, GetUsageSummaryRequest,
-        GetWorkspaceRequest, HealthRequest, ListConversationsRequest, ListInboxRequest,
-        ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest, MarkInboxReadRequest,
-        OpenTerminalRequest, ProviderInstanceInput, ProviderKind, RefreshRepoIndexRequest,
+        CloseTerminalRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
+        CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
+        FileScope, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
+        GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceRequest,
+        HealthRequest, ListConversationsRequest, ListInboxRequest, ListProfilesRequest,
+        ListTerminalsRequest, ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest,
+        ProviderInstanceInput, ProviderKind, ReadFileRequest, RefreshRepoIndexRequest,
         RemoveWorkspaceRepoRequest, RepoBasePin, ResolveUncertainAttemptRequest,
-        RetryAttemptRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
-        SubscribeInboxRequest, TerminalAttachInit, TerminalInput, TerminalScope,
-        UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
-        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
+        RetryAttemptRequest, SaveFileRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
+        SubscribeInboxRequest, TaskDiffMode, TerminalAttachInit, TerminalInput, TerminalResize,
+        TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
+        WorkspaceFileRef, terminal_input::Payload as InputPayload,
+        terminal_output::Payload as OutputPayload,
     },
 };
 use tokio_stream::StreamExt;
@@ -3723,6 +3725,666 @@ for line in sys.stdin:
         .into_inner();
     assert_eq!(ws_after.tasks.len(), 2);
     assert_eq!(ws_after.workspace_chats.len(), 1);
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-grpc-26-prof".to_owned(),
+            profile_id: String::new(),
+            name: "M2.6 Profile".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Dev".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Scripted as i32,
+                display_name: "Scripted".to_owned(),
+                home_dir: String::new(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "scripted-1".to_owned(),
+                default_effort: String::new(),
+                config_json: "{}".to_owned(),
+            }],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-grpc-26-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "M2.6 gRPC WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task1 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-grpc-26-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task One".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task1_id = task1.summary.unwrap().task_id;
+    let main_conv_id = task1.main_conversation_id;
+
+    let task2 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-grpc-26-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task Two".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task2_id = task2.summary.unwrap().task_id;
+
+    // 1. WorkspaceContentService: ReadFile / SaveFile + idempotency + workspace-root AGENTS.md.
+    let mut content = client.content_service();
+    let client_readme_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task1_id.clone(),
+        workspace_repo_id: client_id.clone(),
+        rel_path: "README.md".to_owned(),
+    };
+    let r1 = content
+        .read_file(ReadFileRequest {
+            file_ref: Some(client_readme_ref.clone()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(r1.content, b"# client\n");
+    assert!(!r1.read_only);
+
+    let s1 = content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-grpc-26-save-client".to_owned(),
+            file_ref: Some(client_readme_ref.clone()),
+            content: b"# client\nfrom-editor\n".to_vec(),
+            expected_content_sha256: r1.content_sha256.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!s1.deduplicated);
+
+    let s1_dup = content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-grpc-26-save-client".to_owned(),
+            file_ref: Some(client_readme_ref),
+            content: b"# client\nfrom-editor\n".to_vec(),
+            expected_content_sha256: r1.content_sha256,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(s1_dup.deduplicated);
+    assert_eq!(s1_dup.content_sha256, s1.content_sha256);
+
+    // 2. Start a scripted attempt locking `api` and pausing on a permission prompt:
+    //    Verify `ReadFile` on `api` reports read_only + owner, `SaveFile` returns FailedPrecondition.
+    let spec = serde_json::json!({
+        "chunks": [{"text": "Editing api", "delay_ms": 5}],
+        "requests": [{
+            "native_request_id": "perm-grpc-26",
+            "kind": "permission",
+            "title": "Confirm edit",
+            "detail": "Modify api/README.md",
+            "options": ["allow"],
+            "duplicate_once": false,
+            "delay_ms": 5
+        }],
+        "write_files": [{
+            "rel_path": "api/README.md",
+            "content": "# api\nagent-edit\n"
+        }],
+        "post_request_chunks": [{"text": "Done editing api", "delay_ms": 5}]
+    });
+    let enq = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-grpc-26-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: pi_id,
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: spec.to_string(),
+            prompt: "Update api README".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_id = enq.attempt.unwrap().attempt_id;
+    let req_id = enq.work_request.unwrap().request_id;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rr_id = loop {
+        let snap = client
+            .thread_service()
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                before_item_seq: 0,
+                limit: 50,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if let Some(rr) = snap
+            .pending_requests
+            .iter()
+            .find(|r| r.attempt_id == att_id)
+        {
+            break rr.runtime_request_id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for permission"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    let api_readme_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::TaskRepo as i32,
+        task_id: task1_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "README.md".to_owned(),
+    };
+    let locked_read = content
+        .read_file(ReadFileRequest {
+            file_ref: Some(api_readme_ref.clone()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(locked_read.read_only);
+    assert_eq!(locked_read.locked_by_attempt_id, att_id);
+    assert_eq!(locked_read.locked_by_conversation_id, main_conv_id);
+
+    let locked_err = content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-grpc-26-locked-save".to_owned(),
+            file_ref: Some(api_readme_ref.clone()),
+            content: b"nope".to_vec(),
+            expected_content_sha256: locked_read.content_sha256.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(locked_err.code(), tonic::Code::FailedPrecondition);
+    assert!(locked_err.message().contains("repo_locked_by_agent"));
+
+    // Approve and wait for completion.
+    client
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-grpc-26-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &req_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+
+    let unlocked_read = content
+        .read_file(ReadFileRequest {
+            file_ref: Some(api_readme_ref),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!unlocked_read.read_only);
+    assert_eq!(unlocked_read.content, b"# api\nagent-edit\n");
+
+    // 3. WorkspaceService.GetTaskDiff across all 3 modes over gRPC.
+    let mut ws_svc = client.workspace_service();
+    let diff_base = ws_svc
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let base_names: Vec<&str> = diff_base
+        .repos
+        .iter()
+        .map(|r| r.repo_name.as_str())
+        .collect();
+    assert_eq!(base_names, vec!["api", "client"]);
+
+    let diff_uncommitted = ws_svc
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            mode: TaskDiffMode::Uncommitted as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(diff_uncommitted.repos.len(), 2);
+
+    let diff_cp = ws_svc
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_id,
+            workspace_repo_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(diff_cp.repos.len(), 1);
+    assert_eq!(diff_cp.repos[0].repo_name, "api");
+    assert!(diff_cp.repos[0].unified_patch.contains("+agent-edit"));
+
+    // 4. Dual-scope TerminalService: workspace_root (`<ws>/repos`) + task_scoped (`<task>/repos`),
+    //    ListTerminals filtering across tasks, path-traversal guards, interactive AttachTerminal
+    //    input + resize + detach + reconnect snapshot preservation!
+    let mut terms = client.terminal_service();
+
+    // Reject path traversal & scope mismatches.
+    let bad_repo_err = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: ws_id.clone(),
+            task_id: String::new(),
+            repo_name: "../tasks".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned()],
+            label: "bad".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_repo_err.code(), tonic::Code::InvalidArgument);
+
+    let bad_scope_err = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            repo_name: String::new(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned()],
+            label: "bad".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_scope_err.code(), tonic::Code::InvalidArgument);
+
+    let bad_task_cwd = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::TaskScoped as i32,
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            repo_name: String::new(),
+            cwd: "/tmp".to_owned(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned()],
+            label: "bad".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_task_cwd.code(), tonic::Code::InvalidArgument);
+
+    // Open a workspace-root terminal at `<ws>/repos`, a task1 interactive terminal at
+    // `<task1>/repos/api`, and a task2 terminal at `<task2>/repos`.
+    let ws_term = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::WorkspaceRoot as i32,
+            workspace_id: ws_id.clone(),
+            task_id: String::new(),
+            repo_name: String::new(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+            label: "ws-root".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ws_term.scope, TerminalScope::WorkspaceRoot as i32);
+    assert!(ws_term.cwd.ends_with("/repos"));
+    assert!(ws_term.task_id.is_empty());
+
+    let t1_term = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::TaskScoped as i32,
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            repo_name: "api".to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned()],
+            label: "t1-api".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(t1_term.scope, TerminalScope::TaskScoped as i32);
+    assert_eq!(t1_term.task_id, task1_id);
+    assert_eq!(t1_term.repo_name, "api");
+    assert!(
+        t1_term
+            .cwd
+            .ends_with(&format!("/tasks/{task1_id}/repos/api"))
+    );
+
+    let t2_term = terms
+        .open_terminal(OpenTerminalRequest {
+            scope: TerminalScope::TaskScoped as i32,
+            workspace_id: ws_id.clone(),
+            task_id: task2_id.clone(),
+            repo_name: String::new(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+            label: "t2-root".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(t2_term.scope, TerminalScope::TaskScoped as i32);
+    assert!(t2_term.cwd.ends_with(&format!("/tasks/{task2_id}/repos")));
+
+    // ListTerminals filtering: workspace-wide returns all 3 in open order; task1 returns only t1_term.
+    let all_ws_terms = terms
+        .list_terminals(ListTerminalsRequest {
+            workspace_id: ws_id.clone(),
+            task_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .terminals;
+    let labels: Vec<&str> = all_ws_terms.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, vec!["ws-root", "t1-api", "t2-root"]);
+
+    let t1_terms = terms
+        .list_terminals(ListTerminalsRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .terminals;
+    assert_eq!(t1_terms.len(), 1);
+    assert_eq!(t1_terms[0].terminal_id, t1_term.terminal_id);
+
+    // Attach #1 to t1_term: send interactive command + resize, verify live output, then detach.
+    let (in1_tx, in1_rx) = tokio::sync::mpsc::channel::<TerminalInput>(16);
+    in1_tx
+        .send(TerminalInput {
+            payload: Some(InputPayload::Attach(TerminalAttachInit {
+                terminal_id: t1_term.terminal_id.clone(),
+                cols: 80,
+                rows: 24,
+            })),
+        })
+        .await
+        .unwrap();
+    let mut out1 = terms
+        .attach_terminal(tokio_stream::wrappers::ReceiverStream::new(in1_rx))
+        .await
+        .unwrap()
+        .into_inner();
+    let first_frame = tokio::time::timeout(Duration::from_secs(3), out1.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        first_frame.payload,
+        Some(OutputPayload::Snapshot(_))
+    ));
+
+    in1_tx
+        .send(TerminalInput {
+            payload: Some(InputPayload::Resize(TerminalResize {
+                cols: 100,
+                rows: 30,
+            })),
+        })
+        .await
+        .unwrap();
+    in1_tx
+        .send(TerminalInput {
+            payload: Some(InputPayload::Data(b"echo SNAP_PERSIST_TOKEN_26\n".to_vec())),
+        })
+        .await
+        .unwrap();
+
+    let mut seen1 = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(Duration::from_millis(250), out1.next()).await
+        {
+            if let Some(OutputPayload::Data(bytes)) = frame.payload {
+                seen1.extend_from_slice(&bytes);
+                if String::from_utf8_lossy(&seen1).contains("SNAP_PERSIST_TOKEN_26") {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(String::from_utf8_lossy(&seen1).contains("SNAP_PERSIST_TOKEN_26"));
+    // Detach client #1 without closing the terminal!
+    drop(in1_tx);
+    drop(out1);
+
+    // Attach #2: host-side `libghostty-vt` snapshot MUST preserve `SNAP_PERSIST_TOKEN_26`,
+    // and live input `exit 0` MUST emit `TerminalExit(0)`!
+    let (in2_tx, in2_rx) = tokio::sync::mpsc::channel::<TerminalInput>(16);
+    in2_tx
+        .send(TerminalInput {
+            payload: Some(InputPayload::Attach(TerminalAttachInit {
+                terminal_id: t1_term.terminal_id.clone(),
+                cols: 100,
+                rows: 30,
+            })),
+        })
+        .await
+        .unwrap();
+    let mut out2 = terms
+        .attach_terminal(tokio_stream::wrappers::ReceiverStream::new(in2_rx))
+        .await
+        .unwrap()
+        .into_inner();
+    let snap2 = tokio::time::timeout(Duration::from_secs(3), out2.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Some(OutputPayload::Snapshot(snap)) = snap2.payload else {
+        panic!("expected initial snapshot on reconnect");
+    };
+    assert_eq!(snap.cols, 100);
+    assert_eq!(snap.rows, 30);
+    assert!(
+        String::from_utf8_lossy(&snap.vt_bytes).contains("SNAP_PERSIST_TOKEN_26"),
+        "reconnected libghostty-vt snapshot must preserve prior output"
+    );
+
+    in2_tx
+        .send(TerminalInput {
+            payload: Some(InputPayload::Data(b"echo BYE_26; exit 0\n".to_vec())),
+        })
+        .await
+        .unwrap();
+    let mut seen2 = Vec::new();
+    let mut saw_exit = false;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(3), out2.next()).await
+    {
+        match frame.payload {
+            Some(OutputPayload::Data(bytes)) => seen2.extend_from_slice(&bytes),
+            Some(OutputPayload::Exit(exit)) => {
+                assert!(exit.has_exit_code);
+                assert_eq!(exit.exit_code, 0);
+                saw_exit = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_exit);
+    assert!(String::from_utf8_lossy(&seen2).contains("BYE_26"));
+
+    // Attach #3 to the already-exited terminal: must immediately deliver snapshot + TerminalExit(0)!
+    let attach_exited_req = tokio_stream::once(TerminalInput {
+        payload: Some(InputPayload::Attach(TerminalAttachInit {
+            terminal_id: t1_term.terminal_id.clone(),
+            cols: 0,
+            rows: 0,
+        })),
+    });
+    let mut out3 = terms
+        .attach_terminal(attach_exited_req)
+        .await
+        .unwrap()
+        .into_inner();
+    let mut exited_snap = Vec::new();
+    let mut exited_code = None;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(3), out3.next()).await
+    {
+        match frame.payload {
+            Some(OutputPayload::Snapshot(s)) => exited_snap.extend_from_slice(&s.vt_bytes),
+            Some(OutputPayload::Exit(e)) => {
+                exited_code = Some((e.has_exit_code, e.exit_code));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(String::from_utf8_lossy(&exited_snap).contains("BYE_26"));
+    assert_eq!(exited_code, Some((true, 0)));
+
+    // Attach to an unknown terminal_id -> NotFound!
+    let missing_attach = terms
+        .attach_terminal(tokio_stream::once(TerminalInput {
+            payload: Some(InputPayload::Attach(TerminalAttachInit {
+                terminal_id: "term-does-not-exist".to_owned(),
+                cols: 80,
+                rows: 24,
+            })),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing_attach.code(), tonic::Code::NotFound);
+
+    // Cleanly close remaining background terminals (plus the already-exited t1_term).
+    assert!(
+        terms
+            .close_terminal(CloseTerminalRequest {
+                terminal_id: t1_term.terminal_id,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .closed
+    );
+    assert!(
+        terms
+            .close_terminal(CloseTerminalRequest {
+                terminal_id: ws_term.terminal_id,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .closed
+    );
+    assert!(
+        terms
+            .close_terminal(CloseTerminalRequest {
+                terminal_id: t2_term.terminal_id,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .closed
+    );
 
     stop_async(&fixture.paths()).await.unwrap();
 }

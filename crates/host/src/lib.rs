@@ -1,4 +1,5 @@
 pub mod checkouts;
+pub mod content;
 pub mod db;
 pub mod error;
 pub mod inbox;

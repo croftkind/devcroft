@@ -10,9 +10,10 @@ use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, CleanupDirtyRepoWarning, CleanupTaskRequest, CleanupTaskResponse,
     CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
-    GetTaskRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
-    RepoDriftDisclosure, Task, TaskArtifactLink, TaskPullRequestSummary, TaskRepo, TaskSummary,
-    UpdateTaskStateRequest, Workspace, WorkspaceRepo, WorkspaceSummary,
+    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, RefreshRepoIndexRequest,
+    RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink,
+    TaskDiffMode, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskStateRequest, Workspace,
+    WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,9 +23,12 @@ use uuid::Uuid;
 use crate::{
     checkouts::{
         CheckoutIoLocks, CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry,
-        RepoSelection, checkout_discovery_repo_ref, inspect_repo_cleanup_warnings,
-        inspect_repo_git_status, inspect_repo_head, inspect_repo_index_entry, repo_head_oid,
-        repo_status_porcelain, resolve_explicit_base_ref, strategy_by_id, sync_discovery_repo,
+        RepoSelection, checkout_discovery_repo_ref, compute_repo_diff_against_base,
+        compute_repo_diff_commits, compute_repo_diff_uncommitted,
+        compute_repo_diff_worktree_against_oid, compute_repo_stat_against_base,
+        inspect_repo_cleanup_warnings, inspect_repo_git_status, inspect_repo_head,
+        inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
+        strategy_by_id, sync_discovery_repo,
     },
     db::{
         EventBus, HostDb, WORKSPACE_CREATION_MARKER, WORKSPACE_DB_FILE, WorkspaceDb,
@@ -1264,6 +1268,7 @@ impl WorkspaceManager {
                     "cannot remove repository '{repo_name}' while an active attempt references it"
                 )));
             }
+            let _term_repo_fence = self.terminals.lock_repo_removal_fence();
             if self.terminals.has_active_for_repo(workspace_id, &repo_name) {
                 return Err(HostError::FailedPrecondition(format!(
                     "cannot remove repository '{repo_name}' while an active terminal references it"
@@ -2431,7 +2436,335 @@ impl WorkspaceManager {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let task_id = require_text(&req.task_id, "task_id is required")?;
         let ws_db = self.registry.open(workspace_id)?;
-        ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))
+        let mut task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
+        let cleanup_phase = task
+            .summary
+            .as_ref()
+            .map(|s| s.cleanup_phase.as_str())
+            .unwrap_or("active");
+        if matches!(cleanup_phase, "active" | "confirming") {
+            for repo in &mut task.repos {
+                if repo.checkout_phase != "ready" || repo.base_oid.is_empty() {
+                    continue;
+                }
+                let repo_id = repo.workspace_repo_id.clone();
+                let repo_path = ws_db.workspace_dir().join(&repo.canonical_rel_path);
+                let base_oid = repo.base_oid.clone();
+                if let Some(stat) = self.checkout_io_locks.with_repo_io_locks(
+                    workspace_id,
+                    task_id,
+                    std::slice::from_ref(&repo_id),
+                    || {
+                        if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                            return None;
+                        }
+                        compute_repo_stat_against_base(&repo_path, &base_oid).ok()
+                    },
+                ) {
+                    repo.lines_added = stat.lines_added;
+                    repo.lines_deleted = stat.lines_deleted;
+                    repo.modified = stat.has_diff || stat.dirty || stat.head_oid != base_oid;
+                }
+            }
+        }
+        Ok(task)
+    }
+
+    pub fn get_task_diff(
+        &self,
+        req: &GetTaskDiffRequest,
+    ) -> Result<GetTaskDiffResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let requested_mode = TaskDiffMode::try_from(req.mode).map_err(|_| {
+            HostError::InvalidArgument(format!("invalid TaskDiffMode value {}", req.mode))
+        })?;
+        let effective_mode = match requested_mode {
+            TaskDiffMode::Unspecified => TaskDiffMode::AgainstBase,
+            other => other,
+        };
+        let repo_filter = non_empty(req.workspace_repo_id.trim());
+
+        let ws_db = self.registry.open(workspace_id)?;
+        let (cleanup_phase, task_repos) = ws_db.with_conn(|conn| {
+            let phase: Option<String> = conn
+                .query_row(
+                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(phase) = phase else {
+                return Err(HostError::NotFound(format!(
+                    "task '{task_id}' was not found"
+                )));
+            };
+            let mut stmt = conn.prepare(
+                "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path,
+                        tr.base_oid, tr.checkout_phase
+                 FROM task_repos tr
+                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                 WHERE tr.task_id = ?1
+                 ORDER BY wr.repo_name ASC",
+            )?;
+            let repos: Vec<(String, String, String, String, String)> = stmt
+                .query_map(params![task_id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((phase, repos))
+        })?;
+
+        if !matches!(cleanup_phase.as_str(), "active" | "confirming") {
+            return Err(HostError::FailedPrecondition(format!(
+                "task '{task_id}' checkouts are unavailable while cleanup_phase is '{cleanup_phase}'"
+            )));
+        }
+
+        if let Some(filter_id) = repo_filter {
+            if !task_repos.iter().any(|(id, ..)| id == filter_id) {
+                return Err(HostError::NotFound(format!(
+                    "repository '{filter_id}' was not found in task '{task_id}'"
+                )));
+            }
+        }
+
+        let mut diffs = Vec::new();
+        match effective_mode {
+            TaskDiffMode::AgainstBase => {
+                for (repo_id, repo_name, canonical_rel, base_oid, checkout_phase) in &task_repos {
+                    if repo_filter.is_some_and(|f| f != repo_id) {
+                        continue;
+                    }
+                    if checkout_phase != "ready" || base_oid.is_empty() {
+                        continue;
+                    }
+                    let repo_path = ws_db.workspace_dir().join(canonical_rel);
+                    let computed = self.checkout_io_locks.with_repo_io_locks(
+                        workspace_id,
+                        task_id,
+                        std::slice::from_ref(repo_id),
+                        || -> Result<Option<RepoDiff>, HostError> {
+                            if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                                return Ok(None);
+                            }
+                            let diff = compute_repo_diff_against_base(&repo_path, base_oid)?;
+                            if diff.unified_patch.is_empty()
+                                && !diff.dirty
+                                && diff.head_oid == diff.base_oid
+                            {
+                                return Ok(None);
+                            }
+                            Ok(Some(RepoDiff {
+                                workspace_repo_id: repo_id.clone(),
+                                repo_name: repo_name.clone(),
+                                base_oid: diff.base_oid,
+                                head_oid: diff.head_oid,
+                                unified_patch: diff.unified_patch,
+                                lines_added: diff.lines_added,
+                                lines_deleted: diff.lines_deleted,
+                                dirty: diff.dirty,
+                            }))
+                        },
+                    )?;
+                    if let Some(item) = computed {
+                        diffs.push(item);
+                    }
+                }
+            }
+            TaskDiffMode::Uncommitted => {
+                for (repo_id, repo_name, canonical_rel, _, checkout_phase) in &task_repos {
+                    if repo_filter.is_some_and(|f| f != repo_id) {
+                        continue;
+                    }
+                    if checkout_phase != "ready" {
+                        continue;
+                    }
+                    let repo_path = ws_db.workspace_dir().join(canonical_rel);
+                    let computed = self.checkout_io_locks.with_repo_io_locks(
+                        workspace_id,
+                        task_id,
+                        std::slice::from_ref(repo_id),
+                        || -> Result<Option<RepoDiff>, HostError> {
+                            if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                                return Ok(None);
+                            }
+                            let diff = compute_repo_diff_uncommitted(&repo_path)?;
+                            if diff.unified_patch.is_empty() && !diff.dirty {
+                                return Ok(None);
+                            }
+                            Ok(Some(RepoDiff {
+                                workspace_repo_id: repo_id.clone(),
+                                repo_name: repo_name.clone(),
+                                base_oid: diff.base_oid,
+                                head_oid: diff.head_oid,
+                                unified_patch: diff.unified_patch,
+                                lines_added: diff.lines_added,
+                                lines_deleted: diff.lines_deleted,
+                                dirty: diff.dirty,
+                            }))
+                        },
+                    )?;
+                    if let Some(item) = computed {
+                        diffs.push(item);
+                    }
+                }
+            }
+            TaskDiffMode::AttemptCheckpoint => {
+                let attempt_id = require_text(
+                    &req.attempt_id,
+                    "attempt_id is required for attempt_checkpoint diff mode",
+                )?;
+                let checkpoints = ws_db.with_conn(|conn| {
+                    let owner_task: Option<Option<String>> = conn
+                        .query_row(
+                            "SELECT c.task_id
+                             FROM attempts a
+                             JOIN work_requests wr ON wr.request_id = a.request_id
+                             JOIN conversations c ON c.conversation_id = wr.conversation_id
+                             WHERE a.attempt_id = ?1",
+                            params![attempt_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    match owner_task {
+                        None => {
+                            return Err(HostError::NotFound(format!(
+                                "attempt '{attempt_id}' was not found"
+                            )));
+                        }
+                        Some(Some(ref owner)) if owner == task_id => {}
+                        Some(_) => {
+                            return Err(HostError::InvalidArgument(format!(
+                                "attempt '{attempt_id}' does not belong to task '{task_id}'"
+                            )));
+                        }
+                    }
+
+                    let mut stmt = conn.prepare(
+                        "SELECT ac.workspace_repo_id, wr.repo_name
+                         FROM attempt_checkpoints ac
+                         JOIN workspace_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
+                         WHERE ac.attempt_id = ?1
+                         ORDER BY wr.repo_name ASC",
+                    )?;
+                    let rows: Vec<(String, String)> = stmt
+                        .query_map(params![attempt_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows)
+                })?;
+
+                for (repo_id, repo_name) in checkpoints {
+                    if repo_filter.is_some_and(|f| f != repo_id) {
+                        continue;
+                    }
+                    let computed = self.checkout_io_locks.with_repo_io_locks(
+                        workspace_id,
+                        task_id,
+                        std::slice::from_ref(&repo_id),
+                        || -> Result<Option<RepoDiff>, HostError> {
+                            // Reload checkpoint state INSIDE `checkout_io_lock` so we never use a
+                            // stale `after_oid = NULL` after concurrent settlement finalized or
+                            // pruned the checkpoint while we waited for the lock.
+                            let fresh: Option<(
+                                String,
+                                String,
+                                String,
+                                Option<String>,
+                                Option<String>,
+                            )> = ws_db.with_conn(|conn| {
+                                conn.query_row(
+                                    "SELECT canonical_rel_path, before_oid, before_head_oid,
+                                            after_oid, head_oid
+                                     FROM attempt_checkpoints
+                                     WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                                    params![attempt_id, repo_id],
+                                    |row| {
+                                        Ok((
+                                            row.get(0)?,
+                                            row.get(1)?,
+                                            row.get(2)?,
+                                            row.get(3)?,
+                                            row.get(4)?,
+                                        ))
+                                    },
+                                )
+                                .optional()
+                                .map_err(HostError::from)
+                            })?;
+                            let Some((
+                                canonical_rel,
+                                before_oid,
+                                before_head_oid,
+                                after_oid,
+                                committed_head_oid,
+                            )) = fresh
+                            else {
+                                return Ok(None);
+                            };
+                            let repo_path = ws_db.workspace_dir().join(&canonical_rel);
+                            if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                                return Ok(None);
+                            }
+                            let diff = if let Some(after_oid) = after_oid.as_deref() {
+                                let d = compute_repo_diff_commits(
+                                    &repo_path,
+                                    &before_oid,
+                                    after_oid,
+                                    committed_head_oid.as_deref(),
+                                )?;
+                                if d.unified_patch.is_empty()
+                                    && d.base_oid == d.head_oid
+                                    && !d.dirty
+                                {
+                                    return Ok(None);
+                                }
+                                d
+                            } else {
+                                // Attempt is still active or uncertain (no finalized `after_oid`):
+                                // diff the persisted pre-dispatch `before_oid` baseline against
+                                // the current working tree. Skip when both tree and `HEAD` match
+                                // the pre-dispatch baseline (even on a dirty-start repo).
+                                let d = compute_repo_diff_worktree_against_oid(
+                                    &repo_path,
+                                    &before_oid,
+                                )?;
+                                if d.unified_patch.is_empty() && d.head_oid == before_head_oid {
+                                    return Ok(None);
+                                }
+                                d
+                            };
+                            Ok(Some(RepoDiff {
+                                workspace_repo_id: repo_id.clone(),
+                                repo_name: repo_name.clone(),
+                                base_oid: diff.base_oid,
+                                head_oid: diff.head_oid,
+                                unified_patch: diff.unified_patch,
+                                lines_added: diff.lines_added,
+                                lines_deleted: diff.lines_deleted,
+                                dirty: diff.dirty,
+                            }))
+                        },
+                    )?;
+                    if let Some(item) = computed {
+                        diffs.push(item);
+                    }
+                }
+            }
+            TaskDiffMode::Unspecified => unreachable!("normalized above"),
+        }
+
+        Ok(GetTaskDiffResponse {
+            task_id: task_id.to_owned(),
+            mode: effective_mode as i32,
+            repos: diffs,
+        })
     }
 
     pub fn prepare_task(
@@ -2823,19 +3156,31 @@ impl WorkspaceManager {
             };
 
             let mut warnings = Vec::new();
-            for (repo_id, repo_name, canonical_rel, base_oid) in task_repos_to_inspect {
-                let repo_path = ws_db.workspace_dir().join(&canonical_rel);
-                let (has_uncommitted, local_commits) =
-                    inspect_repo_cleanup_warnings(&repo_path, &base_oid)?;
-                if has_uncommitted || local_commits > 0 {
-                    warnings.push(CleanupDirtyRepoWarning {
-                        workspace_repo_id: repo_id,
-                        repo_name,
-                        has_uncommitted_changes: has_uncommitted,
-                        local_only_commit_count: local_commits,
-                    });
-                }
-            }
+            let warning_repo_ids: Vec<String> = task_repos_to_inspect
+                .iter()
+                .map(|(repo_id, ..)| repo_id.clone())
+                .collect();
+            self.checkout_io_locks.with_repo_io_locks(
+                workspace_id,
+                task_id,
+                &warning_repo_ids,
+                || -> Result<(), HostError> {
+                    for (repo_id, repo_name, canonical_rel, base_oid) in &task_repos_to_inspect {
+                        let repo_path = ws_db.workspace_dir().join(canonical_rel);
+                        let (has_uncommitted, local_commits) =
+                            inspect_repo_cleanup_warnings(&repo_path, base_oid)?;
+                        if has_uncommitted || local_commits > 0 {
+                            warnings.push(CleanupDirtyRepoWarning {
+                                workspace_repo_id: repo_id.clone(),
+                                repo_name: repo_name.clone(),
+                                has_uncommitted_changes: has_uncommitted,
+                                local_only_commit_count: local_commits,
+                            });
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
 
             let response = CleanupTaskResponse {
                 task_id: task_id.to_owned(),
@@ -2972,27 +3317,42 @@ impl WorkspaceManager {
         op: &str,
         receipt: Option<(&str, &str)>,
     ) -> Result<CleanupTaskResponse, HostError> {
-        let task_rel_path: String = ws_db.with_conn(|conn| {
-            conn.query_row(
-                "SELECT task_rel_path FROM tasks WHERE task_id = ?1",
-                params![task_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))
+        let (task_rel_path, task_repo_ids) = ws_db.with_conn(|conn| {
+            let rel: String = conn
+                .query_row(
+                    "SELECT task_rel_path FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))?;
+            let mut stmt =
+                conn.prepare("SELECT workspace_repo_id FROM task_repos WHERE task_id = ?1")?;
+            let ids: Vec<String> = stmt
+                .query_map(params![task_id], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((rel, ids))
         })?;
 
         self.checkout_io_locks.with_task_layout_lock(
             workspace_id,
             task_id,
             || -> Result<(), HostError> {
-                let task_dir = ws_db.workspace_dir().join(&task_rel_path);
-                validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
-                if fs::symlink_metadata(&task_dir).is_ok() {
-                    fs::remove_dir_all(&task_dir)
-                        .with_context(|| format!("remove task directory {}", task_dir.display()))?;
-                }
-                Ok(())
+                self.checkout_io_locks.with_repo_io_locks(
+                    workspace_id,
+                    task_id,
+                    &task_repo_ids,
+                    || -> Result<(), HostError> {
+                        let task_dir = ws_db.workspace_dir().join(&task_rel_path);
+                        validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
+                        if fs::symlink_metadata(&task_dir).is_ok() {
+                            fs::remove_dir_all(&task_dir).with_context(|| {
+                                format!("remove task directory {}", task_dir.display())
+                            })?;
+                        }
+                        Ok(())
+                    },
+                )
             },
         )?;
 

@@ -3,7 +3,7 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc,
     },
@@ -38,9 +38,10 @@ pub enum TerminalBroadcast {
 }
 
 enum VtCommand {
-    Feed(Vec<u8>),
+    Feed { end_offset: u64, bytes: Vec<u8> },
     Resize(u16, u16),
-    Snapshot(oneshot::Sender<Result<(u16, u16, Vec<u8>)>>),
+    Exited(TerminalExit),
+    Snapshot(oneshot::Sender<Result<(u16, u16, Vec<u8>, u64, Option<TerminalExit>)>>),
     Shutdown,
 }
 
@@ -50,45 +51,112 @@ pub struct AttachState {
     pub exit: Option<TerminalExit>,
 }
 
+struct ChildLifecycle {
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    reaped: bool,
+    exit_code: Option<i32>,
+    terminate_requested: bool,
+}
+
 struct ManagedTerminal {
+    created_seq: u64,
     info: Mutex<TerminalInfo>,
     alive: Arc<AtomicBool>,
-    exit_code: Arc<Mutex<Option<TerminalExit>>>,
-    stream_offset: Arc<AtomicU64>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     vt_tx: std_mpsc::Sender<VtCommand>,
     broadcast_tx: broadcast::Sender<TerminalBroadcast>,
     child_pid: Option<u32>,
-    child: Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>,
+    lifecycle: Mutex<ChildLifecycle>,
+    lifecycle_cv: Condvar,
 }
 
 impl ManagedTerminal {
     /// Terminates the terminal's PTY process group and reaps the child process before marking
     /// the session dead, so cleanup cannot race with a still-running writer after `close`.
+    ///
+    /// Coordinates with `spawn_pty_reader` via `lifecycle` + `lifecycle_cv`:
+    /// - `spawn_pty_reader` never holds `lifecycle` across a blocking `wait()`, so `terminate()`
+    ///   can always interrupt a live process immediately even after PTY EOF.
+    /// - Signals (`SIGKILL`) are issued ONLY while holding `lifecycle` with `reaped == false`,
+    ///   so a recycled OS PID can never be signalled after the child is reaped.
     fn terminate(&self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
-            unsafe {
-                let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        let mut guard = self.lifecycle.lock().expect("child lifecycle lock");
+        guard.terminate_requested = true;
+        self.lifecycle_cv.notify_all();
+
+        if !guard.reaped {
+            #[cfg(unix)]
+            if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
+                unsafe {
+                    let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                    let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
             }
-        }
-        if let Some(mut child) = self.child.lock().expect("child lock").take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        #[cfg(unix)]
-        if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
-            let deadline = Instant::now() + Duration::from_millis(500);
-            while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0 && Instant::now() < deadline
-            {
-                thread::sleep(Duration::from_millis(5));
+            if let Some(mut child) = guard.child.take() {
+                let _ = child.kill();
+                let code = child.wait().ok().map(|status| status.exit_code() as i32);
+                guard.exit_code = code;
             }
+            guard.reaped = true;
+            self.lifecycle_cv.notify_all();
+            drop(guard);
+
+            #[cfg(unix)]
+            if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0
+                    && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        } else {
+            drop(guard);
         }
+
         let _ = self.master.lock().expect("master lock").take();
         let _ = self.vt_tx.send(VtCommand::Shutdown);
         self.alive.store(false, Ordering::SeqCst);
+    }
+
+    /// Waits for the child process to exit after PTY EOF without blocking `terminate()`.
+    /// Returns the reaped exit code (whether reaped naturally here or by `terminate()`).
+    fn wait_for_exit_interruptible(&self) -> Option<i32> {
+        let mut guard = self.lifecycle.lock().expect("child lifecycle lock");
+        loop {
+            if guard.reaped {
+                return guard.exit_code;
+            }
+            if let Some(child) = guard.child.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let code = Some(status.exit_code() as i32);
+                        guard.child = None;
+                        guard.reaped = true;
+                        guard.exit_code = code;
+                        self.lifecycle_cv.notify_all();
+                        return code;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        guard.child = None;
+                        guard.reaped = true;
+                        self.lifecycle_cv.notify_all();
+                        return guard.exit_code;
+                    }
+                }
+            } else {
+                guard.reaped = true;
+                self.lifecycle_cv.notify_all();
+                return guard.exit_code;
+            }
+            let (next_guard, _) = self
+                .lifecycle_cv
+                .wait_timeout(guard, Duration::from_millis(10))
+                .expect("child lifecycle wait");
+            guard = next_guard;
+        }
     }
 }
 
@@ -103,6 +171,8 @@ pub struct TerminalManager {
     workspaces: Arc<WorkspaceRegistry>,
     sessions: Mutex<HashMap<String, Arc<ManagedTerminal>>>,
     task_cleanup_fence: Mutex<()>,
+    repo_removal_fence: Mutex<()>,
+    next_seq: AtomicU64,
 }
 
 impl TerminalManager {
@@ -112,6 +182,8 @@ impl TerminalManager {
             workspaces,
             sessions: Mutex::new(HashMap::new()),
             task_cleanup_fence: Mutex::new(()),
+            repo_removal_fence: Mutex::new(()),
+            next_seq: AtomicU64::new(1),
         })
     }
 
@@ -121,6 +193,14 @@ impl TerminalManager {
         self.task_cleanup_fence
             .lock()
             .expect("task cleanup fence lock")
+    }
+
+    /// Serializes workspace-root terminal admission against `RemoveWorkspaceRepo` so a repository
+    /// cannot be deleted underneath a newly opening workspace terminal.
+    pub fn lock_repo_removal_fence(&self) -> MutexGuard<'_, ()> {
+        self.repo_removal_fence
+            .lock()
+            .expect("repo removal fence lock")
     }
 
     pub fn open(&self, req: &OpenTerminalRequest) -> Result<TerminalInfo, HostError> {
@@ -135,47 +215,75 @@ impl TerminalManager {
             req.rows.min(u16::MAX as u32) as u16
         };
 
-        let requested_scope =
-            TerminalScope::try_from(req.scope).unwrap_or(TerminalScope::Unspecified);
+        let requested_scope = TerminalScope::try_from(req.scope).map_err(|_| {
+            HostError::InvalidArgument(format!("invalid TerminalScope value {}", req.scope))
+        })?;
         let (effective_scope, effective_workspace_id, effective_task_id, effective_repo_name, cwd) =
             self.resolve_target(req, requested_scope)?;
         let is_task_terminal =
             effective_scope == TerminalScope::TaskScoped || !effective_task_id.is_empty();
+        let is_workspace_root_terminal =
+            effective_scope == TerminalScope::WorkspaceRoot && !effective_workspace_id.is_empty();
         let _cleanup_fence = is_task_terminal.then(|| self.lock_task_cleanup_fence());
+        let _repo_fence = is_workspace_root_terminal.then(|| self.lock_repo_removal_fence());
 
-        if is_task_terminal {
-            if effective_workspace_id.is_empty() || effective_task_id.is_empty() {
-                return Err(HostError::InvalidArgument(
-                    "workspace_id and task_id are required for task_scoped terminal".to_owned(),
-                ));
-            }
+        if !effective_workspace_id.is_empty() {
             let ws_db = self.workspaces.open(&effective_workspace_id)?;
-            ws_db.with_conn(|conn| {
-                let phase: Option<String> = conn
-                    .query_row(
-                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                        params![effective_task_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                match phase.as_deref() {
-                    Some("active") => Ok(()),
-                    Some(other) => Err(HostError::FailedPrecondition(format!(
-                        "cannot open terminal for task '{effective_task_id}' while cleanup_phase is '{other}'"
-                    ))),
-                    None => Err(HostError::NotFound(format!(
-                        "task '{effective_task_id}' was not found"
-                    ))),
+            if is_task_terminal {
+                if effective_task_id.is_empty() {
+                    return Err(HostError::InvalidArgument(
+                        "workspace_id and task_id are required for task_scoped terminal".to_owned(),
+                    ));
                 }
-            })?;
+                ws_db.with_conn(|conn| {
+                    let phase: Option<String> = conn
+                        .query_row(
+                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![effective_task_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    match phase.as_deref() {
+                        Some("active") => Ok(()),
+                        Some(other) => Err(HostError::FailedPrecondition(format!(
+                            "cannot open terminal for task '{effective_task_id}' while cleanup_phase is '{other}'"
+                        ))),
+                        None => Err(HostError::NotFound(format!(
+                            "task '{effective_task_id}' was not found"
+                        ))),
+                    }
+                })?;
+            } else if is_workspace_root_terminal && !effective_repo_name.is_empty() {
+                ws_db.with_conn(|conn| {
+                    let exists: Option<i64> = conn
+                        .query_row(
+                            "SELECT 1 FROM workspace_repos
+                             WHERE repo_name = ?1 AND removed_at_ms IS NULL",
+                            params![effective_repo_name],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if exists.is_none() {
+                        return Err(HostError::NotFound(format!(
+                            "active workspace repository '{effective_repo_name}' was not found"
+                        )));
+                    }
+                    Ok(())
+                })?;
+            }
+        } else if is_task_terminal {
+            return Err(HostError::InvalidArgument(
+                "workspace_id and task_id are required for task_scoped terminal".to_owned(),
+            ));
         }
 
-        if !cwd.exists() {
-            return Err(HostError::InvalidArgument(format!(
-                "terminal cwd does not exist: {}",
-                cwd.display()
-            )));
-        }
+        // Verify scope containment and reject symlink escapes before spawning the PTY.
+        let cwd = self.validate_and_canonicalize_cwd(
+            effective_scope,
+            &effective_workspace_id,
+            &effective_task_id,
+            &cwd,
+        )?;
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -248,20 +356,25 @@ impl TerminalManager {
 
         let (broadcast_tx, _) = broadcast::channel::<TerminalBroadcast>(1024);
         let alive = Arc::new(AtomicBool::new(true));
-        let exit_code = Arc::new(Mutex::new(None::<TerminalExit>));
         let stream_offset = Arc::new(AtomicU64::new(0));
 
+        let created_seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let managed = Arc::new(ManagedTerminal {
+            created_seq,
             info: Mutex::new(info.clone()),
             alive: Arc::clone(&alive),
-            exit_code: Arc::clone(&exit_code),
-            stream_offset: Arc::clone(&stream_offset),
             master: Mutex::new(Some(pair.master)),
             writer,
             vt_tx: vt_tx.clone(),
             broadcast_tx: broadcast_tx.clone(),
             child_pid,
-            child: Mutex::new(Some(child)),
+            lifecycle: Mutex::new(ChildLifecycle {
+                child: Some(child),
+                reaped: false,
+                exit_code: None,
+                terminate_requested: false,
+            }),
+            lifecycle_cv: Condvar::new(),
         });
 
         self.sessions
@@ -275,7 +388,6 @@ impl TerminalManager {
             vt_tx,
             broadcast_tx,
             alive,
-            exit_code,
             stream_offset,
         );
 
@@ -292,6 +404,18 @@ impl TerminalManager {
         let mut task_id = req.task_id.trim().to_owned();
         let mut repo_name = req.repo_name.trim().to_owned();
 
+        if !repo_name.is_empty() {
+            validate_single_path_segment(&repo_name, "repo_name")?;
+        }
+        if !task_id.is_empty() {
+            validate_single_path_segment(&task_id, "task_id")?;
+        }
+        if requested_scope == TerminalScope::WorkspaceRoot && !task_id.is_empty() {
+            return Err(HostError::InvalidArgument(
+                "task_id must be empty for workspace_root terminal".to_owned(),
+            ));
+        }
+
         if !req.cwd.trim().is_empty() {
             let cwd = PathBuf::from(req.cwd.trim());
             if let Some(inferred) = self.infer_target_from_cwd(&cwd) {
@@ -304,6 +428,11 @@ impl TerminalManager {
                 workspace_id = inferred.workspace_id;
 
                 if let Some(inferred_task) = inferred.task_id {
+                    if requested_scope == TerminalScope::WorkspaceRoot {
+                        return Err(HostError::InvalidArgument(
+                            "workspace_root terminal cwd cannot target a task directory".to_owned(),
+                        ));
+                    }
                     if !task_id.is_empty() && task_id != inferred_task {
                         return Err(HostError::InvalidArgument(format!(
                             "terminal cwd belongs to task '{}' rather than '{}'",
@@ -312,15 +441,44 @@ impl TerminalManager {
                     }
                     task_id = inferred_task;
                     scope = TerminalScope::TaskScoped;
-                } else if scope == TerminalScope::Unspecified && inferred.in_workspace_repos {
-                    scope = TerminalScope::WorkspaceRoot;
+                } else {
+                    if requested_scope == TerminalScope::TaskScoped {
+                        return Err(HostError::InvalidArgument(
+                            "task_scoped terminal cwd must stay inside the task directory"
+                                .to_owned(),
+                        ));
+                    }
+                    if requested_scope == TerminalScope::WorkspaceRoot
+                        && !inferred.in_workspace_repos
+                    {
+                        return Err(HostError::InvalidArgument(
+                            "workspace_root terminal cwd must stay inside <workspace>/repos"
+                                .to_owned(),
+                        ));
+                    }
+                    if scope == TerminalScope::Unspecified && inferred.in_workspace_repos {
+                        scope = TerminalScope::WorkspaceRoot;
+                    }
                 }
 
                 if repo_name.is_empty() {
                     if let Some(inferred_repo) = inferred.repo_name {
                         repo_name = inferred_repo;
                     }
+                } else if inferred.repo_name.as_deref() != Some(repo_name.as_str()) {
+                    return Err(HostError::InvalidArgument(format!(
+                        "terminal cwd repository {:?} does not match requested repo_name '{repo_name}'",
+                        inferred.repo_name
+                    )));
                 }
+            } else if requested_scope == TerminalScope::TaskScoped {
+                return Err(HostError::InvalidArgument(
+                    "task_scoped terminal cwd must stay inside the task directory".to_owned(),
+                ));
+            } else if requested_scope == TerminalScope::WorkspaceRoot {
+                return Err(HostError::InvalidArgument(
+                    "workspace_root terminal cwd must stay inside <workspace>/repos".to_owned(),
+                ));
             }
             return Ok((scope, workspace_id, task_id, repo_name, cwd));
         }
@@ -357,6 +515,68 @@ impl TerminalManager {
             TerminalScope::Unspecified => self.default_cwd.clone(),
         };
         Ok((scope, workspace_id, task_id, repo_name, cwd))
+    }
+
+    fn validate_and_canonicalize_cwd(
+        &self,
+        scope: TerminalScope,
+        workspace_id: &str,
+        task_id: &str,
+        cwd: &Path,
+    ) -> Result<PathBuf, HostError> {
+        let meta = std::fs::symlink_metadata(cwd).map_err(|_| {
+            HostError::InvalidArgument(format!(
+                "terminal cwd is not an existing directory: {}",
+                cwd.display()
+            ))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(HostError::InvalidArgument(format!(
+                "terminal cwd must not be a symlink: {}",
+                cwd.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(HostError::InvalidArgument(format!(
+                "terminal cwd is not an existing directory: {}",
+                cwd.display()
+            )));
+        }
+        let canon = std::fs::canonicalize(cwd).map_err(|err| {
+            HostError::InvalidArgument(format!(
+                "terminal cwd cannot be resolved ({}): {err}",
+                cwd.display()
+            ))
+        })?;
+        match scope {
+            TerminalScope::WorkspaceRoot if !workspace_id.is_empty() => {
+                let ws_dir = self.workspaces.workspace_dir(workspace_id)?;
+                let repos_root = std::fs::canonicalize(ws_dir.join("repos")).map_err(|_| {
+                    HostError::InvalidArgument(
+                        "workspace repos directory does not exist".to_owned(),
+                    )
+                })?;
+                if !canon.starts_with(&repos_root) {
+                    return Err(HostError::InvalidArgument(
+                        "workspace_root terminal cwd escapes <workspace>/repos".to_owned(),
+                    ));
+                }
+            }
+            TerminalScope::TaskScoped if !workspace_id.is_empty() && !task_id.is_empty() => {
+                let ws_dir = self.workspaces.workspace_dir(workspace_id)?;
+                let task_root =
+                    std::fs::canonicalize(ws_dir.join("tasks").join(task_id)).map_err(|_| {
+                        HostError::InvalidArgument("task directory does not exist".to_owned())
+                    })?;
+                if !canon.starts_with(&task_root) {
+                    return Err(HostError::InvalidArgument(
+                        "task_scoped terminal cwd escapes task directory".to_owned(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        Ok(canon)
     }
 
     fn infer_target_from_cwd(&self, cwd: &Path) -> Option<InferredTerminalTarget> {
@@ -404,7 +624,8 @@ impl TerminalManager {
     pub fn list(&self, workspace_id: &str, task_id: &str) -> Vec<TerminalInfo> {
         let ws_filter = workspace_id.trim();
         let task_filter = task_id.trim();
-        self.sessions
+        let mut items: Vec<(u64, TerminalInfo)> = self
+            .sessions
             .lock()
             .expect("terminal sessions lock")
             .values()
@@ -417,9 +638,11 @@ impl TerminalManager {
                 if !task_filter.is_empty() && info.task_id != task_filter {
                     return None;
                 }
-                Some(info)
+                Some((sess.created_seq, info))
             })
-            .collect()
+            .collect();
+        items.sort_by_key(|(seq, _)| *seq);
+        items.into_iter().map(|(_, info)| info).collect()
     }
 
     pub fn has_active_for_repo(&self, workspace_id: &str, repo_name: &str) -> bool {
@@ -512,38 +735,46 @@ impl TerminalManager {
         }
     }
 
-    pub async fn attach(&self, terminal_id: &str, cols: u32, rows: u32) -> Result<AttachState> {
+    pub async fn attach(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        cols: u32,
+        rows: u32,
+    ) -> Result<AttachState, HostError> {
         let session = self
             .sessions
             .lock()
             .expect("terminal sessions lock")
             .get(terminal_id)
             .cloned()
-            .with_context(|| format!("terminal {terminal_id} not found"))?;
+            .ok_or_else(|| HostError::NotFound(format!("terminal '{terminal_id}' not found")))?;
 
         if cols > 0 && rows > 0 {
-            let _ = self.resize(terminal_id, cols, rows);
+            let manager = Arc::clone(self);
+            let tid = terminal_id.to_owned();
+            let _ = tokio::task::spawn_blocking(move || manager.resize(&tid, cols, rows)).await;
         }
 
+        // Subscribe BEFORE enqueuing Snapshot so every byte emitted after the VT snapshot point
+        // is guaranteed to arrive on `stream_rx` with `offset > applied_offset`.
         let stream_rx = session.broadcast_tx.subscribe();
         let (tx, rx) = oneshot::channel();
-        session
-            .vt_tx
-            .send(VtCommand::Snapshot(tx))
-            .map_err(|_| anyhow::anyhow!("terminal emulator worker stopped"))?;
-        let (snap_cols, snap_rows, vt_bytes) = rx
+        session.vt_tx.send(VtCommand::Snapshot(tx)).map_err(|_| {
+            HostError::FailedPrecondition(format!("terminal '{terminal_id}' emulator stopped"))
+        })?;
+        let (snap_cols, snap_rows, vt_bytes, applied_offset, exit) = rx
             .await
-            .context("wait for terminal snapshot")?
+            .map_err(|_| {
+                HostError::FailedPrecondition(format!("terminal '{terminal_id}' emulator stopped"))
+            })?
             .context("render terminal snapshot")?;
-        let offset = session.stream_offset.load(Ordering::SeqCst);
-        let exit = session.exit_code.lock().expect("exit lock").clone();
 
         Ok(AttachState {
             snapshot: TerminalSnapshot {
                 cols: snap_cols as u32,
                 rows: snap_rows as u32,
                 vt_bytes,
-                stream_offset: offset,
+                stream_offset: applied_offset,
             },
             stream_rx,
             exit,
@@ -627,17 +858,25 @@ fn run_vt_thread(
         }
     });
 
+    let mut applied_offset: u64 = 0;
+    let mut exited: Option<TerminalExit> = None;
+
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            VtCommand::Feed(bytes) => {
+            VtCommand::Feed { end_offset, bytes } => {
                 terminal.vt_write(&bytes);
+                applied_offset = end_offset;
             }
             VtCommand::Resize(c, r) => {
                 *grid_size.lock().expect("grid size lock") = (c, r);
                 let _ = terminal.resize(c, r, 8, 16);
             }
+            VtCommand::Exited(exit) => {
+                exited = Some(exit);
+            }
             VtCommand::Snapshot(reply) => {
-                let res = snapshot_vt(&terminal);
+                let res = snapshot_vt(&terminal)
+                    .map(|(c, r, bytes)| (c, r, bytes, applied_offset, exited.clone()));
                 let _ = reply.send(res);
             }
             VtCommand::Shutdown => break,
@@ -665,7 +904,6 @@ fn spawn_pty_reader(
     vt_tx: std_mpsc::Sender<VtCommand>,
     broadcast_tx: broadcast::Sender<TerminalBroadcast>,
     alive: Arc<AtomicBool>,
-    exit_code: Arc<Mutex<Option<TerminalExit>>>,
     stream_offset: Arc<AtomicU64>,
 ) {
     thread::Builder::new()
@@ -679,7 +917,10 @@ fn spawn_pty_reader(
                         let chunk = buf[..n].to_vec();
                         let end_offset =
                             stream_offset.fetch_add(n as u64, Ordering::SeqCst) + n as u64;
-                        let _ = vt_tx.send(VtCommand::Feed(chunk.clone()));
+                        let _ = vt_tx.send(VtCommand::Feed {
+                            end_offset,
+                            bytes: chunk.clone(),
+                        });
                         let _ = broadcast_tx.send(TerminalBroadcast::Data {
                             offset: end_offset,
                             bytes: chunk,
@@ -689,20 +930,14 @@ fn spawn_pty_reader(
                 }
             }
 
-            let code = session
-                .child
-                .lock()
-                .expect("child lock")
-                .take()
-                .and_then(|mut child| child.wait().ok())
-                .map(|status| status.exit_code() as i32);
+            let code = session.wait_for_exit_interruptible();
 
             let exit = TerminalExit {
                 exit_code: code.unwrap_or_default(),
                 has_exit_code: code.is_some(),
             };
-            *exit_code.lock().expect("exit lock") = Some(exit);
             alive.store(false, Ordering::SeqCst);
+            let _ = vt_tx.send(VtCommand::Exited(exit));
             let _ = broadcast_tx.send(TerminalBroadcast::Exit { exit_code: code });
         })
         .expect("spawn PTY reader thread");
@@ -754,6 +989,21 @@ fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
         }
     }
     normalize_lexical(path)
+}
+
+fn validate_single_path_segment(value: &str, field: &str) -> Result<(), HostError> {
+    if value.contains('\0') {
+        return Err(HostError::InvalidArgument(format!(
+            "{field} must not contain NUL bytes"
+        )));
+    }
+    let mut comps = Path::new(value).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(HostError::InvalidArgument(format!(
+            "{field} '{value}' must be a single path segment"
+        ))),
+    }
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
