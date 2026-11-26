@@ -1,10 +1,8 @@
 # Devcroft Next desktop
 
-`App.tsx` opens a native NSH workspace preview with sample conversations and
-inspector data. Workspaces created from the switcher, task status, drafts, and
-submitted messages are held in memory and reset when the app relaunches.
+`App.tsx` opens the native NSH demo. Task conversations, agent approvals, diffs,
+editor buffers, workspace settings, and terminal output use sample data held
+in memory. From this directory, run `mise exec -- nsh run`.
 
-From this directory, run `mise exec -- nsh run` to see the UI. The **Host tools**
-button opens the host connection screen and the existing workspace and workbench
-views. Use the launch and package tasks from the [repository root](../README.md)
-to build the matching host alongside the desktop.
+The Rust bridge in `src/` still targets the earlier host protocol. The demo
+build uses the TSX entry by itself while the host integration is pending.

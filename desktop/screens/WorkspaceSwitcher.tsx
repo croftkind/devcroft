@@ -1,6 +1,6 @@
 import { Text, View, effect, keymap, signal } from "nsh";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
-import { workspaceBasePath, type PreviewWorkspace } from "./workspacePreview";
+import { workspacePath, type PreviewWorkspace } from "./workspacePreview";
 import { Icon, WorkspaceBadge, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
@@ -37,7 +37,7 @@ export function WorkspaceSwitcher(props: {
             <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">{props.workspace.name}</Text>
             <WorkspaceBadge category={props.workspace.category} />
             <View class="flex-1" />
-            <Text class="text-[10px] text-[#858591]">{props.workspaces.length}</Text>
+            <Text class="text-[10px] text-[#858591]">{props.workspace.repositoryCount} {props.workspace.repositoryCount === 1 ? "repo" : "repos"}</Text>
             <Icon name="chevron" size={12} />
           </View>
         )}
@@ -61,7 +61,7 @@ export function WorkspaceSwitcher(props: {
                 <WorkspaceBadge category={workspace.category} />
               </View>
               <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">
-                {`${workspace.repositoryCount} ${workspace.repositoryCount === 1 ? "repo" : "repos"} · ${workspaceBasePath}/${workspace.id}`}
+                {`${workspace.repositoryCount} ${workspace.repositoryCount === 1 ? "repo" : "repos"} · ${workspacePath(workspace)}`}
               </Text>
             </View>
             <View class="w-3.5 shrink-0 items-center">

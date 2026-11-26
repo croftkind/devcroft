@@ -5,8 +5,8 @@
   "build": 1,
   "appearance": "dark",
   "window": {
+    "titleBar": { "style": "hidden", "height": 34 },
     "defaultSize": { "width": 1440, "height": 900 },
     "minSize": { "width": 540, "height": 420 }
-  },
-  "rust": "."
+  }
 }

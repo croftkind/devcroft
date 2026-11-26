@@ -5,12 +5,12 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 nsh="${NSH_BIN:-nsh}"
 if ! command -v "$nsh" >/dev/null 2>&1; then
-  echo "NSH 0.6.1 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
+  echo "NSH 0.7.1 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
   exit 1
 fi
 version=$("$nsh" --version)
-if [[ "$version" != "nsh 0.6.1" && "$version" != "nsh 0.6.1 "* ]]; then
-  echo "Devcroft Next expects NSH 0.6.1, found $version" >&2
+if [[ "$version" != "nsh 0.7.1" && "$version" != "nsh 0.7.1 "* ]]; then
+  echo "Devcroft Next expects NSH 0.7.1, found $version" >&2
   exit 1
 fi
 
@@ -24,8 +24,6 @@ esac
 export CARGO_TARGET_DIR="$root/target"
 case "${1:-}" in
   dev)
-    cargo build --locked -p devcroft-next-host
-    export DEVCROFT_NEXT_HOST="$root/target/debug/devcroft-next-host"
     cd desktop
     exec "$nsh" run --target "$platform"
     ;;

@@ -3,19 +3,19 @@ rust = { version = "1.98.0", profile = "default" }
 zig = "0.17.0"
 
 [tools."github:longbridge/nsh"]
-version = "0.6.1"
+version = "0.7.1"
 strip_components = 1
 bin_path = "bin"
 
 # Use the native desktop archive, which includes the CLI and its runtime.
 [tools."github:longbridge/nsh".platforms]
-macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:ee1aed2a4d111fe90e6cceca4b9d5f834c9e11cfda525f8be984261a329c06de" }
-macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:23ccbfa71f50eb312e57862b7b843a15b23c1b9a9464cfc30735b1c07a18e324" }
-linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:d7d54b8a62aa8bd4a9fb73fcc0abce8cc565185926f226aa90f48622f3e410a3" }
-linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:9a7ac692f1c229df476be8ff83a3c5912d271453b644e313f02cb19d18696070" }
+macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:28e349b59c0b46e964010c8f858a78af5db4d26012d213c03d15ce28ddff0650" }
+macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:b0f42f8f586461edac9a00b02e2e4c4587f3b7a4039168c303b07dd1265162f7" }
+linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:011099329342bc961c9089de2c7c1ccdd60c0177b77d81284756866c2087ebbb" }
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3" }
 
 [tasks.dev]
-description = "Run the Devcroft Next desktop and its matching debug host"
+description = "Run the Devcroft Next desktop demo"
 run = "./scripts/preview.sh dev"
 
 [tasks.package-preview]

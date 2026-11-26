@@ -5,6 +5,10 @@ import type { PreviewWorkspace } from "./workspacePreview";
 export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
 
 const iconPaths = {
+  agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",
+  alert: "M12 3 22 20H2Z M12 9v4m0 3v.5",
+  file: "M5 3h9l5 5v13H5Z M14 3v6h5 M8 13h8m-8 4h8",
+  stop: "M6 6h12v12H6Z",
   grid: "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
   chat: "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z",
   bubble: "M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4v-4H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z",

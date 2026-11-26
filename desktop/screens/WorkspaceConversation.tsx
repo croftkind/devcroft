@@ -1,18 +1,16 @@
 import { Scroll, Text, View, computed, effect, type InputRef, type ScrollRef } from "nsh";
 import { Button, Input, MenuButton, TextView } from "nsh/base";
-import type { Conversation, Message } from "./workspacePreview";
+import { models } from "./WorkspaceActionDialog";
+import { AgentCard, toolbarButtonClass } from "./WorkspaceActivity";
+import type { Conversation, InspectorItem, Message } from "./workspacePreview";
 import { Icon, StatusDot } from "./workspaceUI";
 
-const models = [
-  { id: "opus", label: "Anthropic · Opus 4.6 · High", color: "#e17c46" },
-  { id: "codex", label: "OpenAI · Codex", color: "#75cda7" },
-  { id: "gemini", label: "Google · Gemini", color: "#81aaf8" },
-];
-
-function TimelineMessage(props: { message: Message; compact: boolean; onReply: (id: string) => void }) {
+function TimelineMessage(props: { message: Message; compact: boolean; items: InspectorItem[]; onOpen: (item: InspectorItem) => void; onAddress: (draft: string) => void }) {
   const agent = props.message.author === "devcroft";
+  const card = () => props.items.find(({ id }) => id === props.message.card);
+  const artifact = () => props.items.find(({ id }) => id === props.message.artifact);
   return (
-    <View class={`gap-2.5 border-b border-[#222227] last:border-transparent ${props.compact ? "py-2.5" : "py-5"}`}>
+    <View class={`gap-2 border-b border-[#242428] last:border-transparent ${props.compact ? "py-2.5" : "py-5"}`}>
       <View class="flex-row items-center gap-2">
         <View class={`h-6 w-6 shrink-0 items-center justify-center border ${agent ? "rounded-[7px] border-[#683e2e] bg-[#36231c]" : "rounded-full border-[#3c3c45] bg-[#1b1b21]"}`}>
           {agent
@@ -38,6 +36,12 @@ function TimelineMessage(props: { message: Message; compact: boolean; onReply: (
             <Text class="font-mono text-[11px] text-[#858591]">{props.message.activity}</Text>
           </View>
         )}
+        {artifact() && (
+          <Button class={`${toolbarButtonClass} self-start`} onPress={() => props.onOpen(artifact()!)}>
+            <Icon name="layers" size={12} color="#79aaff" />
+            <Text class="text-[11px] text-[#a6c7fb]">{artifact()?.title} · {artifact()?.meta}</Text>
+          </Button>
+        )}
         {props.message.markdown && (
           <TextView
             markdown={props.message.markdown}
@@ -49,22 +53,15 @@ function TimelineMessage(props: { message: Message; compact: boolean; onReply: (
               paragraph: "m-0 text-[14px] leading-[22px] text-[#d5d5dd]",
               orderedList: "gap-1",
               listMarker: "text-[13px] text-[#d5d5dd]",
-              code: "font-mono text-[12px] text-[#dbab70] rounded border border-[#523b25] bg-[#261d15]",
+              code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
               blockquote: "border-l-2 border-[#3b3b42] pl-3",
             }}
           />
         )}
         {props.message.text && <Text class="text-[13px] leading-[21px] text-[#d5d5dd]">{props.message.text}</Text>}
-        {props.message.reply && (
-          <Button
-            accessibilityLabel="Reply in thread"
-            class="min-w-0 flex-row flex-wrap items-center gap-x-1.5 gap-y-0.5 self-start rounded-md py-0.5 hover:bg-[#141b26]"
-            onPress={() => props.onReply(props.message.reply!)}
-          >
-            <Icon name="bubble" size={13} color="#7ea9f4" />
-            <Text class="text-[12px] font-semibold text-[#7ea9f4]">Reply in thread · 31 replies</Text>
-            <Text class="text-[11px] text-[#858591]">· Emruz Hossain · 15h ago</Text>
-          </Button>
+        {card() && (
+          <AgentCard item={card()!} onOpen={() => props.onOpen(card()!)}
+            onAddress={card()?.id === "audit" ? () => props.onAddress("Address the security and routing audit findings.") : undefined} />
         )}
       </View>
     </View>
@@ -73,15 +70,17 @@ function TimelineMessage(props: { message: Message; compact: boolean; onReply: (
 
 export function WorkspaceConversation(props: {
   conversation: Conversation;
+  items: InspectorItem[];
   draft: string;
   compact: boolean;
   composerOpen: boolean;
   model: string;
+  effort: string;
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
   onCompact: () => void;
   onModel: (id: string) => void;
-  onReply: (id: string) => void;
+  onOpen: (item: InspectorItem) => void;
 }) {
   let input: InputRef | undefined;
   let timeline: ScrollRef | undefined;
@@ -108,7 +107,7 @@ export function WorkspaceConversation(props: {
         <View class="w-full max-w-[752px] self-center px-5 pb-3 pt-0.5">
           {() => props.conversation.messages.length > 0
             ? props.conversation.messages.map((message) => (
-              <TimelineMessage message={message} compact={props.compact} onReply={props.onReply} />
+              <TimelineMessage message={message} compact={props.compact} items={props.items} onOpen={props.onOpen} onAddress={(value) => { props.onDraft(value); input?.focus(); }} />
             ))
             : <Text class="py-5 text-[13px] text-[#9696a1]">Write a message to start the conversation.</Text>}
         </View>
@@ -116,8 +115,8 @@ export function WorkspaceConversation(props: {
       {props.composerOpen && (
         <View class="w-full max-w-[752px] shrink-0 self-center gap-2 px-5 pb-4 pt-2">
           {props.conversation.suggestions && (
-            <Scroll horizontal scrollbar={false} class="h-6 shrink-0">
-              <View class="flex-row items-center gap-1.5">
+            <View class="shrink-0">
+              <View class="flex-row flex-wrap items-center gap-1.5">
                 {props.conversation.suggestions.map((suggestion) => (
                   <Button
                     class="h-6 shrink-0 flex-row items-center gap-1 rounded-lg border border-[#2c2c32] bg-[#141418] px-2 hover:bg-[#202026] focus-visible:border-[#729ce3]"
@@ -128,14 +127,14 @@ export function WorkspaceConversation(props: {
                   </Button>
                 ))}
               </View>
-            </Scroll>
+            </View>
           )}
           <View class="gap-1.5 rounded-2xl border border-[#33333b] bg-[#141418] px-3 pb-2.5 pt-2">
             <Input
               ref={(node) => { input = node; }}
               class="h-10 text-[13px] text-[#ededf1] placeholder:text-[#858591]"
               accessibilityLabel="Message"
-              placeholder="Ask anything. @ files, # artifacts, $ skills, / commands"
+              placeholder="Ask anything. @ files, $ artifacts, [[wiki]], / commands"
               value={props.draft}
               onChange={(event) => props.onDraft(event.value)}
               onSubmit={(event) => submit(event.text)}
@@ -165,7 +164,7 @@ export function WorkspaceConversation(props: {
                   onSelect={({ id }) => props.onModel(id)}
                 >
                   <StatusDot color={model().color} />
-                  <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#dedee6]">{model().label}</Text>
+                  <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#dedee6]">{model().label} · {props.effort}</Text>
                   <Icon name="chevron" size={12} />
                 </MenuButton>
                 <Button
