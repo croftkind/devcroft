@@ -164,6 +164,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     summary TEXT NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
+    launch_started_at_ms INTEGER,
     acknowledged_at_ms INTEGER,
     completed_at_ms INTEGER,
     UNIQUE(request_id, attempt_no)

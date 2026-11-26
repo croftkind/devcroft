@@ -64,10 +64,11 @@ use tonic::{Request, Response, Status, Streaming, transport::Server};
 use uuid::Uuid;
 
 use crate::{
-    checkouts::DEFAULT_CHECKOUT_STRATEGY_ID,
+    checkouts::{CheckoutIoLocks, DEFAULT_CHECKOUT_STRATEGY_ID},
     db::{EventBus, HostDb, WorkspaceRegistry},
     error::HostError,
     inbox::InboxManager,
+    orchestrator::Orchestrator,
     profiles::ProfileManager,
     terminal::{TerminalManager, broadcast_to_output},
     threads::ThreadManager,
@@ -127,22 +128,37 @@ pub fn serve(paths: &Paths) -> Result<()> {
     );
     let terminal_cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
     let terminal_manager = TerminalManager::new(terminal_cwd, Arc::clone(&registry));
+    let checkout_io_locks = CheckoutIoLocks::new();
     let workspace_manager = Arc::new(WorkspaceManager::new(
         Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profile_manager),
         Arc::clone(&terminal_manager),
         Arc::clone(&event_bus),
+        Arc::clone(&checkout_io_locks),
     ));
+    let orchestrator = Orchestrator::new(
+        host_id.clone(),
+        Arc::clone(&registry),
+        Arc::clone(&profile_manager),
+        Arc::clone(&workspace_manager),
+        Arc::clone(&inbox_manager),
+        Arc::clone(&event_bus),
+        Arc::clone(&checkout_io_locks),
+    );
     let thread_manager = ThreadManager::new(
         Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profile_manager),
         Arc::clone(&event_bus),
+        Arc::clone(&orchestrator),
     );
 
     if let Err(error) = workspace_manager.recover_interrupted_operations() {
         eprintln!("Recover interrupted workspace setup: {error:#}");
+    }
+    if let Err(error) = thread_manager.recover_attempts_on_startup() {
+        eprintln!("Recover interrupted attempts on startup: {error:#}");
     }
     if let Err(error) = inbox_manager.reconcile_on_startup() {
         eprintln!("Reconcile inbox on startup: {error:#}");
@@ -164,6 +180,11 @@ pub fn serve(paths: &Paths) -> Result<()> {
     runtime.block_on(async move {
         let (listener, _socket_guard) = bind_unix_listener(&paths.socket)?;
         let shutdown = Arc::new(Notify::new());
+
+        let startup_threads = Arc::clone(&thread_manager);
+        tokio::spawn(async move {
+            let _ = startup_threads.schedule_queued_work_after_startup().await;
+        });
 
         let host_svc = HostServiceImpl {
             host_id,
@@ -212,6 +233,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             res = &mut server_future => res.context("serve preview host gRPC server"),
             _ = force_deadline => Ok(()),
         };
+        thread_manager.terminate_in_memory_handles();
         terminal_manager.close_all();
         result
     })
@@ -741,38 +763,46 @@ impl ThreadService for ThreadServiceImpl {
 
     async fn enqueue_work(
         &self,
-        _request: Request<EnqueueWorkRequest>,
+        request: Request<EnqueueWorkRequest>,
     ) -> Result<Response<EnqueueWorkResponse>, Status> {
-        Err(Status::unimplemented(
-            "EnqueueWork is scheduled for Milestone 2 task 2.4",
-        ))
+        self.manager
+            .enqueue_work(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn cancel_attempt(
         &self,
-        _request: Request<CancelAttemptRequest>,
+        request: Request<CancelAttemptRequest>,
     ) -> Result<Response<CancelAttemptResponse>, Status> {
-        Err(Status::unimplemented(
-            "CancelAttempt is scheduled for Milestone 2 task 2.4",
-        ))
+        self.manager
+            .cancel_attempt(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn retry_attempt(
         &self,
-        _request: Request<RetryAttemptRequest>,
+        request: Request<RetryAttemptRequest>,
     ) -> Result<Response<RetryAttemptResponse>, Status> {
-        Err(Status::unimplemented(
-            "RetryAttempt is scheduled for Milestone 2 task 2.4",
-        ))
+        self.manager
+            .retry_attempt(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn resolve_uncertain_attempt(
         &self,
-        _request: Request<ResolveUncertainAttemptRequest>,
+        request: Request<ResolveUncertainAttemptRequest>,
     ) -> Result<Response<ResolveUncertainAttemptResponse>, Status> {
-        Err(Status::unimplemented(
-            "ResolveUncertainAttempt is scheduled for Milestone 2 task 2.4",
-        ))
+        self.manager
+            .resolve_uncertain_attempt(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn start_review(
@@ -786,11 +816,13 @@ impl ThreadService for ThreadServiceImpl {
 
     async fn answer_request(
         &self,
-        _request: Request<AnswerRequestRequest>,
+        request: Request<AnswerRequestRequest>,
     ) -> Result<Response<AnswerRequestResponse>, Status> {
-        Err(Status::unimplemented(
-            "AnswerRequest is scheduled for Milestone 2 task 2.4",
-        ))
+        self.manager
+            .answer_request(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn subscribe_events(

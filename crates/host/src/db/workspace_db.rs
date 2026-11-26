@@ -17,6 +17,20 @@ use crate::{
 const WORKSPACE_SCHEMA_V1: &str = include_str!("../../migrations/workspace_0001.sql");
 
 #[derive(Debug, Clone)]
+pub struct AttemptCheckpointRow {
+    pub attempt_id: String,
+    pub workspace_repo_id: String,
+    pub canonical_rel_path: String,
+    pub before_ref: String,
+    pub after_ref: Option<String>,
+    pub before_oid: String,
+    pub before_head_oid: String,
+    pub after_oid: Option<String>,
+    pub head_oid: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct TaskRepoRow {
     pub task_id: String,
     pub workspace_repo_id: String,
@@ -331,6 +345,39 @@ impl WorkspaceDb {
                 )));
             }
             Ok(())
+        })
+    }
+
+    pub fn list_attempt_checkpoints(
+        &self,
+        attempt_id: &str,
+    ) -> Result<Vec<AttemptCheckpointRow>, HostError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT attempt_id, workspace_repo_id, canonical_rel_path,
+                        before_ref, after_ref, before_oid, before_head_oid,
+                        after_oid, head_oid, created_at_ms
+                 FROM attempt_checkpoints
+                 WHERE attempt_id = ?1
+                 ORDER BY workspace_repo_id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![attempt_id], |row| {
+                    Ok(AttemptCheckpointRow {
+                        attempt_id: row.get(0)?,
+                        workspace_repo_id: row.get(1)?,
+                        canonical_rel_path: row.get(2)?,
+                        before_ref: row.get(3)?,
+                        after_ref: row.get(4)?,
+                        before_oid: row.get(5)?,
+                        before_head_oid: row.get(6)?,
+                        after_oid: row.get(7)?,
+                        head_oid: row.get(8)?,
+                        created_at_ms: row.get(9)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
     }
 

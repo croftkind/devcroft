@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use crate::error::{HostError, event_ring_size, now_ms};
 
 pub use host_db::HostDb;
-pub use workspace_db::{TaskRepoRow, WorkspaceDb};
+pub use workspace_db::{AttemptCheckpointRow, TaskRepoRow, WorkspaceDb};
 
 pub const WORKSPACE_CREATION_MARKER: &str = ".devcroft-workspace-creation";
 pub const WORKSPACE_DB_FILE: &str = "workspace.db";

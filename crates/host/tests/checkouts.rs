@@ -625,3 +625,221 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
         assert!(!checkout.join("hook-generated.txt").exists());
     }
 }
+
+#[test]
+fn force_added_ignored_files_are_preserved_in_dirty_start_checkpoints() {
+    use devcroft_next_host::checkouts::{
+        FinalizedCheckpoint, capture_baseline_checkpoint, finalize_checkpoint_on_disk,
+    };
+
+    let fixture = MultiRepoFixture::create("force-ignored");
+    let repo = &fixture.repos[0].discovery_path;
+
+    // Commit a `.gitignore` that ignores `config.local`.
+    fs::write(repo.join(".gitignore"), "config.local\n").unwrap();
+    run_git(repo, ["add", ".gitignore"]);
+    run_git(
+        repo,
+        [
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "ignore config.local",
+        ],
+    );
+
+    // User deliberately stages an ignored file with `git add -f`.
+    fs::write(repo.join("config.local"), "token=v1\n").unwrap();
+    run_git(repo, ["add", "-f", "config.local"]);
+
+    let baseline = capture_baseline_checkpoint(repo, "att-force-ignored-1").unwrap();
+    assert_ne!(
+        baseline.before_oid, baseline.before_head_oid,
+        "staged ignored file must produce a synthetic dirty-start baseline commit"
+    );
+    assert_eq!(
+        run_git(
+            repo,
+            ["show", &format!("{}:config.local", baseline.before_ref)]
+        )
+        .trim(),
+        "token=v1"
+    );
+    // Real `.git/index` must remain completely untouched.
+    assert!(
+        repo_status_porcelain(repo)
+            .unwrap()
+            .contains("A  config.local")
+    );
+
+    // Untouched repo still finalizes as Unchanged.
+    let unchanged = finalize_checkpoint_on_disk(
+        repo,
+        "att-force-ignored-1",
+        &baseline.before_oid,
+        &baseline.before_head_oid,
+    )
+    .unwrap();
+    assert!(matches!(unchanged, FinalizedCheckpoint::Unchanged));
+
+    // Modifying the force-added ignored file MUST be captured in `after` (never pruned).
+    fs::write(repo.join("config.local"), "token=v2\n").unwrap();
+    let modified = finalize_checkpoint_on_disk(
+        repo,
+        "att-force-ignored-1",
+        &baseline.before_oid,
+        &baseline.before_head_oid,
+    )
+    .unwrap();
+    let FinalizedCheckpoint::Changed { after_ref, .. } = modified else {
+        panic!("expected Changed checkpoint after editing force-added ignored file");
+    };
+    assert_eq!(
+        run_git(repo, ["show", &format!("{after_ref}:config.local")]).trim(),
+        "token=v2"
+    );
+    assert_eq!(
+        run_git(
+            repo,
+            ["diff", "--name-only", &baseline.before_ref, &after_ref]
+        )
+        .trim(),
+        "config.local"
+    );
+
+    // Deleting the force-added ignored file on a subsequent attempt MUST also be captured.
+    let baseline2 = capture_baseline_checkpoint(repo, "att-force-ignored-2").unwrap();
+    fs::remove_file(repo.join("config.local")).unwrap();
+    let deleted = finalize_checkpoint_on_disk(
+        repo,
+        "att-force-ignored-2",
+        &baseline2.before_oid,
+        &baseline2.before_head_oid,
+    )
+    .unwrap();
+    let FinalizedCheckpoint::Changed {
+        after_ref: after_ref2,
+        ..
+    } = deleted
+    else {
+        panic!("expected Changed checkpoint after deleting force-added ignored file");
+    };
+    assert_eq!(
+        run_git(
+            repo,
+            ["diff", "--name-only", &baseline2.before_ref, &after_ref2]
+        )
+        .trim(),
+        "config.local"
+    );
+}
+
+#[test]
+fn assume_unchanged_and_skip_worktree_index_flags_do_not_hide_checkpoint_edits() {
+    use devcroft_next_host::checkouts::{
+        FinalizedCheckpoint, capture_baseline_checkpoint, finalize_checkpoint_on_disk,
+        repo_diff_against_ref,
+    };
+
+    let fixture = MultiRepoFixture::create("index-flags");
+    // Use `shared` (`repos[2]`), which starts completely clean without `DISCOVERY_DIRTY.txt`.
+    let repo = &fixture.repos[2].discovery_path;
+
+    fs::write(repo.join("tracked.txt"), "before\n").unwrap();
+    fs::write(repo.join("skip.txt"), "skip-before\n").unwrap();
+    fs::write(repo.join("both.txt"), "both-before\n").unwrap();
+    run_git(repo, ["add", "tracked.txt", "skip.txt", "both.txt"]);
+    run_git(
+        repo,
+        [
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "seed files for index flags",
+        ],
+    );
+    let base_head = run_git(repo, ["rev-parse", "HEAD"]).trim().to_owned();
+
+    // Mark files with `--assume-unchanged` and `--skip-worktree` in the user's real index.
+    run_git(
+        repo,
+        [
+            "update-index",
+            "--assume-unchanged",
+            "tracked.txt",
+            "both.txt",
+        ],
+    );
+    run_git(
+        repo,
+        ["update-index", "--skip-worktree", "skip.txt", "both.txt"],
+    );
+
+    let baseline = capture_baseline_checkpoint(repo, "att-index-flags-1").unwrap();
+    assert_eq!(
+        baseline.before_oid, baseline.before_head_oid,
+        "clean repo with only index flags set should reuse HEAD as baseline"
+    );
+
+    // Edit all three flagged tracked files in the working tree.
+    fs::write(repo.join("tracked.txt"), "after\n").unwrap();
+    fs::write(repo.join("skip.txt"), "skip-after\n").unwrap();
+    fs::write(repo.join("both.txt"), "both-after\n").unwrap();
+
+    let finalized = finalize_checkpoint_on_disk(
+        repo,
+        "att-index-flags-1",
+        &baseline.before_oid,
+        &baseline.before_head_oid,
+    )
+    .unwrap();
+    let FinalizedCheckpoint::Changed { after_ref, .. } = finalized else {
+        panic!("expected Changed checkpoint when assume-unchanged/skip-worktree files are edited");
+    };
+
+    let diff_names: Vec<String> = run_git(
+        repo,
+        ["diff", "--name-only", &baseline.before_ref, &after_ref],
+    )
+    .lines()
+    .map(str::trim)
+    .filter(|l| !l.is_empty())
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(diff_names, vec!["both.txt", "skip.txt", "tracked.txt"]);
+    assert_eq!(
+        run_git(repo, ["show", &format!("{after_ref}:tracked.txt")]).trim(),
+        "after"
+    );
+    assert_eq!(
+        run_git(repo, ["show", &format!("{after_ref}:skip.txt")]).trim(),
+        "skip-after"
+    );
+    assert_eq!(
+        run_git(repo, ["show", &format!("{after_ref}:both.txt")]).trim(),
+        "both-after"
+    );
+
+    // `repo_diff_against_ref` must also observe edits to flagged tracked files.
+    let base_diff = repo_diff_against_ref(repo, &base_head).unwrap();
+    assert!(base_diff.contains("+after"));
+    assert!(base_diff.contains("+skip-after"));
+    assert!(base_diff.contains("+both-after"));
+
+    // User's real `.git/index` flags MUST remain completely untouched.
+    let ls_flags = run_git(repo, ["ls-files", "-v"]);
+    assert!(
+        ls_flags.lines().any(|l| l == "h tracked.txt"),
+        "expected assume-unchanged flag preserved in user index: {ls_flags}"
+    );
+    assert!(
+        ls_flags.lines().any(|l| l == "S skip.txt"),
+        "expected skip-worktree flag preserved in user index: {ls_flags}"
+    );
+    assert!(
+        ls_flags.lines().any(|l| l == "s both.txt"),
+        "expected combined flags preserved in user index: {ls_flags}"
+    );
+}

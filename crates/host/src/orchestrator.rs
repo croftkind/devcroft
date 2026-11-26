@@ -1,0 +1,4616 @@
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use devcroft_next_agent_runtime::{
+    ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
+    LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig, ProviderAdapter,
+    ProviderDriver, ProviderEvent, ProviderTurnHandle, RoutingDefaults,
+    RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptedProvider,
+    TaskExecutionLayout, is_process_group_alive, match_native_session, process_start_time_ms,
+    remove_scratch_dir, terminate_process_group,
+};
+use devcroft_next_protocol::v1::{
+    AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
+    CancelAttemptResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, Profile,
+    ProviderInstance, ProviderKind, ResolveUncertainAttemptRequest,
+    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+    RuntimeRequestRecord, TimelineItem, WorkRequestRecord,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+use crate::{
+    checkouts::{
+        BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
+        delete_checkpoint_ref, finalize_checkpoint_on_disk,
+    },
+    db::{
+        AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
+        append_stream_event, insert_receipt, lookup_receipt,
+    },
+    error::{HostError, hash_payload, now_ms, require_text},
+    inbox::InboxManager,
+    profiles::ProfileManager,
+    threads::{
+        load_attempt_record, load_runtime_request_record, load_timeline_item_record,
+        load_work_request_record,
+    },
+    workspaces::WorkspaceManager,
+};
+
+const MAX_HANDOFF_ITEMS: usize = 20;
+const MAX_HANDOFF_CHARS: usize = 8 * 1024;
+const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
+const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
+const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
+
+struct ActiveAttemptRuntime {
+    workspace_id: String,
+    task_id: Option<String>,
+    conversation_id: String,
+    request_id: String,
+    attempt_id: String,
+    driver: ProviderDriver,
+    cancel_grace_ms: u64,
+    handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
+    process_pid: Mutex<Option<(u32, i64)>>,
+    cancel_requested: AtomicBool,
+    force_kill_requested: AtomicBool,
+    watchdog_started: AtomicBool,
+    settled: AtomicBool,
+    /// Transitions to `true` only once the in-process dispatcher / provider loop has either
+    /// aborted before calling `dispatch_turn` or observed the provider's terminal stop / channel
+    /// close. Until `true`, `runtime` remains in `Orchestrator::active_attempts` so
+    /// `ResolveUncertainAttempt` refuses to release repository write locks prematurely.
+    stopped_tx: watch::Sender<bool>,
+}
+
+impl ActiveAttemptRuntime {
+    fn set_handle(&self, handle: Box<dyn ProviderTurnHandle>) {
+        if let Some(pid) = handle.process_pid().filter(|&p| p > 0) {
+            let start_ms = process_start_time_ms(pid).unwrap_or_else(now_ms);
+            *self.process_pid.lock().expect("process_pid lock") = Some((pid, start_ms));
+        }
+        // Hold `handle` mutex while reading cancel/force_kill flags so concurrent
+        // `request_cancel`/`request_force_kill` can never observe `None` and be missed.
+        let mut guard = self.handle.lock().expect("turn handle lock");
+        if self.force_kill_requested.load(Ordering::Acquire) {
+            let _ = handle.force_kill();
+        } else if self.cancel_requested.load(Ordering::Acquire) {
+            let _ = handle.cancel();
+        }
+        *guard = Some(handle);
+    }
+
+    fn record_process(&self, pid: u32, start_ms: i64) {
+        if pid > 0 {
+            *self.process_pid.lock().expect("process_pid lock") = Some((pid, start_ms));
+        }
+    }
+
+    fn process_info(&self) -> Option<(u32, i64)> {
+        *self.process_pid.lock().expect("process_pid lock")
+    }
+
+    fn request_cancel(&self) {
+        let guard = self.handle.lock().expect("turn handle lock");
+        self.cancel_requested.store(true, Ordering::Release);
+        if let Some(handle) = guard.as_ref() {
+            let _ = handle.cancel();
+        }
+    }
+
+    fn request_force_kill(&self) {
+        let guard = self.handle.lock().expect("turn handle lock");
+        self.force_kill_requested.store(true, Ordering::Release);
+        self.cancel_requested.store(true, Ordering::Release);
+        if let Some(handle) = guard.as_ref() {
+            let _ = handle.force_kill();
+        }
+    }
+
+    fn answer_request(
+        &self,
+        native_request_id: &str,
+        decision: &str,
+        answer_json: &str,
+    ) -> Result<(), HostError> {
+        let guard = self.handle.lock().expect("turn handle lock");
+        let Some(handle) = guard.as_ref() else {
+            return Err(HostError::FailedPrecondition(format!(
+                "attempt '{}' is not yet ready to accept request answers",
+                self.attempt_id
+            )));
+        };
+        handle
+            .answer_request(native_request_id, decision, answer_json)
+            .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))
+    }
+
+    fn try_claim_settlement(&self) -> bool {
+        !self.settled.swap(true, Ordering::AcqRel)
+    }
+
+    fn is_settled(&self) -> bool {
+        self.settled.load(Ordering::Acquire)
+    }
+
+    fn mark_provider_stopped(&self) {
+        let _ = self.stopped_tx.send(true);
+    }
+
+    async fn wait_provider_stopped(&self, timeout: Duration) -> bool {
+        let mut rx = self.stopped_tx.subscribe();
+        if *rx.borrow_and_update() {
+            return true;
+        }
+        tokio::time::timeout(timeout, rx.wait_for(|&stopped| stopped))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PreparedDispatch {
+    workspace_id: String,
+    task_id: Option<String>,
+    conversation_id: String,
+    conversation_kind: String,
+    request_id: String,
+    attempt_id: String,
+    provider_instance_id: String,
+    driver: ProviderDriver,
+    account: ProfileAccountConfig,
+    profile_instructions_md: String,
+    profile_skills_dir: Option<PathBuf>,
+    workspace_dir: PathBuf,
+    routing_rules_json: String,
+    repo_index_md: String,
+    model: String,
+    effort: String,
+    options_json: String,
+    prompt: String,
+    cwd: PathBuf,
+    temp_dir: Option<PathBuf>,
+    sandbox: SandboxMode,
+    approval_policy: ApprovalPolicy,
+    task_repos_root: Option<PathBuf>,
+    locked_repos: Vec<String>,
+    read_only_sibling_repos: Vec<String>,
+    extra_instructions_md: Option<String>,
+    resume_session: Option<NativeSessionRecord>,
+    conversation_handoff: Option<String>,
+    cancel_grace_ms: u64,
+    attempt_record: AttemptRecord,
+}
+
+#[derive(Debug, Clone)]
+enum SettlementOutcome {
+    Completed {
+        final_text: String,
+    },
+    Failed {
+        message: String,
+        partial_text: String,
+    },
+    Cancelled {
+        partial_text: String,
+    },
+    Interrupted {
+        message: String,
+    },
+}
+
+impl SettlementOutcome {
+    fn status_str(&self) -> &'static str {
+        match self {
+            Self::Completed { .. } => "completed",
+            Self::Failed { .. } => "failed",
+            Self::Cancelled { .. } => "cancelled",
+            Self::Interrupted { .. } => "interrupted",
+        }
+    }
+
+    fn is_clean_completion(&self) -> bool {
+        matches!(self, Self::Completed { .. })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AttemptRecoverySummary {
+    pub interrupted: usize,
+    pub cancelled: usize,
+    pub uncertain: usize,
+    pub materialized_pending_tasks: usize,
+    pub failed_workspaces: usize,
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct OrchestratorTestHooks {
+    pub inside_admission_worker: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub before_cancel_tx: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub before_runtime_registered: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub after_runtime_registered: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub before_provider_dispatch: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub after_provider_dispatch_before_handle_install: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub simulate_crash_before_pid_persist: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+}
+
+pub struct Orchestrator {
+    host_id: String,
+    workspaces: Arc<WorkspaceRegistry>,
+    profiles: Arc<ProfileManager>,
+    workspace_manager: Arc<WorkspaceManager>,
+    inbox: Arc<InboxManager>,
+    events: Arc<EventBus>,
+    checkout_io_locks: Arc<CheckoutIoLocks>,
+    scripted: ScriptedProvider,
+    codex: CodexAdapter,
+    active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
+    test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
+}
+
+impl Orchestrator {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        host_id: String,
+        workspaces: Arc<WorkspaceRegistry>,
+        profiles: Arc<ProfileManager>,
+        workspace_manager: Arc<WorkspaceManager>,
+        inbox: Arc<InboxManager>,
+        events: Arc<EventBus>,
+        checkout_io_locks: Arc<CheckoutIoLocks>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host_id,
+            workspaces,
+            profiles,
+            workspace_manager,
+            inbox,
+            events,
+            checkout_io_locks,
+            scripted: ScriptedProvider,
+            codex: CodexAdapter::new(),
+            active_attempts: Mutex::new(HashMap::new()),
+            test_hooks: Mutex::new(None),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_hooks(&self, hooks: Option<Arc<OrchestratorTestHooks>>) {
+        *self.test_hooks.lock().expect("test_hooks lock") = hooks;
+    }
+
+    fn test_hooks(&self) -> Option<Arc<OrchestratorTestHooks>> {
+        self.test_hooks.lock().expect("test_hooks lock").clone()
+    }
+
+    pub fn terminate_in_memory_handles(&self) {
+        let runtimes: Vec<Arc<ActiveAttemptRuntime>> = self
+            .active_attempts
+            .lock()
+            .expect("active_attempts lock")
+            .values()
+            .cloned()
+            .collect();
+        for rt in runtimes {
+            rt.request_force_kill();
+        }
+    }
+
+    /// Resumes admission for any persisted `queued` work requests across all readable workspaces
+    /// after host startup recovery completes. Uncertain attempts and their retained repo write
+    /// locks naturally remain admission barriers inside `admit_conversation_locked`.
+    pub async fn schedule_queued_work_after_startup(self: &Arc<Self>) -> usize {
+        let scan = match self.workspaces.scan_workspaces() {
+            Ok(scan) => scan,
+            Err(error) => {
+                eprintln!("Startup queue scheduling failed to scan workspaces: {error}");
+                return 0;
+            }
+        };
+        for (ws_id, error) in &scan.failed {
+            eprintln!("Startup queue scheduling skipped unreadable workspace '{ws_id}': {error}");
+        }
+
+        let mut admitted = 0;
+        for ws_db in scan.opened {
+            let ws_id = ws_db.workspace_id().to_owned();
+            let conv_ids: Vec<String> = ws_db
+                .with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT wr.conversation_id
+                         FROM work_requests wr
+                         JOIN conversations c ON c.conversation_id = wr.conversation_id
+                         LEFT JOIN tasks t ON t.task_id = c.task_id
+                         WHERE wr.status = 'queued'
+                           AND (c.task_id IS NULL OR t.cleanup_phase = 'active')
+                         GROUP BY wr.conversation_id
+                         ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
+                    )?;
+                    let ids = stmt
+                        .query_map([], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(ids)
+                })
+                .unwrap_or_default();
+
+            for conv_id in conv_ids {
+                match self.try_admit_conversation(&ws_id, &conv_id).await {
+                    Ok(Some(_)) => admitted += 1,
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "Startup queue scheduling failed for conversation '{conv_id}' in workspace '{ws_id}': {err}"
+                        );
+                    }
+                }
+            }
+        }
+        admitted
+    }
+
+    /// Startup crash recovery across all readable workspaces (docs/threading-model.md §4.2):
+    /// - `dispatching` with `process_pid IS NULL` and `acknowledged_at_ms IS NULL` (proven
+    ///   unspawned) -> `interrupted`, baselines cleaned, locks released.
+    /// - `dispatching` / `running` / `waiting_for_input` with `process_pid` confirmed dead AND
+    ///   checkpoint reconciled -> `interrupted`, locks released.
+    /// - `cancelling` with `process_pid` confirmed dead AND checkpoint reconciled -> `cancelled`,
+    ///   locks released.
+    /// - Alive/unreaped process, unknown PID after spawn began, OR checkpoint reconciliation
+    ///   failure -> `uncertain`, locks AND scratch `temp_dir` RETAINED until
+    ///   `ResolveUncertainAttempt`.
+    /// - Materializes any deferred `AddWorkspaceRepo` pending checkouts on active tasks that no
+    ///   longer have a root-writable attempt.
+    pub fn recover_attempts_on_startup(&self) -> Result<AttemptRecoverySummary, HostError> {
+        let scan = self.workspaces.scan_workspaces()?;
+        let mut summary = AttemptRecoverySummary {
+            failed_workspaces: scan.failed.len(),
+            ..Default::default()
+        };
+        for (ws_id, error) in &scan.failed {
+            eprintln!("Attempt recovery skipped unreadable workspace '{ws_id}': {error}");
+        }
+
+        for ws_db in scan.opened {
+            let ws_id = ws_db.workspace_id().to_owned();
+            let active_rows = ws_db.with_conn(query_in_flight_attempts)?;
+            let mut touched_tasks = HashSet::new();
+
+            for row in active_rows {
+                if let Some(tid) = &row.task_id {
+                    touched_tasks.insert(tid.clone());
+                }
+                match self.recover_single_attempt(&ws_db, &ws_id, &row) {
+                    Ok(RecoveredState::Interrupted) => summary.interrupted += 1,
+                    Ok(RecoveredState::Cancelled) => summary.cancelled += 1,
+                    Ok(RecoveredState::Uncertain) => summary.uncertain += 1,
+                    Err(error) => {
+                        eprintln!(
+                            "Attempt recovery fallback to uncertain for attempt '{}' in workspace '{}': {error}",
+                            row.attempt_id, ws_id
+                        );
+                        let _ = self.mark_attempt_uncertain_db(
+                            &ws_db,
+                            &ws_id,
+                            row.task_id.as_deref(),
+                            &row.conversation_id,
+                            &row.request_id,
+                            &row.attempt_id,
+                            &row.provider_instance_id,
+                            &row.cwd,
+                            row.process_pid,
+                            &format!("startup recovery failed: {error}"),
+                        );
+                        summary.uncertain += 1;
+                    }
+                }
+            }
+
+            // Also scan any active tasks with deferred `pending` checkouts (e.g., if host crashed
+            // right after an attempt settled before pending repos were materialized).
+            let pending_tasks: Vec<String> = ws_db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT tr.task_id
+                     FROM task_repos tr
+                     JOIN tasks t ON t.task_id = tr.task_id
+                     WHERE t.cleanup_phase = 'active'
+                       AND tr.checkout_phase = 'pending'",
+                )?;
+                let ids = stmt
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ids)
+            })?;
+            for task_id in pending_tasks {
+                touched_tasks.insert(task_id);
+            }
+            for task_id in touched_tasks {
+                if let Ok(materialized) = self
+                    .workspace_manager
+                    .materialize_pending_task_repos(&ws_id, &task_id)
+                {
+                    if !materialized.is_empty() {
+                        summary.materialized_pending_tasks += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(summary)
+    }
+
+    pub async fn enqueue_work(
+        self: &Arc<Self>,
+        req: EnqueueWorkRequest,
+    ) -> Result<EnqueueWorkResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let conversation_id =
+            require_text(&req.conversation_id, "conversation_id is required")?.to_owned();
+        let prompt = require_text(&req.prompt, "prompt is required")?.to_owned();
+        let ws_id = req.workspace_id.trim().to_owned();
+        if ws_id.is_empty() {
+            return Err(HostError::Unimplemented(
+                "General chat execution is scheduled for Milestone 4".to_owned(),
+            ));
+        }
+
+        let options_json = validate_json_object(&req.options_json, "options_json")?;
+        let anchors_json = validate_json_array(&req.anchors_json, "anchors_json")?;
+        let requested_pi_id = req.provider_instance_id.trim().to_owned();
+        let requested_model = req.model.trim().to_owned();
+        let requested_effort = req.effort.trim().to_owned();
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": req.profile_id.trim(),
+            "conversation_id": conversation_id,
+            "provider_instance_id": requested_pi_id,
+            "model": requested_model,
+            "effort": requested_effort,
+            "options_json": options_json,
+            "prompt": prompt,
+            "target_repos": req.target_repos,
+            "anchors_json": anchors_json,
+            "expected_revision": req.expected_revision,
+        }));
+
+        let ws_db = self.workspaces.open(&ws_id)?;
+
+        // Fast-path idempotent receipt check.
+        if let Some(receipt_json) = ws_db
+            .with_conn(|conn| lookup_receipt(conn, &command_id, "enqueue_work", &payload_hash))?
+        {
+            return load_enqueue_receipt_response(&ws_db, &receipt_json);
+        }
+
+        // Load workspace profile & routing defaults before opening the workspace write tx
+        // (respecting lock order: host.db before workspace.db).
+        let (profile_id, routing_rules_json) = ws_db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| HostError::NotFound(format!("workspace '{ws_id}' metadata missing")))
+        })?;
+        let profile = self.profiles.get(&profile_id)?;
+        let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
+
+        let ((request_id, user_item_id, conversation_revision, deduplicated, task_id), _) =
+            ws_db.with_tx_post_commit(
+                |tx| {
+                    if let Some(receipt_json) =
+                        lookup_receipt(tx, &command_id, "enqueue_work", &payload_hash)?
+                    {
+                        let parsed: Value = serde_json::from_str(&receipt_json)?;
+                        let req_id = parsed
+                            .get("request_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let item_id = parsed
+                            .get("user_item_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let rev = parsed
+                            .get("conversation_revision")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        return Ok(((req_id, item_id, rev, true, None), Vec::new()));
+                    }
+
+                    let conv_row: Option<(String, Option<String>, String, i64)> = tx
+                        .query_row(
+                            "SELECT kind, task_id, provider_instance_id, revision
+                             FROM conversations
+                             WHERE conversation_id = ?1",
+                            params![conversation_id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .optional()?;
+                    let Some((conv_kind, task_id, pinned_pi_id, current_revision)) = conv_row else {
+                        return Err(HostError::NotFound(format!(
+                            "conversation '{conversation_id}' was not found"
+                        )));
+                    };
+
+                    if req.expected_revision > 0 && current_revision != req.expected_revision {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "conversation revision mismatch: expected {}, actual {}",
+                            req.expected_revision, current_revision
+                        )));
+                    }
+
+                    match conv_kind.as_str() {
+                        "task_main" | "task_child" | "workspace_chat" => {}
+                        "task_review" => {
+                            return Err(HostError::Unimplemented(
+                                "task_review execution is scheduled for Milestone 2 task 2.9"
+                                    .to_owned(),
+                            ));
+                        }
+                        "pr_review" => {
+                            return Err(HostError::Unimplemented(
+                                "pr_review execution is scheduled for Milestone 4".to_owned(),
+                            ));
+                        }
+                        other => {
+                            return Err(HostError::InvalidArgument(format!(
+                                "unsupported conversation kind '{other}'"
+                            )));
+                        }
+                    }
+
+                    // Validate task cleanup phase and normalize target_repos.
+                    let normalized_target_repos = if let Some(tid) = task_id.as_deref() {
+                        let cleanup_phase: Option<String> = tx
+                            .query_row(
+                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                params![tid],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        match cleanup_phase.as_deref() {
+                            Some("active") => {}
+                            Some(other) => {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "cannot enqueue work for task '{tid}' while cleanup_phase is '{other}'"
+                                )));
+                            }
+                            None => {
+                                return Err(HostError::NotFound(format!(
+                                    "task '{tid}' was not found"
+                                )));
+                            }
+                        }
+
+                        let task_repos = load_task_repos_conn(tx, tid)?;
+                        if task_repos.is_empty() {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task '{tid}' has no repositories"
+                            )));
+                        }
+                        let normalized = resolve_target_repos(&task_repos, &req.target_repos)?;
+                        let repos_to_check: Vec<&TaskRepoRow> = if normalized.is_empty() {
+                            task_repos.iter().collect()
+                        } else {
+                            task_repos
+                                .iter()
+                                .filter(|r| normalized.iter().any(|n| n == &r.repo_name))
+                                .collect()
+                        };
+                        for repo in repos_to_check {
+                            if repo.checkout_phase == "failed" {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task repository '{}' checkout failed; retry checkouts before running",
+                                    repo.repo_name
+                                )));
+                            }
+                        }
+                        normalized
+                    } else {
+                        if !req.target_repos.is_empty() {
+                            return Err(HostError::InvalidArgument(
+                                "target_repos is only valid for task conversations".to_owned(),
+                            ));
+                        }
+                        Vec::new()
+                    };
+
+                    // Pre-Milestone-5 provider scope: pin `provider_instance_id` on first turn,
+                    // reject cross-provider switches on existing conversations.
+                    let conv_kind_ctx = db_kind_to_context(&conv_kind);
+                    let first_repo = normalized_target_repos.first().map(String::as_str);
+                    let routing_ov = routing_defaults.resolve_for(conv_kind_ctx, first_repo);
+
+                    let resolved_instance = resolve_conversation_provider_instance(
+                        &profile,
+                        &pinned_pi_id,
+                        &requested_pi_id,
+                        &routing_ov,
+                    )?;
+                    let driver = provider_kind_to_driver(resolved_instance.provider)?;
+                    if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                        return Err(HostError::Unimplemented(format!(
+                            "provider '{}' execution is scheduled for Milestone 3",
+                            driver.as_str()
+                        )));
+                    }
+
+                    let resolved_model = if !requested_model.is_empty() {
+                        requested_model.clone()
+                    } else if let Some(m) = routing_ov
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        m.to_owned()
+                    } else if !resolved_instance.default_model.trim().is_empty() {
+                        resolved_instance.default_model.trim().to_owned()
+                    } else {
+                        String::new()
+                    };
+                    let resolved_effort = if !requested_effort.is_empty() {
+                        requested_effort.clone()
+                    } else if let Some(e) = routing_ov
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        e.to_owned()
+                    } else {
+                        resolved_instance.default_effort.trim().to_owned()
+                    };
+
+                    let now = now_ms();
+                    let new_revision = current_revision + 1;
+                    let request_id = format!("req-{}", Uuid::new_v4());
+                    let user_item_id = format!("item-{}", Uuid::new_v4());
+                    let target_repos_json = serde_json::to_string(&normalized_target_repos)?;
+
+                    tx.execute(
+                        "UPDATE conversations
+                         SET provider_instance_id = ?1, revision = ?2, updated_at_ms = ?3
+                         WHERE conversation_id = ?4",
+                        params![
+                            resolved_instance.provider_instance_id,
+                            new_revision,
+                            now,
+                            conversation_id
+                        ],
+                    )?;
+
+                    tx.execute(
+                        "INSERT INTO work_requests (
+                             request_id, command_id, conversation_id, source_kind,
+                             provider_instance_id, model, effort, options_json,
+                             target_repos_json, anchors_json, prompt, wake_depth,
+                             status, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 'queued', ?11, ?11)",
+                        params![
+                            request_id,
+                            command_id,
+                            conversation_id,
+                            resolved_instance.provider_instance_id,
+                            resolved_model,
+                            resolved_effort,
+                            options_json,
+                            target_repos_json,
+                            anchors_json,
+                            prompt,
+                            now
+                        ],
+                    )?;
+
+                    let next_item_seq: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(item_seq), 0) + 1
+                         FROM timeline_items
+                         WHERE conversation_id = ?1",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )?;
+
+                    tx.execute(
+                        "INSERT INTO timeline_items (
+                             item_id, conversation_id, item_seq, role, kind, content,
+                             anchors_json, attempt_id, metadata_json, created_at_ms
+                         ) VALUES (?1, ?2, ?3, 'user', 'message', ?4, ?5, NULL, ?6, ?7)",
+                        params![
+                            user_item_id,
+                            conversation_id,
+                            next_item_seq,
+                            prompt,
+                            anchors_json,
+                            json!({ "request_id": request_id }).to_string(),
+                            now
+                        ],
+                    )?;
+
+                    let mut evts = Vec::new();
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{conversation_id}"),
+                        "timeline_item_added",
+                        &json!({
+                            "conversation_id": conversation_id,
+                            "item_id": user_item_id,
+                            "item_seq": next_item_seq,
+                            "role": "user",
+                            "kind": "message",
+                        }),
+                    )?);
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{conversation_id}"),
+                        "work_enqueued",
+                        &json!({
+                            "conversation_id": conversation_id,
+                            "request_id": request_id,
+                            "status": "queued",
+                            "target_repos": normalized_target_repos,
+                            "revision": new_revision,
+                        }),
+                    )?);
+
+                    insert_receipt(
+                        tx,
+                        &command_id,
+                        "enqueue_work",
+                        &payload_hash,
+                        &json!({
+                            "request_id": request_id,
+                            "user_item_id": user_item_id,
+                            "conversation_revision": new_revision,
+                        })
+                        .to_string(),
+                    )?;
+
+                    Ok((
+                        (request_id, user_item_id, new_revision, false, task_id),
+                        evts,
+                    ))
+                },
+                |(_, evts)| {
+                    for evt in evts {
+                        self.events.publish_workspace(&ws_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )?;
+
+        if deduplicated {
+            let receipt_json = json!({
+                "request_id": request_id,
+                "user_item_id": user_item_id,
+                "conversation_revision": conversation_revision,
+            })
+            .to_string();
+            return load_enqueue_receipt_response(&ws_db, &receipt_json);
+        }
+
+        // Immediately attempt admission for this conversation (progressing older queued work if
+        // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
+        let _ = task_id;
+        let admitted_attempt = self
+            .try_admit_conversation(&ws_id, &conversation_id)
+            .await?
+            .filter(|attempt| attempt.request_id == request_id);
+
+        let (work_request, user_item) = ws_db.with_conn(|conn| {
+            let wr = load_work_request_record(conn, &request_id)?;
+            let item = load_timeline_item_record(conn, &user_item_id)?;
+            Ok((wr, item))
+        })?;
+
+        Ok(EnqueueWorkResponse {
+            work_request: Some(work_request),
+            attempt: admitted_attempt,
+            user_item: Some(user_item),
+            conversation_revision,
+            deduplicated: false,
+        })
+    }
+
+    pub async fn cancel_attempt(
+        self: &Arc<Self>,
+        req: CancelAttemptRequest,
+    ) -> Result<CancelAttemptResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let attempt_id = require_text(&req.attempt_id, "attempt_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": req.profile_id.trim(),
+            "attempt_id": attempt_id,
+        }));
+        let ws_db = self.workspaces.open(&ws_id)?;
+
+        if ws_db
+            .with_conn(|conn| lookup_receipt(conn, &command_id, "cancel_attempt", &payload_hash))?
+            .is_some()
+        {
+            let attempt = ws_db.with_conn(|conn| load_attempt_record(conn, &attempt_id))?;
+            return Ok(CancelAttemptResponse {
+                attempt: Some(attempt),
+                deduplicated: true,
+            });
+        }
+
+        let pre_tx_pid = self
+            .active_attempts
+            .lock()
+            .expect("active_attempts lock")
+            .get(&attempt_id)
+            .and_then(|rt| rt.process_info());
+
+        if let Some(hook) = self.test_hooks().and_then(|h| h.before_cancel_tx.clone()) {
+            hook(&attempt_id);
+        }
+
+        let ((attempt, should_signal, deduplicated), _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, &command_id, "cancel_attempt", &payload_hash)?.is_some() {
+                    let att = load_attempt_record(tx, &attempt_id)?;
+                    return Ok(((att, false, true), None));
+                }
+
+                let row: Option<(String, String, Option<i64>, Option<i64>)> = tx
+                    .query_row(
+                        "SELECT a.status, wr.conversation_id, a.process_pid, a.process_start_ms
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let Some((status, conversation_id, db_pid, db_start_ms)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "attempt '{attempt_id}' was not found"
+                    )));
+                };
+
+                match status.as_str() {
+                    "dispatching" | "running" | "waiting_for_input" => {
+                        let pid = db_pid.or_else(|| pre_tx_pid.map(|(p, _)| p as i64));
+                        let start_ms = db_start_ms.or_else(|| pre_tx_pid.map(|(_, s)| s));
+                        tx.execute(
+                            "UPDATE attempts
+                             SET status = 'cancelling',
+                                 process_pid = COALESCE(process_pid, ?1),
+                                 process_start_ms = COALESCE(process_start_ms, ?2)
+                             WHERE attempt_id = ?3",
+                            params![pid, start_ms, attempt_id],
+                        )?;
+                        let evt = append_stream_event(
+                            tx,
+                            &format!("conversation:{conversation_id}"),
+                            "attempt_cancelling",
+                            &json!({
+                                "conversation_id": conversation_id,
+                                "attempt_id": attempt_id,
+                                "process_pid": pid.unwrap_or(0),
+                                "process_start_ms": start_ms.unwrap_or(0),
+                            }),
+                        )?;
+                        insert_receipt(
+                            tx,
+                            &command_id,
+                            "cancel_attempt",
+                            &payload_hash,
+                            &json!({ "attempt_id": attempt_id }).to_string(),
+                        )?;
+                        let att = load_attempt_record(tx, &attempt_id)?;
+                        Ok(((att, true, false), Some(evt)))
+                    }
+                    "cancelling" | "cancelled" => {
+                        insert_receipt(
+                            tx,
+                            &command_id,
+                            "cancel_attempt",
+                            &payload_hash,
+                            &json!({ "attempt_id": attempt_id }).to_string(),
+                        )?;
+                        let att = load_attempt_record(tx, &attempt_id)?;
+                        Ok(((att, status == "cancelling", false), None))
+                    }
+                    other => Err(HostError::FailedPrecondition(format!(
+                        "attempt '{attempt_id}' is already in terminal state '{other}'"
+                    ))),
+                }
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(&ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        // Re-resolve `active_attempts` AFTER persisting `status = 'cancelling'` so any runtime
+        // registered concurrently before the launch-start DB boundary is guaranteed to receive the
+        // interrupt and start the cancel watchdog.
+        if should_signal {
+            let live_runtime = self
+                .active_attempts
+                .lock()
+                .expect("active_attempts lock")
+                .get(&attempt_id)
+                .cloned();
+            if let Some(rt) = live_runtime {
+                rt.request_cancel();
+                self.ensure_cancel_watchdog(rt);
+            }
+        }
+
+        Ok(CancelAttemptResponse {
+            attempt: Some(attempt),
+            deduplicated,
+        })
+    }
+
+    pub async fn retry_attempt(
+        self: &Arc<Self>,
+        req: RetryAttemptRequest,
+    ) -> Result<RetryAttemptResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let request_id = require_text(&req.request_id, "request_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": req.profile_id.trim(),
+            "request_id": request_id,
+        }));
+        let ws_db = self.workspaces.open(&ws_id)?;
+
+        if let Some(receipt_json) = ws_db
+            .with_conn(|conn| lookup_receipt(conn, &command_id, "retry_attempt", &payload_hash))?
+        {
+            return load_retry_receipt_response(&ws_db, &receipt_json);
+        }
+
+        let ((conversation_id, prior_max_attempt_no, deduplicated), _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if let Some(receipt_json) =
+                    lookup_receipt(tx, &command_id, "retry_attempt", &payload_hash)?
+                {
+                    let parsed: Value = serde_json::from_str(&receipt_json)?;
+                    let prior = parsed
+                        .get("prior_max_attempt_no")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    return Ok(((String::new(), prior, true), None));
+                }
+
+                let row: Option<(String, String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT wr.conversation_id, wr.status, c.task_id
+                         FROM work_requests wr
+                         JOIN conversations c ON c.conversation_id = wr.conversation_id
+                         WHERE wr.request_id = ?1",
+                        params![request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((conversation_id, status, task_id)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "work request '{request_id}' was not found"
+                    )));
+                };
+
+                match status.as_str() {
+                    "failed" | "cancelled" | "interrupted" => {}
+                    "uncertain" => {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "work request '{request_id}' is uncertain; call ResolveUncertainAttempt before retrying"
+                        )));
+                    }
+                    other => {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "work request '{request_id}' in status '{other}' cannot be retried"
+                        )));
+                    }
+                }
+
+                if let Some(tid) = task_id.as_deref() {
+                    let phase: Option<String> = tx
+                        .query_row(
+                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![tid],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if phase.as_deref() != Some("active") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot retry work request while task '{tid}' cleanup_phase is '{}'",
+                            phase.as_deref().unwrap_or("missing")
+                        )));
+                    }
+                }
+
+                let active_attempt: Option<String> = tx
+                    .query_row(
+                        "SELECT attempt_id FROM attempts
+                         WHERE request_id = ?1
+                           AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                         LIMIT 1",
+                        params![request_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(att_id) = active_attempt {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "work request '{request_id}' still has active or uncertain attempt '{att_id}'"
+                    )));
+                }
+
+                let prior_max_attempt_no: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(attempt_no), 0) FROM attempts WHERE request_id = ?1",
+                    params![request_id],
+                    |r| r.get(0),
+                )?;
+
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE work_requests
+                     SET status = 'queued', updated_at_ms = ?1
+                     WHERE request_id = ?2",
+                    params![now, request_id],
+                )?;
+                tx.execute(
+                    "UPDATE delegations
+                     SET status = 'active', settled_at_ms = NULL
+                     WHERE child_request_id = ?1
+                       AND status IN ('failed', 'cancelled', 'blocked')",
+                    params![request_id],
+                )?;
+
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "work_request_retried",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": request_id,
+                        "prior_max_attempt_no": prior_max_attempt_no,
+                    }),
+                )?;
+                insert_receipt(
+                    tx,
+                    &command_id,
+                    "retry_attempt",
+                    &payload_hash,
+                    &json!({
+                        "request_id": request_id,
+                        "prior_max_attempt_no": prior_max_attempt_no,
+                    })
+                    .to_string(),
+                )?;
+
+                Ok(((conversation_id, prior_max_attempt_no, false), Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(&ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        if deduplicated {
+            let receipt_json = json!({
+                "request_id": request_id,
+                "prior_max_attempt_no": prior_max_attempt_no,
+            })
+            .to_string();
+            return load_retry_receipt_response(&ws_db, &receipt_json);
+        }
+
+        let admitted = self
+            .try_admit_conversation(&ws_id, &conversation_id)
+            .await?;
+        let work_request = ws_db.with_conn(|conn| load_work_request_record(conn, &request_id))?;
+        let attempt = admitted.filter(|a| a.request_id == request_id);
+
+        Ok(RetryAttemptResponse {
+            work_request: Some(work_request),
+            attempt,
+            deduplicated: false,
+        })
+    }
+
+    pub async fn resolve_uncertain_attempt(
+        self: &Arc<Self>,
+        req: ResolveUncertainAttemptRequest,
+    ) -> Result<ResolveUncertainAttemptResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let attempt_id = require_text(&req.attempt_id, "attempt_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let target_status = parse_uncertain_resolution(&req.resolution)?;
+        let note = req.note.trim().to_owned();
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": req.profile_id.trim(),
+            "attempt_id": attempt_id,
+            "resolution": target_status,
+            "note": note,
+        }));
+        let ws_db = self.workspaces.open(&ws_id)?;
+
+        if let Some(receipt_json) = ws_db.with_conn(|conn| {
+            lookup_receipt(
+                conn,
+                &command_id,
+                "resolve_uncertain_attempt",
+                &payload_hash,
+            )
+        })? {
+            return load_resolve_receipt_response(&ws_db, &receipt_json);
+        }
+
+        let info = ws_db.with_conn(|conn| load_attempt_execution_meta(conn, &attempt_id))?;
+        if info.status != "uncertain" {
+            return Err(HostError::FailedPrecondition(format!(
+                "attempt '{attempt_id}' is in status '{}', not 'uncertain'",
+                info.status
+            )));
+        }
+
+        // Gate live-host resolution on in-process dispatch/runtime ownership: if a runtime is
+        // still registered in `active_attempts` (e.g., dispatch has started, handle installation
+        // is still pending, or the provider has not yet emitted a terminal stop), signal
+        // force_kill and require stop confirmation before releasing repository write locks.
+        let live_rt = self
+            .active_attempts
+            .lock()
+            .expect("active_attempts lock")
+            .get(&attempt_id)
+            .cloned();
+        let mut live_pid_from_rt: Option<(u32, i64)> = None;
+        if let Some(rt) = live_rt {
+            rt.request_force_kill();
+            let wait_ms = std::env::var("DEVCROFT_NEXT_RESOLVE_WAIT_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(500);
+            if !rt
+                .wait_provider_stopped(Duration::from_millis(wait_ms))
+                .await
+            {
+                return Err(HostError::FailedPrecondition(format!(
+                    "in-process provider for uncertain attempt '{attempt_id}' is still active or completing dispatch; wait for stop confirmation before releasing write locks"
+                )));
+            }
+            live_pid_from_rt = rt.process_info();
+        }
+
+        // Re-check persisted PID if `info.process_pid` was empty (the live dispatcher may have
+        // persisted it while stopping) and confirm any external OS process group is dead before
+        // releasing repository write locks.
+        let (effective_pid, effective_start_ms) = if info.process_pid.filter(|&p| p > 0).is_some() {
+            (info.process_pid, info.process_start_ms)
+        } else {
+            let refreshed = ws_db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT process_pid, process_start_ms FROM attempts WHERE attempt_id = ?1",
+                    params![attempt_id],
+                    |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+                )
+                .optional()
+                .map_err(Into::into)
+            })?;
+            match refreshed {
+                Some((Some(p), start_ms)) if p > 0 => (Some(p), start_ms),
+                _ => match live_pid_from_rt {
+                    Some((p, start_ms)) if p > 0 => (Some(p as i64), Some(start_ms)),
+                    _ => (None, None),
+                },
+            }
+        };
+
+        if let Some(pid) = effective_pid.filter(|&p| p > 0) {
+            let pid_u32 = pid as u32;
+            let start_ms = effective_start_ms;
+            let still_alive = tokio::task::spawn_blocking(move || {
+                if !is_attempt_process_still_alive(pid_u32, start_ms) {
+                    return false;
+                }
+                let _ = terminate_process_group(pid_u32, Duration::from_secs(2));
+                is_attempt_process_still_alive(pid_u32, start_ms)
+            })
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("process check worker: {err}")))?;
+            if still_alive {
+                return Err(HostError::FailedPrecondition(format!(
+                    "process {pid} for uncertain attempt '{attempt_id}' is still alive; stop it before releasing write locks"
+                )));
+            }
+        }
+
+        let ws_dir = ws_db.workspace_dir().to_path_buf();
+        let locked_repo_ids = ws_db.with_conn(|conn| {
+            let mut ids: Vec<String> = Vec::new();
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id FROM task_repos WHERE write_lock_attempt_id = ?1
+                 UNION
+                 SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![attempt_id], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                ids.push(row?);
+            }
+            Ok(ids)
+        })?;
+
+        let checkout_locks = Arc::clone(&self.checkout_io_locks);
+        let ws_db_bg = Arc::clone(&ws_db);
+        let events_bg = Arc::clone(&self.events);
+        let ws_id_bg = ws_id.clone();
+        let attempt_id_bg = attempt_id.clone();
+        let command_id_bg = command_id.clone();
+        let payload_hash_bg = payload_hash.clone();
+        let note_bg = note.clone();
+        let task_id_opt = info.task_id.clone();
+        let conversation_id = info.conversation_id.clone();
+        let request_id = info.request_id.clone();
+        let provider_instance_id = info.provider_instance_id.clone();
+        let cwd = info.cwd.clone();
+        let temp_dir = info.temp_dir.clone();
+
+        let orchestrator = Arc::clone(self);
+        let ws_id_task = ws_id.clone();
+        let attempt_id_task = attempt_id.clone();
+        let task_id_post = info.task_id.clone();
+        let conv_id_post = info.conversation_id.clone();
+
+        // Execute the commit + post-commit cleanup/rescheduling inside a host-owned task so
+        // dropping the caller's RPC future never strands scratch cleanup, Inbox resolution, or
+        // queued follow-ups after locks are released.
+        let handle = tokio::spawn(async move {
+            let (attempt_record, released_repos, expired_rr_ids, deduplicated) =
+                tokio::task::spawn_blocking(move || -> Result<_, HostError> {
+                    let lock_task_id = task_id_opt.as_deref().unwrap_or("");
+                    checkout_locks.with_repo_io_locks(&ws_id_bg, lock_task_id, &locked_repo_ids, || {
+                        let baselines = ws_db_bg.list_attempt_checkpoints(&attempt_id_bg)?;
+                        let mut checkpoint_results = Vec::with_capacity(baselines.len());
+                        let mut checkpoint_notes = Vec::new();
+                        for cp in &baselines {
+                            let repo_path = ws_dir.join(&cp.canonical_rel_path);
+                            match finalize_checkpoint_on_disk(
+                                &repo_path,
+                                &attempt_id_bg,
+                                &cp.before_oid,
+                                &cp.before_head_oid,
+                            ) {
+                                Ok(outcome) => {
+                                    checkpoint_results.push((cp.clone(), Some(outcome)));
+                                }
+                                Err(err) => {
+                                    checkpoint_notes.push(format!(
+                                        "checkpoint reconcile skipped for '{}': {err:#}",
+                                        cp.canonical_rel_path
+                                    ));
+                                    checkpoint_results.push((cp.clone(), None));
+                                }
+                            }
+                        }
+
+                        let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
+                        let ((attempt, released_repos, expired_rr_ids, deduplicated), _) =
+                            ws_db_bg.with_tx_post_commit(
+                                |tx| {
+                                    if let Some(receipt_json) = lookup_receipt(
+                                        tx,
+                                        &command_id_bg,
+                                        "resolve_uncertain_attempt",
+                                        &payload_hash_bg,
+                                    )? {
+                                        let parsed: Value = serde_json::from_str(&receipt_json)?;
+                                        let released: Vec<String> = parsed
+                                            .get("released_repos")
+                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                            .unwrap_or_default();
+                                        let att = load_attempt_record(tx, &attempt_id_bg)?;
+                                        return Ok(((att, released, Vec::new(), true), Vec::new()));
+                                    }
+
+                                    let cur_status: Option<String> = tx
+                                        .query_row(
+                                            "SELECT status FROM attempts WHERE attempt_id = ?1",
+                                            params![attempt_id_bg],
+                                            |r| r.get(0),
+                                        )
+                                        .optional()?;
+                                    if cur_status.as_deref() != Some("uncertain") {
+                                        return Err(HostError::FailedPrecondition(format!(
+                                            "attempt '{}' is in status '{}', not 'uncertain'",
+                                            attempt_id_bg,
+                                            cur_status.as_deref().unwrap_or("missing")
+                                        )));
+                                    }
+
+                                    for (cp, outcome) in &checkpoint_results {
+                                        match outcome {
+                                            Some(FinalizedCheckpoint::Changed {
+                                                after_ref,
+                                                after_oid,
+                                                head_oid,
+                                            }) => {
+                                                tx.execute(
+                                                    "UPDATE attempt_checkpoints
+                                                     SET after_ref = ?1, after_oid = ?2, head_oid = ?3
+                                                     WHERE attempt_id = ?4 AND workspace_repo_id = ?5",
+                                                    params![
+                                                        after_ref,
+                                                        after_oid,
+                                                        head_oid,
+                                                        attempt_id_bg,
+                                                        cp.workspace_repo_id
+                                                    ],
+                                                )?;
+                                            }
+                                            Some(FinalizedCheckpoint::Unchanged) => {
+                                                tx.execute(
+                                                    "DELETE FROM attempt_checkpoints
+                                                     WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                                                    params![attempt_id_bg, cp.workspace_repo_id],
+                                                )?;
+                                                refs_to_delete.push((
+                                                    ws_dir.join(&cp.canonical_rel_path),
+                                                    cp.before_ref.clone(),
+                                                ));
+                                            }
+                                            None => {}
+                                        }
+                                    }
+
+                                    let now = now_ms();
+                                    let expired_rr_ids = expire_pending_runtime_requests_in_tx(
+                                        tx,
+                                        &attempt_id_bg,
+                                        "expired",
+                                        now,
+                                    )?;
+
+                                    let mut released_stmt = tx.prepare(
+                                        "SELECT wr.repo_name
+                                         FROM task_repos tr
+                                         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                                         WHERE tr.write_lock_attempt_id = ?1
+                                         ORDER BY wr.repo_name ASC",
+                                    )?;
+                                    let released_repos: Vec<String> = released_stmt
+                                        .query_map(params![attempt_id_bg], |r| r.get(0))?
+                                        .collect::<Result<Vec<_>, _>>()?;
+                                    drop(released_stmt);
+
+                                    tx.execute(
+                                        "UPDATE task_repos
+                                         SET write_lock_attempt_id = NULL, updated_at_ms = ?1
+                                         WHERE write_lock_attempt_id = ?2",
+                                        params![now, attempt_id_bg],
+                                    )?;
+
+                                    let mut summary_parts = Vec::new();
+                                    if !note_bg.is_empty() {
+                                        summary_parts.push(note_bg.clone());
+                                    }
+                                    if !checkpoint_notes.is_empty() {
+                                        summary_parts.push(checkpoint_notes.join("; "));
+                                    }
+                                    let summary = if summary_parts.is_empty() {
+                                        format!("Resolved uncertain attempt as {target_status}")
+                                    } else {
+                                        summary_parts.join(" | ")
+                                    };
+
+                                    tx.execute(
+                                        "UPDATE attempts
+                                         SET status = ?1,
+                                             summary = CASE WHEN summary = '' THEN ?2 ELSE summary || ' | ' || ?2 END,
+                                             completed_at_ms = COALESCE(completed_at_ms, ?3)
+                                         WHERE attempt_id = ?4",
+                                        params![target_status, summary, now, attempt_id_bg],
+                                    )?;
+                                    tx.execute(
+                                        "UPDATE work_requests
+                                         SET status = ?1, updated_at_ms = ?2
+                                         WHERE request_id = ?3",
+                                        params![target_status, now, request_id],
+                                    )?;
+
+                                    clear_native_session_in_tx(
+                                        tx,
+                                        &conversation_id,
+                                        &provider_instance_id,
+                                        &cwd,
+                                    )?;
+
+                                    let mut evts = Vec::new();
+                                    evts.push(append_stream_event(
+                                        tx,
+                                        &format!("conversation:{conversation_id}"),
+                                        "attempt_uncertain_resolved",
+                                        &json!({
+                                            "conversation_id": conversation_id,
+                                            "request_id": request_id,
+                                            "attempt_id": attempt_id_bg,
+                                            "status": target_status,
+                                            "released_repos": released_repos,
+                                        }),
+                                    )?);
+                                    if !released_repos.is_empty() {
+                                        evts.push(append_stream_event(
+                                            tx,
+                                            &format!("workspace:{ws_id_bg}"),
+                                            "task_repo_locks_changed",
+                                            &json!({
+                                                "task_id": task_id_opt,
+                                                "attempt_id": attempt_id_bg,
+                                                "released_repos": released_repos,
+                                            }),
+                                        )?);
+                                    }
+
+                                    insert_receipt(
+                                        tx,
+                                        &command_id_bg,
+                                        "resolve_uncertain_attempt",
+                                        &payload_hash_bg,
+                                        &json!({
+                                            "attempt_id": attempt_id_bg,
+                                            "released_repos": released_repos,
+                                        })
+                                        .to_string(),
+                                    )?;
+
+                                    let att = load_attempt_record(tx, &attempt_id_bg)?;
+                                    Ok(((att, released_repos, expired_rr_ids, false), evts))
+                                },
+                                |(_, evts)| {
+                                    for evt in evts {
+                                        events_bg.publish_workspace(&ws_id_bg, evt.clone());
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+
+                        for (repo_path, before_ref) in refs_to_delete {
+                            let _ = delete_checkpoint_ref(&repo_path, &before_ref);
+                        }
+
+                        Ok((attempt, released_repos, expired_rr_ids, deduplicated))
+                    })
+                })
+                .await
+                .map_err(|err| {
+                    HostError::Internal(anyhow::anyhow!("resolve uncertain worker: {err}"))
+                })??;
+
+            if !deduplicated {
+                if !temp_dir.trim().is_empty() {
+                    let _ = remove_scratch_dir(Path::new(&temp_dir));
+                }
+                let _ = orchestrator.inbox.resolve_live_source(
+                    &ws_id_task,
+                    "uncertain_attempt",
+                    &attempt_id_task,
+                );
+                for rr_id in expired_rr_ids {
+                    let _ = orchestrator.inbox.resolve_live_source(
+                        &ws_id_task,
+                        "runtime_request",
+                        &rr_id,
+                    );
+                }
+                if let Some(tid) = task_id_post.as_deref() {
+                    let _ = orchestrator
+                        .workspace_manager
+                        .materialize_pending_task_repos(&ws_id_task, tid);
+                    orchestrator.schedule_task(&ws_id_task, tid).await;
+                } else {
+                    let _ = orchestrator
+                        .try_admit_conversation(&ws_id_task, &conv_id_post)
+                        .await;
+                }
+            }
+
+            Ok::<_, HostError>(ResolveUncertainAttemptResponse {
+                attempt: Some(attempt_record),
+                released_repos,
+                deduplicated,
+            })
+        });
+
+        handle
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("resolve uncertain task: {err}")))?
+    }
+
+    pub async fn answer_request(
+        self: &Arc<Self>,
+        req: AnswerRequestRequest,
+    ) -> Result<AnswerRequestResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let runtime_request_id =
+            require_text(&req.runtime_request_id, "runtime_request_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let decision = req.decision.trim().to_owned();
+        let answer_json = validate_json_value_or_empty(&req.answer_json, "answer_json")?;
+        if decision.is_empty() && answer_json == "{}" {
+            return Err(HostError::InvalidArgument(
+                "either decision or answer_json is required".to_owned(),
+            ));
+        }
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": req.profile_id.trim(),
+            "runtime_request_id": runtime_request_id,
+            "decision": decision,
+            "answer_json": answer_json,
+        }));
+        let ws_db = self.workspaces.open(&ws_id)?;
+
+        if ws_db
+            .with_conn(|conn| lookup_receipt(conn, &command_id, "answer_request", &payload_hash))?
+            .is_some()
+        {
+            let record =
+                ws_db.with_conn(|conn| load_runtime_request_record(conn, &runtime_request_id))?;
+            return Ok(AnswerRequestResponse {
+                request: Some(record),
+                deduplicated: true,
+            });
+        }
+
+        let (attempt_id, native_request_id) = ws_db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT attempt_id, native_request_id FROM runtime_requests WHERE runtime_request_id = ?1",
+                params![runtime_request_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                HostError::NotFound(format!("runtime_request '{runtime_request_id}' was not found"))
+            })
+        })?;
+
+        let runtime = self
+            .active_attempts
+            .lock()
+            .expect("active_attempts lock")
+            .get(&attempt_id)
+            .cloned()
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(format!(
+                    "attempt '{attempt_id}' is no longer live; cannot deliver answer"
+                ))
+            })?;
+
+        let ((record, deduplicated), _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, &command_id, "answer_request", &payload_hash)?.is_some() {
+                    let rec = load_runtime_request_record(tx, &runtime_request_id)?;
+                    return Ok(((rec, true), Vec::new()));
+                }
+
+                let row: Option<(String, String, String)> = tx
+                    .query_row(
+                        "SELECT rr.status, rr.conversation_id, a.status
+                         FROM runtime_requests rr
+                         JOIN attempts a ON a.attempt_id = rr.attempt_id
+                         WHERE rr.runtime_request_id = ?1",
+                        params![runtime_request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((rr_status, conversation_id, att_status)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "runtime_request '{runtime_request_id}' was not found"
+                    )));
+                };
+                if rr_status != "pending" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "runtime_request '{runtime_request_id}' is already '{rr_status}'"
+                    )));
+                }
+                if !matches!(
+                    att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "attempt '{attempt_id}' in status '{att_status}' cannot accept answers"
+                    )));
+                }
+
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE runtime_requests
+                     SET status = 'answered', decision = ?1, answer_json = ?2, resolved_at_ms = ?3
+                     WHERE runtime_request_id = ?4",
+                    params![decision, answer_json, now, runtime_request_id],
+                )?;
+
+                let remaining_pending: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM runtime_requests
+                     WHERE attempt_id = ?1 AND status = 'pending'",
+                    params![attempt_id],
+                    |r| r.get(0),
+                )?;
+                if remaining_pending == 0 && att_status == "waiting_for_input" {
+                    tx.execute(
+                        "UPDATE attempts SET status = 'running' WHERE attempt_id = ?1",
+                        params![attempt_id],
+                    )?;
+                }
+
+                let mut evts = Vec::new();
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "runtime_request_answered",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "attempt_id": attempt_id,
+                        "runtime_request_id": runtime_request_id,
+                        "decision": decision,
+                    }),
+                )?);
+                insert_receipt(
+                    tx,
+                    &command_id,
+                    "answer_request",
+                    &payload_hash,
+                    &json!({ "runtime_request_id": runtime_request_id }).to_string(),
+                )?;
+                let rec = load_runtime_request_record(tx, &runtime_request_id)?;
+                Ok(((rec, false), evts))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events.publish_workspace(&ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        if !deduplicated {
+            let _ = runtime.answer_request(&native_request_id, &decision, &answer_json);
+            let _ = self
+                .inbox
+                .resolve_live_source(&ws_id, "runtime_request", &runtime_request_id);
+        }
+
+        Ok(AnswerRequestResponse {
+            request: Some(record),
+            deduplicated,
+        })
+    }
+
+    /// Scans all conversations in `task_id` with queued work requests (oldest-first) and admits
+    /// every eligible conversation whose required repos are unlocked.
+    pub async fn schedule_task(self: &Arc<Self>, workspace_id: &str, task_id: &str) {
+        let Ok(ws_db) = self.workspaces.open(workspace_id) else {
+            return;
+        };
+        let conv_ids: Vec<String> = ws_db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT wr.conversation_id
+                     FROM work_requests wr
+                     JOIN conversations c ON c.conversation_id = wr.conversation_id
+                     WHERE c.task_id = ?1 AND wr.status = 'queued'
+                     GROUP BY wr.conversation_id
+                     ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
+                )?;
+                let ids = stmt
+                    .query_map(params![task_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ids)
+            })
+            .unwrap_or_default();
+
+        for conv_id in conv_ids {
+            if let Err(err) = self.try_admit_conversation(workspace_id, &conv_id).await {
+                eprintln!(
+                    "Orchestrator failed to admit queued work for conversation '{conv_id}': {err}"
+                );
+            }
+        }
+    }
+
+    /// Attempts to admit the oldest queued `work_request` for `conversation_id`.
+    /// Runs admission through provider launch in a host-owned Tokio task so cancelling/dropping
+    /// the caller's RPC future while checkpoint capture or DB admission is in flight can never
+    /// orphan a committed `dispatching` attempt or its repository write locks.
+    /// Returns `Ok(Some(attempt))` if an attempt was committed and dispatched, or `Ok(None)` if
+    /// queued work is blocked by per-conversation serialization, repo write locks, or cleanup.
+    pub async fn try_admit_conversation(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        conversation_id: &str,
+    ) -> Result<Option<AttemptRecord>, HostError> {
+        let orchestrator = Arc::clone(self);
+        let ws_id = workspace_id.to_owned();
+        let conv_id = conversation_id.to_owned();
+        let handle = tokio::spawn(async move {
+            let prepared = orchestrator
+                .prepare_and_commit_admission(&ws_id, &conv_id)
+                .await?;
+            let Some(dispatch) = prepared else {
+                return Ok(None);
+            };
+            let attempt_record = dispatch.attempt_record.clone();
+            orchestrator.spawn_dispatched_attempt(dispatch).await;
+            Ok(Some(attempt_record))
+        });
+        handle
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("admission task panicked: {err}")))?
+    }
+
+    async fn prepare_and_commit_admission(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        conversation_id: &str,
+    ) -> Result<Option<PreparedDispatch>, HostError> {
+        let ws_db = self.workspaces.open(workspace_id)?;
+
+        // Load profile once (lock order: host.db before workspace.db / checkout locks).
+        let (profile_id, routing_rules_json, repo_index_md) = ws_db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT profile_id, routing_rules_json, repo_index_md FROM workspace_meta LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| {
+                HostError::NotFound(format!("workspace '{workspace_id}' metadata missing"))
+            })
+        })?;
+        let profile = self.profiles.get(&profile_id)?;
+
+        // Peek conversation task_id to materialize any deferred pending checkouts first.
+        let task_id_opt: Option<String> = ws_db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT task_id FROM conversations WHERE conversation_id = ?1",
+                params![conversation_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                HostError::NotFound(format!("conversation '{conversation_id}' was not found"))
+            })
+        })?;
+        if let Some(tid) = task_id_opt.as_deref() {
+            let _ = self
+                .workspace_manager
+                .materialize_pending_task_repos(workspace_id, tid);
+        }
+
+        let host_id = self.host_id.clone();
+        let ws_id_owned = workspace_id.to_owned();
+        let conv_id_owned = conversation_id.to_owned();
+        let checkout_locks = Arc::clone(&self.checkout_io_locks);
+        let events = Arc::clone(&self.events);
+        let admission_hook = self
+            .test_hooks()
+            .and_then(|h| h.inside_admission_worker.clone());
+
+        tokio::task::spawn_blocking(move || {
+            if let Some(hook) = admission_hook {
+                hook(&conv_id_owned);
+            }
+            let admit_fn = || {
+                admit_conversation_locked(
+                    &host_id,
+                    &ws_id_owned,
+                    &conv_id_owned,
+                    &ws_db,
+                    &profile,
+                    &routing_rules_json,
+                    &repo_index_md,
+                    &checkout_locks,
+                    &events,
+                )
+            };
+            if let Some(tid) = task_id_opt.as_deref() {
+                checkout_locks.with_task_layout_lock(&ws_id_owned, tid, admit_fn)
+            } else {
+                admit_fn()
+            }
+        })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("admission worker: {err}")))?
+    }
+
+    fn spawn_dispatched_attempt<'a>(
+        self: &'a Arc<Self>,
+        dispatch: PreparedDispatch,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let (stopped_tx, _) = watch::channel(false);
+            let runtime = Arc::new(ActiveAttemptRuntime {
+                workspace_id: dispatch.workspace_id.clone(),
+                task_id: dispatch.task_id.clone(),
+                conversation_id: dispatch.conversation_id.clone(),
+                request_id: dispatch.request_id.clone(),
+                attempt_id: dispatch.attempt_id.clone(),
+                driver: dispatch.driver,
+                cancel_grace_ms: dispatch.cancel_grace_ms,
+                handle: Mutex::new(None),
+                process_pid: Mutex::new(None),
+                cancel_requested: AtomicBool::new(false),
+                force_kill_requested: AtomicBool::new(false),
+                watchdog_started: AtomicBool::new(false),
+                settled: AtomicBool::new(false),
+                stopped_tx,
+            });
+
+            let hooks = self.test_hooks();
+            if let Some(hook) = hooks
+                .as_ref()
+                .and_then(|h| h.before_runtime_registered.clone())
+            {
+                hook(&dispatch.attempt_id);
+            }
+
+            self.active_attempts
+                .lock()
+                .expect("active_attempts lock")
+                .insert(dispatch.attempt_id.clone(), Arc::clone(&runtime));
+
+            if let Some(hook) = hooks
+                .as_ref()
+                .and_then(|h| h.after_runtime_registered.clone())
+            {
+                hook(&dispatch.attempt_id);
+            }
+
+            // Fast-path check before materializing launch context if CancelAttempt already won.
+            let ws_db = match self.workspaces.open(&dispatch.workspace_id) {
+                Ok(ws_db) => ws_db,
+                Err(err) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        eprintln!(
+                            "Failed to reopen workspace '{}' for attempt '{}': {err}",
+                            dispatch.workspace_id, dispatch.attempt_id
+                        );
+                    }
+                    return;
+                }
+            };
+            let already_cancelling = ws_db
+                .with_conn(|conn| {
+                    let st: Option<String> = conn
+                        .query_row(
+                            "SELECT status FROM attempts WHERE attempt_id = ?1",
+                            params![dispatch.attempt_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    Ok(st.as_deref() == Some("cancelling"))
+                })
+                .unwrap_or(false);
+            if already_cancelling {
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                if runtime.try_claim_settlement() {
+                    self.settle_confirmed_attempt(
+                        &dispatch,
+                        SettlementOutcome::Cancelled {
+                            partial_text: String::new(),
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+
+            let launch_context = match LaunchContextMaterializer::materialize(&LaunchContextInput {
+                conversation_kind: db_kind_to_context(&dispatch.conversation_kind),
+                profile_instructions_md: dispatch.profile_instructions_md.clone(),
+                profile_skills_dir: dispatch.profile_skills_dir.clone(),
+                workspace_dir: Some(dispatch.workspace_dir.clone()),
+                workspace_routing_rules_json: dispatch.routing_rules_json.clone(),
+                repo_index_md: dispatch.repo_index_md.clone(),
+                task_repos_root: dispatch.task_repos_root.clone(),
+                locked_repos: dispatch.locked_repos.clone(),
+                read_only_sibling_repos: dispatch.read_only_sibling_repos.clone(),
+                conversation_handoff: dispatch.conversation_handoff.clone(),
+                extra_instructions_md: dispatch.extra_instructions_md.clone(),
+            }) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        self.settle_confirmed_attempt(
+                            &dispatch,
+                            SettlementOutcome::Failed {
+                                message: format!("failed to materialize launch context: {err:#}"),
+                                partial_text: String::new(),
+                            },
+                        )
+                        .await;
+                    }
+                    return;
+                }
+            };
+
+            // Durable launch-start boundary: commit `launch_started_at_ms` BEFORE invoking the
+            // provider adapter (and strictly while `status = 'dispatching'`).
+            // - If CancelAttempt already committed `status = 'cancelling'`, 0 rows are updated so
+            //   we settle cleanly as Cancelled without ever spawning a provider process.
+            // - Once committed, any crash before `(process_pid, process_start_ms)` is persisted is
+            //   recovered as `uncertain` (retaining write locks) rather than falsely unspawned.
+            let launch_boundary = ws_db.with_tx(|tx| {
+                let now = now_ms();
+                let updated = tx.execute(
+                    "UPDATE attempts
+                     SET launch_started_at_ms = ?1
+                     WHERE attempt_id = ?2 AND status = 'dispatching'",
+                    params![now, dispatch.attempt_id],
+                )?;
+                Ok(updated > 0)
+            });
+            match launch_boundary {
+                Ok(true) => {}
+                Ok(false) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        self.settle_confirmed_attempt(
+                            &dispatch,
+                            SettlementOutcome::Cancelled {
+                                partial_text: String::new(),
+                            },
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                Err(err) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        self.settle_confirmed_attempt(
+                            &dispatch,
+                            SettlementOutcome::Failed {
+                                message: format!(
+                                    "failed to record provider launch boundary: {err}"
+                                ),
+                                partial_text: String::new(),
+                            },
+                        )
+                        .await;
+                    }
+                    return;
+                }
+            }
+
+            if let Some(hook) = hooks
+                .as_ref()
+                .and_then(|h| h.before_provider_dispatch.clone())
+            {
+                hook(&dispatch.attempt_id);
+            }
+
+            // Never launch a provider after cancellation or watchdog settlement has already won.
+            if runtime.is_settled() {
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                return;
+            }
+            if runtime.cancel_requested.load(Ordering::Acquire) {
+                runtime.mark_provider_stopped();
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                if runtime.try_claim_settlement() {
+                    self.settle_confirmed_attempt(
+                        &dispatch,
+                        SettlementOutcome::Cancelled {
+                            partial_text: String::new(),
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+
+            let turn_req = DispatchTurnRequest {
+                attempt_id: dispatch.attempt_id.clone(),
+                conversation_id: dispatch.conversation_id.clone(),
+                provider_instance_id: dispatch.provider_instance_id.clone(),
+                account: dispatch.account.clone(),
+                cwd: dispatch.cwd.clone(),
+                temp_dir: dispatch.temp_dir.clone(),
+                sandbox: dispatch.sandbox.clone(),
+                approval_policy: dispatch.approval_policy,
+                model: non_empty(&dispatch.model).map(str::to_owned),
+                effort: non_empty(&dispatch.effort).map(str::to_owned),
+                prompt: dispatch.prompt.clone(),
+                launch_context,
+                resume_session: dispatch.resume_session.clone(),
+                mcp_servers: Vec::new(),
+                options_json: dispatch.options_json.clone(),
+                ephemeral: false,
+            };
+
+            let (event_tx, event_rx) = mpsc::unbounded_channel();
+            let dispatch_res = match dispatch.driver {
+                ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
+                ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
+                other => Err(anyhow::anyhow!(
+                    "provider '{}' is not enabled in Milestone 2",
+                    other.as_str()
+                )),
+            };
+
+            let handle = match dispatch_res {
+                Ok(handle) => handle,
+                Err(err) => {
+                    runtime.mark_provider_stopped();
+                    self.active_attempts
+                        .lock()
+                        .expect("active_attempts lock")
+                        .remove(&dispatch.attempt_id);
+                    if runtime.try_claim_settlement() {
+                        self.settle_confirmed_attempt(
+                            &dispatch,
+                            SettlementOutcome::Failed {
+                                message: format!("failed to dispatch provider turn: {err:#}"),
+                                partial_text: String::new(),
+                            },
+                        )
+                        .await;
+                    }
+                    return;
+                }
+            };
+
+            if hooks
+                .as_ref()
+                .and_then(|h| h.simulate_crash_before_pid_persist.as_ref())
+                .is_some_and(|hook| hook(&dispatch.attempt_id))
+            {
+                // Intentionally leave `workspace.db` with `launch_started_at_ms IS NOT NULL` and
+                // `process_pid IS NULL` without driving events, simulating a host crash right
+                // between provider spawn and PID persistence.
+                self.active_attempts
+                    .lock()
+                    .expect("active_attempts lock")
+                    .remove(&dispatch.attempt_id);
+                drop(handle);
+                return;
+            }
+
+            if let Some(hook) = hooks
+                .as_ref()
+                .and_then(|h| h.after_provider_dispatch_before_handle_install.clone())
+            {
+                hook(&dispatch.attempt_id);
+            }
+
+            runtime.set_handle(handle);
+            if let Some((pid, start_ms)) = runtime.process_info() {
+                let _ = ws_db.with_tx(|tx| {
+                    tx.execute(
+                        "UPDATE attempts
+                         SET process_pid = COALESCE(process_pid, ?1),
+                             process_start_ms = COALESCE(process_start_ms, ?2)
+                         WHERE attempt_id = ?3",
+                        params![pid as i64, start_ms, dispatch.attempt_id],
+                    )?;
+                    Ok(())
+                });
+            }
+            if runtime.cancel_requested.load(Ordering::Acquire) && !runtime.is_settled() {
+                self.ensure_cancel_watchdog(Arc::clone(&runtime));
+            }
+
+            let orchestrator = Arc::clone(self);
+            tokio::spawn(async move {
+                orchestrator
+                    .drive_attempt_events(dispatch, runtime, event_rx)
+                    .await;
+            });
+        })
+    }
+
+    fn ensure_cancel_watchdog(self: &Arc<Self>, runtime: Arc<ActiveAttemptRuntime>) {
+        if runtime.watchdog_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let orchestrator = Arc::clone(self);
+        tokio::spawn(async move {
+            let grace = if runtime.driver == ProviderDriver::Codex {
+                // Allow CodexAdapter's own turn/interrupt + SIGTERM + SIGKILL shutdown path to
+                // emit a clean terminal or StopUnconfirmed event before watchdog escalation.
+                Duration::from_millis(runtime.cancel_grace_ms.saturating_add(2_500))
+            } else {
+                Duration::from_millis(runtime.cancel_grace_ms)
+            };
+            tokio::time::sleep(grace).await;
+            if runtime.is_settled() {
+                return;
+            }
+            runtime.request_force_kill();
+
+            let kill_wait_ms = std::env::var("DEVCROFT_NEXT_FORCE_KILL_WAIT_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(FORCE_KILL_SETTLE_WAIT_MS);
+            tokio::time::sleep(Duration::from_millis(kill_wait_ms)).await;
+            if runtime.is_settled() {
+                return;
+            }
+
+            if runtime.try_claim_settlement() {
+                // Intentionally KEEP `runtime` registered in `active_attempts` until the
+                // dispatcher / event driver confirms the provider actually stopped so
+                // `ResolveUncertainAttempt` in the live host never releases locks while the
+                // provider can still write.
+                if let Ok(ws_db) = orchestrator.workspaces.open(&runtime.workspace_id) {
+                    let pid = runtime.process_info().map(|(p, _)| p as i64);
+                    let cwd = ws_db
+                        .with_conn(|conn| {
+                            conn.query_row(
+                                "SELECT cwd FROM attempts WHERE attempt_id = ?1",
+                                params![runtime.attempt_id],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()
+                            .map_err(Into::into)
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let pi_id = ws_db
+                        .with_conn(|conn| {
+                            conn.query_row(
+                                "SELECT provider_instance_id FROM work_requests WHERE request_id = ?1",
+                                params![runtime.request_id],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()
+                            .map_err(Into::into)
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let _ = orchestrator.mark_attempt_uncertain_db(
+                        &ws_db,
+                        &runtime.workspace_id,
+                        runtime.task_id.as_deref(),
+                        &runtime.conversation_id,
+                        &runtime.request_id,
+                        &runtime.attempt_id,
+                        &pi_id,
+                        &cwd,
+                        pid,
+                        "cancel timed out after force_kill; stop could not be confirmed",
+                    );
+                }
+            }
+        });
+    }
+
+    async fn drive_attempt_events(
+        self: &Arc<Self>,
+        dispatch: PreparedDispatch,
+        runtime: Arc<ActiveAttemptRuntime>,
+        mut rx: mpsc::UnboundedReceiver<ProviderEvent>,
+    ) {
+        let mut streamed_text = String::new();
+        let mut terminal: Option<Result<SettlementOutcome, (Option<i64>, String)>> = None;
+
+        while let Some(event) = rx.recv().await {
+            if runtime.is_settled() {
+                // Attempt was already transitioned (e.g., watchdog marked `uncertain`), so keep
+                // draining until the provider actually emits its terminal stop or closes the
+                // channel—persisting any late `ProcessStarted` PID along the way.
+                match event {
+                    ProviderEvent::ProcessStarted {
+                        process_pid,
+                        process_start_ms,
+                    } => {
+                        runtime.record_process(process_pid, process_start_ms);
+                        if process_pid > 0
+                            && let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id)
+                        {
+                            let _ = ws_db.with_tx(|tx| {
+                                tx.execute(
+                                    "UPDATE attempts
+                                     SET process_pid = COALESCE(process_pid, ?1),
+                                         process_start_ms = COALESCE(process_start_ms, ?2)
+                                     WHERE attempt_id = ?3",
+                                    params![
+                                        process_pid as i64,
+                                        process_start_ms,
+                                        dispatch.attempt_id
+                                    ],
+                                )?;
+                                Ok(())
+                            });
+                        }
+                    }
+                    ProviderEvent::Completed { .. }
+                    | ProviderEvent::Cancelled
+                    | ProviderEvent::Failed { .. }
+                    | ProviderEvent::StopUnconfirmed { .. } => {
+                        break;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match event {
+                ProviderEvent::ProcessStarted {
+                    process_pid,
+                    process_start_ms,
+                } => {
+                    runtime.record_process(process_pid, process_start_ms);
+                    if process_pid > 0
+                        && let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id)
+                    {
+                        let _ = ws_db.with_tx(|tx| {
+                            tx.execute(
+                                "UPDATE attempts
+                                 SET process_pid = ?1, process_start_ms = ?2
+                                 WHERE attempt_id = ?3",
+                                params![process_pid as i64, process_start_ms, dispatch.attempt_id],
+                            )?;
+                            Ok(())
+                        });
+                    }
+                }
+                ProviderEvent::Acknowledged {
+                    native_conversation_id,
+                    native_turn_id,
+                    cwd,
+                } => {
+                    if let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) {
+                        let cwd_str = cwd.to_string_lossy().into_owned();
+                        let _ = ws_db.with_tx_post_commit(
+                            |tx| {
+                                let now = now_ms();
+                                tx.execute(
+                                    "UPDATE attempts
+                                     SET status = CASE WHEN status = 'dispatching' THEN 'running' ELSE status END,
+                                         native_conversation_id = ?1,
+                                         native_turn_id = ?2,
+                                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?3)
+                                     WHERE attempt_id = ?4",
+                                    params![
+                                        native_conversation_id,
+                                        native_turn_id,
+                                        now,
+                                        dispatch.attempt_id
+                                    ],
+                                )?;
+                                if !native_conversation_id.trim().is_empty() {
+                                    upsert_native_session_in_tx(
+                                        tx,
+                                        &dispatch.conversation_id,
+                                        &dispatch.provider_instance_id,
+                                        &cwd_str,
+                                        &native_conversation_id,
+                                        now,
+                                    )?;
+                                }
+                                append_stream_event(
+                                    tx,
+                                    &format!("conversation:{}", dispatch.conversation_id),
+                                    "attempt_acknowledged",
+                                    &json!({
+                                        "conversation_id": dispatch.conversation_id,
+                                        "attempt_id": dispatch.attempt_id,
+                                        "native_conversation_id": native_conversation_id,
+                                        "native_turn_id": native_turn_id,
+                                    }),
+                                )
+                            },
+                            |evt| {
+                                self.events
+                                    .publish_workspace(&dispatch.workspace_id, evt.clone());
+                                Ok(())
+                            },
+                        );
+                    }
+                }
+                ProviderEvent::TextDelta { text } => {
+                    streamed_text.push_str(&text);
+                    // Ephemeral delta (`seq = 0`) never hits SQLite.
+                    self.events.publish_workspace(
+                        &dispatch.workspace_id,
+                        EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "text_delta".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "text": text,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        },
+                    );
+                }
+                ProviderEvent::ToolActivity { summary } => {
+                    self.events.publish_workspace(
+                        &dispatch.workspace_id,
+                        EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "tool_activity".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "summary": summary,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        },
+                    );
+                }
+                ProviderEvent::CommandCompleted {
+                    command,
+                    exit_code,
+                    output,
+                } => {
+                    self.events.publish_workspace(
+                        &dispatch.workspace_id,
+                        EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "command_completed".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "command": command,
+                                "exit_code": exit_code,
+                                "output": output,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        },
+                    );
+                }
+                ProviderEvent::RuntimeRequest {
+                    native_request_id,
+                    kind,
+                    title,
+                    detail,
+                    options,
+                    metadata_json: _,
+                } => {
+                    self.handle_runtime_request(
+                        &dispatch,
+                        &native_request_id,
+                        kind,
+                        &title,
+                        &detail,
+                        &options,
+                    );
+                }
+                ProviderEvent::Completed { final_text } => {
+                    let text = if final_text.is_empty() {
+                        streamed_text.clone()
+                    } else {
+                        final_text
+                    };
+                    terminal = Some(Ok(SettlementOutcome::Completed { final_text: text }));
+                    break;
+                }
+                ProviderEvent::Cancelled => {
+                    terminal = Some(Ok(SettlementOutcome::Cancelled {
+                        partial_text: streamed_text.clone(),
+                    }));
+                    break;
+                }
+                ProviderEvent::Failed { message } => {
+                    terminal = Some(Ok(SettlementOutcome::Failed {
+                        message,
+                        partial_text: streamed_text.clone(),
+                    }));
+                    break;
+                }
+                ProviderEvent::StopUnconfirmed {
+                    process_pid,
+                    message,
+                } => {
+                    let pid_opt = (process_pid > 0)
+                        .then_some(process_pid as i64)
+                        .or_else(|| runtime.process_info().map(|(p, _)| p as i64));
+                    terminal = Some(Err((pid_opt, message)));
+                    break;
+                }
+            }
+        }
+
+        // Provider has now emitted its terminal stop confirmation (or closed its event channel).
+        // Release in-process ownership before settling or returning so `ResolveUncertainAttempt`
+        // can observe confirmed stop.
+        runtime.mark_provider_stopped();
+        self.active_attempts
+            .lock()
+            .expect("active_attempts lock")
+            .remove(&dispatch.attempt_id);
+
+        if !runtime.try_claim_settlement() {
+            return;
+        }
+
+        match terminal {
+            Some(Ok(outcome)) => {
+                self.settle_confirmed_attempt(&dispatch, outcome).await;
+            }
+            Some(Err((pid_opt, message))) => {
+                if let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) {
+                    let _ = self.mark_attempt_uncertain_db(
+                        &ws_db,
+                        &dispatch.workspace_id,
+                        dispatch.task_id.as_deref(),
+                        &dispatch.conversation_id,
+                        &dispatch.request_id,
+                        &dispatch.attempt_id,
+                        &dispatch.provider_instance_id,
+                        &dispatch.cwd.to_string_lossy(),
+                        pid_opt,
+                        &message,
+                    );
+                }
+            }
+            None => {
+                // Event channel closed without an explicit terminal event.
+                let still_alive = runtime
+                    .process_info()
+                    .is_some_and(|(pid, start)| is_attempt_process_still_alive(pid, Some(start)));
+                if still_alive
+                    || (dispatch.driver != ProviderDriver::Scripted
+                        && runtime.process_info().is_none())
+                {
+                    if let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) {
+                        let _ = self.mark_attempt_uncertain_db(
+                            &ws_db,
+                            &dispatch.workspace_id,
+                            dispatch.task_id.as_deref(),
+                            &dispatch.conversation_id,
+                            &dispatch.request_id,
+                            &dispatch.attempt_id,
+                            &dispatch.provider_instance_id,
+                            &dispatch.cwd.to_string_lossy(),
+                            runtime.process_info().map(|(p, _)| p as i64),
+                            "provider event channel closed without confirming stop",
+                        );
+                    }
+                } else {
+                    self.settle_confirmed_attempt(
+                        &dispatch,
+                        SettlementOutcome::Interrupted {
+                            message: "provider event channel closed unexpectedly".to_owned(),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    fn handle_runtime_request(
+        &self,
+        dispatch: &PreparedDispatch,
+        native_request_id: &str,
+        kind: AgentRuntimeRequestKind,
+        title: &str,
+        detail: &str,
+        options: &[String],
+    ) {
+        let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) else {
+            return;
+        };
+        let options_json = serde_json::to_string(options).unwrap_or_else(|_| "[]".to_owned());
+        let kind_str = kind.as_str();
+        let inserted_id = ws_db
+            .with_tx_post_commit(
+                |tx| {
+                    let existing: Option<String> = tx
+                        .query_row(
+                            "SELECT runtime_request_id FROM runtime_requests
+                             WHERE attempt_id = ?1 AND native_request_id = ?2",
+                            params![dispatch.attempt_id, native_request_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if existing.is_some() {
+                        return Ok((None, Vec::new()));
+                    }
+
+                    let rr_id = format!("rr-{}", Uuid::new_v4());
+                    let now = now_ms();
+                    tx.execute(
+                        "INSERT INTO runtime_requests (
+                             runtime_request_id, attempt_id, conversation_id, native_request_id,
+                             kind, status, title, detail, options_json, decision, answer_json,
+                             created_at_ms, resolved_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, '', '', ?9, NULL)",
+                        params![
+                            rr_id,
+                            dispatch.attempt_id,
+                            dispatch.conversation_id,
+                            native_request_id,
+                            kind_str,
+                            title,
+                            detail,
+                            options_json,
+                            now
+                        ],
+                    )?;
+                    tx.execute(
+                        "UPDATE attempts
+                         SET status = CASE
+                             WHEN status IN ('dispatching', 'running') THEN 'waiting_for_input'
+                             ELSE status
+                         END
+                         WHERE attempt_id = ?1",
+                        params![dispatch.attempt_id],
+                    )?;
+
+                    let mut evts = Vec::new();
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{}", dispatch.conversation_id),
+                        "runtime_request_created",
+                        &json!({
+                            "conversation_id": dispatch.conversation_id,
+                            "attempt_id": dispatch.attempt_id,
+                            "runtime_request_id": rr_id,
+                            "kind": kind_str,
+                            "title": title,
+                            "detail": detail,
+                            "options": options,
+                        }),
+                    )?);
+                    Ok((Some(rr_id), evts))
+                },
+                |(_, evts)| {
+                    for evt in evts {
+                        self.events
+                            .publish_workspace(&dispatch.workspace_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )
+            .ok()
+            .and_then(|(id, _)| id);
+
+        if let Some(rr_id) = inserted_id {
+            let inbox_title = if title.trim().is_empty() {
+                format!("Pending {kind_str} request")
+            } else {
+                title.to_owned()
+            };
+            let _ = self.inbox.upsert_live_item(
+                &dispatch.workspace_id,
+                dispatch.task_id.as_deref().unwrap_or(""),
+                &dispatch.conversation_id,
+                "runtime_request",
+                &rr_id,
+                "attention",
+                &inbox_title,
+                detail,
+            );
+        }
+    }
+
+    async fn settle_confirmed_attempt(
+        self: &Arc<Self>,
+        dispatch: &PreparedDispatch,
+        outcome: SettlementOutcome,
+    ) {
+        let Ok(ws_db) = self.workspaces.open(&dispatch.workspace_id) else {
+            return;
+        };
+        let ws_dir = ws_db.workspace_dir().to_path_buf();
+        let ws_id = dispatch.workspace_id.clone();
+        let task_id = dispatch.task_id.clone();
+        let conv_id = dispatch.conversation_id.clone();
+        let req_id = dispatch.request_id.clone();
+        let att_id = dispatch.attempt_id.clone();
+        let pi_id = dispatch.provider_instance_id.clone();
+        let cwd_str = dispatch.cwd.to_string_lossy().into_owned();
+        let checkout_locks = Arc::clone(&self.checkout_io_locks);
+        let events = Arc::clone(&self.events);
+        let ws_db_bg = Arc::clone(&ws_db);
+
+        let settle_res = tokio::task::spawn_blocking(move || {
+            finalize_and_commit_attempt_settlement(
+                &ws_db_bg,
+                &ws_dir,
+                &ws_id,
+                task_id.as_deref(),
+                &conv_id,
+                &req_id,
+                &att_id,
+                &pi_id,
+                &cwd_str,
+                &outcome,
+                &checkout_locks,
+                &events,
+            )
+        })
+        .await;
+
+        match settle_res {
+            Ok(Ok(settled)) => {
+                // Clean up scratch dir strictly AFTER confirmed stop + settlement commit.
+                if let Some(temp_dir) = &dispatch.temp_dir {
+                    let _ = remove_scratch_dir(temp_dir);
+                }
+                for rr_id in settled.expired_runtime_request_ids {
+                    let _ = self.inbox.resolve_live_source(
+                        &dispatch.workspace_id,
+                        "runtime_request",
+                        &rr_id,
+                    );
+                }
+                // Materialize any deferred AddWorkspaceRepo checkouts now that locks are released.
+                if let Some(tid) = dispatch.task_id.clone() {
+                    let _ = self
+                        .workspace_manager
+                        .materialize_pending_task_repos(&dispatch.workspace_id, &tid);
+                    let orch = Arc::clone(self);
+                    let ws_id_sched = dispatch.workspace_id.clone();
+                    tokio::spawn(async move {
+                        orch.schedule_task(&ws_id_sched, &tid).await;
+                    });
+                } else {
+                    let orch = Arc::clone(self);
+                    let ws_id_sched = dispatch.workspace_id.clone();
+                    let conv_id_sched = dispatch.conversation_id.clone();
+                    tokio::spawn(async move {
+                        let _ = orch
+                            .try_admit_conversation(&ws_id_sched, &conv_id_sched)
+                            .await;
+                    });
+                }
+            }
+            Ok(Err(err)) => {
+                // Checkpoint finalization or settlement failed -> retain write locks as `uncertain`!
+                let _ = self.mark_attempt_uncertain_db(
+                    &ws_db,
+                    &dispatch.workspace_id,
+                    dispatch.task_id.as_deref(),
+                    &dispatch.conversation_id,
+                    &dispatch.request_id,
+                    &dispatch.attempt_id,
+                    &dispatch.provider_instance_id,
+                    &dispatch.cwd.to_string_lossy(),
+                    None,
+                    &format!("checkpoint finalization failed: {err}"),
+                );
+            }
+            Err(join_err) => {
+                let _ = self.mark_attempt_uncertain_db(
+                    &ws_db,
+                    &dispatch.workspace_id,
+                    dispatch.task_id.as_deref(),
+                    &dispatch.conversation_id,
+                    &dispatch.request_id,
+                    &dispatch.attempt_id,
+                    &dispatch.provider_instance_id,
+                    &dispatch.cwd.to_string_lossy(),
+                    None,
+                    &format!("settlement worker failed: {join_err}"),
+                );
+            }
+        }
+    }
+
+    fn recover_single_attempt(
+        &self,
+        ws_db: &WorkspaceDb,
+        ws_id: &str,
+        row: &InFlightAttemptRow,
+    ) -> Result<RecoveredState, HostError> {
+        // Case 1: Proven unspawned (`dispatching`, launch boundary never entered, no PID, not acknowledged).
+        if row.status == "dispatching"
+            && row.launch_started_at_ms.is_none()
+            && row.process_pid.is_none()
+            && row.acknowledged_at_ms.is_none()
+        {
+            let outcome = SettlementOutcome::Interrupted {
+                message: "host restarted before provider launch".to_owned(),
+            };
+            let settled = finalize_and_commit_attempt_settlement(
+                ws_db,
+                ws_db.workspace_dir(),
+                ws_id,
+                row.task_id.as_deref(),
+                &row.conversation_id,
+                &row.request_id,
+                &row.attempt_id,
+                &row.provider_instance_id,
+                &row.cwd,
+                &outcome,
+                &self.checkout_io_locks,
+                &self.events,
+            )?;
+            if !row.temp_dir.trim().is_empty() {
+                let _ = remove_scratch_dir(Path::new(&row.temp_dir));
+            }
+            for rr_id in settled.expired_runtime_request_ids {
+                let _ = self
+                    .inbox
+                    .resolve_live_source(ws_id, "runtime_request", &rr_id);
+            }
+            return Ok(RecoveredState::Interrupted);
+        }
+
+        // Case 2: Known PID -> verify process & process group are confirmed dead.
+        if let Some(pid) = row.process_pid.filter(|&p| p > 0) {
+            let pid_u32 = pid as u32;
+            if is_attempt_process_still_alive(pid_u32, row.process_start_ms) {
+                self.mark_attempt_uncertain_db(
+                    ws_db,
+                    ws_id,
+                    row.task_id.as_deref(),
+                    &row.conversation_id,
+                    &row.request_id,
+                    &row.attempt_id,
+                    &row.provider_instance_id,
+                    &row.cwd,
+                    Some(pid),
+                    &format!(
+                        "provider process {pid} was still alive after host restart; inspect and resolve to release locks"
+                    ),
+                )?;
+                return Ok(RecoveredState::Uncertain);
+            }
+
+            // Confirmed dead: reconcile checkpoints and release locks cleanly.
+            let was_cancelling = row.status == "cancelling";
+            let outcome = if was_cancelling {
+                SettlementOutcome::Cancelled {
+                    partial_text: String::new(),
+                }
+            } else {
+                SettlementOutcome::Interrupted {
+                    message: "host restarted after provider process exited".to_owned(),
+                }
+            };
+            match finalize_and_commit_attempt_settlement(
+                ws_db,
+                ws_db.workspace_dir(),
+                ws_id,
+                row.task_id.as_deref(),
+                &row.conversation_id,
+                &row.request_id,
+                &row.attempt_id,
+                &row.provider_instance_id,
+                &row.cwd,
+                &outcome,
+                &self.checkout_io_locks,
+                &self.events,
+            ) {
+                Ok(settled) => {
+                    if !row.temp_dir.trim().is_empty() {
+                        let _ = remove_scratch_dir(Path::new(&row.temp_dir));
+                    }
+                    for rr_id in settled.expired_runtime_request_ids {
+                        let _ = self
+                            .inbox
+                            .resolve_live_source(ws_id, "runtime_request", &rr_id);
+                    }
+                    return Ok(if was_cancelling {
+                        RecoveredState::Cancelled
+                    } else {
+                        RecoveredState::Interrupted
+                    });
+                }
+                Err(err) => {
+                    self.mark_attempt_uncertain_db(
+                        ws_db,
+                        ws_id,
+                        row.task_id.as_deref(),
+                        &row.conversation_id,
+                        &row.request_id,
+                        &row.attempt_id,
+                        &row.provider_instance_id,
+                        &row.cwd,
+                        Some(pid),
+                        &format!("checkpoint reconciliation failed on startup: {err}"),
+                    )?;
+                    return Ok(RecoveredState::Uncertain);
+                }
+            }
+        }
+
+        // Case 3: PID unknown after launch boundary began (or in running/waiting/cancelling) ->
+        // mark `uncertain` and retain locks!
+        let reason = if row.status == "dispatching" && row.launch_started_at_ms.is_some() {
+            "host restarted after provider launch began before process PID was persisted; inspect changes and resolve to release locks"
+        } else {
+            "host restarted with unknown provider process PID; inspect changes and resolve to release locks"
+        };
+        self.mark_attempt_uncertain_db(
+            ws_db,
+            ws_id,
+            row.task_id.as_deref(),
+            &row.conversation_id,
+            &row.request_id,
+            &row.attempt_id,
+            &row.provider_instance_id,
+            &row.cwd,
+            None,
+            reason,
+        )?;
+        Ok(RecoveredState::Uncertain)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mark_attempt_uncertain_db(
+        &self,
+        ws_db: &WorkspaceDb,
+        ws_id: &str,
+        task_id: Option<&str>,
+        conversation_id: &str,
+        request_id: &str,
+        attempt_id: &str,
+        provider_instance_id: &str,
+        cwd: &str,
+        process_pid: Option<i64>,
+        reason: &str,
+    ) -> Result<(), HostError> {
+        let (expired_rr_ids, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let expired =
+                    expire_pending_runtime_requests_in_tx(tx, attempt_id, "expired", now)?;
+                tx.execute(
+                    "UPDATE attempts
+                     SET status = 'uncertain',
+                         process_pid = COALESCE(process_pid, ?1),
+                         error_message = ?2
+                     WHERE attempt_id = ?3",
+                    params![process_pid, reason, attempt_id],
+                )?;
+                tx.execute(
+                    "UPDATE work_requests
+                     SET status = 'uncertain', updated_at_ms = ?1
+                     WHERE request_id = ?2",
+                    params![now, request_id],
+                )?;
+                if !provider_instance_id.is_empty() && !cwd.is_empty() {
+                    clear_native_session_in_tx(tx, conversation_id, provider_instance_id, cwd)?;
+                }
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "attempt_uncertain",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": request_id,
+                        "attempt_id": attempt_id,
+                        "error_message": reason,
+                    }),
+                )?;
+                Ok((expired, evt))
+            },
+            |(_, evt)| {
+                self.events.publish_workspace(ws_id, evt.clone());
+                Ok(())
+            },
+        )?;
+
+        for rr_id in expired_rr_ids {
+            let _ = self
+                .inbox
+                .resolve_live_source(ws_id, "runtime_request", &rr_id);
+        }
+        let _ = self.inbox.upsert_live_item(
+            ws_id,
+            task_id.unwrap_or(""),
+            conversation_id,
+            "uncertain_attempt",
+            attempt_id,
+            "error",
+            "Uncertain attempt requires resolution",
+            reason,
+        );
+        Ok(())
+    }
+}
+
+enum RecoveredState {
+    Interrupted,
+    Cancelled,
+    Uncertain,
+}
+
+struct SettledResult {
+    expired_runtime_request_ids: Vec<String>,
+}
+
+/// Core atomic admission function executed under `task_layout_lock` (for task conversations) and
+/// `checkout_io_locks` (for all repos being locked). Captures pre-dispatch `before` checkpoints
+/// before committing `work_requests.status = 'running'`, `attempts`, `task_repos.write_lock_attempt_id`,
+/// and `attempt_checkpoints` in ONE SQLite transaction.
+#[allow(clippy::too_many_arguments)]
+fn admit_conversation_locked(
+    host_id: &str,
+    workspace_id: &str,
+    conversation_id: &str,
+    ws_db: &WorkspaceDb,
+    profile: &Profile,
+    routing_rules_json: &str,
+    repo_index_md: &str,
+    checkout_locks: &CheckoutIoLocks,
+    events: &EventBus,
+) -> Result<Option<PreparedDispatch>, HostError> {
+    // 1. Inspect conversation + oldest queued work_request + task repo state.
+    let candidate = ws_db.with_conn(|conn| load_admission_candidate(conn, conversation_id))?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+
+    let instance = profile
+        .provider_instances
+        .iter()
+        .find(|pi| pi.provider_instance_id == candidate.provider_instance_id)
+        .ok_or_else(|| {
+            HostError::FailedPrecondition(format!(
+                "provider_instance_id '{}' no longer exists in profile '{}'",
+                candidate.provider_instance_id, profile.profile_id
+            ))
+        })?;
+    let driver = provider_kind_to_driver(instance.provider)?;
+    let account = build_profile_account(profile, instance, driver);
+    let approval_policy = resolve_approval_policy(&candidate.options_json, instance);
+    let network_access = resolve_network_access(&candidate.options_json, instance);
+    let cancel_grace_ms = resolve_cancel_grace_ms(&candidate.options_json, driver);
+
+    let ws_dir = ws_db.workspace_dir().to_path_buf();
+
+    // Non-task conversation (`workspace_chat`): read-only at `<workspace>/repos`.
+    let Some(task_id) = candidate.task_id.clone() else {
+        let cwd = ws_dir.join("repos");
+        let canonical_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let attempt_id = format!("att-{}", Uuid::new_v4());
+        let (resume_session, handoff) = ws_db.with_conn(|conn| {
+            load_session_and_handoff(
+                conn,
+                conversation_id,
+                &candidate.provider_instance_id,
+                &canonical_cwd,
+                &candidate.request_id,
+            )
+        })?;
+
+        let (attempt_record, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if !is_conversation_free_and_request_queued(
+                    tx,
+                    conversation_id,
+                    &candidate.request_id,
+                )? {
+                    return Ok((None, None));
+                }
+                let attempt_no: i32 = tx.query_row(
+                    "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
+                    params![candidate.request_id],
+                    |r| r.get(0),
+                )?;
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
+                    params![now, candidate.request_id],
+                )?;
+                tx.execute(
+                    "INSERT INTO attempts (
+                         attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                         locked_repos_json, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '', '[]', ?5)",
+                    params![
+                        attempt_id,
+                        candidate.request_id,
+                        attempt_no,
+                        canonical_cwd.to_string_lossy(),
+                        now
+                    ],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "attempt_started",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": candidate.request_id,
+                        "attempt_id": attempt_id,
+                        "attempt_no": attempt_no,
+                        "status": "dispatching",
+                        "locked_repos": [],
+                        "cwd": canonical_cwd.to_string_lossy(),
+                    }),
+                )?;
+                let rec = load_attempt_record(tx, &attempt_id)?;
+                Ok((Some(rec), Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        let Some(attempt_record) = attempt_record else {
+            return Ok(None);
+        };
+        return Ok(Some(PreparedDispatch {
+            workspace_id: workspace_id.to_owned(),
+            task_id: None,
+            conversation_id: conversation_id.to_owned(),
+            conversation_kind: candidate.conversation_kind,
+            request_id: candidate.request_id,
+            attempt_id,
+            provider_instance_id: candidate.provider_instance_id,
+            driver,
+            account,
+            profile_instructions_md: profile.instructions_md.clone(),
+            profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+            workspace_dir: ws_dir,
+            routing_rules_json: routing_rules_json.to_owned(),
+            repo_index_md: repo_index_md.to_owned(),
+            model: candidate.model,
+            effort: candidate.effort,
+            options_json: candidate.options_json,
+            prompt: candidate.prompt,
+            cwd: canonical_cwd,
+            temp_dir: None,
+            sandbox: SandboxMode::ReadOnly { network_access },
+            approval_policy,
+            task_repos_root: None,
+            locked_repos: Vec::new(),
+            read_only_sibling_repos: Vec::new(),
+            extra_instructions_md: None,
+            resume_session,
+            conversation_handoff: handoff,
+            cancel_grace_ms,
+            attempt_record,
+        }));
+    };
+
+    // Task conversation (`task_main` or `task_child`).
+    let (task_rel_path, task_repos) = ws_db
+        .with_conn(|conn| {
+            let task_row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT cleanup_phase, task_rel_path FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((phase, rel_path)) = task_row else {
+                return Ok(None);
+            };
+            if phase != "active" {
+                return Ok(None);
+            }
+            let repos = load_task_repos_conn(conn, &task_id)?;
+            Ok(Some((rel_path, repos)))
+        })?
+        .map_or((String::new(), Vec::new()), |(r, v)| (r, v));
+
+    if task_rel_path.is_empty() || task_repos.is_empty() {
+        return Ok(None);
+    }
+
+    // Decide which repos to lock according to docs/threading-model.md §4.1:
+    // - Explicit target_repos: every target repo must be ready and unlocked; else stay queued.
+    // - task_main with empty target_repos:
+    //     - If any repo is currently locked by another active/uncertain attempt (e.g., child),
+    //       run task_main in read-only mode at <task-root>/repos and disclose locked repos.
+    //     - Otherwise acquire a task-wide unlocked-repo lease across all ready task repos.
+    //       (If any task repo is still 'pending' or 'failed', do not start root-writable yet.)
+    // - task_child with empty target_repos: read-only at <task-root>/repos.
+    let mut extra_instructions_md: Option<String> = None;
+    let repos_to_lock: Vec<TaskRepoRow> = if !candidate.target_repos.is_empty() {
+        let mut selected = Vec::with_capacity(candidate.target_repos.len());
+        for target_name in &candidate.target_repos {
+            let Some(repo) = task_repos.iter().find(|r| &r.repo_name == target_name) else {
+                return Ok(None);
+            };
+            if repo.checkout_phase != "ready" || repo.write_lock_attempt_id.is_some() {
+                return Ok(None);
+            }
+            selected.push(repo.clone());
+        }
+        selected
+    } else if candidate.conversation_kind == "task_main" {
+        let locked_by_others: Vec<String> = task_repos
+            .iter()
+            .filter(|r| r.write_lock_attempt_id.is_some())
+            .map(|r| r.repo_name.clone())
+            .collect();
+        if !locked_by_others.is_empty() {
+            extra_instructions_md = Some(format!(
+                "## Active Repository Locks\nRepositories currently write-locked by active child threads: {}. \
+                 This turn is running in read-only mode at `<task-root>/repos` so you can inspect all repositories \
+                 and coordinate without conflicting. Target an unlocked repo subset explicitly or wait for locks to release to edit.",
+                locked_by_others
+                    .iter()
+                    .map(|r| format!("`{r}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            Vec::new()
+        } else {
+            if task_repos.iter().any(|r| r.checkout_phase != "ready") {
+                return Ok(None);
+            }
+            task_repos.clone()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let lock_repo_ids: Vec<String> = repos_to_lock
+        .iter()
+        .map(|r| r.workspace_repo_id.clone())
+        .collect();
+    let all_repo_names: Vec<String> = task_repos
+        .iter()
+        .filter(|r| r.checkout_phase == "ready")
+        .map(|r| r.repo_name.clone())
+        .collect();
+    let locked_repo_names: Vec<String> =
+        repos_to_lock.iter().map(|r| r.repo_name.clone()).collect();
+
+    checkout_locks.with_repo_io_locks(workspace_id, &task_id, &lock_repo_ids, || {
+        // Re-check conversation and repo locks inside repo_io_locks before touching disk.
+        let still_eligible = ws_db.with_conn(|conn| {
+            if !is_conversation_free_and_request_queued(conn, conversation_id, &candidate.request_id)?
+            {
+                return Ok(false);
+            }
+            let phase: Option<String> = conn
+                .query_row(
+                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if phase.as_deref() != Some("active") {
+                return Ok(false);
+            }
+            for repo_id in &lock_repo_ids {
+                let lock_holder: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT write_lock_attempt_id FROM task_repos
+                         WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                        params![task_id, repo_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if !matches!(lock_holder, Some(None)) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if !still_eligible {
+            return Ok(None);
+        }
+
+        let attempt_id = format!("att-{}", Uuid::new_v4());
+        let mut scratch_guard = if !repos_to_lock.is_empty() {
+            Some(
+                ScratchTempDir::create(Some(host_id), Some(&attempt_id))
+                    .map_err(HostError::Internal)?,
+            )
+        } else {
+            None
+        };
+        let scratch_path = scratch_guard.as_ref().map(|s| s.path().to_path_buf());
+
+        let task_repos_root = ws_dir.join(&task_rel_path).join("repos");
+        let layout = TaskExecutionLayout::resolve(
+            driver,
+            &task_repos_root,
+            &all_repo_names,
+            &locked_repo_names,
+            scratch_path.as_deref(),
+            network_access,
+        )
+        .map_err(|err| HostError::FailedPrecondition(format!("invalid task layout: {err:#}")))?;
+
+        // Capture pre-dispatch `before` checkpoints on disk while holding `checkout_io_locks`!
+        let mut captured_baselines: Vec<(TaskRepoRow, BaselineCheckpoint)> =
+            Vec::with_capacity(repos_to_lock.len());
+        for repo in &repos_to_lock {
+            let repo_path = ws_dir.join(&repo.canonical_rel_path);
+            match capture_baseline_checkpoint(&repo_path, &attempt_id) {
+                Ok(baseline) => captured_baselines.push((repo.clone(), baseline)),
+                Err(err) => {
+                    for (prev_repo, prev_cp) in &captured_baselines {
+                        let _ = delete_checkpoint_ref(
+                            &ws_dir.join(&prev_repo.canonical_rel_path),
+                            &prev_cp.before_ref,
+                        );
+                    }
+                    return Err(HostError::Internal(err));
+                }
+            }
+        }
+
+        let (resume_session, handoff) = ws_db.with_conn(|conn| {
+            load_session_and_handoff(
+                conn,
+                conversation_id,
+                &candidate.provider_instance_id,
+                &layout.cwd,
+                &candidate.request_id,
+            )
+        })?;
+
+        let locked_repos_json = serde_json::to_string(&locked_repo_names)?;
+        let temp_dir_str = scratch_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        // Commit work_request='running', attempt='dispatching', repo write locks, AND baseline
+        // attempt_checkpoints ALL in ONE atomic SQLite transaction!
+        let tx_res = ws_db.with_tx_post_commit(
+            |tx| {
+                if !is_conversation_free_and_request_queued(
+                    tx,
+                    conversation_id,
+                    &candidate.request_id,
+                )? {
+                    return Ok((None, Vec::new()));
+                }
+                let phase: Option<String> = tx
+                    .query_row(
+                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if phase.as_deref() != Some("active") {
+                    return Ok((None, Vec::new()));
+                }
+                for repo in &repos_to_lock {
+                    let holder: Option<Option<String>> = tx
+                        .query_row(
+                            "SELECT write_lock_attempt_id FROM task_repos
+                             WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                            params![task_id, repo.workspace_repo_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if !matches!(holder, Some(None)) {
+                        return Ok((None, Vec::new()));
+                    }
+                }
+
+                let attempt_no: i32 = tx.query_row(
+                    "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
+                    params![candidate.request_id],
+                    |r| r.get(0),
+                )?;
+                let now = now_ms();
+
+                tx.execute(
+                    "UPDATE work_requests
+                     SET status = 'running', updated_at_ms = ?1
+                     WHERE request_id = ?2",
+                    params![now, candidate.request_id],
+                )?;
+
+                tx.execute(
+                    "INSERT INTO attempts (
+                         attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                         locked_repos_json, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, ?6, ?7)",
+                    params![
+                        attempt_id,
+                        candidate.request_id,
+                        attempt_no,
+                        layout.cwd.to_string_lossy(),
+                        temp_dir_str,
+                        locked_repos_json,
+                        now
+                    ],
+                )?;
+
+                for (repo, baseline) in &captured_baselines {
+                    tx.execute(
+                        "UPDATE task_repos
+                         SET write_lock_attempt_id = ?1, updated_at_ms = ?2
+                         WHERE task_id = ?3 AND workspace_repo_id = ?4",
+                        params![attempt_id, now, task_id, repo.workspace_repo_id],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO attempt_checkpoints (
+                             attempt_id, workspace_repo_id, canonical_rel_path,
+                             before_ref, before_oid, before_head_oid, created_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            attempt_id,
+                            repo.workspace_repo_id,
+                            repo.canonical_rel_path,
+                            baseline.before_ref,
+                            baseline.before_oid,
+                            baseline.before_head_oid,
+                            now
+                        ],
+                    )?;
+                }
+
+                let mut evts = Vec::new();
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "attempt_started",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": candidate.request_id,
+                        "attempt_id": attempt_id,
+                        "attempt_no": attempt_no,
+                        "status": "dispatching",
+                        "locked_repos": locked_repo_names,
+                        "cwd": layout.cwd.to_string_lossy(),
+                    }),
+                )?);
+                if !locked_repo_names.is_empty() {
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "task_repo_locks_changed",
+                        &json!({
+                            "task_id": task_id,
+                            "attempt_id": attempt_id,
+                            "locked_repos": locked_repo_names,
+                        }),
+                    )?);
+                }
+
+                let rec = load_attempt_record(tx, &attempt_id)?;
+                Ok((Some(rec), evts))
+            },
+            |(rec, evts)| {
+                if rec.is_some() {
+                    if let Some(guard) = scratch_guard.take() {
+                        let _ = guard.keep();
+                    }
+                    for evt in evts {
+                        events.publish_workspace(workspace_id, evt.clone());
+                    }
+                }
+                Ok(())
+            },
+        );
+
+        let attempt_record = match tx_res {
+            Ok((Some(rec), _)) => rec,
+            Ok((None, _)) => {
+                for (repo, baseline) in &captured_baselines {
+                    let _ = delete_checkpoint_ref(
+                        &ws_dir.join(&repo.canonical_rel_path),
+                        &baseline.before_ref,
+                    );
+                }
+                return Ok(None);
+            }
+            Err(err) => {
+                for (repo, baseline) in &captured_baselines {
+                    let _ = delete_checkpoint_ref(
+                        &ws_dir.join(&repo.canonical_rel_path),
+                        &baseline.before_ref,
+                    );
+                }
+                return Err(err);
+            }
+        };
+
+        Ok(Some(PreparedDispatch {
+            workspace_id: workspace_id.to_owned(),
+            task_id: Some(task_id.clone()),
+            conversation_id: conversation_id.to_owned(),
+            conversation_kind: candidate.conversation_kind,
+            request_id: candidate.request_id,
+            attempt_id,
+            provider_instance_id: candidate.provider_instance_id,
+            driver,
+            account,
+            profile_instructions_md: profile.instructions_md.clone(),
+            profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+            workspace_dir: ws_dir,
+            routing_rules_json: routing_rules_json.to_owned(),
+            repo_index_md: repo_index_md.to_owned(),
+            model: candidate.model,
+            effort: candidate.effort,
+            options_json: candidate.options_json,
+            prompt: candidate.prompt,
+            cwd: layout.cwd,
+            temp_dir: scratch_path,
+            sandbox: layout.sandbox,
+            approval_policy,
+            task_repos_root: Some(layout.task_repos_root),
+            locked_repos: layout.locked_repos,
+            read_only_sibling_repos: layout.read_only_sibling_repos,
+            extra_instructions_md,
+            resume_session,
+            conversation_handoff: handoff,
+            cancel_grace_ms,
+            attempt_record,
+        }))
+    })
+}
+
+/// Finalizes or prunes checkpoints under `checkout_io_locks` and commits checkpoint updates,
+/// assistant timeline item, attempt/work_request outcomes, and lock release in ONE SQLite tx.
+#[allow(clippy::too_many_arguments)]
+fn finalize_and_commit_attempt_settlement(
+    ws_db: &WorkspaceDb,
+    ws_dir: &Path,
+    ws_id: &str,
+    task_id: Option<&str>,
+    conversation_id: &str,
+    request_id: &str,
+    attempt_id: &str,
+    provider_instance_id: &str,
+    cwd: &str,
+    outcome: &SettlementOutcome,
+    checkout_locks: &CheckoutIoLocks,
+    events: &EventBus,
+) -> Result<SettledResult, HostError> {
+    let locked_repo_ids: Vec<String> = ws_db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT workspace_repo_id FROM task_repos WHERE write_lock_attempt_id = ?1
+             UNION
+             SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![attempt_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+
+    let lock_task_id = task_id.unwrap_or("");
+    checkout_locks.with_repo_io_locks(ws_id, lock_task_id, &locked_repo_ids, || {
+        let baselines = ws_db.list_attempt_checkpoints(attempt_id)?;
+        let mut finalized: Vec<(AttemptCheckpointRow, FinalizedCheckpoint)> =
+            Vec::with_capacity(baselines.len());
+        for cp in baselines {
+            let repo_path = ws_dir.join(&cp.canonical_rel_path);
+            let res = finalize_checkpoint_on_disk(
+                &repo_path,
+                attempt_id,
+                &cp.before_oid,
+                &cp.before_head_oid,
+            )
+            .map_err(HostError::Internal)?;
+            finalized.push((cp, res));
+        }
+
+        let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
+        let (expired_rr_ids, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                let mut changed_repo_ids = Vec::new();
+                for (cp, res) in &finalized {
+                    match res {
+                        FinalizedCheckpoint::Changed {
+                            after_ref,
+                            after_oid,
+                            head_oid,
+                        } => {
+                            tx.execute(
+                                "UPDATE attempt_checkpoints
+                                 SET after_ref = ?1, after_oid = ?2, head_oid = ?3
+                                 WHERE attempt_id = ?4 AND workspace_repo_id = ?5",
+                                params![
+                                    after_ref,
+                                    after_oid,
+                                    head_oid,
+                                    attempt_id,
+                                    cp.workspace_repo_id
+                                ],
+                            )?;
+                            changed_repo_ids.push(cp.workspace_repo_id.clone());
+                        }
+                        FinalizedCheckpoint::Unchanged => {
+                            tx.execute(
+                                "DELETE FROM attempt_checkpoints
+                                 WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                                params![attempt_id, cp.workspace_repo_id],
+                            )?;
+                            refs_to_delete
+                                .push((ws_dir.join(&cp.canonical_rel_path), cp.before_ref.clone()));
+                        }
+                    }
+                }
+
+                let now = now_ms();
+                let rr_final_status = if matches!(outcome, SettlementOutcome::Cancelled { .. }) {
+                    "cancelled"
+                } else {
+                    "expired"
+                };
+                let expired_rr_ids =
+                    expire_pending_runtime_requests_in_tx(tx, attempt_id, rr_final_status, now)?;
+
+                let mut evts = Vec::new();
+
+                let (assistant_text, summary_text, error_text) = match outcome {
+                    SettlementOutcome::Completed { final_text } => (
+                        Some(final_text.as_str()),
+                        truncate_summary(final_text),
+                        String::new(),
+                    ),
+                    SettlementOutcome::Failed {
+                        message,
+                        partial_text,
+                    } => (
+                        non_empty(partial_text.trim()),
+                        String::new(),
+                        message.clone(),
+                    ),
+                    SettlementOutcome::Cancelled { partial_text } => (
+                        non_empty(partial_text.trim()),
+                        "Cancelled".to_owned(),
+                        String::new(),
+                    ),
+                    SettlementOutcome::Interrupted { message } => {
+                        (None, String::new(), message.clone())
+                    }
+                };
+
+                let mut latest_item_seq: Option<i64> = None;
+                if let Some(text) = assistant_text
+                    && (!text.trim().is_empty() || outcome.is_clean_completion())
+                {
+                    let next_seq: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(item_seq), 0) + 1
+                         FROM timeline_items
+                         WHERE conversation_id = ?1",
+                        params![conversation_id],
+                        |r| r.get(0),
+                    )?;
+                    let item_id = format!("item-{}", Uuid::new_v4());
+                    tx.execute(
+                        "INSERT INTO timeline_items (
+                             item_id, conversation_id, item_seq, role, kind, content,
+                             anchors_json, attempt_id, metadata_json, created_at_ms
+                         ) VALUES (?1, ?2, ?3, 'assistant', 'message', ?4, '[]', ?5, ?6, ?7)",
+                        params![
+                            item_id,
+                            conversation_id,
+                            next_seq,
+                            text,
+                            attempt_id,
+                            json!({ "request_id": request_id, "status": outcome.status_str() })
+                                .to_string(),
+                            now
+                        ],
+                    )?;
+                    tx.execute(
+                        "UPDATE conversations
+                         SET revision = revision + 1, updated_at_ms = ?1
+                         WHERE conversation_id = ?2",
+                        params![now, conversation_id],
+                    )?;
+                    latest_item_seq = Some(next_seq);
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{conversation_id}"),
+                        "timeline_item_added",
+                        &json!({
+                            "conversation_id": conversation_id,
+                            "item_id": item_id,
+                            "item_seq": next_seq,
+                            "role": "assistant",
+                            "kind": "message",
+                            "attempt_id": attempt_id,
+                        }),
+                    )?);
+                }
+
+                if outcome.is_clean_completion() {
+                    let coverage_seq = match latest_item_seq {
+                        Some(seq) => seq,
+                        None => tx.query_row(
+                            "SELECT COALESCE(MAX(ti.item_seq), 0)
+                             FROM timeline_items ti
+                             LEFT JOIN work_requests wr
+                               ON ti.role = 'user'
+                              AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
+                             WHERE ti.conversation_id = ?1
+                               AND COALESCE(wr.status, '') != 'queued'",
+                            params![conversation_id],
+                            |r| r.get(0),
+                        )?,
+                    };
+                    if coverage_seq > 0 {
+                        tx.execute(
+                            "UPDATE native_sessions
+                             SET coverage_item_seq = ?1, updated_at_ms = ?2
+                             WHERE conversation_id = ?3
+                               AND provider_instance_id = ?4
+                               AND cwd = ?5",
+                            params![
+                                coverage_seq,
+                                now,
+                                conversation_id,
+                                provider_instance_id,
+                                cwd
+                            ],
+                        )?;
+                    }
+                } else {
+                    clear_native_session_in_tx(tx, conversation_id, provider_instance_id, cwd)?;
+                }
+
+                let mut released_stmt = tx.prepare(
+                    "SELECT wr.repo_name
+                     FROM task_repos tr
+                     JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     WHERE tr.write_lock_attempt_id = ?1
+                     ORDER BY wr.repo_name ASC",
+                )?;
+                let released_repos: Vec<String> = released_stmt
+                    .query_map(params![attempt_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(released_stmt);
+
+                tx.execute(
+                    "UPDATE task_repos
+                     SET write_lock_attempt_id = NULL, updated_at_ms = ?1
+                     WHERE write_lock_attempt_id = ?2",
+                    params![now, attempt_id],
+                )?;
+
+                tx.execute(
+                    "UPDATE attempts
+                     SET status = ?1, summary = ?2, error_message = ?3, completed_at_ms = ?4
+                     WHERE attempt_id = ?5",
+                    params![
+                        outcome.status_str(),
+                        summary_text,
+                        error_text,
+                        now,
+                        attempt_id
+                    ],
+                )?;
+
+                tx.execute(
+                    "UPDATE work_requests
+                     SET status = ?1, updated_at_ms = ?2
+                     WHERE request_id = ?3",
+                    params![outcome.status_str(), now, request_id],
+                )?;
+
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "attempt_settled",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": request_id,
+                        "attempt_id": attempt_id,
+                        "status": outcome.status_str(),
+                        "released_repos": released_repos,
+                        "changed_repo_ids": changed_repo_ids,
+                        "error_message": error_text,
+                    }),
+                )?);
+                if !released_repos.is_empty() {
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("workspace:{ws_id}"),
+                        "task_repo_locks_changed",
+                        &json!({
+                            "task_id": task_id,
+                            "attempt_id": attempt_id,
+                            "released_repos": released_repos,
+                        }),
+                    )?);
+                }
+
+                Ok((expired_rr_ids, evts))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    events.publish_workspace(ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        for (repo_path, before_ref) in refs_to_delete {
+            let _ = delete_checkpoint_ref(&repo_path, &before_ref);
+        }
+
+        Ok(SettledResult {
+            expired_runtime_request_ids: expired_rr_ids,
+        })
+    })
+}
+
+struct AdmissionCandidate {
+    conversation_kind: String,
+    task_id: Option<String>,
+    request_id: String,
+    provider_instance_id: String,
+    model: String,
+    effort: String,
+    options_json: String,
+    target_repos: Vec<String>,
+    prompt: String,
+}
+
+fn load_admission_candidate(
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<Option<AdmissionCandidate>, HostError> {
+    let busy: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM work_requests
+             WHERE conversation_id = ?1 AND status IN ('running', 'uncertain')
+             LIMIT 1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if busy.is_some() {
+        return Ok(None);
+    }
+
+    let active_att: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM attempts a
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             WHERE wr.conversation_id = ?1
+               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+             LIMIT 1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if active_att.is_some() {
+        return Ok(None);
+    }
+
+    conn.query_row(
+        "SELECT c.kind, c.task_id, wr.request_id, wr.provider_instance_id,
+                wr.model, wr.effort, wr.options_json, wr.target_repos_json, wr.prompt
+         FROM work_requests wr
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE wr.conversation_id = ?1 AND wr.status = 'queued'
+         ORDER BY wr.created_at_ms ASC, wr.rowid ASC
+         LIMIT 1",
+        params![conversation_id],
+        |row| {
+            let target_json: String = row.get(7)?;
+            Ok(AdmissionCandidate {
+                conversation_kind: row.get(0)?,
+                task_id: row.get(1)?,
+                request_id: row.get(2)?,
+                provider_instance_id: row.get(3)?,
+                model: row.get(4)?,
+                effort: row.get(5)?,
+                options_json: row.get(6)?,
+                target_repos: serde_json::from_str(&target_json).unwrap_or_default(),
+                prompt: row.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn is_conversation_free_and_request_queued(
+    conn: &Connection,
+    conversation_id: &str,
+    request_id: &str,
+) -> Result<bool, HostError> {
+    let busy: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM work_requests
+             WHERE conversation_id = ?1 AND status IN ('running', 'uncertain')
+             LIMIT 1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if busy.is_some() {
+        return Ok(false);
+    }
+
+    let active_att: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM attempts a
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             WHERE wr.conversation_id = ?1
+               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+             LIMIT 1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if active_att.is_some() {
+        return Ok(false);
+    }
+
+    let oldest_queued: Option<String> = conn
+        .query_row(
+            "SELECT request_id FROM work_requests
+             WHERE conversation_id = ?1 AND status = 'queued'
+             ORDER BY created_at_ms ASC, rowid ASC
+             LIMIT 1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(oldest_queued.as_deref() == Some(request_id))
+}
+
+struct InFlightAttemptRow {
+    attempt_id: String,
+    request_id: String,
+    status: String,
+    cwd: String,
+    temp_dir: String,
+    process_pid: Option<i64>,
+    process_start_ms: Option<i64>,
+    launch_started_at_ms: Option<i64>,
+    acknowledged_at_ms: Option<i64>,
+    conversation_id: String,
+    task_id: Option<String>,
+    provider_instance_id: String,
+}
+
+fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>, HostError> {
+    let mut stmt = conn.prepare(
+        "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
+                a.process_pid, a.process_start_ms, a.launch_started_at_ms,
+                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id
+         FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')
+         ORDER BY a.created_at_ms ASC, a.rowid ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(InFlightAttemptRow {
+                attempt_id: r.get(0)?,
+                request_id: r.get(1)?,
+                status: r.get(2)?,
+                cwd: r.get(3)?,
+                temp_dir: r.get(4)?,
+                process_pid: r.get(5)?,
+                process_start_ms: r.get(6)?,
+                launch_started_at_ms: r.get(7)?,
+                acknowledged_at_ms: r.get(8)?,
+                conversation_id: r.get(9)?,
+                task_id: r.get(10)?,
+                provider_instance_id: r.get(11)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn load_attempt_execution_meta(
+    conn: &Connection,
+    attempt_id: &str,
+) -> Result<InFlightAttemptRow, HostError> {
+    conn.query_row(
+        "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
+                a.process_pid, a.process_start_ms, a.launch_started_at_ms,
+                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id
+         FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE a.attempt_id = ?1",
+        params![attempt_id],
+        |r| {
+            Ok(InFlightAttemptRow {
+                attempt_id: r.get(0)?,
+                request_id: r.get(1)?,
+                status: r.get(2)?,
+                cwd: r.get(3)?,
+                temp_dir: r.get(4)?,
+                process_pid: r.get(5)?,
+                process_start_ms: r.get(6)?,
+                launch_started_at_ms: r.get(7)?,
+                acknowledged_at_ms: r.get(8)?,
+                conversation_id: r.get(9)?,
+                task_id: r.get(10)?,
+                provider_instance_id: r.get(11)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| HostError::NotFound(format!("attempt '{attempt_id}' was not found")))
+}
+
+fn load_task_repos_conn(conn: &Connection, task_id: &str) -> Result<Vec<TaskRepoRow>, HostError> {
+    let mut stmt = conn.prepare(
+        "SELECT tr.task_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
+                wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
+                tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
+                tr.write_lock_attempt_id, tr.updated_at_ms
+         FROM task_repos tr
+         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+         WHERE tr.task_id = ?1
+         ORDER BY wr.repo_name ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![task_id], |row| {
+            Ok(TaskRepoRow {
+                task_id: row.get(0)?,
+                workspace_repo_id: row.get(1)?,
+                repo_name: row.get(2)?,
+                discovery_rel_path: row.get(3)?,
+                default_branch: row.get(4)?,
+                strategy: row.get(5)?,
+                canonical_rel_path: row.get(6)?,
+                branch_name: row.get(7)?,
+                base_ref: row.get(8)?,
+                base_oid: row.get(9)?,
+                checkout_phase: row.get(10)?,
+                checkout_error: row.get(11)?,
+                write_lock_attempt_id: row.get(12)?,
+                updated_at_ms: row.get(13)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn load_session_and_handoff(
+    conn: &Connection,
+    conversation_id: &str,
+    provider_instance_id: &str,
+    target_cwd: &Path,
+    current_request_id: &str,
+) -> Result<(Option<NativeSessionRecord>, Option<String>), HostError> {
+    let mut stmt = conn.prepare(
+        "SELECT native_session_id, conversation_id, provider_instance_id,
+                cwd, native_ref, coverage_item_seq
+         FROM native_sessions
+         WHERE conversation_id = ?1 AND provider_instance_id = ?2
+         ORDER BY updated_at_ms ASC, rowid ASC",
+    )?;
+    let candidates: Vec<NativeSessionRecord> = stmt
+        .query_map(params![conversation_id, provider_instance_id], |row| {
+            Ok(NativeSessionRecord {
+                native_session_id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                provider_instance_id: row.get(2)?,
+                cwd: PathBuf::from(row.get::<_, String>(3)?),
+                native_ref: row.get(4)?,
+                coverage_item_seq: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    // Exclude BOTH the current request's own user item AND any later still-queued user items so
+    // neither native-session coverage checks nor role-attributed handoffs leak future queued
+    // prompts into the currently admitting attempt.
+    let latest_prior_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(ti.item_seq), 0)
+         FROM timeline_items ti
+         LEFT JOIN work_requests wr
+           ON ti.role = 'user'
+          AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
+         WHERE ti.conversation_id = ?1
+           AND NOT (ti.role = 'user' AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND COALESCE(wr.status, '') != 'queued'",
+        params![conversation_id, current_request_id],
+        |r| r.get(0),
+    )?;
+
+    let matched = match_native_session(
+        &candidates,
+        conversation_id,
+        provider_instance_id,
+        target_cwd,
+    )
+    .filter(|session| session.coverage_item_seq >= latest_prior_seq)
+    .cloned();
+    if matched.is_some() {
+        return Ok((matched, None));
+    }
+
+    // Build bounded role-attributed history handoff from items already delivered to the
+    // conversation's execution history (excluding the active prompt and any later queued prompts).
+    let mut items_stmt = conn.prepare(
+        "SELECT ti.role, ti.content
+         FROM timeline_items ti
+         LEFT JOIN work_requests wr
+           ON ti.role = 'user'
+          AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
+         WHERE ti.conversation_id = ?1
+           AND NOT (ti.role = 'user' AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND COALESCE(wr.status, '') != 'queued'
+         ORDER BY ti.item_seq DESC
+         LIMIT ?3",
+    )?;
+    let mut raw_items: Vec<(String, String)> = items_stmt
+        .query_map(
+            params![
+                conversation_id,
+                current_request_id,
+                MAX_HANDOFF_ITEMS as i64
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw_items.reverse();
+
+    if raw_items.is_empty() {
+        return Ok((None, None));
+    }
+
+    let mut handoff = String::new();
+    for (role, content) in raw_items {
+        let entry = format!("[{role}]: {}\n", content.trim());
+        if handoff.len() + entry.len() > MAX_HANDOFF_CHARS {
+            break;
+        }
+        handoff.push_str(&entry);
+    }
+    let handoff = (!handoff.trim().is_empty()).then_some(handoff);
+    Ok((None, handoff))
+}
+
+fn upsert_native_session_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    conversation_id: &str,
+    provider_instance_id: &str,
+    cwd: &str,
+    native_ref: &str,
+    now: i64,
+) -> Result<(), HostError> {
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT native_session_id FROM native_sessions
+             WHERE conversation_id = ?1 AND provider_instance_id = ?2 AND cwd = ?3
+             LIMIT 1",
+            params![conversation_id, provider_instance_id, cwd],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        tx.execute(
+            "UPDATE native_sessions SET native_ref = ?1, updated_at_ms = ?2 WHERE native_session_id = ?3",
+            params![native_ref, now, id],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO native_sessions (
+                 native_session_id, conversation_id, provider_instance_id,
+                 cwd, native_ref, coverage_item_seq, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+            params![
+                format!("ns-{}", Uuid::new_v4()),
+                conversation_id,
+                provider_instance_id,
+                cwd,
+                native_ref,
+                now
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn clear_native_session_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    conversation_id: &str,
+    provider_instance_id: &str,
+    cwd: &str,
+) -> Result<(), HostError> {
+    tx.execute(
+        "DELETE FROM native_sessions
+         WHERE conversation_id = ?1 AND provider_instance_id = ?2 AND cwd = ?3",
+        params![conversation_id, provider_instance_id, cwd],
+    )?;
+    Ok(())
+}
+
+fn expire_pending_runtime_requests_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    attempt_id: &str,
+    target_status: &str,
+    now: i64,
+) -> Result<Vec<String>, HostError> {
+    let mut stmt = tx.prepare(
+        "SELECT runtime_request_id FROM runtime_requests
+         WHERE attempt_id = ?1 AND status = 'pending'",
+    )?;
+    let ids: Vec<String> = stmt
+        .query_map(params![attempt_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    if !ids.is_empty() {
+        tx.execute(
+            "UPDATE runtime_requests
+             SET status = ?1, resolved_at_ms = ?2
+             WHERE attempt_id = ?3 AND status = 'pending'",
+            params![target_status, now, attempt_id],
+        )?;
+    }
+    Ok(ids)
+}
+
+fn resolve_target_repos(
+    task_repos: &[TaskRepoRow],
+    requested: &[String],
+) -> Result<Vec<String>, HostError> {
+    let mut normalized = Vec::with_capacity(requested.len());
+    let mut seen = HashSet::new();
+    for raw in requested {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let matched = task_repos
+            .iter()
+            .find(|r| r.repo_name == token || r.workspace_repo_id == token)
+            .ok_or_else(|| {
+                HostError::InvalidArgument(format!(
+                    "target repository '{token}' is not part of this task"
+                ))
+            })?;
+        if seen.insert(matched.repo_name.clone()) {
+            normalized.push(matched.repo_name.clone());
+        }
+    }
+    Ok(normalized)
+}
+
+fn resolve_conversation_provider_instance<'a>(
+    profile: &'a Profile,
+    pinned_pi_id: &str,
+    requested_pi_id: &str,
+    routing_override: &devcroft_next_agent_runtime::RoutingOverride,
+) -> Result<&'a ProviderInstance, HostError> {
+    let pinned = pinned_pi_id.trim();
+    let requested = requested_pi_id.trim();
+
+    if !pinned.is_empty() {
+        if !requested.is_empty() && requested != pinned {
+            return Err(HostError::FailedPrecondition(format!(
+                "conversation is pinned to provider instance '{pinned}'; cross-provider switching is not enabled in Milestone 2"
+            )));
+        }
+        return profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == pinned)
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(format!(
+                    "conversation's pinned provider instance '{pinned}' was not found in profile '{}'",
+                    profile.profile_id
+                ))
+            });
+    }
+
+    if !requested.is_empty() {
+        return profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == requested)
+            .ok_or_else(|| {
+                HostError::InvalidArgument(format!(
+                    "provider_instance_id '{requested}' does not belong to workspace profile '{}'",
+                    profile.profile_id
+                ))
+            });
+    }
+
+    if let Some(route_id) = routing_override
+        .provider_instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(found) = profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == route_id)
+    {
+        return Ok(found);
+    }
+
+    if let Some(route_provider) = routing_override
+        .provider
+        .as_deref()
+        .and_then(ProviderDriver::parse)
+        && let Some(found) = profile
+            .provider_instances
+            .iter()
+            .find(|pi| provider_kind_to_driver(pi.provider).ok() == Some(route_provider))
+    {
+        return Ok(found);
+    }
+
+    profile.provider_instances.first().ok_or_else(|| {
+        HostError::FailedPrecondition(format!(
+            "profile '{}' has no configured provider instances",
+            profile.profile_id
+        ))
+    })
+}
+
+fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostError> {
+    match ProviderKind::try_from(raw).unwrap_or(ProviderKind::Unspecified) {
+        ProviderKind::Codex => Ok(ProviderDriver::Codex),
+        ProviderKind::Claude => Ok(ProviderDriver::Claude),
+        ProviderKind::Antigravity => Ok(ProviderDriver::Antigravity),
+        ProviderKind::Scripted => Ok(ProviderDriver::Scripted),
+        ProviderKind::Unspecified => Err(HostError::InvalidArgument(
+            "provider instance has unspecified provider kind".to_owned(),
+        )),
+    }
+}
+
+fn build_profile_account(
+    profile: &Profile,
+    instance: &ProviderInstance,
+    driver: ProviderDriver,
+) -> ProfileAccountConfig {
+    ProfileAccountConfig {
+        provider: driver,
+        home_dir: non_empty(&instance.home_dir).map(PathBuf::from),
+        app_data_dir: non_empty(&instance.app_data_dir).map(str::to_owned),
+        shared_default_account: instance.shared_default_account,
+        gh_config_dir: non_empty(&profile.gh_config_dir).map(PathBuf::from),
+        git_author_name: non_empty(&profile.git_author_name).map(str::to_owned),
+        git_author_email: non_empty(&profile.git_author_email).map(str::to_owned),
+        ssh_command: non_empty(&profile.ssh_command).map(str::to_owned),
+        config_json: non_empty(&instance.config_json).map(str::to_owned),
+    }
+}
+
+fn resolve_approval_policy(options_json: &str, instance: &ProviderInstance) -> ApprovalPolicy {
+    let parse_str = |raw: &str| -> Option<ApprovalPolicy> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "never" => Some(ApprovalPolicy::Never),
+            "untrusted" => Some(ApprovalPolicy::Untrusted),
+            "on-request" | "on_request" => Some(ApprovalPolicy::OnRequest),
+            _ => None,
+        }
+    };
+    if let Ok(val) = serde_json::from_str::<Value>(options_json)
+        && let Some(raw) = val.get("approval_policy").and_then(Value::as_str)
+        && let Some(policy) = parse_str(raw)
+    {
+        return policy;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(&instance.config_json)
+        && let Some(raw) = val.get("approval_policy").and_then(Value::as_str)
+        && let Some(policy) = parse_str(raw)
+    {
+        return policy;
+    }
+    ApprovalPolicy::OnRequest
+}
+
+fn resolve_network_access(options_json: &str, instance: &ProviderInstance) -> bool {
+    if let Ok(val) = serde_json::from_str::<Value>(options_json)
+        && let Some(flag) = val.get("network_access").and_then(Value::as_bool)
+    {
+        return flag;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(&instance.config_json)
+        && let Some(flag) = val.get("network_access").and_then(Value::as_bool)
+    {
+        return flag;
+    }
+    false
+}
+
+fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
+    if let Ok(val) = serde_json::from_str::<Value>(options_json)
+        && let Some(ms) = val.get("cancel_grace_ms").and_then(Value::as_u64)
+        && ms > 0
+    {
+        return ms;
+    }
+    if let Ok(raw) = std::env::var("DEVCROFT_NEXT_CANCEL_GRACE_MS")
+        && let Ok(ms) = raw.parse::<u64>()
+        && ms > 0
+    {
+        return ms;
+    }
+    match driver {
+        ProviderDriver::Scripted => DEFAULT_SCRIPTED_CANCEL_GRACE_MS,
+        _ => DEFAULT_CODEX_CANCEL_GRACE_MS,
+    }
+}
+
+fn parse_uncertain_resolution(raw: &str) -> Result<&'static str, HostError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "interrupted" | "mark_interrupted" | "release_locks" | "force_kill" => {
+            Ok("interrupted")
+        }
+        "cancelled" | "canceled" | "mark_cancelled" => Ok("cancelled"),
+        "failed" | "mark_failed" => Ok("failed"),
+        "completed" | "mark_completed" => Ok("completed"),
+        other => Err(HostError::InvalidArgument(format!(
+            "unsupported resolution '{other}'; expected interrupted | cancelled | failed | completed | force_kill"
+        ))),
+    }
+}
+
+/// Checks whether a persisted attempt process (or any descendant in its process group) is still
+/// alive, distinguishing the original process from an OS-recycled PID using `expected_start_ms`.
+fn is_attempt_process_still_alive(pid: u32, expected_start_ms: Option<i64>) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let leader_exists = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if leader_exists {
+        if let (Some(expected), Some(actual)) = (expected_start_ms, process_start_time_ms(pid)) {
+            if (actual - expected).abs() > 2_000 {
+                // Leader PID was recycled by an unrelated process.
+                return false;
+            }
+        }
+        return true;
+    }
+    is_process_group_alive(pid)
+}
+
+fn db_kind_to_context(kind: &str) -> Option<ConversationKindContext> {
+    match kind {
+        "workspace_chat" => Some(ConversationKindContext::WorkspaceChat),
+        "task_main" => Some(ConversationKindContext::TaskMain),
+        "task_child" => Some(ConversationKindContext::TaskChild),
+        "task_review" => Some(ConversationKindContext::TaskReview),
+        "pr_review" => Some(ConversationKindContext::PrReview),
+        "general" => Some(ConversationKindContext::General),
+        _ => None,
+    }
+}
+
+fn load_enqueue_receipt_response(
+    ws_db: &WorkspaceDb,
+    receipt_json: &str,
+) -> Result<EnqueueWorkResponse, HostError> {
+    let parsed: Value = serde_json::from_str(receipt_json)?;
+    let request_id = parsed
+        .get("request_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let user_item_id = parsed
+        .get("user_item_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let conversation_revision = parsed
+        .get("conversation_revision")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+
+    let (work_request, attempt, user_item) = ws_db.with_conn(|conn| {
+        let wr = load_work_request_record(conn, request_id)?;
+        let item = load_timeline_item_record(conn, user_item_id)?;
+        let att_id: Option<String> = conn
+            .query_row(
+                "SELECT attempt_id FROM attempts
+                 WHERE request_id = ?1
+                 ORDER BY attempt_no DESC LIMIT 1",
+                params![request_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let att = match att_id {
+            Some(id) => Some(load_attempt_record(conn, &id)?),
+            None => None,
+        };
+        Ok((wr, att, item))
+    })?;
+
+    Ok(EnqueueWorkResponse {
+        work_request: Some(work_request),
+        attempt,
+        user_item: Some(user_item),
+        conversation_revision,
+        deduplicated: true,
+    })
+}
+
+fn load_retry_receipt_response(
+    ws_db: &WorkspaceDb,
+    receipt_json: &str,
+) -> Result<RetryAttemptResponse, HostError> {
+    let parsed: Value = serde_json::from_str(receipt_json)?;
+    let request_id = parsed
+        .get("request_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let prior_max = parsed
+        .get("prior_max_attempt_no")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+
+    let (work_request, attempt) = ws_db.with_conn(|conn| {
+        let wr = load_work_request_record(conn, request_id)?;
+        let att_id: Option<String> = conn
+            .query_row(
+                "SELECT attempt_id FROM attempts
+                 WHERE request_id = ?1 AND attempt_no > ?2
+                 ORDER BY attempt_no DESC LIMIT 1",
+                params![request_id, prior_max],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let att = match att_id {
+            Some(id) => Some(load_attempt_record(conn, &id)?),
+            None => None,
+        };
+        Ok((wr, att))
+    })?;
+
+    Ok(RetryAttemptResponse {
+        work_request: Some(work_request),
+        attempt,
+        deduplicated: true,
+    })
+}
+
+fn load_resolve_receipt_response(
+    ws_db: &WorkspaceDb,
+    receipt_json: &str,
+) -> Result<ResolveUncertainAttemptResponse, HostError> {
+    let parsed: Value = serde_json::from_str(receipt_json)?;
+    let attempt_id = parsed
+        .get("attempt_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let released_repos: Vec<String> = parsed
+        .get("released_repos")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let attempt = ws_db.with_conn(|conn| load_attempt_record(conn, attempt_id))?;
+    Ok(ResolveUncertainAttemptResponse {
+        attempt: Some(attempt),
+        released_repos,
+        deduplicated: true,
+    })
+}
+
+fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("{}".to_owned());
+    }
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|err| HostError::InvalidArgument(format!("invalid {field}: {err}")))?;
+    if !parsed.is_object() {
+        return Err(HostError::InvalidArgument(format!(
+            "{field} must be a JSON object"
+        )));
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_json_array(raw: &str, field: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("[]".to_owned());
+    }
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|err| HostError::InvalidArgument(format!("invalid {field}: {err}")))?;
+    if !parsed.is_array() {
+        return Err(HostError::InvalidArgument(format!(
+            "{field} must be a JSON array"
+        )));
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_json_value_or_empty(raw: &str, field: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("{}".to_owned());
+    }
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|err| HostError::InvalidArgument(format!("invalid {field}: {err}")))?;
+    Ok(parsed.to_string())
+}
+
+fn non_empty(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn truncate_summary(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= 240 {
+        trimmed.to_owned()
+    } else {
+        let mut out: String = trimmed.chars().take(240).collect();
+        out.push('…');
+        out
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_proto_types(
+    _: (
+        &WorkRequestRecord,
+        &AttemptRecord,
+        &TimelineItem,
+        &RuntimeRequestRecord,
+    ),
+) {
+}

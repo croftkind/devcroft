@@ -386,6 +386,119 @@ impl InboxManager {
         Ok(item)
     }
 
+    /// Live upsert of an actionable Inbox item (e.g., pending permission/question request or
+    /// `uncertain` attempt) keyed by `(workspace_id, source_kind, source_id)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_live_item(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        conversation_id: &str,
+        source_kind: &str,
+        source_id: &str,
+        severity: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(), HostError> {
+        self.host_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let inbox_item_id = format!("inb-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO inbox_items (
+                         inbox_item_id, workspace_id, task_id, conversation_id,
+                         source_kind, source_id, severity, title, body,
+                         read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?10)
+                     ON CONFLICT(workspace_id, source_kind, source_id) DO UPDATE SET
+                         task_id = excluded.task_id,
+                         conversation_id = excluded.conversation_id,
+                         severity = excluded.severity,
+                         title = excluded.title,
+                         body = excluded.body,
+                         resolved_at_ms = NULL,
+                         updated_at_ms = excluded.updated_at_ms",
+                    params![
+                        inbox_item_id,
+                        workspace_id,
+                        task_id,
+                        conversation_id,
+                        source_kind,
+                        source_id,
+                        severity,
+                        title,
+                        body,
+                        now
+                    ],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    INBOX_SCOPE,
+                    "inbox_item_upserted",
+                    &json!({
+                        "workspace_id": workspace_id,
+                        "task_id": task_id,
+                        "conversation_id": conversation_id,
+                        "source_kind": source_kind,
+                        "source_id": source_id,
+                        "severity": severity,
+                        "title": title,
+                    }),
+                )?;
+                Ok(evt)
+            },
+            |evt| {
+                self.events.publish_host(evt.clone());
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Marks an open Inbox item for `(workspace_id, source_kind, source_id)` resolved.
+    pub fn resolve_live_source(
+        &self,
+        workspace_id: &str,
+        source_kind: &str,
+        source_id: &str,
+    ) -> Result<(), HostError> {
+        self.host_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let updated = tx.execute(
+                    "UPDATE inbox_items
+                     SET resolved_at_ms = ?1, updated_at_ms = ?1
+                     WHERE workspace_id = ?2
+                       AND source_kind = ?3
+                       AND source_id = ?4
+                       AND resolved_at_ms IS NULL",
+                    params![now, workspace_id, source_kind, source_id],
+                )?;
+                if updated > 0 {
+                    Ok(Some(append_stream_event(
+                        tx,
+                        INBOX_SCOPE,
+                        "inbox_item_resolved",
+                        &json!({
+                            "workspace_id": workspace_id,
+                            "source_kind": source_kind,
+                            "source_id": source_id,
+                        }),
+                    )?))
+                } else {
+                    Ok(None)
+                }
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn subscribe(
         &self,
         after_seq: i64,

@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::{
     checkouts::{
-        CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry, RepoSelection,
-        inspect_repo_cleanup_warnings, inspect_repo_index_entry, repo_head_oid,
+        CheckoutIoLocks, CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry,
+        RepoSelection, inspect_repo_cleanup_warnings, inspect_repo_index_entry, repo_head_oid,
         resolve_explicit_base_ref, strategy_by_id,
     },
     db::{
@@ -110,8 +110,8 @@ pub struct WorkspaceManager {
     profiles: Arc<ProfileManager>,
     terminals: Arc<TerminalManager>,
     events: Arc<EventBus>,
+    checkout_io_locks: Arc<CheckoutIoLocks>,
     repo_locks: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
-    checkout_preparation: Mutex<()>,
 }
 
 impl WorkspaceManager {
@@ -121,6 +121,7 @@ impl WorkspaceManager {
         profiles: Arc<ProfileManager>,
         terminals: Arc<TerminalManager>,
         events: Arc<EventBus>,
+        checkout_io_locks: Arc<CheckoutIoLocks>,
     ) -> Self {
         Self {
             host_db,
@@ -128,8 +129,8 @@ impl WorkspaceManager {
             profiles,
             terminals,
             events,
+            checkout_io_locks,
             repo_locks: Mutex::new(HashMap::new()),
-            checkout_preparation: Mutex::new(()),
         }
     }
 
@@ -1013,40 +1014,44 @@ impl WorkspaceManager {
                 requested_base_ref: None,
             };
             let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-            let _prep_guard = self
-                .checkout_preparation
-                .lock()
-                .expect("checkout preparation lock");
-            self.with_repo_locks(
-                workspace_id,
-                std::slice::from_ref(&repo_id),
-                || -> Result<(), HostError> {
-                    for (task_id, task_rel_path) in tasks_to_materialize {
-                        let is_active = ws_db.with_conn(|conn| {
-                            let phase: Option<String> = conn
-                                .query_row(
-                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                    params![task_id],
-                                    |row| row.get(0),
-                                )
-                                .optional()?;
-                            Ok(phase.as_deref() == Some("active"))
-                        })?;
-                        if !is_active || ws_db.has_root_writable_attempt_for_task(&task_id)? {
-                            continue;
-                        }
-                        let task_root = ws_db.workspace_dir().join(&task_rel_path);
-                        let _ = CheckoutManager::new(&ws_db).prepare_task_checkouts(
-                            &task_id,
-                            &task_root,
-                            std::slice::from_ref(&selection),
-                            strategy.as_ref(),
-                            None,
-                        )?;
-                    }
-                    Ok(())
-                },
-            )?;
+            for (task_id, task_rel_path) in tasks_to_materialize {
+                self.checkout_io_locks.with_task_layout_lock(
+                    workspace_id,
+                    &task_id,
+                    || -> Result<(), HostError> {
+                        self.with_repo_locks(
+                            workspace_id,
+                            std::slice::from_ref(&repo_id),
+                            || -> Result<(), HostError> {
+                                let is_active = ws_db.with_conn(|conn| {
+                                    let phase: Option<String> = conn
+                                        .query_row(
+                                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                            params![task_id],
+                                            |row| row.get(0),
+                                        )
+                                        .optional()?;
+                                    Ok(phase.as_deref() == Some("active"))
+                                })?;
+                                if !is_active
+                                    || ws_db.has_root_writable_attempt_for_task(&task_id)?
+                                {
+                                    return Ok(());
+                                }
+                                let task_root = ws_db.workspace_dir().join(&task_rel_path);
+                                let _ = CheckoutManager::new(&ws_db).prepare_task_checkouts(
+                                    &task_id,
+                                    &task_root,
+                                    std::slice::from_ref(&selection),
+                                    strategy.as_ref(),
+                                    None,
+                                )?;
+                                Ok(())
+                            },
+                        )
+                    },
+                )?;
+            }
         }
 
         self.get(workspace_id)
@@ -1571,81 +1576,183 @@ impl WorkspaceManager {
         req: &GetTaskRequest,
         base_pins: &[RepoBasePin],
     ) -> Result<Task, HostError> {
-        let _guard = self
-            .checkout_preparation
-            .lock()
-            .expect("checkout preparation lock");
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let task_id = require_text(&req.task_id, "task_id is required")?;
         let ws_db = self.registry.open(workspace_id)?;
-        let task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
 
-        let cleanup_phase = task
-            .summary
-            .as_ref()
-            .map(|s| s.cleanup_phase.as_str())
-            .unwrap_or("active");
-        if cleanup_phase != "active" {
-            return Err(HostError::FailedPrecondition(format!(
-                "cannot prepare checkouts for task '{task_id}' while cleanup_phase is '{cleanup_phase}'"
-            )));
-        }
-        if ws_db.has_root_writable_attempt_for_task(task_id)? {
-            return Err(HostError::FailedPrecondition(format!(
-                "cannot materialize checkouts for task '{task_id}' while a root-writable attempt is active"
-            )));
-        }
+        self.checkout_io_locks.with_task_layout_lock(
+            workspace_id,
+            task_id,
+            || -> Result<Task, HostError> {
+                let task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
 
-        let all_ready =
-            !task.repos.is_empty() && task.repos.iter().all(|repo| repo.checkout_phase == "ready");
-        if all_ready {
-            return Ok(task);
-        }
+                let cleanup_phase = task
+                    .summary
+                    .as_ref()
+                    .map(|s| s.cleanup_phase.as_str())
+                    .unwrap_or("active");
+                if cleanup_phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot prepare checkouts for task '{task_id}' while cleanup_phase is '{cleanup_phase}'"
+                    )));
+                }
+                if ws_db.has_root_writable_attempt_for_task(task_id)? {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot materialize checkouts for task '{task_id}' while a root-writable attempt is active"
+                    )));
+                }
 
-        let task_root = ws_db.workspace_dir().join(&task.task_rel_path);
-        let repos_root = task_root.join("repos");
-        validate_directory_prefix(self.registry.data_root(), &repos_root)?;
+                let all_ready = !task.repos.is_empty()
+                    && task.repos.iter().all(|repo| repo.checkout_phase == "ready");
+                if all_ready {
+                    return Ok(task);
+                }
 
-        let pin_map: HashMap<&str, &str> = base_pins
-            .iter()
-            .filter(|pin| !pin.base_ref.trim().is_empty())
-            .map(|pin| (pin.workspace_repo_id.as_str(), pin.base_ref.trim()))
-            .collect();
+                let task_root = ws_db.workspace_dir().join(&task.task_rel_path);
+                let repos_root = task_root.join("repos");
+                validate_directory_prefix(self.registry.data_root(), &repos_root)?;
 
-        let rows = ws_db.list_task_repos(task_id)?;
-        if rows.is_empty() {
-            return Err(invalid("This task has no repositories"));
-        }
+                let pin_map: HashMap<&str, &str> = base_pins
+                    .iter()
+                    .filter(|pin| !pin.base_ref.trim().is_empty())
+                    .map(|pin| (pin.workspace_repo_id.as_str(), pin.base_ref.trim()))
+                    .collect();
 
-        let repo_ids: Vec<String> = rows.iter().map(|r| r.workspace_repo_id.clone()).collect();
-        let mut selections = Vec::with_capacity(rows.len());
-        for row in rows {
-            validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
-            let discovery_path = ws_db.workspace_dir().join(&row.discovery_rel_path);
-            validate_directory_prefix(self.registry.data_root(), &discovery_path)?;
-            let requested_base_ref = pin_map
-                .get(row.workspace_repo_id.as_str())
-                .map(|r| (*r).to_owned());
-            selections.push(RepoSelection {
-                workspace_repo_id: row.workspace_repo_id,
-                repo_name: row.repo_name,
-                discovery_path,
-                default_branch: row.default_branch,
-                requested_base_ref,
-            });
-        }
+                let rows = ws_db.list_task_repos(task_id)?;
+                if rows.is_empty() {
+                    return Err(invalid("This task has no repositories"));
+                }
 
-        let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-        self.with_repo_locks(workspace_id, &repo_ids, || {
-            CheckoutManager::new(&ws_db).prepare_task_checkouts(
-                task_id,
-                &task_root,
-                &selections,
-                strategy.as_ref(),
-                None,
-            )
-        })?;
-        self.get_task(req)
+                let repo_ids: Vec<String> =
+                    rows.iter().map(|r| r.workspace_repo_id.clone()).collect();
+                let mut selections = Vec::with_capacity(rows.len());
+                for row in rows {
+                    validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
+                    let discovery_path = ws_db.workspace_dir().join(&row.discovery_rel_path);
+                    validate_directory_prefix(self.registry.data_root(), &discovery_path)?;
+                    let requested_base_ref = pin_map
+                        .get(row.workspace_repo_id.as_str())
+                        .map(|r| (*r).to_owned());
+                    selections.push(RepoSelection {
+                        workspace_repo_id: row.workspace_repo_id,
+                        repo_name: row.repo_name,
+                        discovery_path,
+                        default_branch: row.default_branch,
+                        requested_base_ref,
+                    });
+                }
+
+                let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
+                self.with_repo_locks(workspace_id, &repo_ids, || {
+                    CheckoutManager::new(&ws_db).prepare_task_checkouts(
+                        task_id,
+                        &task_root,
+                        &selections,
+                        strategy.as_ref(),
+                        None,
+                    )
+                })?;
+                ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))
+            },
+        )
+    }
+
+    /// Materializes any deferred `checkout_phase = 'pending'` repositories on an active task
+    /// once no root-writable attempt is running or uncertain. Safe to call after settlement or
+    /// host-restart recovery; no-ops cleanly if the task is inactive, still root-writable, or
+    /// already has all repositories ready.
+    pub fn materialize_pending_task_repos(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<String>, HostError> {
+        let ws_db = self.registry.open(workspace_id)?;
+        self.checkout_io_locks.with_task_layout_lock(
+            workspace_id,
+            task_id,
+            || -> Result<Vec<String>, HostError> {
+                let task_meta: Option<(String, String)> = ws_db.with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT cleanup_phase, task_rel_path FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(Into::into)
+                })?;
+                let Some((cleanup_phase, task_rel_path)) = task_meta else {
+                    return Ok(Vec::new());
+                };
+                if cleanup_phase != "active" || ws_db.has_root_writable_attempt_for_task(task_id)? {
+                    return Ok(Vec::new());
+                }
+
+                let pending_rows: Vec<_> = ws_db
+                    .list_task_repos(task_id)?
+                    .into_iter()
+                    .filter(|r| r.checkout_phase == "pending")
+                    .collect();
+                if pending_rows.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                let task_root = ws_db.workspace_dir().join(&task_rel_path);
+                let repos_root = task_root.join("repos");
+                validate_directory_prefix(self.registry.data_root(), &repos_root)?;
+
+                let repo_ids: Vec<String> = pending_rows
+                    .iter()
+                    .map(|r| r.workspace_repo_id.clone())
+                    .collect();
+                let mut selections = Vec::with_capacity(pending_rows.len());
+                for row in pending_rows {
+                    validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
+                    let discovery_path = ws_db.workspace_dir().join(&row.discovery_rel_path);
+                    validate_directory_prefix(self.registry.data_root(), &discovery_path)?;
+                    selections.push(RepoSelection {
+                        workspace_repo_id: row.workspace_repo_id,
+                        repo_name: row.repo_name,
+                        discovery_path,
+                        default_branch: row.default_branch,
+                        requested_base_ref: None,
+                    });
+                }
+
+                let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
+                let outcome = self.with_repo_locks(workspace_id, &repo_ids, || {
+                    CheckoutManager::new(&ws_db).prepare_task_checkouts(
+                        task_id,
+                        &task_root,
+                        &selections,
+                        strategy.as_ref(),
+                        None,
+                    )
+                })?;
+
+                if !outcome.materialized_repos.is_empty() || !outcome.reused_repos.is_empty() {
+                    let materialized = outcome.materialized_repos.clone();
+                    ws_db.with_tx_post_commit(
+                        |tx| {
+                            append_stream_event(
+                                tx,
+                                &format!("workspace:{workspace_id}"),
+                                "task_checkouts_updated",
+                                &json!({
+                                    "task_id": task_id,
+                                    "materialized_repos": materialized,
+                                }),
+                            )
+                        },
+                        |evt| {
+                            self.events.publish_workspace(workspace_id, evt.clone());
+                            Ok(())
+                        },
+                    )?;
+                }
+
+                Ok(outcome.materialized_repos)
+            },
+        )
     }
 
     pub fn update_task_state(&self, req: UpdateTaskStateRequest) -> Result<Task, HostError> {
@@ -2012,18 +2119,19 @@ impl WorkspaceManager {
             .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))
         })?;
 
-        {
-            let _prep_guard = self
-                .checkout_preparation
-                .lock()
-                .expect("checkout preparation lock");
-            let task_dir = ws_db.workspace_dir().join(&task_rel_path);
-            validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
-            if fs::symlink_metadata(&task_dir).is_ok() {
-                fs::remove_dir_all(&task_dir)
-                    .with_context(|| format!("remove task directory {}", task_dir.display()))?;
-            }
-        }
+        self.checkout_io_locks.with_task_layout_lock(
+            workspace_id,
+            task_id,
+            || -> Result<(), HostError> {
+                let task_dir = ws_db.workspace_dir().join(&task_rel_path);
+                validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
+                if fs::symlink_metadata(&task_dir).is_ok() {
+                    fs::remove_dir_all(&task_dir)
+                        .with_context(|| format!("remove task directory {}", task_dir.display()))?;
+                }
+                Ok(())
+            },
+        )?;
 
         let is_delete = op == "delete";
         let response = CleanupTaskResponse {
@@ -2421,7 +2529,7 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
                     WHERE c.task_id = tr.task_id
                       AND ac.workspace_repo_id = tr.workspace_repo_id
                       AND ac.after_oid IS NOT NULL
-                    ORDER BY ac.created_at_ms DESC LIMIT 1
+                    ORDER BY ac.created_at_ms DESC, ac.rowid DESC LIMIT 1
                 ), '')
          FROM task_repos tr
          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id

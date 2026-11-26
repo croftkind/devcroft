@@ -1,13 +1,107 @@
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use anyhow::{Context, Result, ensure};
 
 use crate::{db::WorkspaceDb, error::HostError};
+
+/// Shared in-memory serialization locks protecting task checkout layout transitions
+/// (`AddWorkspaceRepo` materialization vs. root-writable attempt admission) and per-repo
+/// working-tree I/O (`SaveFile`, agent lock admission + baseline `before` checkpoint capture,
+/// and post-stop `after` checkpoint finalization + lock release).
+///
+/// Lock hierarchy:
+/// 1. `task_layout_lock(workspace_id, task_id)`
+/// 2. `repo_io_lock(workspace_id, task_id, workspace_repo_id)` in sorted `workspace_repo_id` order
+/// 3. `WorkspaceDb` SQLite transaction lock
+#[derive(Default)]
+pub struct CheckoutIoLocks {
+    task_layout: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
+    repo_io: Mutex<HashMap<(String, String, String), Arc<Mutex<()>>>>,
+}
+
+impl CheckoutIoLocks {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn task_layout_mutex(&self, workspace_id: &str, task_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.task_layout.lock().expect("task_layout_locks map");
+        map.entry((workspace_id.to_owned(), task_id.to_owned()))
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub fn repo_io_mutexes(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        repo_ids: &[String],
+    ) -> Vec<Arc<Mutex<()>>> {
+        let mut unique: Vec<String> = repo_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+
+        let mut map = self.repo_io.lock().expect("checkout_io_locks map");
+        unique
+            .into_iter()
+            .map(|repo_id| {
+                map.entry((workspace_id.to_owned(), task_id.to_owned(), repo_id))
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone()
+            })
+            .collect()
+    }
+
+    pub fn with_task_layout_lock<R>(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let mutex = self.task_layout_mutex(workspace_id, task_id);
+        let _guard = mutex.lock().expect("task layout lock");
+        f()
+    }
+
+    pub fn with_repo_io_locks<R>(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        repo_ids: &[String],
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let mutexes = self.repo_io_mutexes(workspace_id, task_id, repo_ids);
+        let _guards: Vec<MutexGuard<'_, ()>> = mutexes
+            .iter()
+            .map(|m| m.lock().expect("checkout io lock"))
+            .collect();
+        f()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineCheckpoint {
+    pub before_ref: String,
+    pub before_oid: String,
+    pub before_head_oid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinalizedCheckpoint {
+    Changed {
+        after_ref: String,
+        after_oid: String,
+        head_oid: String,
+    },
+    Unchanged,
+}
 
 /// Default checkout strategy locked in Milestone 1 (upgraded to clean `.git`-clone in Milestone 2).
 pub const DEFAULT_CHECKOUT_STRATEGY_ID: &str = "cow_clone";
@@ -796,15 +890,7 @@ impl<'a> CheckoutManager<'a> {
             phase == "before" || phase == "after",
             "checkpoint phase must be 'before' or 'after'"
         );
-        let temp_dir = tempfile::tempdir()?;
-        let temp_index = temp_dir.path().join("checkpoint.index");
-
-        if git_output(repo_path, ["rev-parse", "--verify", "HEAD"]).is_ok() {
-            git_checked_with_index(repo_path, &temp_index, ["read-tree", "HEAD"])?;
-        }
-        git_checked_with_index(repo_path, &temp_index, ["add", "-A"])?;
-        let tree_oid = git_checked_with_index(repo_path, &temp_index, ["write-tree"])?;
-        let tree_oid = tree_oid.trim().to_owned();
+        let tree_oid = snapshot_worktree_tree_oid(repo_path)?;
 
         let parent_head = git_output(repo_path, ["rev-parse", "--verify", "HEAD"])
             .ok()
@@ -860,6 +946,218 @@ impl<'a> CheckoutManager<'a> {
 
         Ok((ref_name, commit_oid))
     }
+}
+
+/// Captures a pre-dispatch `before` baseline checkpoint ref (`refs/devcroft/checkpoints/<attempt_id>/before`)
+/// covering staged, unstaged, and untracked files via a temporary `GIT_INDEX_FILE` without touching
+/// `.git/index` or the worktree. Reuses `HEAD` directly when the working tree is clean.
+pub fn capture_baseline_checkpoint(
+    repo_path: &Path,
+    attempt_id: &str,
+) -> Result<BaselineCheckpoint> {
+    let head_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let head_tree_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{tree}"])?
+        .trim()
+        .to_owned();
+    let worktree_oid = snapshot_worktree_tree_oid(repo_path)?;
+
+    let before_oid = if worktree_oid == head_tree_oid {
+        head_oid.clone()
+    } else {
+        git_commit_tree(
+            repo_path,
+            &[
+                "commit-tree",
+                &worktree_oid,
+                "-p",
+                &head_oid,
+                "-m",
+                &format!("devcroft checkpoint {attempt_id} before"),
+            ],
+        )?
+        .trim()
+        .to_owned()
+    };
+
+    let before_ref = format!("refs/devcroft/checkpoints/{attempt_id}/before");
+    git_checked(repo_path, ["update-ref", &before_ref, &before_oid])?;
+
+    Ok(BaselineCheckpoint {
+        before_ref,
+        before_oid,
+        before_head_oid: head_oid,
+    })
+}
+
+/// Computes the post-stop working tree state against the persisted pre-dispatch baseline:
+/// - If both working tree (`tree_oid`) and `HEAD` match the baseline, returns `Unchanged` so the
+///   caller can prune the no-op baseline row and ref cleanly.
+/// - Otherwise writes `refs/devcroft/checkpoints/<attempt_id>/after` (reusing `HEAD` when the
+///   post-stop tree is clean, or creating a synthetic commit parented on `HEAD` when dirty) and
+///   returns `Changed`.
+pub fn finalize_checkpoint_on_disk(
+    repo_path: &Path,
+    attempt_id: &str,
+    before_oid: &str,
+    before_head_oid: &str,
+) -> Result<FinalizedCheckpoint> {
+    let head_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let head_tree_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{tree}"])?
+        .trim()
+        .to_owned();
+    let before_tree_spec = format!("{before_oid}^{{tree}}");
+    let before_tree_oid = git_checked(repo_path, ["rev-parse", "--verify", &before_tree_spec])?
+        .trim()
+        .to_owned();
+    let worktree_oid = snapshot_worktree_tree_oid(repo_path)?;
+
+    if worktree_oid == before_tree_oid && head_oid == before_head_oid {
+        return Ok(FinalizedCheckpoint::Unchanged);
+    }
+
+    let after_oid = if worktree_oid == head_tree_oid {
+        head_oid.clone()
+    } else {
+        git_commit_tree(
+            repo_path,
+            &[
+                "commit-tree",
+                &worktree_oid,
+                "-p",
+                &head_oid,
+                "-m",
+                &format!("devcroft checkpoint {attempt_id} after"),
+            ],
+        )?
+        .trim()
+        .to_owned()
+    };
+
+    let after_ref = format!("refs/devcroft/checkpoints/{attempt_id}/after");
+    git_checked(repo_path, ["update-ref", &after_ref, &after_oid])?;
+
+    Ok(FinalizedCheckpoint::Changed {
+        after_ref,
+        after_oid,
+        head_oid,
+    })
+}
+
+/// Deletes a hidden Devcroft checkpoint ref (`refs/devcroft/checkpoints/...`) if present.
+pub fn delete_checkpoint_ref(repo_path: &Path, ref_name: &str) -> Result<()> {
+    ensure!(
+        ref_name.starts_with("refs/devcroft/checkpoints/"),
+        "refusing to delete non-checkpoint git ref '{ref_name}'"
+    );
+    if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    if git_output(repo_path, ["show-ref", "--verify", "--quiet", ref_name]).is_ok() {
+        let _ = git_output(repo_path, ["update-ref", "-d", ref_name]);
+    }
+    Ok(())
+}
+
+fn snapshot_worktree_tree_oid(repo_path: &Path) -> Result<String> {
+    let temp_dir = tempfile::tempdir()?;
+    let temp_index = temp_dir.path().join("checkpoint.index");
+    prepare_worktree_snapshot_index(repo_path, &temp_index)?;
+    let tree_oid = git_checked_with_index(repo_path, &temp_index, ["write-tree"])?;
+    Ok(tree_oid.trim().to_owned())
+}
+
+fn prepare_worktree_snapshot_index(repo_path: &Path, temp_index: &Path) -> Result<()> {
+    // Seed the disposable index from the repository's real index when present so force-added
+    // ignored files (`git add -f`) remain tracked in checkpoints without ever mutating or
+    // locking the user's real `.git/index`.
+    let real_index_path = git_output(repo_path, ["rev-parse", "--git-path", "index"])
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let p = PathBuf::from(raw);
+            if p.is_absolute() {
+                p
+            } else {
+                repo_path.join(p)
+            }
+        });
+
+    if let Some(index_path) = real_index_path.filter(|p| p.is_file()) {
+        fs::copy(&index_path, temp_index).with_context(|| {
+            format!(
+                "copy git index '{}' to temporary checkpoint index '{}'",
+                index_path.display(),
+                temp_index.display()
+            )
+        })?;
+        // Normalize flags (`assume-unchanged` / `skip-worktree`) strictly inside the disposable
+        // copy so `git add -A` observes real tracked worktree changes while preserving the user's
+        // `.git/index` untouched.
+        clear_hidden_index_flags(repo_path, temp_index)?;
+    } else if git_output(repo_path, ["rev-parse", "--verify", "HEAD"]).is_ok() {
+        git_checked_with_index(repo_path, temp_index, ["read-tree", "HEAD"])?;
+    }
+    git_checked_with_index(repo_path, temp_index, ["add", "-A"])?;
+    Ok(())
+}
+
+fn clear_hidden_index_flags(repo_path: &Path, temp_index: &Path) -> Result<()> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_INDEX_FILE", temp_index)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["ls-files", "-v", "-z"])
+        .output()
+        .with_context(|| format!("inspect disposable git index in {}", repo_path.display()))?;
+    ensure!(
+        output.status.success(),
+        "git ls-files -v -z failed in {}: {}",
+        repo_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut assume_unchanged_paths = Vec::new();
+    let mut skip_worktree_paths = Vec::new();
+    for entry in output.stdout.split(|&b| b == 0) {
+        if entry.len() > 2 && entry[1] == b' ' {
+            let tag = entry[0];
+            let path = &entry[2..];
+            if tag.is_ascii_lowercase() {
+                assume_unchanged_paths.extend_from_slice(path);
+                assume_unchanged_paths.push(0);
+            }
+            if matches!(tag, b'S' | b's') {
+                skip_worktree_paths.extend_from_slice(path);
+                skip_worktree_paths.push(0);
+            }
+        }
+    }
+
+    // `git update-index` applies only one flag-clearing mode per invocation, so clear
+    // `--no-assume-unchanged` and `--no-skip-worktree` in separate calls when present.
+    if !assume_unchanged_paths.is_empty() {
+        git_checked_with_index_stdin(
+            repo_path,
+            temp_index,
+            ["update-index", "--no-assume-unchanged", "-z", "--stdin"],
+            &assume_unchanged_paths,
+        )?;
+    }
+    if !skip_worktree_paths.is_empty() {
+        git_checked_with_index_stdin(
+            repo_path,
+            temp_index,
+            ["update-index", "--no-skip-worktree", "-z", "--stdin"],
+            &skip_worktree_paths,
+        )?;
+    }
+    Ok(())
 }
 
 /// Inspects a task checkout for uncommitted changes (staged, unstaged, untracked) and
@@ -986,10 +1284,7 @@ pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {
 pub fn repo_diff_against_ref(repo_path: &Path, base_ref: &str) -> Result<String> {
     let temp_dir = tempfile::tempdir()?;
     let temp_index = temp_dir.path().join("diff.index");
-    if git_output(repo_path, ["rev-parse", "--verify", "HEAD"]).is_ok() {
-        git_checked_with_index(repo_path, &temp_index, ["read-tree", "HEAD"])?;
-    }
-    git_checked_with_index(repo_path, &temp_index, ["add", "-A"])?;
+    prepare_worktree_snapshot_index(repo_path, &temp_index)?;
     git_checked_with_index(repo_path, &temp_index, ["diff", "--cached", base_ref])
 }
 
@@ -1031,6 +1326,7 @@ where
         .arg("-C")
         .arg(repo_path)
         .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .with_context(|| format!("execute git with temp index in {}", repo_path.display()))?;
@@ -1041,6 +1337,47 @@ where
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn git_checked_with_index_stdin<I, S>(
+    repo_path: &Path,
+    index_path: &Path,
+    args: I,
+    stdin_bytes: &[u8],
+) -> Result<()>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn git with temp index in {}", repo_path.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_bytes)
+            .with_context(|| format!("write stdin to git in {}", repo_path.display()))?;
+    }
+    let output = child
+        .wait_with_output()
+        .with_context(|| format!("wait for git with temp index in {}", repo_path.display()))?;
+    ensure!(
+        output.status.success(),
+        "git failed in {}: {}",
+        repo_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
 }
 
 fn git_commit_tree(repo_path: &Path, args: &[&str]) -> Result<String> {

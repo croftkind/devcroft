@@ -7,11 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_agent_runtime::ScratchTempDir;
+use devcroft_next_agent_runtime::{
+    ScratchTempDir, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
+};
 use devcroft_next_host::{
+    checkouts::{CheckoutIoLocks, capture_baseline_checkpoint},
     db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
     error::{HostError, hash_payload},
     inbox::InboxManager,
+    orchestrator::{Orchestrator, OrchestratorTestHooks},
     profiles::ProfileManager,
     server::reconcile_orphaned_scratch_dirs_in_root,
     terminal::TerminalManager,
@@ -19,11 +23,13 @@ use devcroft_next_host::{
     workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CleanupTaskRequest, ConversationKind, CreateConversationRequest,
-    CreateTaskRequest, CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest,
-    GetTaskRequest, ListInboxRequest, OpenTerminalRequest, RefreshRepoIndexRequest,
-    RemoveWorkspaceRepoRequest, RepoBasePin, SubscribeEventsRequest, TerminalScope,
-    UpdateTaskStateRequest, UpsertProfileRequest,
+    AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
+    CleanupTaskRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
+    CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
+    GetConversationRequest, GetTaskRequest, ListInboxRequest, OpenTerminalRequest,
+    ProviderInstanceInput, ProviderKind, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+    RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SubscribeEventsRequest,
+    TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -38,6 +44,7 @@ struct HostHarness {
     inbox: Arc<InboxManager>,
     terminals: Arc<TerminalManager>,
     workspaces: Arc<WorkspaceManager>,
+    orchestrator: Arc<Orchestrator>,
     threads: Arc<ThreadManager>,
 }
 
@@ -67,18 +74,30 @@ impl HostHarness {
             Arc::clone(&events),
         );
         let terminals = TerminalManager::new(data_root.clone(), Arc::clone(&registry));
+        let checkout_io_locks = CheckoutIoLocks::new();
         let workspaces = Arc::new(WorkspaceManager::new(
             Arc::clone(&host_db),
             Arc::clone(&registry),
             Arc::clone(&profiles),
             Arc::clone(&terminals),
             Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
         ));
+        let orchestrator = Orchestrator::new(
+            "test-host".to_owned(),
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&workspaces),
+            Arc::clone(&inbox),
+            Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
+        );
         let threads = ThreadManager::new(
             Arc::clone(&host_db),
             Arc::clone(&registry),
             Arc::clone(&profiles),
             Arc::clone(&events),
+            Arc::clone(&orchestrator),
         );
         Self {
             _temp: temp,
@@ -90,6 +109,7 @@ impl HostHarness {
             inbox,
             terminals,
             workspaces,
+            orchestrator,
             threads,
         }
     }
@@ -105,16 +125,26 @@ impl HostHarness {
             inbox,
             terminals,
             workspaces,
+            orchestrator,
             threads,
         } = self;
         drop((
-            threads, workspaces, terminals, inbox, profiles, registry, events, host_db,
+            threads,
+            orchestrator,
+            workspaces,
+            terminals,
+            inbox,
+            profiles,
+            registry,
+            events,
+            host_db,
         ));
         let reopened = Self::open_existing(_temp, data_root);
         reopened
             .workspaces
             .recover_interrupted_operations()
             .unwrap();
+        reopened.threads.recover_attempts_on_startup().unwrap();
         reopened.inbox.reconcile_on_startup().unwrap();
         reopened
     }
@@ -2435,4 +2465,2663 @@ fn m2_3_scratch_reconciliation_isolates_two_data_roots_with_orphaned_daemon() {
     .unwrap();
     assert_eq!(removed_a, 0);
     assert!(host_a_surviving_path.exists());
+}
+
+fn create_scripted_and_codex_profile(
+    harness: &HostHarness,
+    name: &str,
+) -> (String, String, String) {
+    let profile = harness
+        .profiles
+        .upsert(UpsertProfileRequest {
+            command_id: format!("cmd-prof-orch-{name}"),
+            profile_id: String::new(),
+            name: name.to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Test Author".to_owned(),
+            git_author_email: "test@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: "Profile rule.".to_owned(),
+            skills_dir: String::new(),
+            provider_instances: vec![
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted Default".to_owned(),
+                    home_dir: String::new(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "scripted-v1".to_owned(),
+                    default_effort: "low".to_owned(),
+                    config_json: "{}".to_owned(),
+                },
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex Alt".to_owned(),
+                    home_dir: "/tmp/codex-alt".to_owned(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "gpt-5.4".to_owned(),
+                    default_effort: "medium".to_owned(),
+                    config_json: "{}".to_owned(),
+                },
+            ],
+        })
+        .unwrap();
+    let scripted_id = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Scripted as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    let codex_id = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Codex as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    (profile.profile_id, scripted_id, codex_id)
+}
+
+async fn wait_for_attempt_status_in_harness(
+    harness: &HostHarness,
+    ws_id: &str,
+    conv_id: &str,
+    attempt_id: &str,
+    expected: &[AttemptStatus],
+) -> devcroft_next_protocol::v1::ConversationSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.to_owned(),
+                profile_id: String::new(),
+                conversation_id: conv_id.to_owned(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if let Some(att) = snap.attempts.iter().find(|a| a.attempt_id == attempt_id) {
+            let st = AttemptStatus::try_from(att.status).unwrap_or(AttemptStatus::Unspecified);
+            if expected.contains(&st) {
+                return snap;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for attempt {attempt_id} to reach {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+async fn wait_for_request_status_in_harness(
+    harness: &HostHarness,
+    ws_id: &str,
+    conv_id: &str,
+    request_id: &str,
+    expected: &[WorkRequestStatus],
+) -> devcroft_next_protocol::v1::ConversationSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.to_owned(),
+                profile_id: String::new(),
+                conversation_id: conv_id.to_owned(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if let Some(wr) = snap
+            .work_requests
+            .iter()
+            .find(|r| r.request_id == request_id)
+        {
+            let st =
+                WorkRequestStatus::try_from(wr.status).unwrap_or(WorkRequestStatus::Unspecified);
+            if expected.contains(&st) {
+                return snap;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for request {request_id} to reach {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn git_ref_exists(dir: &Path, ref_name: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show-ref", "--verify", "--quiet", ref_name])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[tokio::test]
+async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversation_serialization()
+{
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, codex_pi) = create_scripted_and_codex_profile(&harness, "Work");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-24-lease".to_owned(),
+            profile_id,
+            name: "Orch WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-24-lease".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Direct task_main work".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    let task_repos_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+    // Pre-seed dirty state in `client`; Turn 1 will edit ONLY `api` and leave dirty `client` +
+    // clean `shared` completely untouched so both untouched repos must be pruned on settlement!
+    fs::write(task_repos_dir.join("client/PRE_DIRTY.txt"), "keep-dirty\n").unwrap();
+
+    let spec1 = ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Preparing api edit.\n".to_owned(),
+            delay_ms: 5,
+        }],
+        requests: vec![ScriptRequest {
+            native_request_id: "perm-1".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Allow api edit".to_owned(),
+            detail: "Write api/hello.txt".to_owned(),
+            options: vec!["approve".to_owned(), "deny".to_owned()],
+            duplicate_once: true,
+            delay_ms: 5,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/hello.txt".to_owned(),
+            content: "hello from task_main\n".to_owned(),
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Edited api/hello.txt cleanly.".to_owned(),
+            delay_ms: 5,
+        }],
+        ..Default::default()
+    };
+
+    let req1 = EnqueueWorkRequest {
+        command_id: "cmd-enq-1".to_owned(),
+        workspace_id: ws_id.clone(),
+        profile_id: String::new(),
+        conversation_id: main_conv.clone(),
+        provider_instance_id: scripted_pi.clone(),
+        model: "scripted-v1".to_owned(),
+        effort: "low".to_owned(),
+        options_json: serde_json::to_string(&spec1).unwrap(),
+        prompt: "Update api".to_owned(),
+        target_repos: Vec::new(),
+        anchors_json: "[]".to_owned(),
+        expected_revision: 0,
+    };
+    let resp1 = harness.threads.enqueue_work(req1.clone()).await.unwrap();
+    assert!(!resp1.deduplicated);
+    let wr1 = resp1.work_request.unwrap();
+    let att1 = resp1.attempt.expect("turn 1 admitted immediately");
+    assert_eq!(att1.attempt_no, 1);
+    assert_eq!(att1.locked_repos, vec!["api", "client", "shared"]);
+    assert!(!att1.temp_dir.is_empty());
+    assert!(Path::new(&att1.temp_dir).is_dir());
+
+    // Idempotent command replay returns deduplicated=true.
+    let replay1 = harness.threads.enqueue_work(req1).await.unwrap();
+    assert!(replay1.deduplicated);
+    assert_eq!(replay1.work_request.unwrap().request_id, wr1.request_id);
+
+    // Wait for permission prompt (verifying duplicate_once deduplicated to 1 pending request).
+    let waiting = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att1.attempt_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    assert_eq!(waiting.pending_requests.len(), 1);
+    let rr = &waiting.pending_requests[0];
+    assert_eq!(rr.native_request_id, "perm-1");
+
+    // Verify all 3 repos locked on GetTask, Inbox item live, and pre-dispatch `before` checkpoints persisted.
+    let mid_task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(mid_task.summary.as_ref().unwrap().running_thread_count, 1);
+    assert_eq!(mid_task.summary.as_ref().unwrap().pending_approval_count, 1);
+    assert!(
+        mid_task
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id == att1.attempt_id)
+    );
+
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    let baselines = ws_db.list_attempt_checkpoints(&att1.attempt_id).unwrap();
+    assert_eq!(baselines.len(), 3);
+    let client_cp = baselines
+        .iter()
+        .find(|c| c.canonical_rel_path.ends_with("/client"))
+        .unwrap();
+    assert_ne!(
+        client_cp.before_oid, client_cp.before_head_oid,
+        "dirty client checkout must capture synthetic before commit distinct from HEAD"
+    );
+    let api_cp = baselines
+        .iter()
+        .find(|c| c.canonical_rel_path.ends_with("/api"))
+        .unwrap();
+    assert_eq!(
+        api_cp.before_oid, api_cp.before_head_oid,
+        "clean api checkout should reuse HEAD directly"
+    );
+
+    let inbox_open = harness
+        .inbox
+        .list(&ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: ws_id.clone(),
+            limit: 20,
+        })
+        .unwrap();
+    assert!(
+        inbox_open
+            .items
+            .iter()
+            .any(|i| i.source_kind == "runtime_request" && i.source_id == rr.runtime_request_id)
+    );
+
+    // Pre-Milestone-5 guard: switching provider_instance_id on an already-pinned conversation fails.
+    let cross_err = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-cross-provider".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi,
+            model: String::new(),
+            effort: String::new(),
+            options_json: "{}".to_owned(),
+            prompt: "Switch provider".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(cross_err, HostError::FailedPrecondition(_)));
+
+    // ArchiveTask is blocked while Turn 1 holds locks.
+    assert!(matches!(
+        harness.workspaces.archive_task(CleanupTaskRequest {
+            command_id: "cmd-arch-busy".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        }),
+        Err(HostError::FailedPrecondition(_))
+    ));
+
+    // Enqueue Turn 2 while Turn 1 is active -> MUST stay queued (per-conversation serialization)!
+    let spec2 = ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Follow-up complete.".to_owned(),
+            delay_ms: 5,
+        }],
+        ..Default::default()
+    };
+    let resp2 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&spec2).unwrap(),
+            prompt: "Second turn".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let wr2 = resp2.work_request.unwrap();
+    assert_eq!(wr2.status, WorkRequestStatus::Queued as i32);
+    assert!(resp2.attempt.is_none());
+
+    // Answer Turn 1's permission request (+ verify idempotent replay).
+    let ans_req = AnswerRequestRequest {
+        command_id: "cmd-ans-1".to_owned(),
+        workspace_id: ws_id.clone(),
+        profile_id: String::new(),
+        runtime_request_id: rr.runtime_request_id.clone(),
+        decision: "approve".to_owned(),
+        answer_json: "{}".to_owned(),
+    };
+    let ans_resp = harness
+        .threads
+        .answer_request(ans_req.clone())
+        .await
+        .unwrap();
+    assert!(!ans_resp.deduplicated);
+    let ans_replay = harness.threads.answer_request(ans_req).await.unwrap();
+    assert!(ans_replay.deduplicated);
+
+    // Turn 1 completes AND Turn 2 automatically drains from queue to completion!
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att1.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    let final_snap = wait_for_request_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &wr2.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    assert_eq!(final_snap.attempts.len(), 2);
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("api/hello.txt")).unwrap(),
+        "hello from task_main\n"
+    );
+
+    // Scratch dir deleted after confirmed stop.
+    assert!(!Path::new(&att1.temp_dir).exists());
+
+    // Checkpoints for att1: ONLY `api` retained with `after_ref`/`after_oid`; untouched dirty
+    // `client` and clean `shared` were pruned from both SQLite and Git refs!
+    let final_cps = ws_db.list_attempt_checkpoints(&att1.attempt_id).unwrap();
+    assert_eq!(final_cps.len(), 1);
+    assert!(final_cps[0].canonical_rel_path.ends_with("/api"));
+    assert!(final_cps[0].after_oid.is_some());
+    assert!(git_ref_exists(
+        &task_repos_dir.join("api"),
+        &format!("refs/devcroft/checkpoints/{}/before", att1.attempt_id)
+    ));
+    assert!(git_ref_exists(
+        &task_repos_dir.join("api"),
+        &format!("refs/devcroft/checkpoints/{}/after", att1.attempt_id)
+    ));
+    assert!(!git_ref_exists(
+        &task_repos_dir.join("client"),
+        &format!("refs/devcroft/checkpoints/{}/before", att1.attempt_id)
+    ));
+    assert!(!git_ref_exists(
+        &task_repos_dir.join("shared"),
+        &format!("refs/devcroft/checkpoints/{}/before", att1.attempt_id)
+    ));
+
+    // All repo write locks released, and Inbox approval item resolved.
+    let done_task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id,
+        })
+        .unwrap();
+    assert!(
+        done_task
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+    let inbox_after = harness
+        .inbox
+        .list(&ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: ws_id,
+            limit: 20,
+        })
+        .unwrap();
+    assert!(inbox_after.items.is_empty());
+}
+
+#[tokio::test]
+async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallback() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) = create_scripted_and_codex_profile(&harness, "Work");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-24-locks".to_owned(),
+            profile_id,
+            name: "Lock WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-24-locks".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Lock contention".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    // Create two task_child conversations.
+    let child_a = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-child-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Child A (api)".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let child_b = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-child-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Child B (api queued)".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+
+    // Child A locks `api` and pauses on permission prompt.
+    let child_a_spec = ScriptSpec {
+        requests: vec![ScriptRequest {
+            native_request_id: "child-a-perm".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold api lock".to_owned(),
+            detail: String::new(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 5,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/child_a.txt".to_owned(),
+            content: "child-a\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let child_a_resp = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-child-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_a.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&child_a_spec).unwrap(),
+            prompt: "Edit api".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let child_a_att = child_a_resp.attempt.expect("child A admitted");
+    assert_eq!(child_a_att.locked_repos, vec!["api"]);
+    let child_a_wait = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &child_a,
+        &child_a_att.attempt_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let child_a_rr = child_a_wait.pending_requests[0].runtime_request_id.clone();
+
+    // Child B ALSO targets `api` -> MUST queue visibly until Child A releases `api`!
+    let child_b_spec = ScriptSpec {
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/child_b.txt".to_owned(),
+            content: "child-b\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let child_b_resp = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-child-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_b.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&child_b_spec).unwrap(),
+            prompt: "Edit api second".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let child_b_wr = child_b_resp.work_request.unwrap();
+    assert_eq!(child_b_wr.status, WorkRequestStatus::Queued as i32);
+    assert!(child_b_resp.attempt.is_none());
+
+    // Direct `task_main` prompt (empty target_repos) while Child A holds `api`:
+    // MUST default to read-only mode at `<task-root>/repos` (`locked_repos = []`) and run immediately!
+    let main_ro_spec = ScriptSpec {
+        chunks: vec![ScriptChunk {
+            text: "Inspected read-only while child works.".to_owned(),
+            delay_ms: 5,
+        }],
+        ..Default::default()
+    };
+    let main_ro = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-main-ro".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&main_ro_spec).unwrap(),
+            prompt: "Check status".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_ro_att = main_ro.attempt.expect("task_main admitted read-only");
+    assert!(main_ro_att.locked_repos.is_empty());
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &main_ro_att.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Explicit non-overlapping subset `target_repos = ["client"]` on `task_main` while Child A
+    // holds `api`: acquires `client` directly and writes in parallel!
+    let main_client_spec = ScriptSpec {
+        write_files: vec![ScriptFileWrite {
+            rel_path: "client/main_parallel.txt".to_owned(),
+            content: "parallel-client\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let main_client = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-main-client".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi,
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&main_client_spec).unwrap(),
+            prompt: "Edit client in parallel".to_owned(),
+            target_repos: vec!["client".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_client_att = main_client.attempt.expect("task_main subset admitted");
+    assert_eq!(main_client_att.locked_repos, vec!["client"]);
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &main_client_att.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Release Child A -> Child B automatically acquires `api` and completes!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-ans-child-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: child_a_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &child_a,
+        &child_a_att.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    wait_for_request_status_in_harness(
+        &harness,
+        &ws_id,
+        &child_b,
+        &child_b_wr.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+
+    let task_repos_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("api/child_a.txt")).unwrap(),
+        "child-a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("api/child_b.txt")).unwrap(),
+        "child-b\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("client/main_parallel.txt")).unwrap(),
+        "parallel-client\n"
+    );
+}
+
+#[tokio::test]
+async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) = create_scripted_and_codex_profile(&harness, "Work");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-24-cancel".to_owned(),
+            profile_id,
+            name: "Cancel WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-24-cancel".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Cancel & Retry".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    // 1. Turn ignores graceful cancel -> watchdog escalates to force_kill -> settles Cancelled
+    //    (ignoring late_complete_after_cancel_ms), captures partial edit checkpoint, releases locks!
+    let cancel_opts = json!({
+        "cancel_grace_ms": 60,
+        "script_spec": ScriptSpec {
+            write_files_before_requests: vec![ScriptFileWrite {
+                rel_path: "api/partial.txt".to_owned(),
+                content: "partial before cancel\n".to_owned(),
+            }],
+            requests: vec![ScriptRequest {
+                native_request_id: "stall-1".to_owned(),
+                kind: "permission".to_owned(),
+                title: "Stalled".to_owned(),
+                detail: String::new(),
+                options: vec!["approve".to_owned()],
+                duplicate_once: false,
+                delay_ms: 5,
+            }],
+            ignore_cancel: true,
+            late_complete_after_cancel_ms: Some(40),
+            ..Default::default()
+        }
+    });
+    let enq1 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-cancel".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: String::new(),
+            effort: String::new(),
+            options_json: cancel_opts.to_string(),
+            prompt: "Partial edit then stall".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let wr1 = enq1.work_request.unwrap();
+    let att1 = enq1.attempt.unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att1.attempt_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    let cancel_resp = harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-cancel-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att1.attempt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        cancel_resp.attempt.unwrap().status,
+        AttemptStatus::Cancelling as i32
+    );
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att1.attempt_id,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+    // Wait past late_complete_after_cancel_ms to prove late completion never overwrites Cancelled.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let snap_after_cancel = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        snap_after_cancel.work_requests[0].status,
+        WorkRequestStatus::Cancelled as i32
+    );
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    let cps1 = ws_db.list_attempt_checkpoints(&att1.attempt_id).unwrap();
+    assert_eq!(cps1.len(), 1);
+    assert!(cps1[0].canonical_rel_path.ends_with("/api"));
+    assert!(cps1[0].after_oid.is_some());
+
+    // 2. RetryAttempt on the cancelled request allocates attempt_no = 2 with a fresh attempt_id.
+    //    (Note: wr1 still has `requests` in options_json, so we answer attempt 2's request cleanly!)
+    let retry_req = RetryAttemptRequest {
+        command_id: "cmd-retry-1".to_owned(),
+        workspace_id: ws_id.clone(),
+        profile_id: String::new(),
+        request_id: wr1.request_id.clone(),
+    };
+    let retry_resp = harness
+        .threads
+        .retry_attempt(retry_req.clone())
+        .await
+        .unwrap();
+    assert!(!retry_resp.deduplicated);
+    let att2 = retry_resp.attempt.expect("retry attempt admitted");
+    assert_eq!(att2.attempt_no, 2);
+    assert_ne!(att2.attempt_id, att1.attempt_id);
+    let retry_replay = harness.threads.retry_attempt(retry_req).await.unwrap();
+    assert!(retry_replay.deduplicated);
+    assert_eq!(retry_replay.attempt.unwrap().attempt_id, att2.attempt_id);
+
+    let wait2 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att2.attempt_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-ans-retry-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: wait2.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att2.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // 3. `emit_stop_unconfirmed: true` -> settles as `uncertain`, retains locks, blocks RetryAttempt
+    //    until `ResolveUncertainAttempt` releases locks!
+    let unconfirmed_spec = ScriptSpec {
+        emit_stop_unconfirmed: true,
+        write_files: vec![ScriptFileWrite {
+            rel_path: "client/uncertain_edit.txt".to_owned(),
+            content: "uncertain\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let enq_unc = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-unconfirmed".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi,
+            model: String::new(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&unconfirmed_spec).unwrap(),
+            prompt: "Unconfirmed stop".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let unc_wr = enq_unc.work_request.unwrap();
+    let unc_att = enq_unc.attempt.unwrap();
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &unc_att.attempt_id,
+        &[AttemptStatus::Uncertain],
+    )
+    .await;
+
+    let locked_task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(locked_task.summary.as_ref().unwrap().uncertain_count, 1);
+    assert!(
+        locked_task
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id == unc_att.attempt_id)
+    );
+
+    // RetryAttempt rejected while uncertain!
+    assert!(matches!(
+        harness
+            .threads
+            .retry_attempt(RetryAttemptRequest {
+                command_id: "cmd-retry-while-unc".to_owned(),
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                request_id: unc_wr.request_id.clone(),
+            })
+            .await,
+        Err(HostError::FailedPrecondition(_))
+    ));
+
+    // ResolveUncertainAttempt releases locks, finalizes checkpoint for `client`, and resolves Inbox!
+    let resolved = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-resolve-unc".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: unc_att.attempt_id.clone(),
+            resolution: "interrupted".to_owned(),
+            note: "verified process exited".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(!resolved.deduplicated);
+    assert_eq!(resolved.released_repos, vec!["api", "client", "shared"]);
+    assert_eq!(
+        resolved.attempt.unwrap().status,
+        AttemptStatus::Interrupted as i32
+    );
+
+    let unlocked_task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id,
+        })
+        .unwrap();
+    assert_eq!(unlocked_task.summary.as_ref().unwrap().uncertain_count, 0);
+    assert!(
+        unlocked_task
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+    let unc_cps = ws_db.list_attempt_checkpoints(&unc_att.attempt_id).unwrap();
+    assert_eq!(unc_cps.len(), 1);
+    assert!(unc_cps[0].canonical_rel_path.ends_with("/client"));
+    assert!(unc_cps[0].after_oid.is_some());
+}
+
+#[tokio::test]
+async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_failed_checkpoint() {
+    use std::os::unix::process::CommandExt;
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) = create_scripted_and_codex_profile(&harness, "Work");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-ws-24-matrix".to_owned(),
+            profile_id,
+            name: "Recovery Matrix WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let api_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let client_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "client")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let shared_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    // Create 4 independent tasks for each §4.2 recovery row.
+    let mut tasks = Vec::new();
+    for idx in 1..=4 {
+        let t = harness
+            .workspaces
+            .create_task(CreateTaskRequest {
+                command_id: format!("cmd-matrix-task-{idx}"),
+                workspace_id: ws_id.clone(),
+                title: format!("Matrix Task {idx}"),
+                source_chat_id: String::new(),
+                source_attempt_id: String::new(),
+                base_pins: Vec::new(),
+                artifact_ids: Vec::new(),
+                initial_prompt: String::new(),
+            })
+            .unwrap();
+        tasks.push((t.summary.unwrap().task_id, t.main_conversation_id));
+    }
+
+    let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+
+    // Task 1: Unspawned `dispatching` (process_pid IS NULL, acknowledged_at_ms IS NULL).
+    let (t1_id, t1_conv) = &tasks[0];
+    let t1_api = ws_dir.join("tasks").join(t1_id).join("repos/api");
+    let cp_t1 = capture_baseline_checkpoint(&t1_api, "att-unspawned").unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-unspawned', 'cmd-wr-unsp', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![t1_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, created_at_ms)
+                 VALUES ('att-unspawned', 'wr-unspawned', 1, 'dispatching', ?1, '[\"api\"]', 1)",
+                rusqlite::params![t1_api.parent().unwrap().to_string_lossy()],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-unspawned' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![t1_id, api_id],
+            )?;
+            tx.execute(
+                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                 VALUES ('att-unspawned', ?1, ?2, ?3, ?4, ?5, 1)",
+                rusqlite::params![api_id, format!("tasks/{t1_id}/repos/api"), cp_t1.before_ref, cp_t1.before_oid, cp_t1.before_head_oid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Task 2: Dirty-start crash with confirmed-dead PID (`running` -> `interrupted` + exact before/after diff)
+    //         AND a `cancelling` attempt on a child conversation with confirmed-dead PID (`cancelling` -> `cancelled`).
+    let (t2_id, t2_conv) = &tasks[1];
+    let t2_repos = ws_dir.join("tasks").join(t2_id).join("repos");
+    let t2_api = t2_repos.join("api");
+    let t2_client = t2_repos.join("client");
+    fs::write(t2_api.join("PRE_EXISTING.txt"), "dirty before attempt\n").unwrap();
+    let cp_t2_api = capture_baseline_checkpoint(&t2_api, "att-dead-dirty").unwrap();
+    let cp_t2_client = capture_baseline_checkpoint(&t2_client, "att-dead-dirty").unwrap();
+    // Simulate agent crash edit in `api` while leaving `client` untouched.
+    fs::write(t2_api.join("AGENT_CRASH.txt"), "written before crash\n").unwrap();
+
+    let dead_pid: i64 = 999_999_987;
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-dead-dirty', 'cmd-wr-dd', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![t2_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                 VALUES ('att-dead-dirty', 'wr-dead-dirty', 1, 'running', ?1, '[\"api\",\"client\"]', ?2, 1, 2, 1)",
+                rusqlite::params![t2_repos.to_string_lossy(), dead_pid],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-dead-dirty' WHERE task_id = ?1 AND workspace_repo_id IN (?2, ?3)",
+                rusqlite::params![t2_id, api_id, client_id],
+            )?;
+            tx.execute(
+                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                 VALUES ('att-dead-dirty', ?1, ?2, ?3, ?4, ?5, 1),
+                        ('att-dead-dirty', ?6, ?7, ?8, ?9, ?10, 1)",
+                rusqlite::params![
+                    api_id, format!("tasks/{t2_id}/repos/api"), cp_t2_api.before_ref, cp_t2_api.before_oid, cp_t2_api.before_head_oid,
+                    client_id, format!("tasks/{t2_id}/repos/client"), cp_t2_client.before_ref, cp_t2_client.before_oid, cp_t2_client.before_head_oid,
+                ],
+            )?;
+            // Second conversation in Task 2 in `cancelling` with dead PID on `shared`.
+            tx.execute(
+                "INSERT INTO conversations (conversation_id, kind, task_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                 VALUES ('conv-t2-cancelling', 'task_child', ?1, ?2, 'Cancelling child', ?3, 1, 1)",
+                rusqlite::params![t2_id, t2_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-dead-cancel', 'cmd-wr-dc', 'conv-t2-cancelling', 'user', ?1, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                 VALUES ('att-dead-cancel', 'wr-dead-cancel', 1, 'cancelling', ?1, '[\"shared\"]', ?2, 1, 2, 1)",
+                rusqlite::params![t2_repos.join("shared").to_string_lossy(), dead_pid],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-dead-cancel' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![t2_id, shared_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Task 3: Live surviving subprocess in its own process group -> MUST become `uncertain` and
+    //         RETAIN lock until `ResolveUncertainAttempt` terminates it!
+    let (t3_id, t3_conv) = &tasks[2];
+    let t3_api = ws_dir.join("tasks").join(t3_id).join("repos/api");
+    let mut sleeper = Command::new("/bin/sh");
+    sleeper.args(["-c", "sleep 30"]).process_group(0);
+    let mut sleeper_child = sleeper.spawn().unwrap();
+    let sleeper_pid = sleeper_child.id();
+    let sleeper_start_ms = process_start_time_ms(sleeper_pid).unwrap_or(1);
+    // Reap in background as soon as ResolveUncertainAttempt terminates it (just like PID 1 after crash).
+    let reaper = thread::spawn(move || {
+        let _ = sleeper_child.wait();
+    });
+    let cp_t3 = capture_baseline_checkpoint(&t3_api, "att-alive").unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-alive', 'cmd-wr-alive', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![t3_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                 VALUES ('att-alive', 'wr-alive', 1, 'running', ?1, '[\"api\"]', ?2, ?3, 2, 1)",
+                rusqlite::params![t3_api.to_string_lossy(), sleeper_pid as i64, sleeper_start_ms],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-alive' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![t3_id, api_id],
+            )?;
+            tx.execute(
+                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                 VALUES ('att-alive', ?1, ?2, ?3, ?4, ?5, 1)",
+                rusqlite::params![api_id, format!("tasks/{t3_id}/repos/api"), cp_t3.before_ref, cp_t3.before_oid, cp_t3.before_head_oid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Task 4: Dead PID, but `.git` removed so checkpoint reconciliation FAILS -> MUST become `uncertain` & retain lock!
+    let (t4_id, t4_conv) = &tasks[3];
+    let t4_api = ws_dir.join("tasks").join(t4_id).join("repos/api");
+    let cp_t4 = capture_baseline_checkpoint(&t4_api, "att-ckpt-fail").unwrap();
+    fs::remove_dir_all(t4_api.join(".git")).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-ckpt-fail', 'cmd-wr-cf', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![t4_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                 VALUES ('att-ckpt-fail', 'wr-ckpt-fail', 1, 'running', ?1, '[\"api\"]', ?2, 1, 2, 1)",
+                rusqlite::params![t4_api.to_string_lossy(), dead_pid],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-ckpt-fail' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![t4_id, api_id],
+            )?;
+            tx.execute(
+                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                 VALUES ('att-ckpt-fail', ?1, ?2, ?3, ?4, ?5, 1)",
+                rusqlite::params![api_id, format!("tasks/{t4_id}/repos/api"), cp_t4.before_ref, cp_t4.before_oid, cp_t4.before_head_oid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(ws_db);
+
+    // Restart host -> runs startup recovery across all 4 tasks!
+    let t1_id = t1_id.clone();
+    let t2_id = t2_id.clone();
+    let t3_id = t3_id.clone();
+    let t4_id = t4_id.clone();
+    let t1_conv = t1_conv.clone();
+    let t2_conv = t2_conv.clone();
+    let t3_conv = t3_conv.clone();
+    let t4_conv = t4_conv.clone();
+    let harness = harness.restart();
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+
+    // Verify Row 1: unspawned `dispatching` -> `interrupted`, lock released, baseline pruned.
+    let s1 = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t1_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(s1.attempts[0].status, AttemptStatus::Interrupted as i32);
+    assert_eq!(
+        s1.work_requests[0].status,
+        WorkRequestStatus::Interrupted as i32
+    );
+    assert!(
+        ws_db
+            .list_attempt_checkpoints("att-unspawned")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id.clone(),
+                task_id: t1_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+
+    // Verify Row 2 & Row 3: dead PID dirty-start -> `interrupted` with exact before/after diff;
+    // untouched `client` pruned; `cancelling` with dead PID -> `cancelled`; all Task 2 locks released!
+    let s2 = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t2_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(s2.attempts[0].status, AttemptStatus::Interrupted as i32);
+    let s2_cancel = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: "conv-t2-cancelling".to_owned(),
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        s2_cancel.attempts[0].status,
+        AttemptStatus::Cancelled as i32
+    );
+    assert_eq!(
+        s2_cancel.work_requests[0].status,
+        WorkRequestStatus::Cancelled as i32
+    );
+
+    let t2_cps = ws_db.list_attempt_checkpoints("att-dead-dirty").unwrap();
+    assert_eq!(t2_cps.len(), 1, "untouched client baseline must be pruned");
+    assert!(t2_cps[0].canonical_rel_path.ends_with("/api"));
+    let diff_names = git_stdout(
+        &t2_api,
+        &[
+            "diff",
+            "--name-only",
+            &t2_cps[0].before_ref,
+            t2_cps[0].after_ref.as_deref().unwrap(),
+        ],
+    );
+    assert_eq!(
+        diff_names, "AGENT_CRASH.txt",
+        "dirty-start checkpoint diff must isolate ONLY the crashed attempt's edit, not PRE_EXISTING.txt"
+    );
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id.clone(),
+                task_id: t2_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+
+    // Verify Row 4a: alive external process -> `uncertain` AND lock RETAINED until ResolveUncertainAttempt!
+    let s3 = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t3_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(s3.attempts[0].status, AttemptStatus::Uncertain as i32);
+    let t3_state = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: t3_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        t3_state
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .write_lock_attempt_id,
+        "att-alive"
+    );
+
+    // Verify Row 4b: failed checkpoint reconciliation -> `uncertain` AND lock RETAINED!
+    let s4 = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t4_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(s4.attempts[0].status, AttemptStatus::Uncertain as i32);
+    let t4_state = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: t4_id,
+        })
+        .unwrap();
+    assert_eq!(
+        t4_state
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .write_lock_attempt_id,
+        "att-ckpt-fail"
+    );
+
+    // Resolve Task 3's alive uncertain attempt -> kills sleeper process group and releases lock!
+    let res_alive = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-res-alive".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: "att-alive".to_owned(),
+            resolution: "force_kill".to_owned(),
+            note: "killed surviving sleeper".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(res_alive.released_repos, vec!["api"]);
+    reaper.join().unwrap();
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id,
+                task_id: t3_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_uncertain() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&harness, "Review-P1-Launch");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-rev-p1-ws".to_owned(),
+            profile_id,
+            name: "Launch Boundary WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-p1-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Launch boundary crash".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    let saw_launch_boundary = Arc::new(AtomicBool::new(false));
+    let saw_flag = Arc::clone(&saw_launch_boundary);
+    let registry_for_hook = Arc::clone(&harness.registry);
+    let ws_id_for_hook = ws_id.clone();
+
+    // Verify `launch_started_at_ms` is durably persisted BEFORE provider dispatch begins, and
+    // simulate an abrupt host crash immediately after provider spawn BEFORE PID persistence.
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            before_provider_dispatch: Some(Arc::new(move |attempt_id: &str| {
+                let ws_db = registry_for_hook.open(&ws_id_for_hook).unwrap();
+                let (launch_ts, pid): (Option<i64>, Option<i64>) = ws_db
+                    .with_conn(|conn| {
+                        conn.query_row(
+                            "SELECT launch_started_at_ms, process_pid FROM attempts WHERE attempt_id = ?1",
+                            rusqlite::params![attempt_id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .map_err(Into::into)
+                    })
+                    .unwrap();
+                assert!(
+                    launch_ts.is_some(),
+                    "launch_started_at_ms must be committed BEFORE invoking provider adapter"
+                );
+                assert!(pid.is_none());
+                saw_flag.store(true, Ordering::Release);
+            })),
+            simulate_crash_before_pid_persist: Some(Arc::new(|_| true)),
+            ..Default::default()
+        })));
+
+    let spec = ScriptSpec {
+        ack_delay_ms: 500,
+        chunks: vec![ScriptChunk {
+            text: "never reaches completion".to_owned(),
+            delay_ms: 500,
+        }],
+        ..Default::default()
+    };
+    let resp = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-p1-enq".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&spec).unwrap(),
+            prompt: "crash at spawn boundary".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att_id = resp.attempt.unwrap().attempt_id;
+    assert!(saw_launch_boundary.load(Ordering::Acquire));
+
+    // Confirm workspace.db holds `status = 'dispatching'`, `launch_started_at_ms IS NOT NULL`,
+    // `process_pid IS NULL`, `acknowledged_at_ms IS NULL`.
+    {
+        let ws_db = harness.registry.open(&ws_id).unwrap();
+        let (st, launch_ts, pid, ack): (String, Option<i64>, Option<i64>, Option<i64>) = ws_db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT status, launch_started_at_ms, process_pid, acknowledged_at_ms
+                     FROM attempts WHERE attempt_id = ?1",
+                    rusqlite::params![att_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(st, "dispatching");
+        assert!(launch_ts.is_some());
+        assert!(pid.is_none());
+        assert!(ack.is_none());
+    }
+
+    // Host restarts -> startup recovery MUST classify this attempt as `uncertain` and retain ALL
+    // 3 repo write locks (never treating post-launch-boundary `dispatching` as unspawned!).
+    let harness = harness.restart();
+    let snap = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(snap.attempts[0].status, AttemptStatus::Uncertain as i32);
+    let task_after = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    for repo in &task_after.repos {
+        assert_eq!(
+            repo.write_lock_attempt_id, att_id,
+            "write lock on '{}' must be retained across restart when launch boundary was crossed",
+            repo.repo_name
+        );
+    }
+
+    // ResolveUncertainAttempt cleans up and releases all locks cleanly.
+    let resolved = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev-p1-res".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_id,
+            resolution: "interrupted".to_owned(),
+            note: "confirmed stopped".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resolved.released_repos, vec!["api", "client", "shared"]);
+}
+
+#[tokio::test]
+async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_dispatches_and_settles()
+{
+    use std::sync::{Condvar, Mutex};
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&harness, "Review-P1-Drop");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-rev-drop-ws".to_owned(),
+            profile_id,
+            name: "Dropped Future WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-drop-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Drop enqueue future mid-admission".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    // Gate inside the blocking admission worker so we can drop the caller's `enqueue_work`
+    // future while `spawn_blocking` is in flight, then release it and verify host-owned dispatch!
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered_hook = Arc::clone(&entered);
+    let release_hook = Arc::clone(&release);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            inside_admission_worker: Some(Arc::new(move |_| {
+                let (lock, cv) = &*entered_hook;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+
+                let (rlock, rcv) = &*release_hook;
+                let mut ready = rlock.lock().unwrap();
+                while !*ready {
+                    ready = rcv.wait(ready).unwrap();
+                }
+            })),
+            ..Default::default()
+        })));
+
+    let spec = ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Host-owned admission completed even after RPC future drop".to_owned(),
+            delay_ms: 5,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/HOST_OWNED.txt".to_owned(),
+            content: "dispatched-despite-drop\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+
+    let threads = Arc::clone(&harness.threads);
+    let ws_id_req = ws_id.clone();
+    let conv_req = main_conv.clone();
+    let enqueue_handle = tokio::spawn(async move {
+        threads
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev-drop-enq".to_owned(),
+                workspace_id: ws_id_req,
+                profile_id: String::new(),
+                conversation_id: conv_req,
+                provider_instance_id: scripted_pi,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: serde_json::to_string(&spec).unwrap(),
+                prompt: "Write file after future dropped".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+    });
+
+    // Wait until the blocking admission worker is actively running.
+    tokio::task::spawn_blocking({
+        let entered = Arc::clone(&entered);
+        move || {
+            let (lock, cv) = &*entered;
+            let mut guard = lock.lock().unwrap();
+            while !*guard {
+                guard = cv.wait(guard).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Cancel/drop the caller's `enqueue_work` future while admission is still blocked!
+    enqueue_handle.abort();
+    let _ = enqueue_handle.await;
+
+    // Release the blocking admission worker so it commits admission & hands off to dispatch.
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    // Host-owned task must still launch, complete, write the file, and release all locks!
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv.clone(),
+                limit: 20,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .first()
+            .is_some_and(|a| a.status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "attempt committed during dropped enqueue_work future never launched/settled"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let api_file = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos/api/HOST_OWNED.txt");
+    assert_eq!(
+        fs::read_to_string(&api_file).unwrap(),
+        "dispatched-despite-drop\n"
+    );
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id,
+                task_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancels_cleanly() {
+    use std::sync::{
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&harness, "Review-P2-CancelRace");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-rev-cancel-ws".to_owned(),
+            profile_id,
+            name: "Cancel Race WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-cancel-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Cancel vs runtime registration race".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+    let api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos/api");
+
+    // --- Interleaving A (exact 5-step race):
+    // 1. Dispatch pauses in `before_runtime_registered` (attempt committed in DB, NOT in active_attempts).
+    // 2. CancelAttempt starts -> pre-TX lookup sees `active_attempts[att_id] == None` -> enters `before_cancel_tx`.
+    // 3. Dispatch resumes -> inserts runtime into `active_attempts` -> sees DB still `'dispatching'` ->
+    //    commits `launch_started_at_ms` -> enters `before_provider_dispatch` and releases CancelAttempt's TX.
+    // 4. CancelAttempt commits `'cancelling'`, re-resolves `active_attempts` (finds runtime!), signals cancel.
+    // 5. Dispatch resumes -> calls `dispatch_turn` -> `set_handle` immediately cancels -> settles as `Cancelled`! ---
+    let attempt_id_slot: Arc<(Mutex<Option<String>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let cancel_saw_none_before_tx = Arc::new((Mutex::new(false), Condvar::new()));
+    let allow_cancel_tx = Arc::new((Mutex::new(false), Condvar::new()));
+    let cancel_finished = Arc::new((Mutex::new(false), Condvar::new()));
+
+    let slot_before_reg = Arc::clone(&attempt_id_slot);
+    let wait_cancel_before_tx = Arc::clone(&cancel_saw_none_before_tx);
+    let cancel_entered_hook = Arc::clone(&cancel_saw_none_before_tx);
+    let allow_cancel_hook = Arc::clone(&allow_cancel_tx);
+    let release_cancel_from_dispatch = Arc::clone(&allow_cancel_tx);
+    let cancel_done_dispatch = Arc::clone(&cancel_finished);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            before_runtime_registered: Some(Arc::new(move |att_id: &str| {
+                // Publish attempt_id while runtime is NOT yet in `active_attempts`, then wait
+                // until CancelAttempt has already run its pre-TX lookup (observing None).
+                {
+                    let (l, cv) = &*slot_before_reg;
+                    *l.lock().unwrap() = Some(att_id.to_owned());
+                    cv.notify_all();
+                }
+                let (cl, ccv) = &*wait_cancel_before_tx;
+                let mut seen = cl.lock().unwrap();
+                while !*seen {
+                    seen = ccv.wait(seen).unwrap();
+                }
+            })),
+            before_cancel_tx: Some(Arc::new(move |_| {
+                // Pre-TX lookup has just completed with `None`; let dispatch register runtime and
+                // commit its launch boundary before CancelAttempt runs its DB transaction!
+                {
+                    let (l, cv) = &*cancel_entered_hook;
+                    *l.lock().unwrap() = true;
+                    cv.notify_all();
+                }
+                let (al, acv) = &*allow_cancel_hook;
+                let mut ok = al.lock().unwrap();
+                while !*ok {
+                    ok = acv.wait(ok).unwrap();
+                }
+            })),
+            before_provider_dispatch: Some(Arc::new(move |_| {
+                // Runtime is registered AND launch boundary committed while status was still
+                // 'dispatching'; now let CancelAttempt commit 'cancelling' and re-resolve runtime!
+                {
+                    let (al, acv) = &*release_cancel_from_dispatch;
+                    *al.lock().unwrap() = true;
+                    acv.notify_all();
+                }
+                let (dl, dcv) = &*cancel_done_dispatch;
+                let mut done = dl.lock().unwrap();
+                while !*done {
+                    done = dcv.wait(done).unwrap();
+                }
+            })),
+            ..Default::default()
+        })));
+
+    let slow_spec = ScriptSpec {
+        ack_delay_ms: 40,
+        chunks: vec![ScriptChunk {
+            text: "Should be cancelled before writing".to_owned(),
+            delay_ms: 250,
+        }],
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/RUNAWAY_WRITE.txt".to_owned(),
+            content: "must-never-be-written\n".to_owned(),
+        }],
+        ..Default::default()
+    };
+
+    let threads_enq = Arc::clone(&harness.threads);
+    let ws_id_enq = ws_id.clone();
+    let conv_enq = main_conv.clone();
+    let pi_enq = scripted_pi.clone();
+    let enq_task = tokio::spawn(async move {
+        threads_enq
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev-cancel-enq-a".to_owned(),
+                workspace_id: ws_id_enq,
+                profile_id: String::new(),
+                conversation_id: conv_enq,
+                provider_instance_id: pi_enq,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: serde_json::to_string(&slow_spec).unwrap(),
+                prompt: "Interleaving A".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+            .unwrap()
+    });
+
+    // Wait for attempt_id to reach `before_runtime_registered` (committed in DB, NOT in active_attempts yet).
+    let att_a_id = tokio::task::spawn_blocking({
+        let slot = Arc::clone(&attempt_id_slot);
+        move || {
+            let (l, cv) = &*slot;
+            let mut guard = l.lock().unwrap();
+            while guard.is_none() {
+                guard = cv.wait(guard).unwrap();
+            }
+            guard.clone().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+
+    // Run CancelAttempt while runtime is not yet registered!
+    let cancel_resp = harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-rev-cancel-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_a_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        cancel_resp.attempt.unwrap().status,
+        AttemptStatus::Cancelling as i32
+    );
+
+    // Let `spawn_dispatched_attempt` proceed into `dispatch_turn` + `set_handle`.
+    {
+        let (dl, dcv) = &*cancel_finished;
+        *dl.lock().unwrap() = true;
+        dcv.notify_all();
+    }
+    let _ = enq_task.await.unwrap();
+
+    // Attempt MUST settle as Cancelled (never Completed) and NEVER write RUNAWAY_WRITE.txt!
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv.clone(),
+                limit: 20,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        let att = snap
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == att_a_id)
+            .unwrap();
+        if att.status == AttemptStatus::Cancelled as i32 {
+            break;
+        }
+        assert_ne!(
+            att.status,
+            AttemptStatus::Completed as i32,
+            "cancelled attempt must NEVER run to completion!"
+        );
+        assert!(Instant::now() < deadline, "timed out waiting for cancel A");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!api_dir.join("RUNAWAY_WRITE.txt").exists());
+
+    // --- Interleaving B: CancelAttempt commits BEFORE the launch-start DB boundary -> provider
+    //     adapter must NOT even be invoked! ---
+    let slot_b: Arc<(Mutex<Option<String>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let resume_b = Arc::new((Mutex::new(false), Condvar::new()));
+    let dispatch_count_b = Arc::new(AtomicUsize::new(0));
+    let slot_b_hook = Arc::clone(&slot_b);
+    let resume_b_hook = Arc::clone(&resume_b);
+    let count_b_hook = Arc::clone(&dispatch_count_b);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            after_runtime_registered: Some(Arc::new(move |att_id: &str| {
+                {
+                    let (l, cv) = &*slot_b_hook;
+                    *l.lock().unwrap() = Some(att_id.to_owned());
+                    cv.notify_all();
+                }
+                let (rl, rcv) = &*resume_b_hook;
+                let mut ok = rl.lock().unwrap();
+                while !*ok {
+                    ok = rcv.wait(ok).unwrap();
+                }
+            })),
+            before_provider_dispatch: Some(Arc::new(move |_| {
+                count_b_hook.fetch_add(1, Ordering::AcqRel);
+            })),
+            ..Default::default()
+        })));
+
+    let threads_b = Arc::clone(&harness.threads);
+    let ws_id_b = ws_id.clone();
+    let conv_b = main_conv.clone();
+    let enq_b = tokio::spawn(async move {
+        threads_b
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev-cancel-enq-b".to_owned(),
+                workspace_id: ws_id_b,
+                profile_id: String::new(),
+                conversation_id: conv_b,
+                provider_instance_id: scripted_pi,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: "{}".to_owned(),
+                prompt: "Interleaving B".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+            .unwrap()
+    });
+
+    let att_b_id = tokio::task::spawn_blocking({
+        let slot = Arc::clone(&slot_b);
+        move || {
+            let (l, cv) = &*slot;
+            let mut guard = l.lock().unwrap();
+            while guard.is_none() {
+                guard = cv.wait(guard).unwrap();
+            }
+            guard.clone().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-rev-cancel-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_b_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    {
+        let (rl, rcv) = &*resume_b;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let _ = enq_b.await.unwrap();
+
+    let snap_b = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv,
+            limit: 20,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    let att_b = snap_b
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att_b_id)
+        .unwrap();
+    assert_eq!(att_b.status, AttemptStatus::Cancelled as i32);
+    assert_eq!(
+        dispatch_count_b.load(Ordering::Acquire),
+        0,
+        "provider adapter must never be invoked when cancel wins before launch boundary"
+    );
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id,
+                task_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_confirmed_stop() {
+    use std::sync::{Condvar, Mutex};
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&harness, "Review2-P1-HandlePending");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-rev2-p1-ws".to_owned(),
+            profile_id,
+            name: "Handle Pending WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev2-p1-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Watchdog vs handle install race".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+    let api_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos/api");
+
+    // --- Part 1: Provider already dispatched & running, paused BEFORE `runtime.set_handle(handle)`.
+    // Watchdog expires -> marks `uncertain` with no PID while keeping runtime ownership in
+    // `active_attempts`. `ResolveUncertainAttempt` MUST reject and retain locks until handle
+    // installation + force_kill + confirmed stop complete, and `api/late.txt` is NEVER written! ---
+    let att_slot: Arc<(Mutex<Option<String>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let resume_handle_install = Arc::new((Mutex::new(false), Condvar::new()));
+    let att_slot_hook = Arc::clone(&att_slot);
+    let resume_hook = Arc::clone(&resume_handle_install);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            after_provider_dispatch_before_handle_install: Some(Arc::new(move |att_id: &str| {
+                {
+                    let (l, cv) = &*att_slot_hook;
+                    *l.lock().unwrap() = Some(att_id.to_owned());
+                    cv.notify_all();
+                }
+                let (rl, rcv) = &*resume_hook;
+                let mut ok = rl.lock().unwrap();
+                while !*ok {
+                    ok = rcv.wait(ok).unwrap();
+                }
+            })),
+            ..Default::default()
+        })));
+
+    // Use a 3.5s chunk delay (> 30ms cancel_grace + 1500ms force-kill wait + 500ms resolve wait)
+    // so the provider is genuinely alive during the entire watchdog + first-resolve window and
+    // would write `api/late.txt` if not force-killed before lock release.
+    let opts1 = json!({
+        "cancel_grace_ms": 30,
+        "script_spec": ScriptSpec {
+            ack_delay_ms: 5,
+            chunks: vec![ScriptChunk {
+                text: "slow write".to_owned(),
+                delay_ms: 3_500,
+            }],
+            write_files: vec![ScriptFileWrite {
+                rel_path: "api/late.txt".to_owned(),
+                content: "late-write-must-not-happen\n".to_owned(),
+            }],
+            ..Default::default()
+        }
+    });
+
+    let threads_enq1 = Arc::clone(&harness.threads);
+    let ws_id_enq1 = ws_id.clone();
+    let conv_enq1 = main_conv.clone();
+    let pi_enq1 = scripted_pi.clone();
+    let enq1_task = tokio::spawn(async move {
+        threads_enq1
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev2-p1-enq1".to_owned(),
+                workspace_id: ws_id_enq1,
+                profile_id: String::new(),
+                conversation_id: conv_enq1,
+                provider_instance_id: pi_enq1,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: opts1.to_string(),
+                prompt: "Attempt with delayed handle install".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+            .unwrap()
+    });
+
+    // Wait until `dispatch_turn` has returned and dispatcher is paused right before `set_handle`.
+    let att1_id = tokio::task::spawn_blocking({
+        let slot = Arc::clone(&att_slot);
+        move || {
+            let (l, cv) = &*slot;
+            let mut guard = l.lock().unwrap();
+            while guard.is_none() {
+                guard = cv.wait(guard).unwrap();
+            }
+            guard.clone().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-rev2-p1-cancel1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att1_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Wait for watchdog escalation to mark attempt `uncertain` (with no PID and handle still pending).
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att1_id,
+        &[AttemptStatus::Uncertain],
+    )
+    .await;
+
+    // Resolving while handle is still uninstalled and provider is still running MUST be rejected!
+    let blocked = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev2-p1-res1-early".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att1_id.clone(),
+            resolution: "cancelled".to_owned(),
+            note: "early resolve must be rejected".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(blocked, HostError::FailedPrecondition(_)),
+        "expected FailedPrecondition while provider handle is pending stop confirmation, got: {blocked:?}"
+    );
+    let task_still_locked = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert!(
+        task_still_locked
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id == att1_id),
+        "all 3 write locks must remain held while live provider stop is unconfirmed"
+    );
+
+    // Release handle installation -> `set_handle` immediately forwards `force_kill()` ->
+    // provider exits cleanly without writing `api/late.txt` -> resolve now succeeds!
+    {
+        let (rl, rcv) = &*resume_handle_install;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let _ = enq1_task.await.unwrap();
+
+    let resolved1 = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev2-p1-res1-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att1_id,
+            resolution: "cancelled".to_owned(),
+            note: "provider stop confirmed".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resolved1.released_repos, vec!["api", "client", "shared"]);
+    assert!(
+        !api_dir.join("late.txt").exists(),
+        "force-killed provider must NEVER write api/late.txt"
+    );
+
+    // --- Part 2: Delayed dispatcher paused BEFORE `dispatch_turn` while watchdog marks `uncertain`.
+    // `ResolveUncertainAttempt` rejects while dispatcher is still paused; once dispatcher resumes,
+    // it sees `runtime.is_settled() == true`, refuses to launch the provider, and releases
+    // in-process ownership so `ResolveUncertainAttempt` succeeds cleanly! ---
+    let att2_slot: Arc<(Mutex<Option<String>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let resume_before_dispatch = Arc::new((Mutex::new(false), Condvar::new()));
+    let att2_slot_hook = Arc::clone(&att2_slot);
+    let resume2_hook = Arc::clone(&resume_before_dispatch);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            before_provider_dispatch: Some(Arc::new(move |att_id: &str| {
+                {
+                    let (l, cv) = &*att2_slot_hook;
+                    *l.lock().unwrap() = Some(att_id.to_owned());
+                    cv.notify_all();
+                }
+                let (rl, rcv) = &*resume2_hook;
+                let mut ok = rl.lock().unwrap();
+                while !*ok {
+                    ok = rcv.wait(ok).unwrap();
+                }
+            })),
+            ..Default::default()
+        })));
+
+    let opts2 = json!({
+        "cancel_grace_ms": 30,
+        "script_spec": ScriptSpec {
+            ack_delay_ms: 5,
+            write_files: vec![ScriptFileWrite {
+                rel_path: "api/delayed_spawn.txt".to_owned(),
+                content: "must-never-spawn\n".to_owned(),
+            }],
+            ..Default::default()
+        }
+    });
+    let threads_enq2 = Arc::clone(&harness.threads);
+    let ws_id_enq2 = ws_id.clone();
+    let conv_enq2 = main_conv.clone();
+    let enq2_task = tokio::spawn(async move {
+        threads_enq2
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev2-p1-enq2".to_owned(),
+                workspace_id: ws_id_enq2,
+                profile_id: String::new(),
+                conversation_id: conv_enq2,
+                provider_instance_id: scripted_pi,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: opts2.to_string(),
+                prompt: "Delayed dispatcher after settlement".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+            .unwrap()
+    });
+
+    let att2_id = tokio::task::spawn_blocking({
+        let slot = Arc::clone(&att2_slot);
+        move || {
+            let (l, cv) = &*slot;
+            let mut guard = l.lock().unwrap();
+            while guard.is_none() {
+                guard = cv.wait(guard).unwrap();
+            }
+            guard.clone().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-rev2-p1-cancel2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att2_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &att2_id,
+        &[AttemptStatus::Uncertain],
+    )
+    .await;
+
+    let blocked2 = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev2-p1-res2-early".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att2_id.clone(),
+            resolution: "cancelled".to_owned(),
+            note: "dispatcher still pending".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(blocked2, HostError::FailedPrecondition(_)));
+
+    // Release delayed dispatcher -> must see `runtime.is_settled() == true`, skip `dispatch_turn`,
+    // and release ownership so resolve succeeds!
+    {
+        let (rl, rcv) = &*resume_before_dispatch;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let _ = enq2_task.await.unwrap();
+
+    let resolved2 = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev2-p1-res2-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att2_id,
+            resolution: "cancelled".to_owned(),
+            note: "delayed dispatcher exited cleanly".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resolved2.released_repos, vec!["api", "client", "shared"]);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !api_dir.join("delayed_spawn.txt").exists(),
+        "delayed dispatcher must NEVER launch provider after settlement"
+    );
+    assert!(
+        harness
+            .workspaces
+            .get_task(&GetTaskRequest {
+                workspace_id: ws_id,
+                task_id,
+            })
+            .unwrap()
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_request() {
+    use std::sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&harness, "Review2-P2-EnqueueAttemptFilter");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-rev2-p2-ws".to_owned(),
+            profile_id,
+            name: "Enqueue Attempt Filter WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev2-p2-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Filter admitted attempt by request_id".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let main_conv = task.main_conversation_id;
+
+    // Pause ONLY the first admission worker (Request A's) before it acquires the task lock,
+    // then submit Request B in the same conversation so Request B's admission call admits Request A!
+    let paused_once = Arc::new(AtomicBool::new(false));
+    let first_entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let release_first = Arc::new((Mutex::new(false), Condvar::new()));
+    let paused_once_hook = Arc::clone(&paused_once);
+    let first_entered_hook = Arc::clone(&first_entered);
+    let release_first_hook = Arc::clone(&release_first);
+
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            inside_admission_worker: Some(Arc::new(move |_| {
+                if !paused_once_hook.swap(true, Ordering::AcqRel) {
+                    {
+                        let (l, cv) = &*first_entered_hook;
+                        *l.lock().unwrap() = true;
+                        cv.notify_all();
+                    }
+                    let (rl, rcv) = &*release_first_hook;
+                    let mut ok = rl.lock().unwrap();
+                    while !*ok {
+                        ok = rcv.wait(ok).unwrap();
+                    }
+                }
+            })),
+            ..Default::default()
+        })));
+
+    let fast_spec = ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "ok".to_owned(),
+            delay_ms: 40,
+        }],
+        ..Default::default()
+    };
+    let opts = serde_json::to_string(&fast_spec).unwrap();
+
+    // Start Request A; its admission worker pauses before acquiring `task_layout_lock`.
+    let threads_a = Arc::clone(&harness.threads);
+    let ws_a = ws_id.clone();
+    let conv_a = main_conv.clone();
+    let pi_a = scripted_pi.clone();
+    let opts_a = opts.clone();
+    let enq_a_task = tokio::spawn(async move {
+        threads_a
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "cmd-rev2-p2-enq-a".to_owned(),
+                workspace_id: ws_a,
+                profile_id: String::new(),
+                conversation_id: conv_a,
+                provider_instance_id: pi_a,
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                options_json: opts_a,
+                prompt: "Prompt A".to_owned(),
+                target_repos: Vec::new(),
+                anchors_json: "[]".to_owned(),
+                expected_revision: 0,
+            })
+            .await
+            .unwrap()
+    });
+
+    tokio::task::spawn_blocking({
+        let entered = Arc::clone(&first_entered);
+        move || {
+            let (l, cv) = &*entered;
+            let mut guard = l.lock().unwrap();
+            while !*guard {
+                guard = cv.wait(guard).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Submit Request B while A's admission worker is paused -> B's `try_admit_conversation`
+    // progresses A, so B's response MUST return B's queued `work_request` with `attempt: None`!
+    let resp_b = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev2-p2-enq-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: opts,
+            prompt: "Prompt B".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let wr_b = resp_b.work_request.unwrap();
+    assert_eq!(wr_b.status, WorkRequestStatus::Queued as i32);
+    assert!(
+        resp_b.attempt.is_none(),
+        "EnqueueWork for B must NOT return A's admitted attempt: {:?}",
+        resp_b.attempt
+    );
+
+    // Release Request A's admission worker and verify both A and B complete cleanly!
+    {
+        let (rl, rcv) = &*release_first;
+        *rl.lock().unwrap() = true;
+        rcv.notify_all();
+    }
+    let resp_a = enq_a_task.await.unwrap();
+    let wr_a = resp_a.work_request.unwrap();
+    assert_ne!(wr_a.request_id, wr_b.request_id);
+
+    wait_for_request_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &wr_a.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    wait_for_request_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv,
+        &wr_b.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
 }

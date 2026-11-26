@@ -23,12 +23,14 @@ pub struct ScriptSpec {
     pub ack_delay_ms: u64,
     pub crash_before_ack: bool,
     pub chunks: Vec<ScriptChunk>,
+    pub write_files_before_requests: Vec<ScriptFileWrite>,
     pub requests: Vec<ScriptRequest>,
     pub post_request_chunks: Vec<ScriptChunk>,
     pub write_files: Vec<ScriptFileWrite>,
     pub fail_message: Option<String>,
     pub late_complete_after_cancel_ms: Option<u64>,
     pub ignore_cancel: bool,
+    pub emit_stop_unconfirmed: bool,
     pub native_conversation_id: Option<String>,
     pub native_turn_id: Option<String>,
 }
@@ -326,6 +328,26 @@ async fn run_scripted_turn(
         });
     }
 
+    if !spec.write_files_before_requests.is_empty() {
+        if matches!(req.sandbox, SandboxMode::ReadOnly { .. }) {
+            let _ = events.send(ProviderEvent::Failed {
+                message: "scripted provider attempted write in read-only sandbox".to_owned(),
+            });
+            return;
+        }
+        for file_write in &spec.write_files_before_requests {
+            if let Err(err) = apply_script_file_write(&req.cwd, &req.sandbox, file_write) {
+                let _ = events.send(ProviderEvent::Failed {
+                    message: format!("{err:#}"),
+                });
+                return;
+            }
+            let _ = events.send(ProviderEvent::ToolActivity {
+                summary: format!("wrote {}", file_write.rel_path),
+            });
+        }
+    }
+
     for request in &spec.requests {
         if sleep_or_cancel(
             request.delay_ms,
@@ -336,6 +358,13 @@ async fn run_scripted_turn(
         )
         .await
         {
+            if spec.emit_stop_unconfirmed {
+                let _ = events.send(ProviderEvent::StopUnconfirmed {
+                    process_pid: 0,
+                    message: "scripted stop could not be confirmed".to_owned(),
+                });
+                return;
+            }
             let _ = events.send(ProviderEvent::Cancelled);
             maybe_send_late_completion(&spec, &events).await;
             return;
@@ -360,6 +389,13 @@ async fn run_scripted_turn(
 
         let decision = loop {
             if is_effectively_cancelled(&cancelled, &force_killed, spec.ignore_cancel) {
+                if spec.emit_stop_unconfirmed {
+                    let _ = events.send(ProviderEvent::StopUnconfirmed {
+                        process_pid: 0,
+                        message: "scripted stop could not be confirmed".to_owned(),
+                    });
+                    return;
+                }
                 let _ = events.send(ProviderEvent::Cancelled);
                 maybe_send_late_completion(&spec, &events).await;
                 return;
@@ -434,6 +470,14 @@ async fn run_scripted_turn(
     if let Some(err) = &spec.fail_message {
         let _ = events.send(ProviderEvent::Failed {
             message: err.clone(),
+        });
+        return;
+    }
+
+    if spec.emit_stop_unconfirmed {
+        let _ = events.send(ProviderEvent::StopUnconfirmed {
+            process_pid: 0,
+            message: "scripted stop could not be confirmed".to_owned(),
         });
         return;
     }

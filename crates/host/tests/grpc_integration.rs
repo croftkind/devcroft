@@ -9,15 +9,17 @@ use devcroft_next_client::{HostClient, Paths, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AddWorkspaceRepoRequest, CleanupTaskRequest, ConversationKind, CreateConversationRequest,
-        CreateTaskRequest, CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest,
-        GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskRequest,
-        GetUsageSummaryRequest, GetWorkspaceRequest, HealthRequest, ListConversationsRequest,
-        ListInboxRequest, ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest,
-        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
-        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, SetDataDirectoryRequest,
-        SubscribeEventsRequest, SubscribeInboxRequest, TerminalAttachInit, TerminalInput,
-        TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest,
+        AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CleanupTaskRequest,
+        ConversationKind, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
+        DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest, GetConversationRequest,
+        GetDataDirectoryRequest, GetProfileRequest, GetTaskRequest, GetUsageSummaryRequest,
+        GetWorkspaceRequest, HealthRequest, ListConversationsRequest, ListInboxRequest,
+        ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest, MarkInboxReadRequest,
+        OpenTerminalRequest, ProviderInstanceInput, ProviderKind, RefreshRepoIndexRequest,
+        RemoveWorkspaceRepoRequest, RepoBasePin, ResolveUncertainAttemptRequest,
+        RetryAttemptRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
+        SubscribeInboxRequest, TerminalAttachInit, TerminalInput, TerminalScope,
+        UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
         terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
     },
 };
@@ -58,7 +60,7 @@ impl GrpcFixture {
         Paths::resolve(&self.root, &self.stable, None).unwrap()
     }
 
-    fn spawn_host(&self) -> Child {
+    fn spawn_host_with_env(&self, extra_env: &[(&str, &str)]) -> Child {
         let mut cmd = Command::new(HOST);
         cmd.arg("serve")
             .env("HOME", &self.home)
@@ -71,11 +73,18 @@ impl GrpcFixture {
         if let Some(ring_size) = self.ring_size {
             cmd.env("DEVCROFT_NEXT_EVENT_RING_SIZE", ring_size.to_string());
         }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
         cmd.spawn().unwrap()
     }
 
     async fn start_and_connect(&self) -> (Child, HostClient) {
-        let child = self.spawn_host();
+        self.start_and_connect_with_env(&[]).await
+    }
+
+    async fn start_and_connect_with_env(&self, extra_env: &[(&str, &str)]) -> (Child, HostClient) {
+        let child = self.spawn_host_with_env(extra_env);
         let paths = self.paths();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1515,6 +1524,1858 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
             .code(),
         tonic::Code::NotFound
     );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+async fn create_scripted_and_codex_profile(
+    client: &HostClient,
+    codex_home: &Path,
+) -> (String, String, String) {
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: format!("cmd-prof-m24-{}", Uuid::new_v4()),
+            profile_id: String::new(),
+            name: format!("Orchestrator {}", Uuid::new_v4()),
+            gh_config_dir: "/tmp/devcroft-gh-m24".to_owned(),
+            git_author_name: "Dev Orchestrator".to_owned(),
+            git_author_email: "orch@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: "Be precise.".to_owned(),
+            skills_dir: String::new(),
+            provider_instances: vec![
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted Test".to_owned(),
+                    home_dir: String::new(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "scripted-v1".to_owned(),
+                    default_effort: "medium".to_owned(),
+                    config_json: "{}".to_owned(),
+                },
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex Test".to_owned(),
+                    home_dir: codex_home.to_string_lossy().into_owned(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: String::new(),
+                    default_effort: "low".to_owned(),
+                    config_json: "{}".to_owned(),
+                },
+            ],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let scripted_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Scripted as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    let codex_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Codex as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    (profile.profile_id, scripted_pi, codex_pi)
+}
+
+async fn wait_grpc_attempt_status(
+    client: &HostClient,
+    ws_id: &str,
+    conv_id: &str,
+    attempt_id: &str,
+    expected: AttemptStatus,
+) -> devcroft_next_protocol::v1::ConversationSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let snap = client
+            .thread_service()
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws_id.to_owned(),
+                profile_id: String::new(),
+                conversation_id: conv_id.to_owned(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if let Some(att) = snap.attempts.iter().find(|a| a.attempt_id == attempt_id)
+            && att.status == expected as i32
+        {
+            return snap;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for attempt {attempt_id} to reach {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn wait_grpc_request_status(
+    client: &HostClient,
+    ws_id: &str,
+    conv_id: &str,
+    request_id: &str,
+    expected_status: WorkRequestStatus,
+) -> devcroft_next_protocol::v1::ConversationSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let snap = client
+            .thread_service()
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws_id.to_owned(),
+                profile_id: String::new(),
+                conversation_id: conv_id.to_owned(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if let Some(wr) = snap
+            .work_requests
+            .iter()
+            .find(|r| r.request_id == request_id)
+            && wr.status == expected_status as i32
+        {
+            return snap;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for work_request {request_id} to reach {expected_status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn git_ref_exists(repo: &Path, ref_name: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show-ref", "--verify", "--quiet", ref_name])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[tokio::test]
+async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_retry() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (mut child, client) = fixture.start_and_connect().await;
+
+    let codex_home = fixture._temp.path().join("codex-home-crash");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m24-crash-ws".to_owned(),
+            profile_id,
+            name: "Crash Recovery WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m24-crash-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Dirty crash lock retention".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+    let task_repos_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+    let api_dir = task_repos_dir.join("api");
+    let client_dir = task_repos_dir.join("client");
+    let shared_dir = task_repos_dir.join("shared");
+
+    // Pre-existing uncommitted edit in `api` BEFORE dispatch (dirty-start checkpoint baseline).
+    fs::write(api_dir.join("pre_existing.txt"), "dirty-before-dispatch\n").unwrap();
+
+    // Enqueue Turn 1: writes to `api` before pausing on a permission request, leaving `client` and `shared` untouched.
+    let turn1_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Applying api edits before approval...", "delay_ms": 5}],
+        "write_files_before_requests": [
+            {"rel_path": "api/pre_existing.txt", "content": "dirty-before-dispatch\nagent-edit-1\n"},
+            {"rel_path": "api/from_agent.txt", "content": "crash-edit\n"}
+        ],
+        "requests": [{
+            "native_request_id": "req-crash-pause",
+            "kind": "permission",
+            "title": "Allow finalizing api?",
+            "detail": "Waiting before host crash",
+            "options": ["approve", "deny"]
+        }],
+        "post_request_chunks": [{"text": "Finalized cleanly.", "delay_ms": 5}]
+    });
+    let mut threads = client.thread_service();
+    let enq1 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-enq1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: "medium".to_owned(),
+            options_json: turn1_spec.to_string(),
+            prompt: "Edit api cleanly".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req1_id = enq1.work_request.unwrap().request_id;
+    let att1 = enq1.attempt.expect("turn 1 admitted immediately");
+    assert_eq!(att1.attempt_no, 1);
+
+    // Wait until Turn 1 pauses in WaitingForInput (meaning `api` edits are written and locks are held).
+    let paused = wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att1.attempt_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    assert_eq!(paused.pending_requests.len(), 1);
+    assert_eq!(
+        fs::read_to_string(api_dir.join("from_agent.txt")).unwrap(),
+        "crash-edit\n"
+    );
+
+    // Enqueue a follow-up while Turn 1 is live -> must remain `queued` (per-conversation serialization).
+    let followup_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Follow-up ran after resolve.", "delay_ms": 5}],
+        "write_files": [{"rel_path": "client/FOLLOWUP.txt", "content": "after-resolve\n"}]
+    });
+    let enq2 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-enq2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: "medium".to_owned(),
+            options_json: followup_spec.to_string(),
+            prompt: "Follow-up client change".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req2_id = enq2.work_request.unwrap().request_id;
+    assert!(
+        enq2.attempt.is_none(),
+        "follow-up must stay queued while turn 1 is active"
+    );
+
+    // Verify all 3 repos are locked by att1 and pre-dispatch `before` checkpoint refs exist.
+    let task_before_crash = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    for repo in &task_before_crash.repos {
+        assert_eq!(repo.write_lock_attempt_id, att1.attempt_id);
+    }
+    let before_ref = format!("refs/devcroft/checkpoints/{}/before", att1.attempt_id);
+    assert!(git_ref_exists(&api_dir, &before_ref));
+    assert!(git_ref_exists(&client_dir, &before_ref));
+    assert!(git_ref_exists(&shared_dir, &before_ref));
+
+    // Hard crash (SIGKILL) the host daemon!
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(client);
+
+    // Restart the host -> startup recovery must mark att1 `uncertain` and retain all 3 locks!
+    let (restarted_child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(restarted_child));
+
+    let after_crash_conv = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att1_after_crash = after_crash_conv
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att1.attempt_id)
+        .unwrap();
+    assert_eq!(att1_after_crash.status, AttemptStatus::Uncertain as i32);
+    let req2_after_crash = after_crash_conv
+        .work_requests
+        .iter()
+        .find(|r| r.request_id == req2_id)
+        .unwrap();
+    assert_eq!(
+        req2_after_crash.status,
+        WorkRequestStatus::Queued as i32,
+        "queued follow-up must NOT run while uncertain writer holds locks"
+    );
+
+    let task_after_crash = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    for repo in &task_after_crash.repos {
+        assert_eq!(
+            repo.write_lock_attempt_id, att1.attempt_id,
+            "uncertain writer must retain write lock across host restart"
+        );
+    }
+
+    // Inbox must contain an open `uncertain_attempt` item for att1.
+    let inbox_open = client
+        .inbox_service()
+        .list_inbox(ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: ws_id.clone(),
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        inbox_open
+            .items
+            .iter()
+            .any(|i| i.source_kind == "uncertain_attempt" && i.source_id == att1.attempt_id)
+    );
+
+    // RetryAttempt and ArchiveTask MUST be rejected while att1 is uncertain.
+    let retry_blocked = client
+        .thread_service()
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m24-retry-blocked".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: req1_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(retry_blocked.code(), tonic::Code::FailedPrecondition);
+
+    let archive_blocked = client
+        .workspace_service()
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m24-archive-blocked".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(archive_blocked.code(), tonic::Code::FailedPrecondition);
+
+    // ResolveUncertainAttempt reconciles dirty-start checkpoints, prunes no-op repos, releases locks,
+    // resolves Inbox, and auto-admits the queued follow-up!
+    let resolve_req = ResolveUncertainAttemptRequest {
+        command_id: "cmd-m24-resolve-1".to_owned(),
+        workspace_id: ws_id.clone(),
+        profile_id: String::new(),
+        attempt_id: att1.attempt_id.clone(),
+        resolution: "interrupted".to_owned(),
+        note: "Verified process stopped after SIGKILL".to_owned(),
+    };
+    let resolved = client
+        .thread_service()
+        .resolve_uncertain_attempt(resolve_req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!resolved.deduplicated);
+    assert_eq!(
+        resolved.attempt.as_ref().unwrap().status,
+        AttemptStatus::Interrupted as i32
+    );
+    assert_eq!(
+        resolved.released_repos,
+        vec!["api".to_owned(), "client".to_owned(), "shared".to_owned()]
+    );
+
+    // Replay of same command_id is idempotent.
+    let replayed = client
+        .thread_service()
+        .resolve_uncertain_attempt(resolve_req)
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(replayed.deduplicated);
+
+    // Verify dirty-start checkpoint on `api` (before != before_head, after finalized) and pruning on `client`/`shared`.
+    let after_ref = format!("refs/devcroft/checkpoints/{}/after", att1.attempt_id);
+    assert!(git_ref_exists(&api_dir, &before_ref));
+    assert!(git_ref_exists(&api_dir, &after_ref));
+    assert!(!git_ref_exists(&client_dir, &before_ref));
+    assert!(!git_ref_exists(&shared_dir, &before_ref));
+    let before_pre_content = git(
+        &api_dir,
+        &["show", &format!("{before_ref}:pre_existing.txt")],
+    );
+    assert_eq!(before_pre_content, "dirty-before-dispatch");
+    let after_agent_content = git(&api_dir, &["show", &format!("{after_ref}:from_agent.txt")]);
+    assert_eq!(after_agent_content, "crash-edit");
+
+    let ws_db_path = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("workspace.db");
+    let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
+    let cp_rows: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT canonical_rel_path, before_oid, before_head_oid, after_oid
+                 FROM attempt_checkpoints
+                 WHERE attempt_id = ?1",
+            )
+            .unwrap();
+        stmt.query_map(rusqlite::params![att1.attempt_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    drop(conn);
+    assert_eq!(cp_rows.len(), 1);
+    assert!(cp_rows[0].0.ends_with("/api"));
+    assert_ne!(
+        cp_rows[0].1, cp_rows[0].2,
+        "dirty pre-dispatch baseline must create synthetic commit distinct from HEAD"
+    );
+    assert!(cp_rows[0].3.is_some());
+
+    // Wait for queued follow-up (`req2_id`) to complete automatically.
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &req2_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(client_dir.join("FOLLOWUP.txt")).unwrap(),
+        "after-resolve\n"
+    );
+
+    // Inbox uncertain_attempt item must now be resolved.
+    let inbox_after = client
+        .inbox_service()
+        .list_inbox(ListInboxRequest {
+            unread_only: false,
+            include_resolved: false,
+            workspace_id: ws_id.clone(),
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(inbox_after.items.is_empty());
+
+    // RetryAttempt on the interrupted attempt allocates attempt_no = 2 with a fresh attempt_id.
+    let retried = client
+        .thread_service()
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m24-retry-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: req1_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(retried.work_request.unwrap().request_id, req1_id);
+    let att2 = retried.attempt.expect("retry attempt admitted immediately");
+    assert_eq!(att2.attempt_no, 2);
+    assert_ne!(att2.attempt_id, att1.attempt_id);
+
+    // Approve attempt 2's permission request via AnswerRequest (and verify idempotency).
+    let paused2 = wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att2.attempt_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let rr2_id = paused2.pending_requests[0].runtime_request_id.clone();
+    let ans_req = AnswerRequestRequest {
+        command_id: "cmd-m24-ans-2".to_owned(),
+        workspace_id: ws_id.clone(),
+        profile_id: String::new(),
+        runtime_request_id: rr2_id,
+        decision: "approve".to_owned(),
+        answer_json: "{}".to_owned(),
+    };
+    let ans1 = client
+        .thread_service()
+        .answer_request(ans_req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!ans1.deduplicated);
+    let ans_dup = client
+        .thread_service()
+        .answer_request(ans_req)
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(ans_dup.deduplicated);
+
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att2.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // All repo write locks must be released once settled.
+    let final_task = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id,
+            task_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        final_task
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_orchestrator_add_workspace_repo_deferred_during_live_root_writable_turn() {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared", "docs"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let codex_home = fixture._temp.path().join("codex-home-defer");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m24-defer-ws".to_owned(),
+            profile_id,
+            name: "Defer WS".to_owned(),
+            clone_urls: source_paths[..3].to_vec(),
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m24-defer-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Root-writable deferral".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+    let task_repos_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+
+    // Start a live root-writable task_main turn paused on approval.
+    let turn1_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Root writable turn active", "delay_ms": 5}],
+        "requests": [{
+            "native_request_id": "req-defer-pause",
+            "kind": "permission",
+            "title": "Hold root lease",
+            "detail": "Waiting while AddWorkspaceRepo runs",
+            "options": ["approve"]
+        }],
+        "post_request_chunks": [{"text": "Done", "delay_ms": 5}]
+    });
+    let enq1 = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-defer-enq1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: "medium".to_owned(),
+            options_json: turn1_spec.to_string(),
+            prompt: "Hold root lease".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att1 = enq1.attempt.expect("turn 1 admitted");
+    let paused = wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att1.attempt_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let rr1_id = paused.pending_requests[0].runtime_request_id.clone();
+
+    // AddWorkspaceRepo(`docs`) while root-writable turn is live -> must defer materialization!
+    let ws_after_add = client
+        .workspace_service()
+        .add_workspace_repo(AddWorkspaceRepoRequest {
+            command_id: "cmd-m24-defer-add-docs".to_owned(),
+            workspace_id: ws_id.clone(),
+            clone_url: source_paths[3].clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ws_after_add.repos.len(), 4);
+
+    let task_during_turn = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let docs_during = task_during_turn
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "docs")
+        .expect("docs task_repo row inserted");
+    assert_eq!(docs_during.checkout_phase, "pending");
+    assert!(!task_repos_dir.join("docs").exists());
+
+    // RetryTaskCheckouts must reject while root-writable turn is active.
+    let retry_err = client
+        .workspace_service()
+        .retry_task_checkouts(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(retry_err.code(), tonic::Code::FailedPrecondition);
+
+    // Approve Turn 1 -> orchestrator settles Turn 1 and automatically materializes `docs` to `ready`!
+    client
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m24-defer-ans1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr1_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att1.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let t = client
+            .workspace_service()
+            .get_task(GetTaskRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if t.repos
+            .iter()
+            .find(|r| r.repo_name == "docs")
+            .is_some_and(|r| r.checkout_phase == "ready")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "docs was not auto-materialized after turn 1"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(task_repos_dir.join("docs/README.md").is_file());
+
+    // Turn 2 now automatically leases all 4 repos including `docs` and edits `docs/ADDED.txt`.
+    let turn2_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Updated docs", "delay_ms": 5}],
+        "write_files": [{"rel_path": "docs/ADDED.txt", "content": "deferred-docs-ready\n"}]
+    });
+    let enq2 = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-defer-enq2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted-v1".to_owned(),
+            effort: "medium".to_owned(),
+            options_json: turn2_spec.to_string(),
+            prompt: "Update docs".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att2 = enq2.attempt.expect("turn 2 admitted");
+    assert_eq!(att2.locked_repos.len(), 4);
+    assert!(att2.locked_repos.contains(&"docs".to_owned()));
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv_id,
+        &att2.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("docs/ADDED.txt")).unwrap(),
+        "deferred-docs-ready\n"
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grpc_orchestrator_codex_adapter_subset_cwd_and_surviving_process_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let codex_home = fixture._temp.path().join("codex-home-fake");
+    fs::create_dir_all(&codex_home).unwrap();
+    let record_file = fixture._temp.path().join("fake-codex-record.json");
+    let fake_codex = fixture._temp.path().join("fake-codex.py");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+record_path = {record_path:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+thread_id = "thr-fake-codex-1"
+turn_counter = 0
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "thread/start":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": thread_id}}}}}})
+    elif method == "thread/resume":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": params.get("threadId", thread_id)}}}}}})
+    elif method == "turn/start":
+        turn_counter += 1
+        turn_id = f"turn-{{turn_counter}}"
+        prompt_text = ""
+        for item in params.get("input", []):
+            if isinstance(item, dict) and item.get("type") == "text":
+                prompt_text += item.get("text", "")
+        sandbox_policy = params.get("sandboxPolicy") or {{}}
+        info = {{
+            "pid": os.getpid(),
+            "cwd": os.getcwd(),
+            "task_root": os.environ.get("DEVCROFT_TASK_ROOT", ""),
+            "tmpdir": os.environ.get("TMPDIR", ""),
+            "sandbox_policy": sandbox_policy,
+            "prompt": prompt_text,
+        }}
+        with open(record_path, "w") as f:
+            json.dump(info, f)
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+        if "SURVIVE_HOST_CRASH" in prompt_text:
+            with open(os.path.join(os.getcwd(), "SURVIVING.txt"), "w") as f:
+                f.write("surviving-codex-edit\n")
+            send({{
+                "jsonrpc": "2.0",
+                "id": "srv-req-survive",
+                "method": "item/commandExecution/requestApproval",
+                "params": {{"command": "echo hold", "reason": "Stay alive across host SIGKILL"}}
+            }})
+            # Keep running even if stdin hits EOF after host SIGKILL until explicitly killed!
+            while True:
+                time.sleep(0.25)
+        else:
+            with open(os.path.join(os.getcwd(), "CODEX_SUBSET.txt"), "w") as f:
+                f.write("codex-subset-ok\n")
+            send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": "Edited api subset."}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+            break
+"#,
+        record_path = record_file.to_string_lossy().as_ref()
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_bin_str = fake_codex.to_string_lossy().into_owned();
+    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
+    let (mut child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+
+    let (profile_id, _, codex_pi) = create_scripted_and_codex_profile(&client, &codex_home).await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m24-codex-ws".to_owned(),
+            profile_id,
+            name: "Codex Adapter WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m24-codex-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Codex subset & surviving PID".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    // Create a `task_child` conversation to test subset-repo lock (`api` only).
+    let child_conv = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-m24-codex-child".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv_id,
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Codex api child".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let child_conv_id = child_conv.summary.unwrap().conversation_id;
+    let task_repos_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos");
+
+    // Phase A: Subset-repo Codex turn targeting `api`.
+    let enq_a = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-codex-enq-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_conv_id.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "Edit api subset".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_a = enq_a.attempt.expect("phase A admitted");
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &child_conv_id,
+        &att_a.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let recorded: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record_file).unwrap()).unwrap();
+    assert_eq!(
+        PathBuf::from(recorded["cwd"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        task_repos_dir.join("api").canonicalize().unwrap()
+    );
+    assert_eq!(
+        PathBuf::from(recorded["task_root"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        task_repos_dir.canonicalize().unwrap()
+    );
+    assert_eq!(recorded["sandbox_policy"]["excludeTmpdirEnvVar"], true);
+    assert_eq!(recorded["sandbox_policy"]["excludeSlashTmp"], true);
+    let writable_roots: Vec<String> = recorded["sandbox_policy"]["writableRoots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert!(writable_roots.iter().any(|r| r.ends_with("/repos/api")));
+    assert!(!writable_roots.iter().any(|r| r.ends_with("/repos/client")));
+    assert!(!writable_roots.iter().any(|r| r.ends_with("/repos/shared")));
+    assert_eq!(
+        fs::read_to_string(task_repos_dir.join("api/CODEX_SUBSET.txt")).unwrap(),
+        "codex-subset-ok\n"
+    );
+
+    // Phase B: Surviving detached subprocess across host SIGKILL -> uncertain -> ResolveUncertainAttempt kills it!
+    let enq_b = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m24-codex-enq-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_conv_id.clone(),
+            provider_instance_id: codex_pi,
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "SURVIVE_HOST_CRASH".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_b = enq_b.attempt.expect("phase B admitted");
+    let snap_b = wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &child_conv_id,
+        &att_b.attempt_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let live_b = snap_b
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att_b.attempt_id)
+        .unwrap();
+    assert!(live_b.process_pid > 0);
+    assert!(live_b.process_start_ms > 0);
+    let surviving_pid = live_b.process_pid as i32;
+    let scratch_dir = PathBuf::from(&live_b.temp_dir);
+    assert!(scratch_dir.is_dir());
+
+    // SIGKILL the host daemon while the detached fake codex process stays alive.
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(client);
+
+    // Confirm fake codex process survived the host crash!
+    assert_eq!(
+        unsafe { libc::kill(surviving_pid, 0) },
+        0,
+        "detached fake codex subprocess must survive host SIGKILL"
+    );
+
+    // Restart host -> startup recovery detects alive OS process -> marks `uncertain` & retains lock + scratch dir!
+    let (restarted_child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+    let _guard = ChildGuard(Some(restarted_child));
+
+    let after_restart = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_conv_id,
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_b_uncertain = after_restart
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == att_b.attempt_id)
+        .unwrap();
+    assert_eq!(att_b_uncertain.status, AttemptStatus::Uncertain as i32);
+    assert!(
+        scratch_dir.is_dir(),
+        "scratch dir of uncertain surviving process must be retained until resolved"
+    );
+
+    let task_uncertain = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        task_uncertain
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .write_lock_attempt_id,
+        att_b.attempt_id
+    );
+
+    // ResolveUncertainAttempt must terminate the surviving process group, reconcile checkpoint,
+    // release the `api` write lock, clean scratch_dir, and resolve the Inbox item.
+    let resolved = client
+        .thread_service()
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-m24-codex-resolve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_b.attempt_id.clone(),
+            resolution: "cancelled".to_owned(),
+            note: "Terminated surviving codex subprocess".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        resolved.attempt.as_ref().unwrap().status,
+        AttemptStatus::Cancelled as i32
+    );
+    assert_eq!(resolved.released_repos, vec!["api".to_owned()]);
+    assert_ne!(
+        unsafe { libc::kill(surviving_pid, 0) },
+        0,
+        "surviving fake codex subprocess must be dead after ResolveUncertainAttempt"
+    );
+    assert!(
+        !scratch_dir.exists(),
+        "scratch dir must be deleted after resolve"
+    );
+
+    let after_ref_b = format!("refs/devcroft/checkpoints/{}/after", att_b.attempt_id);
+    assert!(git_ref_exists(&task_repos_dir.join("api"), &after_ref_b));
+    assert_eq!(
+        git(
+            &task_repos_dir.join("api"),
+            &["show", &format!("{after_ref_b}:SURVIVING.txt")]
+        ),
+        "surviving-codex-edit"
+    );
+
+    let task_after_resolve = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        task_after_resolve
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+    assert!(
+        client
+            .inbox_service()
+            .list_inbox(ListInboxRequest {
+                unread_only: false,
+                include_resolved: false,
+                workspace_id: ws_id,
+                limit: 50,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .items
+            .is_empty()
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_blocks_behind_uncertain()
+ {
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (mut child, client) = fixture.start_and_connect().await;
+
+    let codex_home = fixture._temp.path().join("codex-home-startup-queue");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (profile_id, scripted_pi, _) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-rev-sq-ws".to_owned(),
+            profile_id,
+            name: "Startup Queue WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    // Task 1: Attempt A (will have confirmed-dead PID on restart -> interrupted) + queued B (MUST auto-run!).
+    let task1 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-sq-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task 1 dead PID queue resume".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let t1_id = task1.summary.unwrap().task_id;
+    let t1_conv = task1.main_conversation_id;
+
+    // Task 2: Attempt C (unknown PID -> uncertain) + queued D (MUST remain queued behind uncertain C!).
+    let task2 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-sq-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task 2 uncertain barrier".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let t2_id = task2.summary.unwrap().task_id;
+    let t2_conv = task2.main_conversation_id;
+
+    let pause_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Pausing on approval", "delay_ms": 5}],
+        "requests": [{
+            "native_request_id": "req-sq-pause",
+            "kind": "permission",
+            "title": "Hold lock until crash",
+            "detail": "wait",
+            "options": ["approve"]
+        }]
+    });
+    let queued_b_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Queued B ran after restart", "delay_ms": 5}],
+        "write_files": [{"rel_path": "api/QUEUED_B_RAN.txt", "content": "resumed-on-startup\n"}]
+    });
+    let queued_d_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Queued D ran after resolve", "delay_ms": 5}],
+        "write_files": [{"rel_path": "api/QUEUED_D_RAN.txt", "content": "after-uncertain-resolve\n"}]
+    });
+
+    let mut threads = client.thread_service();
+    let enq_a = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t1_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: pause_spec.to_string(),
+            prompt: "Run A".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_a_id = enq_a.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &t1_conv,
+        &att_a_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+
+    let enq_b = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t1_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: queued_b_spec.to_string(),
+            prompt: "Run B after restart".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req_b_id = enq_b.work_request.unwrap().request_id;
+    assert!(enq_b.attempt.is_none());
+
+    let enq_c = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-c".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t2_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: pause_spec.to_string(),
+            prompt: "Run C".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_c_id = enq_c.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &t2_conv,
+        &att_c_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+
+    let enq_d = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-d".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t2_conv.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: queued_d_spec.to_string(),
+            prompt: "Run D after resolve".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req_d_id = enq_d.work_request.unwrap().request_id;
+    assert!(enq_d.attempt.is_none());
+
+    // SIGKILL the host daemon!
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(client);
+
+    // Spawn and immediately reap a short-lived process to get a guaranteed-dead PID for Attempt A.
+    let mut dead_proc = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let dead_pid = dead_proc.id() as i64;
+    let _ = dead_proc.wait();
+
+    // Stamp Attempt A with confirmed-dead PID while leaving Attempt C with unknown PID (`NULL`).
+    let ws_db_path = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("workspace.db");
+    {
+        let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
+        conn.execute(
+            "UPDATE attempts SET process_pid = ?1, process_start_ms = 1 WHERE attempt_id = ?2",
+            rusqlite::params![dead_pid, att_a_id],
+        )
+        .unwrap();
+    }
+
+    // Restart host -> Attempt A recovers as Interrupted and queued Request B MUST auto-run!
+    // Meanwhile Attempt C recovers as Uncertain and Request D MUST remain queued!
+    let (restarted_child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(restarted_child));
+
+    let t1_after = wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &t1_conv,
+        &req_b_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    assert_eq!(
+        t1_after
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == att_a_id)
+            .unwrap()
+            .status,
+        AttemptStatus::Interrupted as i32
+    );
+    let t1_api_file = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&t1_id)
+        .join("repos/api/QUEUED_B_RAN.txt");
+    assert_eq!(
+        fs::read_to_string(&t1_api_file).unwrap(),
+        "resumed-on-startup\n"
+    );
+
+    // Confirm Task 2's Attempt C is Uncertain and Request D is STILL Queued.
+    let t2_after = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t2_conv.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        t2_after
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == att_c_id)
+            .unwrap()
+            .status,
+        AttemptStatus::Uncertain as i32
+    );
+    assert_eq!(
+        t2_after
+            .work_requests
+            .iter()
+            .find(|r| r.request_id == req_d_id)
+            .unwrap()
+            .status,
+        WorkRequestStatus::Queued as i32
+    );
+
+    // Resolving Attempt C unblocks and completes Request D.
+    client
+        .thread_service()
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-rev-sq-res-c".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_c_id,
+            resolution: "interrupted".to_owned(),
+            note: "confirmed dead".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &t2_conv,
+        &req_d_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    let t2_api_file = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&t2_id)
+        .join("repos/api/QUEUED_D_RAN.txt");
+    assert_eq!(
+        fs::read_to_string(&t2_api_file).unwrap(),
+        "after-uncertain-resolve\n"
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grpc_orchestrator_handoff_and_session_coverage_exclude_later_queued_prompts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let codex_home = fixture._temp.path().join("codex-home-handoff");
+    fs::create_dir_all(&codex_home).unwrap();
+    let log_file = fixture._temp.path().join("fake-codex-handoff.jsonl");
+    let fake_codex = fixture._temp.path().join("fake-codex-handoff.py");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+log_path = {log_path:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def append_log(entry):
+    with open(log_path, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+thread_method = None
+dev_instructions = None
+resumed_from = None
+thread_id = f"thr-{{os.getpid()}}"
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-handoff"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "thread/start":
+        thread_method = "thread/start"
+        dev_instructions = params.get("developerInstructions") or ""
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": thread_id}}}}}})
+    elif method == "thread/resume":
+        thread_method = "thread/resume"
+        dev_instructions = params.get("developerInstructions") or ""
+        resumed_from = params.get("threadId")
+        thread_id = resumed_from or thread_id
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": thread_id}}}}}})
+    elif method == "turn/start":
+        prompt_text = ""
+        for item in params.get("input", []):
+            if isinstance(item, dict) and item.get("type") == "text":
+                prompt_text += item.get("text", "")
+        append_log({{
+            "thread_method": thread_method,
+            "resumed_from": resumed_from,
+            "cwd": os.getcwd(),
+            "developer_instructions": dev_instructions,
+            "prompt": prompt_text,
+        }})
+        turn_id = f"turn-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": f"REPLY_FOR:{{prompt_text}}"}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+        break
+"#,
+        log_path = log_file.to_string_lossy().as_ref()
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_bin_str = fake_codex.to_string_lossy().into_owned();
+    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
+    let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+    let _guard = ChildGuard(Some(child));
+
+    let (profile_id, scripted_pi, codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-rev-ho-ws".to_owned(),
+            profile_id,
+            name: "Handoff Queue WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-rev-ho-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Queued handoff isolation".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    // Create a Scripted child thread that holds `api` write lock while we queue TWO Codex turns
+    // (`Prompt A` and `Prompt B`) on `task_main` BEFORE any native session exists!
+    let blocker_child = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-rev-ho-blocker-conv".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Api lock holder".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let blocker_conv_id = blocker_child.summary.unwrap().conversation_id;
+
+    let hold_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "requests": [{
+            "native_request_id": "req-hold-api",
+            "kind": "permission",
+            "title": "Hold api lock",
+            "detail": "hold",
+            "options": ["approve"]
+        }]
+    });
+    let mut threads = client.thread_service();
+    let hold_enq = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-ho-hold".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: blocker_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec.to_string(),
+            prompt: "Hold api".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let hold_att_id = hold_enq.attempt.unwrap().attempt_id;
+    let hold_snap = wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &blocker_conv_id,
+        &hold_att_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let hold_rr_id = hold_snap.pending_requests[0].runtime_request_id.clone();
+
+    // Queue Prompt A (target: api) and Prompt B (target: api) on `task_main` while `api` is locked.
+    let enq_a = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-ho-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "FIRST_QUEUED_PROMPT_A".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(enq_a.attempt.is_none());
+    let req_a_id = enq_a.work_request.unwrap().request_id;
+
+    let enq_b = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-ho-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "SECOND_QUEUED_PROMPT_B".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(enq_b.attempt.is_none());
+    let req_b_id = enq_b.work_request.unwrap().request_id;
+
+    // Also queue Prompt C (different cwd: `client`) AND Prompt D (`client`) right behind B so
+    // when C runs on a fresh `client` native session with handoff, Prompt D is ALSO excluded!
+    let enq_c = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-ho-c".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "THIRD_QUEUED_PROMPT_C".to_owned(),
+            target_repos: vec!["client".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(enq_c.attempt.is_none());
+
+    let enq_d = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-ho-d".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi,
+            model: String::new(),
+            effort: "low".to_owned(),
+            options_json: "{}".to_owned(),
+            prompt: "FOURTH_QUEUED_PROMPT_D".to_owned(),
+            target_repos: vec!["client".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(enq_d.attempt.is_none());
+    let req_d_id = enq_d.work_request.unwrap().request_id;
+
+    // Release the child's lock on `api` -> A, B, C, D execute strictly in order!
+    threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-rev-ho-release".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: hold_rr_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &req_a_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &req_b_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &req_d_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+
+    let entries: Vec<serde_json::Value> = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 4);
+
+    // Turn 1 (Prompt A on `api`): fresh `thread/start`, MUST NOT leak B, C, or D in handoff!
+    assert_eq!(entries[0]["thread_method"], "thread/start");
+    assert_eq!(entries[0]["prompt"], "FIRST_QUEUED_PROMPT_A");
+    let dev_a = entries[0]["developer_instructions"].as_str().unwrap();
+    assert!(
+        !dev_a.contains("SECOND_QUEUED_PROMPT_B"),
+        "Prompt A handoff leaked later queued Prompt B: {dev_a}"
+    );
+    assert!(!dev_a.contains("THIRD_QUEUED_PROMPT_C"));
+    assert!(!dev_a.contains("FOURTH_QUEUED_PROMPT_D"));
+
+    // Turn 2 (Prompt B on same `api` cwd): MUST reuse A's native session via `thread/resume`
+    // (proving queued C & D did NOT poison `latest_prior_seq` coverage check!).
+    assert_eq!(entries[1]["thread_method"], "thread/resume");
+    assert_eq!(entries[1]["prompt"], "SECOND_QUEUED_PROMPT_B");
+
+    // Turn 3 (Prompt C on new `client` cwd): fresh `thread/start` with handoff of A & B,
+    // MUST NOT leak still-queued Prompt D!
+    assert_eq!(entries[2]["thread_method"], "thread/start");
+    assert_eq!(entries[2]["prompt"], "THIRD_QUEUED_PROMPT_C");
+    let dev_c = entries[2]["developer_instructions"].as_str().unwrap();
+    assert!(dev_c.contains("FIRST_QUEUED_PROMPT_A"));
+    assert!(dev_c.contains("REPLY_FOR:FIRST_QUEUED_PROMPT_A"));
+    assert!(dev_c.contains("SECOND_QUEUED_PROMPT_B"));
+    assert!(dev_c.contains("REPLY_FOR:SECOND_QUEUED_PROMPT_B"));
+    assert!(
+        !dev_c.contains("FOURTH_QUEUED_PROMPT_D"),
+        "Prompt C handoff leaked later queued Prompt D: {dev_c}"
+    );
+
+    // Turn 4 (Prompt D on same `client` cwd): resumes C's native session!
+    assert_eq!(entries[3]["thread_method"], "thread/resume");
+    assert_eq!(entries[3]["prompt"], "FOURTH_QUEUED_PROMPT_D");
 
     stop_async(&fixture.paths()).await.unwrap();
 }

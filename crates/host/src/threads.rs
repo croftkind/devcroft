@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
 use devcroft_next_protocol::v1::{
-    AttemptRecord, AttemptStatus, ConversationKind, ConversationSnapshot, ConversationSummary,
-    CreateConversationRequest, DelegationRecord, DelegationStatus, EventEnvelope,
-    GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
-    RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SubscribeEventsRequest,
-    TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, AttemptStatus,
+    CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
+    ConversationSummary, CreateConversationRequest, DelegationRecord, DelegationStatus,
+    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
+    ListConversationsRequest, ListConversationsResponse, ResolveUncertainAttemptRequest,
+    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
+    RuntimeRequestRecord, RuntimeRequestStatus, SubscribeEventsRequest, TimelineItem,
+    WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -20,6 +23,7 @@ use crate::{
         lookup_receipt, scope_matches,
     },
     error::{HostError, hash_payload, now_ms, require_text},
+    orchestrator::{AttemptRecoverySummary, Orchestrator},
     profiles::ProfileManager,
 };
 
@@ -28,6 +32,7 @@ pub struct ThreadManager {
     workspaces: Arc<WorkspaceRegistry>,
     profiles: Arc<ProfileManager>,
     events: Arc<EventBus>,
+    orchestrator: Arc<Orchestrator>,
 }
 
 impl ThreadManager {
@@ -36,13 +41,62 @@ impl ThreadManager {
         workspaces: Arc<WorkspaceRegistry>,
         profiles: Arc<ProfileManager>,
         events: Arc<EventBus>,
+        orchestrator: Arc<Orchestrator>,
     ) -> Arc<Self> {
         Arc::new(Self {
             host_db,
             workspaces,
             profiles,
             events,
+            orchestrator,
         })
+    }
+
+    pub fn recover_attempts_on_startup(&self) -> Result<AttemptRecoverySummary, HostError> {
+        self.orchestrator.recover_attempts_on_startup()
+    }
+
+    pub async fn schedule_queued_work_after_startup(&self) -> usize {
+        self.orchestrator.schedule_queued_work_after_startup().await
+    }
+
+    pub fn terminate_in_memory_handles(&self) {
+        self.orchestrator.terminate_in_memory_handles();
+    }
+
+    pub async fn enqueue_work(
+        &self,
+        req: EnqueueWorkRequest,
+    ) -> Result<EnqueueWorkResponse, HostError> {
+        self.orchestrator.enqueue_work(req).await
+    }
+
+    pub async fn cancel_attempt(
+        &self,
+        req: CancelAttemptRequest,
+    ) -> Result<CancelAttemptResponse, HostError> {
+        self.orchestrator.cancel_attempt(req).await
+    }
+
+    pub async fn retry_attempt(
+        &self,
+        req: RetryAttemptRequest,
+    ) -> Result<RetryAttemptResponse, HostError> {
+        self.orchestrator.retry_attempt(req).await
+    }
+
+    pub async fn resolve_uncertain_attempt(
+        &self,
+        req: ResolveUncertainAttemptRequest,
+    ) -> Result<ResolveUncertainAttemptResponse, HostError> {
+        self.orchestrator.resolve_uncertain_attempt(req).await
+    }
+
+    pub async fn answer_request(
+        &self,
+        req: AnswerRequestRequest,
+    ) -> Result<AnswerRequestResponse, HostError> {
+        self.orchestrator.answer_request(req).await
     }
 
     pub fn list_conversations(
@@ -393,7 +447,7 @@ pub fn load_workspace_conversation_summaries(
                  FROM attempts a
                  JOIN work_requests wr ON wr.request_id = a.request_id
                  WHERE wr.conversation_id = c.conversation_id
-                 ORDER BY a.created_at_ms DESC LIMIT 1) AS latest_attempt_status,
+                 ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1) AS latest_attempt_status,
                 (SELECT COUNT(*) FROM work_requests wr
                  WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued') AS queued_count,
                 (SELECT COUNT(*) FROM runtime_requests rr
@@ -517,7 +571,7 @@ fn load_workspace_conversation_snapshot(
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
                      WHERE wr.conversation_id = c.conversation_id
-                     ORDER BY a.created_at_ms DESC LIMIT 1),
+                     ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1),
                     (SELECT COUNT(*) FROM work_requests wr
                      WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
                     (SELECT COUNT(*) FROM runtime_requests rr
@@ -602,7 +656,7 @@ fn load_workspace_conversation_snapshot(
                 wake_depth, status, created_at_ms, updated_at_ms
          FROM work_requests
          WHERE conversation_id = ?1
-         ORDER BY created_at_ms ASC",
+         ORDER BY created_at_ms ASC, rowid ASC",
     )?;
     let mut work_requests = Vec::new();
     let mut rows = wr_stmt.query(params![conversation_id])?;
@@ -637,7 +691,7 @@ fn load_workspace_conversation_snapshot(
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          WHERE wr.conversation_id = ?1
-         ORDER BY a.created_at_ms ASC",
+         ORDER BY a.created_at_ms ASC, a.rowid ASC",
     )?;
     let mut attempts = Vec::new();
     let mut rows = att_stmt.query(params![conversation_id])?;
@@ -849,6 +903,139 @@ fn row_to_timeline_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineIte
         attempt_id: row.get(7)?,
         metadata_json: row.get(8)?,
         created_at_ms: row.get(9)?,
+    })
+}
+
+pub fn load_work_request_record(
+    conn: &Connection,
+    request_id: &str,
+) -> Result<WorkRequestRecord, HostError> {
+    conn.query_row(
+        "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
+                model, effort, options_json, target_repos_json, anchors_json, prompt,
+                wake_depth, status, created_at_ms, updated_at_ms
+         FROM work_requests
+         WHERE request_id = ?1",
+        params![request_id],
+        |row| {
+            let source_str: String = row.get(3)?;
+            let target_repos_json: String = row.get(8)?;
+            let status_str: String = row.get(12)?;
+            Ok(WorkRequestRecord {
+                request_id: row.get(0)?,
+                command_id: row.get(1)?,
+                conversation_id: row.get(2)?,
+                source_kind: work_request_source_from_db(&source_str) as i32,
+                provider_instance_id: row.get(4)?,
+                model: row.get(5)?,
+                effort: row.get(6)?,
+                options_json: row.get(7)?,
+                target_repos: serde_json::from_str(&target_repos_json).unwrap_or_default(),
+                anchors_json: row.get(9)?,
+                prompt: row.get(10)?,
+                wake_depth: row.get(11)?,
+                status: work_request_status_from_db(&status_str) as i32,
+                created_at_ms: row.get(13)?,
+                updated_at_ms: row.get(14)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| HostError::NotFound(format!("work request '{request_id}' was not found")))
+}
+
+pub fn load_attempt_record(
+    conn: &Connection,
+    attempt_id: &str,
+) -> Result<AttemptRecord, HostError> {
+    conn.query_row(
+        "SELECT attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                locked_repos_json, COALESCE(process_pid, 0), COALESCE(process_start_ms, 0),
+                native_conversation_id, native_turn_id, summary, error_message,
+                created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0)
+         FROM attempts
+         WHERE attempt_id = ?1",
+        params![attempt_id],
+        |row| {
+            let status_str: String = row.get(3)?;
+            let locked_json: String = row.get(6)?;
+            Ok(AttemptRecord {
+                attempt_id: row.get(0)?,
+                request_id: row.get(1)?,
+                attempt_no: row.get(2)?,
+                status: attempt_status_from_db(&status_str) as i32,
+                cwd: row.get(4)?,
+                temp_dir: row.get(5)?,
+                locked_repos: serde_json::from_str(&locked_json).unwrap_or_default(),
+                process_pid: row.get(7)?,
+                process_start_ms: row.get(8)?,
+                native_conversation_id: row.get(9)?,
+                native_turn_id: row.get(10)?,
+                summary: row.get(11)?,
+                error_message: row.get(12)?,
+                created_at_ms: row.get(13)?,
+                acknowledged_at_ms: row.get(14)?,
+                completed_at_ms: row.get(15)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| HostError::NotFound(format!("attempt '{attempt_id}' was not found")))
+}
+
+pub fn load_timeline_item_record(
+    conn: &Connection,
+    item_id: &str,
+) -> Result<TimelineItem, HostError> {
+    conn.query_row(
+        "SELECT item_id, conversation_id, item_seq, role, kind, content,
+                anchors_json, COALESCE(attempt_id, ''), metadata_json, created_at_ms
+         FROM timeline_items
+         WHERE item_id = ?1",
+        params![item_id],
+        row_to_timeline_item,
+    )
+    .optional()?
+    .ok_or_else(|| HostError::NotFound(format!("timeline item '{item_id}' was not found")))
+}
+
+pub fn load_runtime_request_record(
+    conn: &Connection,
+    runtime_request_id: &str,
+) -> Result<RuntimeRequestRecord, HostError> {
+    conn.query_row(
+        "SELECT runtime_request_id, attempt_id, conversation_id, native_request_id,
+                kind, status, title, detail, options_json, decision, answer_json,
+                created_at_ms, COALESCE(resolved_at_ms, 0)
+         FROM runtime_requests
+         WHERE runtime_request_id = ?1",
+        params![runtime_request_id],
+        |row| {
+            let kind_str: String = row.get(4)?;
+            let status_str: String = row.get(5)?;
+            let options_json: String = row.get(8)?;
+            Ok(RuntimeRequestRecord {
+                runtime_request_id: row.get(0)?,
+                attempt_id: row.get(1)?,
+                conversation_id: row.get(2)?,
+                native_request_id: row.get(3)?,
+                kind: runtime_request_kind_from_db(&kind_str) as i32,
+                status: runtime_request_status_from_db(&status_str) as i32,
+                title: row.get(6)?,
+                detail: row.get(7)?,
+                options: serde_json::from_str(&options_json).unwrap_or_default(),
+                decision: row.get(9)?,
+                answer_json: row.get(10)?,
+                created_at_ms: row.get(11)?,
+                resolved_at_ms: row.get(12)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| {
+        HostError::NotFound(format!(
+            "runtime_request '{runtime_request_id}' was not found"
+        ))
     })
 }
 
