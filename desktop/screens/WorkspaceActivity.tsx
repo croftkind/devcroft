@@ -10,7 +10,7 @@ export function ToolbarButton(props: { label: string; accessibilityLabel?: strin
   return (
     <Button accessibilityLabel={props.accessibilityLabel ?? props.label} selected={props.selected} onPress={props.onPress} class={`${toolbarButtonClass} ${props.class ?? ""}`}>
       <Icon name={props.icon} size={13} color={props.color} />
-      <Text class="text-[11px] font-medium text-[#c6c6d0]">{props.label}</Text>
+      <Text class={`text-[11px] font-medium ${props.selected ? "text-[#f0f2f8]" : "text-[#c6c6d0]"}`}>{props.label}</Text>
     </Button>
   );
 }

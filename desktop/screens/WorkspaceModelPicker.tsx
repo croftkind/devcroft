@@ -7,7 +7,7 @@ const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-lg border 
 const popupClass = "rounded-xl border border-[#303037] bg-[#141418] shadow-xl";
 const rowClass = "relative min-w-0 flex-row items-center gap-2 rounded-lg border border-transparent px-2 hover:bg-[#202026]";
 
-export function WorkspaceModelPicker(props: { value: ModelSelection; onChange: (selection: ModelSelection) => void }) {
+export function WorkspaceModelPicker(props: { value: ModelSelection; onChange: (selection: ModelSelection) => void; compact?: boolean }) {
   const open = signal(false);
   const search = signal("");
   const model = () => models[props.value.model];
@@ -24,7 +24,7 @@ export function WorkspaceModelPicker(props: { value: ModelSelection; onChange: (
         trigger={
           <Button accessibilityLabel="Model" accessibilityHint={model().label} selected={open()} class={`${triggerClass} shrink selected:bg-[#202026]`}>
             <StatusDot color={provider().color} />
-            <Text class="shrink-0 text-[11px] text-[#8f8f9b]">{provider().name} ·</Text>
+            {!props.compact && <Text class="shrink-0 text-[11px] text-[#8f8f9b]">{provider().name} ·</Text>}
             <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#dedee6]">{model().label}</Text>
             <Icon name="chevron" size={11} />
           </Button>

@@ -2,6 +2,10 @@ import { Scroll, Storage, Text, View, batch, cleanup, computed, effect, keymap, 
 import { Button, Input, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
+import { StartReviewDialog } from "./StartReviewDialog";
+import { TaskDiff } from "./TaskDiff";
+import { TaskEditor } from "./TaskEditor";
+import { TaskReviewThread } from "./TaskReviewThread";
 import { WorkspaceActionDialog, type WorkspaceAction, type WorkspaceActionValues } from "./WorkspaceActionDialog";
 import { agentColors, AgentsPopover, ToolbarButton, toolbarButtonClass } from "./WorkspaceActivity";
 import { WorkspaceConversation } from "./WorkspaceConversation";
@@ -14,8 +18,8 @@ import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTe
 import { WorkspaceDetail, WorkspaceSettings, settingsSections, taskTools, type TaskTool } from "./WorkspaceViews";
 import { Icon, IconButton, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 import {
-  devcroftConversations, generalConversations, previewAgents, previewArtifacts, previewConversations, previewPullRequests, previewRepositories, previewWorkspaces,
-  type AgentStatus, type Conversation, type InspectorItem, type InspectorSection, type PreviewWorkspace, type Status,
+  defaultReviewFocus, devcroftConversations, generalConversations, previewAgents, previewArtifacts, previewConversations, previewPullRequests, previewRepositories, previewWorkspaces, snapshotShaFor,
+  type AgentStatus, type Conversation, type InspectorItem, type InspectorSection, type PreviewWorkspace, type ReviewThreadData, type Status,
 } from "./workspacePreview";
 
 type Page = "threads" | "general" | "artifacts" | "pull-requests" | "repositories" | "settings" | "tools" | "wiki";
@@ -83,28 +87,40 @@ export function WorkspaceLayout() {
   const headerDialogBlur = () => headerDialog() ? "blur(3px)" : undefined;
   const sidebarDocked = computed(() => windowSize().width >= 800);
   const inspectorDocked = computed(() => windowSize().width >= 1140);
+  const sideThreadDocked = computed(() => windowSize().width >= 1040);
   const sidebarOverride = signal<boolean>();
   const inspectorOverride = signal<boolean>();
+  const sideThreadOverride = signal<boolean>();
   const collapsedInspectorSections = signal(new Set<InspectorSection>());
-  const sidebarOpen = computed(() => sidebarOverride() ?? sidebarDocked());
+  const selectedItem = signal<InspectorItem>();
+  const tool = signal<TaskTool>();
+  const inspection = signal<InspectorItem>();
+  const diffActiveRepo = signal<string>();
+  const editorSavedFiles = signal<Record<string, string>>({});
+  const editorDraftFiles = signal<Record<string, string>>({});
+  const task = () => page() === "threads" && conversation()?.kind === "task";
+  const taskEditor = computed(() => task() && tool() === "editor");
+  const taskDiff = computed(() => task() && tool() === "diff");
+  const taskSurface = computed(() => taskEditor() || taskDiff());
+  const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !taskSurface()));
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
+  const sideThreadOpen = computed(() => sideThreadOverride() ?? sideThreadDocked());
   const toggleInspectorSection = (section: InspectorSection) => collapsedInspectorSections.update((previous) => {
     const next = new Set(previous);
     if (!next.delete(section)) next.add(section);
     return next;
   });
-  const selectedItem = signal<InspectorItem>();
-  const tool = signal<TaskTool>();
-  const inspection = signal<InspectorItem>();
   const settingsSection = signal(settingsSections[0]);
   const filters = ["All", "Open", "Draft", "Watched"] as const;
   const prFilter = signal<(typeof filters)[number]>("All");
   const synced = signal(false);
   const agentStatuses = signal<Record<string, AgentStatus>>({});
+  const reviewUpdates = signal<Record<string, ReviewThreadData>>({});
   const extraAgents = signal<InspectorItem[]>([]);
   const agents = computed(() => [...previewAgents, ...extraAgents()].map((agent) => {
     const status = agentStatuses()[agent.id];
-    return status ? { ...agent, status, meta: undefined } : agent;
+    const review = reviewUpdates()[agent.id] ?? agent.review;
+    return { ...agent, ...(status ? { status, meta: undefined } : {}), ...(review ? { review } : {}) };
   }));
   const resolvedComments = signal<string[]>([]);
   const itemWithReviewStatus = (item: InspectorItem) => item.unresolved === undefined ? item : {
@@ -112,7 +128,6 @@ export function WorkspaceLayout() {
   };
   const resolveComment = (id: string) => resolvedComments.update((comments) => comments.includes(id) ? comments : [...comments, id]);
   const taskItems = computed(() => (conversation()?.items ?? []).map((item) => itemWithReviewStatus(agents().find(({ id }) => id === item.id) ?? item)));
-  const task = () => page() === "threads" && conversation()?.kind === "task";
   const taskTerminalVisible = computed(() => task() && taskTerminalOpen());
   const browsing = () => page() === "threads" || page() === "general";
   const inDetail = () => !!inspection() || !!tool();
@@ -138,8 +153,9 @@ export function WorkspaceLayout() {
   const currentInspection = computed(() => {
     const item = inspection();
     if (!item) return undefined;
-    return item.section === "pull-requests" ? taskItems().find(({ id }) => id === item.id) ?? item : item;
+    return taskItems().find(({ id }) => id === item.id) ?? item;
   });
+  const activeReview = computed(() => task() && !tool() && currentInspection()?.review ? currentInspection() : undefined);
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
 
   const closeDetail = () => batch(() => {
@@ -260,7 +276,7 @@ export function WorkspaceLayout() {
   const openItem = (item: InspectorItem | undefined, nextTool?: TaskTool) => batch(() => {
     inspection.set(item);
     tool.set(nextTool);
-    if (!sidebarDocked()) sidebarOverride.set(undefined);
+    if (nextTool === "editor" || nextTool === "diff" || !sidebarDocked()) sidebarOverride.set(undefined);
   });
 
   const startReview = (repository?: InspectorItem) => batch(() => {
@@ -299,24 +315,103 @@ export function WorkspaceLayout() {
     }
   });
 
+  const updateReviewThread = (item: InspectorItem, updater: (review: ReviewThreadData) => ReviewThreadData) => {
+    const current = item.review;
+    if (!current) return;
+    reviewUpdates.update((entries) => ({ ...entries, [item.id]: updater(entries[item.id] ?? current) }));
+  };
+
+  const sendReviewMessage = (item: InspectorItem, text: string) => batch(() => {
+    updateReviewThread(item, (review) => ({
+      ...review,
+      messages: [...review.messages, { id: `review-msg-${++nextLocalId}`, author: "user", time: "just now", text }],
+    }));
+    drafts.update((entries) => ({ ...entries, [`review:${item.id}`]: "" }));
+  });
+
+  const startIndependentReview = (values: { prompt: string; modelSelection: ModelSelection }) => batch(() => {
+    action.set(undefined);
+    const active = conversation();
+    if (!active) return;
+    const scopedRepo = reviewRepository();
+    reviewRepository.set(undefined);
+    const taskRepos = taskItems().filter(({ section }) => section === "repositories");
+    const targetRepos = scopedRepo ? [scopedRepo] : taskRepos.length > 0 ? taskRepos : actionRepositories();
+    const snapshots = (targetRepos.length > 0 ? targetRepos : [{ title: workspace().name }]).map((repo) => ({
+      repo: repo.title,
+      sha: snapshotShaFor(repo.title),
+    }));
+    const primarySha = snapshots[0]?.sha ?? "f82c10e";
+    const snapshotSummary = snapshots.map(({ repo, sha }) => `${repo}@${sha}`).join(", ");
+    const model = models[values.modelSelection.model];
+    const effort = values.modelSelection.effort;
+    const isDefaultFocus = values.prompt === defaultReviewFocus;
+    const title = isDefaultFocus ? "Security boundaries review" : "Independent review";
+    const item: InspectorItem = {
+      id: `review-${++nextLocalId}`,
+      section: "threads",
+      title,
+      status: "Running",
+      repository: scopedRepo?.title,
+      checkpoint: primarySha,
+      subtitle: [model.label, effort, scopedRepo?.title, primarySha].filter(Boolean).join(" · "),
+      detail: values.prompt,
+      review: {
+        snapshots,
+        modelSelection: values.modelSelection,
+        messages: [
+          {
+            id: `review-focus-${nextLocalId}`,
+            author: "user",
+            time: "just now",
+            note: `fresh context @ ${primarySha}`,
+            text: values.prompt,
+          },
+          {
+            id: `review-findings-${nextLocalId}`,
+            author: "devcroft",
+            authorName: `${model.provider.name} (${model.label}) · Independent Reviewer`,
+            time: "just now",
+            note: `Snapshot ${primarySha}`,
+            model: `${model.slug} · ${effort.toLowerCase()}`,
+            markdown: [
+              `Audited fresh disposable snapshot across **${snapshotSummary}** (no implementation chat history):`,
+              "",
+              "1. **Medium** · Add a ±15s clock-skew tolerance in `ValidateEphemeralToken` for multi-node Traefik pods.",
+              "2. **Low** · Ensure failed decryption logs structured error codes without leaking ciphertext prefixes.",
+            ].join("\n"),
+          },
+        ],
+      },
+    };
+    extraAgents.update((entries) => [...entries, item]);
+    replaceConversation({ ...active, items: [...(active.items ?? []), item] });
+    if (collapsedInspectorSections().has("threads")) toggleInspectorSection("threads");
+    openItem(item);
+  });
+
+  const addressReviewInMain = (item: InspectorItem) => batch(() => {
+    closeDetail();
+    updateDraft(`Address the findings from ${item.title}.`);
+  });
+
   const submitAction = (values: WorkspaceActionValues) => batch(() => {
     const mode = action();
     action.set(undefined);
-    if (mode === "review" || mode === "child") {
+    if (mode === "child") {
       const active = conversation();
       if (!active) return;
       const { model, effort } = values.modelSelection;
-      const repository = mode === "review" ? reviewRepository()?.title : undefined;
       const item: InspectorItem = {
-        id: `${mode}-${++nextLocalId}`, section: "threads", title: mode === "review" ? "Independent review" : values.title, status: "Running",
-        repository, subtitle: [models[model].label, effort, repository, mode === "review" ? "a1b2c3d" : undefined].filter(Boolean).join(" · "),
-        detail: values.prompt || (mode === "review" ? "Review the task changes in a disposable snapshot." : "Child thread started from this task."),
+        id: `${mode}-${++nextLocalId}`, section: "threads", title: values.title, status: "Running",
+        subtitle: [models[model].label, effort].filter(Boolean).join(" · "),
+        detail: values.prompt || "Child thread started from this task.",
       };
       extraAgents.update((agents) => [...agents, item]);
       replaceConversation({ ...active, items: [...(active.items ?? []), item] });
-      if (mode === "child" && collapsedInspectorSections().has("threads")) toggleInspectorSection("threads");
+      if (collapsedInspectorSections().has("threads")) toggleInspectorSection("threads");
       openItem(item);
-    } else if (mode) newConversation(mode, values);
+    } else if (mode && mode !== "review") newConversation(mode, values);
   });
 
   const selectTool = (id: TaskTool) => batch(() => {
@@ -330,7 +425,10 @@ export function WorkspaceLayout() {
     }
     const wasSelected = tool() === id && !inspection();
     closeDetail();
-    if (!wasSelected) tool.set(id);
+    if (!wasSelected) {
+      tool.set(id);
+      if (id === "editor" || id === "diff") sidebarOverride.set(undefined);
+    }
   });
 
   const switcherGroups = (): SwitcherGroup[] => {
@@ -521,35 +619,100 @@ export function WorkspaceLayout() {
 
         <View class="min-h-0 min-w-0 flex-1">
           <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-              {page() !== "general" && <WorkspaceMark initials={workspace().initials} color={workspace().color} />}
-              {browsing() && windowSize().width >= 1050 && conversation() && <Text class="text-[12px] text-[#a1a1ad]">{page() === "general" ? "General Chat" : workspace().name} /</Text>}
-              <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#e9e9ee]">{browsing() ? conversation()?.title ?? pages[page()] : pages[page()]}</Text>
-              {task() && conversation()?.number && <Text class="shrink-0 rounded-full bg-[#153128] px-1.5 py-0.5 font-mono text-[10px] text-[#69d5a7]">#{conversation()?.number}</Text>}
-              {task() && conversation()?.status && (
-                <MenuButton
-                  accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
-                  items={Object.keys(statusColors).map((status) => ({ id: status, label: status, checked: status === conversation()?.status }))}
-                  onSelect={({ id }) => { const active = conversation(); if (active) replaceConversation({ ...active, status: id as Status }); }}
-                >
-                  <StatusDot color={statusColors[conversation()?.status ?? "To Do"]} />
-                  {windowSize().width >= 675 && <Text class="text-[10px] text-[#d6d6de]">{conversation()?.status}</Text>}
-                  <Icon name="chevron" size={10} />
-                </MenuButton>
-              )}
-            </View>
+            {() => taskSurface() && conversation() ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                {windowSize().width >= 900 && (
+                  <>
+                    <Text class="shrink-0 text-[12px] text-[#8d8d9b]">{workspace().name}</Text>
+                    <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                  </>
+                )}
+                <Button accessibilityLabel="Back to task thread" onPress={closeDetail} class="min-w-0 shrink rounded px-0.5 hover:bg-[#191921] focus-visible:border-[#729ce3]">
+                  <Text class="line-clamp-1 text-[12px] text-[#9b9ba8]">
+                    {conversation()?.number ? `#${conversation()?.number} ` : ""}{conversation()?.title}
+                  </Text>
+                </Button>
+                <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                <Text class="shrink-0 text-[12px] font-semibold text-[#efeff4]">
+                  {taskDiff() ? `Diff · ${diffActiveRepo() ?? workspace().name}` : "Editor"}
+                </Text>
+              </View>
+            ) : activeReview() && conversation() ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                <Button accessibilityLabel="Back to task thread" onPress={closeDetail} class="min-w-0 shrink rounded px-0.5 hover:bg-[#191921] focus-visible:border-[#729ce3]">
+                  <Text class="line-clamp-1 text-[12px] text-[#9b9ba8]">
+                    {conversation()?.number ? `#${conversation()?.number} ` : ""}{conversation()?.title}
+                  </Text>
+                </Button>
+                <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                <Text class="shrink-0 text-[12px] font-semibold text-[#efeff4]">{activeReview()!.title}</Text>
+                {conversation()?.status && (
+                  <MenuButton
+                    accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
+                    items={Object.keys(statusColors).map((status) => ({ id: status, label: status, checked: status === conversation()?.status }))}
+                    onSelect={({ id }) => { const active = conversation(); if (active) replaceConversation({ ...active, status: id as Status }); }}
+                  >
+                    <StatusDot color={statusColors[conversation()?.status ?? "To Do"]} />
+                    {windowSize().width >= 675 && <Text class="text-[10px] text-[#d6d6de]">{conversation()?.status}</Text>}
+                    <Icon name="chevron" size={10} />
+                  </MenuButton>
+                )}
+              </View>
+            ) : (
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                {page() !== "general" && <WorkspaceMark initials={workspace().initials} color={workspace().color} />}
+                {browsing() && windowSize().width >= 1050 && conversation() && <Text class="text-[12px] text-[#a1a1ad]">{page() === "general" ? "General Chat" : workspace().name} /</Text>}
+                <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#e9e9ee]">{browsing() ? conversation()?.title ?? pages[page()] : pages[page()]}</Text>
+                {task() && conversation()?.number && <Text class="shrink-0 rounded-full bg-[#153128] px-1.5 py-0.5 font-mono text-[10px] text-[#69d5a7]">#{conversation()?.number}</Text>}
+                {task() && conversation()?.status && (
+                  <MenuButton
+                    accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
+                    items={Object.keys(statusColors).map((status) => ({ id: status, label: status, checked: status === conversation()?.status }))}
+                    onSelect={({ id }) => { const active = conversation(); if (active) replaceConversation({ ...active, status: id as Status }); }}
+                  >
+                    <StatusDot color={statusColors[conversation()?.status ?? "To Do"]} />
+                    {windowSize().width >= 675 && <Text class="text-[10px] text-[#d6d6de]">{conversation()?.status}</Text>}
+                    <Icon name="chevron" size={10} />
+                  </MenuButton>
+                )}
+              </View>
+            )}
             {task() && (
               <View class="shrink-0 flex-row items-center gap-1">
+                {taskSurface() && (
+                  windowSize().width >= 1000
+                    ? <ToolbarButton label="Thread" icon="arrowLeft" onPress={closeDetail} />
+                    : <IconButton label="Thread" icon="arrowLeft" size={13} class="h-6 w-6" onPress={closeDetail} />
+                )}
                 {taskTools.map(({ id, title, icon }) => {
                   const terminalSelected = id === "terminal" && taskTerminalOpen();
-                  const selected = id === "terminal" ? terminalSelected : tool() === id;
-                  const terminalClass = terminalSelected ? "selected:border-[#365a4c] selected:bg-[#192520]" : "";
+                  const reviewSelected = id === "review" && !!activeReview();
+                  const selected = id === "terminal" ? terminalSelected : id === "review" ? reviewSelected : tool() === id;
+                  const blueSelected = (id === "editor" || id === "diff") && selected;
+                  const activeClass = terminalSelected
+                    ? "selected:border-[#365a4c] selected:bg-[#192520]"
+                    : reviewSelected
+                      ? "selected:border-[#423861] selected:bg-[#191625]"
+                      : blueSelected
+                        ? "selected:border-[#3c507a] selected:bg-[#171e2f]"
+                        : "";
+                  const iconColor = terminalSelected ? "#62c99d" : id === "review" ? "#a78bfa" : blueSelected ? "#8fb4ff" : undefined;
                   return windowSize().width >= 1000
-                    ? <ToolbarButton label={title} icon={icon} color={terminalSelected ? "#62c99d" : id === "review" ? "#a78bfa" : undefined}
-                        class={terminalClass} selected={selected} onPress={() => selectTool(id)} />
-                    : <IconButton label={title} icon={icon} size={13} class={`h-6 w-6 ${terminalClass}`} selected={selected} onPress={() => selectTool(id)} />;
+                    ? <ToolbarButton label={title} icon={icon} color={iconColor}
+                        class={activeClass} selected={selected} onPress={() => selectTool(id)} />
+                    : <IconButton label={title} icon={icon} size={13} class={`h-6 w-6 ${activeClass}`} selected={selected} onPress={() => selectTool(id)} />;
                 })}
-                <IconButton label="Toggle task inspector" icon="panelRight" class="h-7 w-7" size={15} selected={inspectorOpen()} onPress={() => inspectorOverride.set(!inspectorOpen())} />
+                {taskSurface() && <View class="mx-0.5 h-3.5 w-px bg-[#26262c]" />}
+                <IconButton
+                  label={taskSurface() ? "Toggle task thread panel" : "Toggle task inspector"}
+                  icon="panelRight"
+                  class="h-7 w-7"
+                  size={15}
+                  selected={taskSurface() ? false : inspectorOpen()}
+                  onPress={() => taskSurface() ? sideThreadOverride.set(!sideThreadOpen()) : inspectorOverride.set(!inspectorOpen())}
+                />
               </View>
             )}
           </View>
@@ -559,24 +722,86 @@ export function WorkspaceLayout() {
             handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]">
             <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
               {() => browsing() ? (
-                <>
-                  <View class="min-h-0 min-w-0 flex-1">
-                    {inDetail() ? (
-                      <WorkspaceDetail item={currentInspection()} tool={tool()} workspace={workspace()} onBack={closeDetail} onApprove={(item) => updateAgent(item, "Running")} resolvedComments={resolvedComments()} onResolve={resolveComment} />
-                    ) : conversation() ? (
-                      <WorkspaceConversation conversation={conversation()!} items={taskItems()} draft={drafts()[selected()!] ?? ""} compact={compact()} composerOpen
-                        onDraft={updateDraft} onSubmit={send} onCompact={() => compact.update((enabled) => !enabled)} onModel={changeModel} onOpen={openItem} />
-                    ) : (
-                      <View class="min-w-0 flex-1 items-center justify-center gap-3">
-                        <Text class="text-sm text-[#a1a1ad]">Start a conversation in {page() === "general" ? "General Chat" : workspace().name}.</Text>
-                        <ToolbarButton label="New chat" icon="plus" onPress={() => action.set("chat")} />
-                      </View>
-                    )}
-                  </View>
-                  {task() && inspectorOpen() && <WorkspaceInspector items={taskItems()} selectedId={inDetail() ? inspection()?.id : "main"}
-                    collapsed={collapsedInspectorSections()} overlay={!inspectorDocked()} onToggleSection={toggleInspectorSection}
-                    onSelect={openInspectorItem} onCreateChild={() => action.set("child")} onClose={() => inspectorOverride.set(false)} />}
-                </>
+                taskEditor() && conversation() ? (
+                  <TaskEditor
+                    workspace={workspace()}
+                    conversation={conversation()!}
+                    items={taskItems()}
+                    initialRepository={inspection()?.section === "repositories" ? inspection() : undefined}
+                    draft={drafts()[selected()!] ?? ""}
+                    threadOpen={sideThreadOpen()}
+                    savedFiles={editorSavedFiles()}
+                    draftFiles={editorDraftFiles()}
+                    onSaveFile={(key, content) => batch(() => {
+                      editorSavedFiles.update((entries) => ({ ...entries, [key]: content }));
+                      editorDraftFiles.update((entries) => {
+                        const next = { ...entries };
+                        delete next[key];
+                        return next;
+                      });
+                    })}
+                    onDraftFile={(key, content) => editorDraftFiles.update((entries) => ({ ...entries, [key]: content }))}
+                    onDraftMessage={updateDraft}
+                    onSubmitMessage={send}
+                    onModel={changeModel}
+                    onApprove={(item) => updateAgent(item, "Running")}
+                    onOpenItem={(item) => openItem(item)}
+                    onBack={closeDetail}
+                    onOpenThreadPanel={() => sideThreadOverride.set(true)}
+                  />
+                ) : taskDiff() && conversation() ? (
+                  <TaskDiff
+                    workspace={workspace()}
+                    conversation={conversation()!}
+                    items={taskItems()}
+                    initialRepository={inspection()?.section === "repositories" ? inspection() : undefined}
+                    draft={drafts()[selected()!] ?? ""}
+                    threadOpen={sideThreadOpen()}
+                    onActiveRepositoryChange={(repoName) => diffActiveRepo.set(repoName)}
+                    onDraftMessage={updateDraft}
+                    onSubmitMessage={send}
+                    onModel={changeModel}
+                    onApprove={(item) => updateAgent(item, "Running")}
+                    onOpenItem={(item) => openItem(item)}
+                    onOpenEditor={(repo) => openItem(repo, "editor")}
+                    onBack={closeDetail}
+                    onOpenThreadPanel={() => sideThreadOverride.set(true)}
+                  />
+                ) : (
+                  <>
+                    <View class="min-h-0 min-w-0 flex-1">
+                      {activeReview() && conversation() ? (
+                        <TaskReviewThread
+                          conversation={conversation()!}
+                          item={activeReview()!}
+                          items={taskItems()}
+                          draft={drafts()[`review:${activeReview()!.id}`] ?? ""}
+                          compact={compact()}
+                          onDraft={(value) => drafts.update((entries) => ({ ...entries, [`review:${activeReview()!.id}`]: value }))}
+                          onSubmit={(text) => sendReviewMessage(activeReview()!, text)}
+                          onCompact={() => compact.update((enabled) => !enabled)}
+                          onModel={(modelSelection) => updateReviewThread(activeReview()!, (review) => ({ ...review, modelSelection }))}
+                          onOpen={openItem}
+                          onBack={closeDetail}
+                          onAddressInMain={() => addressReviewInMain(activeReview()!)}
+                        />
+                      ) : inDetail() ? (
+                        <WorkspaceDetail item={currentInspection()} tool={tool()} workspace={workspace()} onBack={closeDetail} onApprove={(item) => updateAgent(item, "Running")} resolvedComments={resolvedComments()} onResolve={resolveComment} />
+                      ) : conversation() ? (
+                        <WorkspaceConversation conversation={conversation()!} items={taskItems()} draft={drafts()[selected()!] ?? ""} compact={compact()} composerOpen
+                          onDraft={updateDraft} onSubmit={send} onCompact={() => compact.update((enabled) => !enabled)} onModel={changeModel} onOpen={openItem} />
+                      ) : (
+                        <View class="min-w-0 flex-1 items-center justify-center gap-3">
+                          <Text class="text-sm text-[#a1a1ad]">Start a conversation in {page() === "general" ? "General Chat" : workspace().name}.</Text>
+                          <ToolbarButton label="New chat" icon="plus" onPress={() => action.set("chat")} />
+                        </View>
+                      )}
+                    </View>
+                    {task() && inspectorOpen() && <WorkspaceInspector items={taskItems()} selectedId={inDetail() ? inspection()?.id : "main"}
+                      collapsed={collapsedInspectorSections()} overlay={!inspectorDocked()} onToggleSection={toggleInspectorSection}
+                      onSelect={openInspectorItem} onCreateChild={() => action.set("child")} onClose={() => inspectorOverride.set(false)} />}
+                  </>
+                )
               ) : page() === "settings" ? (
                 <WorkspaceSettings workspace={workspace()} section={settingsSection()} onSave={saveWorkspace} />
               ) : resource() ? (
@@ -600,8 +825,18 @@ export function WorkspaceLayout() {
       <WorkspaceTerminal open={headerDialog() === "terminal"} workspace={workspace()}
         repositories={workspace().id === initialWorkspace.id ? previewRepositories.map(({ title }) => title) : []} onClose={() => closeHeaderDialog("terminal")} />
       {() => headerDialog() === "switcher" && <WorkspaceQuickSwitcher groups={switcherGroups()} onClose={() => closeHeaderDialog("switcher")} />}
-      {() => action() && <WorkspaceActionDialog action={action()!} workspace={workspace()} initialModel={(conversation()?.modelSelection ?? defaultModelSelection).model}
-        repositories={actionRepositories()} onClose={() => action.set(undefined)} onSubmit={submitAction} />}
+      {() => action() === "review" ? (
+        <StartReviewDialog
+          workspace={workspace()}
+          task={task() ? conversation() : undefined}
+          repositories={actionRepositories()}
+          onClose={() => batch(() => { action.set(undefined); reviewRepository.set(undefined); })}
+          onSubmit={startIndependentReview}
+        />
+      ) : action() ? (
+        <WorkspaceActionDialog action={action()!} workspace={workspace()} initialModel={(conversation()?.modelSelection ?? defaultModelSelection).model}
+          repositories={actionRepositories()} onClose={() => action.set(undefined)} onSubmit={submitAction} />
+      ) : null}
       {() => createWorkspaceOpen() && <CreateWorkspaceDialog workspaces={workspaces()} onClose={() => createWorkspaceOpen.set(false)} onCreate={(next) => batch(() => { saveWorkspace(next); switchWorkspace(next); createWorkspaceOpen.set(false); })} />}
     </View>
   );

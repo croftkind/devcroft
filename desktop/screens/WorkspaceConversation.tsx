@@ -19,13 +19,15 @@ function TimelineMessage(props: { message: Message; compact: boolean; items: Ins
             : <Text class="text-[10px] font-bold text-[#dedee5]">EH</Text>}
         </View>
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-          <Text class="text-[14px] font-semibold text-[#ebebef]">{agent ? "Devcroft" : "Emruz Hossain"}</Text>
+          <Text class="text-[14px] font-semibold text-[#ebebef]">{props.message.authorName ?? (agent ? "Devcroft" : "Emruz Hossain")}</Text>
           <Text class="text-[12px] text-[#858591]">
             {props.message.time}{props.message.note ? ` · ${props.message.note}` : ""}
           </Text>
         </View>
         {props.message.model && (
-          <Text class="max-w-[48%] line-clamp-1 rounded-md border border-[#27272c] bg-[#151518] px-1.5 py-1 font-mono text-[10px] text-[#9696a1]">
+          <Text class={props.message.authorName
+            ? "shrink-0 font-mono text-[10.5px] text-[#7c7c89]"
+            : "max-w-[48%] line-clamp-1 rounded-md border border-[#27272c] bg-[#151518] px-1.5 py-1 font-mono text-[10px] text-[#9696a1]"}>
             {props.message.model}
           </Text>
         )}
@@ -75,6 +77,7 @@ export function WorkspaceConversation(props: {
   draft: string;
   compact: boolean;
   composerOpen: boolean;
+  placeholder?: string;
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
   onCompact: () => void;
@@ -131,7 +134,7 @@ export function WorkspaceConversation(props: {
               ref={(node) => { input = node; }}
               class="h-10 text-[13px] text-[#ededf1] placeholder:text-[#858591]"
               accessibilityLabel="Message"
-              placeholder="Ask anything. @ files, $ artifacts, [[wiki]], / commands"
+              placeholder={props.placeholder ?? "Ask anything. @ files, $ artifacts, [[wiki]], / commands"}
               value={props.draft}
               onChange={(event) => props.onDraft(event.value)}
               onSubmit={(event) => submit(event.text)}

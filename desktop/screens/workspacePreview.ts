@@ -6,6 +6,7 @@ export type AgentStatus = "Blocked" | "Running" | "Completed";
 export type Message = {
   id: string;
   author: "user" | "devcroft";
+  authorName?: string;
   time: string;
   note?: string;
   markdown?: string;
@@ -17,6 +18,14 @@ export type Message = {
 };
 
 export type InspectorSection = "repositories" | "artifacts" | "pull-requests" | "threads";
+
+export type ReviewSnapshot = { repo: string; sha: string };
+
+export type ReviewThreadData = {
+  snapshots: ReviewSnapshot[];
+  modelSelection: ModelSelection;
+  messages: Message[];
+};
 
 export type InspectorItem = {
   id: string;
@@ -33,6 +42,7 @@ export type InspectorItem = {
   repository?: string;
   lockOwnerId?: string;
   checkpoint?: string;
+  review?: ReviewThreadData;
 };
 
 export type Conversation = {
@@ -70,6 +80,19 @@ export function workspacePath(workspace: PreviewWorkspace) {
   return workspace.rootPath ?? `${workspaceBasePath}/${workspace.id}`;
 }
 
+export const repositorySnapshotShas: Record<string, string> = {
+  "cluster-service": "f82c10e",
+  "qdrant-cloud-config": "9f8e7d6",
+  "shared-proto": "3b7a114",
+};
+
+export function snapshotShaFor(repoName: string) {
+  return repositorySnapshotShas[repoName] ?? "a1b2c3d";
+}
+
+export const defaultReviewFocus =
+  "Audit security boundaries, nonce handling, error paths, and cross-repo contract consistency across all modified task worktrees.";
+
 export const previewWorkspaces: PreviewWorkspace[] = [
   { id: "cluster-service", name: "cluster-service", initials: "CS", category: "Work", color: "#059669", repositoryCount: 3 },
   { id: "devcroft", name: "devcroft", initials: "DC", category: "Personal", color: "#a52d59", repositoryCount: 2 },
@@ -96,6 +119,36 @@ export const previewAgents: InspectorItem[] = [
     id: "audit", section: "threads", status: "Completed", title: "Security & routing audit",
     subtitle: "Independent review · a1b2c3d", checkpoint: "a1b2c3d",
     detail: "Verified IAM checks and Helm routing. Suggests adding structured audit logging on PermissionDenied and boot-time 32-byte key length assertion.",
+    review: {
+      snapshots: [
+        { repo: "cluster-service", sha: "a1b2c3d" },
+        { repo: "qdrant-cloud-config", sha: "9f8e7d6" },
+      ],
+      modelSelection: { model: "codex", effort: "High" },
+      messages: [
+        {
+          id: "audit-focus",
+          author: "user",
+          time: "22m ago",
+          note: "fresh context @ a1b2c3d",
+          text: "Review IAM permission checks, AES-GCM key initialization, and Traefik staging routing rules.",
+        },
+        {
+          id: "audit-findings",
+          author: "devcroft",
+          authorName: "Codex (GPT-5.4 Codex) · Independent Reviewer",
+          time: "18m ago",
+          note: "Snapshot a1b2c3d",
+          model: "gpt-5-4-codex · high",
+          markdown: [
+            "Audited fresh disposable snapshot across **cluster-service@a1b2c3d, qdrant-cloud-config@9f8e7d6** (no implementation chat history):",
+            "",
+            "1. **Medium** · Add structured audit logging on `codes.PermissionDenied` in `CreateEphemeralDashboardToken`.",
+            "2. **Low** · Assert a 32-byte AES-256 key length at service boot so invalid keys fail fast.",
+          ].join("\n"),
+        },
+      ],
+    },
   },
   { id: "rate-limit", section: "threads", status: "Blocked", title: "Add per-account rate limiting", subtitle: "Codex · cluster-service", meta: "Uncertain lock", detail: "Waiting for confirmation that the previous checkout session is closed." },
   { id: "index", section: "threads", status: "Blocked", title: "Refresh workspace index", subtitle: "Claude · devcroft", meta: "Permission needed", detail: "Waiting to update the repository index." },

@@ -333,6 +333,7 @@ test("creates a task and starts an independent review using demo state", async (
   await app.waitFor("Check the demo configuration.");
 
   await app.press("label:Review");
+  await app.clear("label:Review Focus");
   await app.type("label:Review Focus", "Focus on the staging route.");
   await app.press("Start Review");
   await app.waitFor("Focus on the staging route.");
@@ -648,4 +649,153 @@ test("uses the agent selected at creation as the new conversation's model and pr
   await app.press("label:Model");
   await app.waitFor("label:GPT-5.4 Codex");
   expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
+});
+
+test("opens the lock-aware task editor with explorer, tabs, lock banner, and side-by-side thread", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Editor");
+  await app.waitFor("label:Task editor");
+  expect(app.shows("label:Search conversations")).toBe(false);
+  await app.waitFor("label:Write lock warning");
+  await app.waitFor("Read-only (Agent Lock)");
+  await app.waitFor("internal/auth/public_ephemeral_dashboard_token_service.go");
+  await app.waitFor("label:Task thread panel");
+
+  await app.press("label:Close tab cipher.go");
+  expect(app.shows("label:Tab cipher.go")).toBe(false);
+  await app.press("label:Open file cipher.go");
+  await app.waitFor("label:Tab cipher.go");
+  await app.waitFor("internal/auth/cipher.go");
+
+  await app.press("label:Folder internal/auth");
+  expect(app.shows("label:Open file cipher.go")).toBe(false);
+  await app.press("label:Folder internal/auth");
+  await app.waitFor("label:Open file cipher.go");
+
+  await app.press("label:Editor repository");
+  await app.press("label:Editor repository: qdrant-cloud-config");
+  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
+  await app.waitFor("Editable");
+  expect(app.shows("label:Write lock warning")).toBe(false);
+
+  await app.press("label:Editor repository");
+  await app.press("label:Editor repository: cluster-service");
+  await app.waitFor("label:Write lock warning");
+  await app.press("label:Open holding thread");
+  await app.waitFor("label:Approve request");
+
+  await app.press("label:Active side thread");
+  await app.press("label:Side thread: Main");
+  await app.type("label:Thread side message", "Double check the 15m TTL constant");
+  await app.submit("label:Thread side message");
+  await app.waitFor("Double check the 15m TTL constant");
+
+  await app.press("label:Thread");
+  await app.waitFor("label:Message");
+  await app.waitFor("Double check the 15m TTL constant");
+  expect(app.shows("label:Search conversations")).toBe(true);
+});
+
+test("opens the task editor for a specific repository and toggles the side thread panel", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Editor: qdrant-cloud-config");
+  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
+  expect(app.shows("label:Write lock warning")).toBe(false);
+  expect(app.shows("label:Task thread panel")).toBe(true);
+
+  await app.press("label:Toggle task thread panel");
+  expect(app.shows("label:Task thread panel")).toBe(false);
+  await app.press("label:Toggle task thread panel");
+  expect(app.shows("label:Task thread panel")).toBe(true);
+
+  await app.setViewport(720, 600);
+  await app.waitFor("label:Back to conversation");
+  expect(app.layout("label:Back to conversation")?.clipped).toBe(false);
+});
+
+test("opens the multi-repo task diff view, switches modes, references files, and jumps to editor", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Diff");
+  await app.waitFor("label:Task diff");
+  expect(app.shows("label:Search conversations")).toBe(false);
+  await app.waitFor("Diff · cluster-service");
+  await app.waitFor("+166");
+  await app.waitFor("-22");
+  await app.waitFor("label:Diff file public_ephemeral_dashboard_token_service.go");
+  await app.waitFor("label:Diff file routing-rules.patch.yaml");
+  await app.waitFor("label:Task thread panel");
+
+  await app.press("label:Diff file routing-rules.patch.yaml");
+  await app.waitFor("Diff · qdrant-cloud-config");
+  await app.waitFor("clusters/prod/routing-rules.patch.yaml");
+
+  await app.press("label:Uncommitted");
+  await app.waitFor("@@ working tree changes @@");
+  await app.press("label:Checkpoints");
+  await app.waitFor("devcroft-next/task-74 · checkpoint 9b42e10");
+  await app.press("label:Against base");
+  await app.waitFor("@@ -12,9 +12,15 @@ spec.routes");
+
+  await app.press("label:Diff repository qdrant-cloud-config");
+  expect(app.shows("label:Diff file routing-rules.patch.yaml")).toBe(false);
+  await app.press("label:Diff repository qdrant-cloud-config");
+  await app.waitFor("label:Diff file routing-rules.patch.yaml");
+
+  await app.press("label:Reference diff in chat");
+  expect(app.value("label:Thread side message")).toBe("@qdrant-cloud-config/clusters/prod/routing-rules.patch.yaml ");
+
+  await app.press("label:Open in task editor");
+  await app.waitFor("label:Task editor");
+  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
+  expect(app.shows("label:Write lock warning")).toBe(false);
+});
+
+test("opens the task diff scoped to a specific repository from the inspector", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Diff: qdrant-cloud-config");
+  await app.waitFor("label:Task diff");
+  await app.waitFor("Diff · qdrant-cloud-config");
+  await app.waitFor("clusters/prod/routing-rules.patch.yaml");
+
+  await app.press("label:Thread");
+  await app.waitFor("label:Message");
+  expect(app.shows("label:Search conversations")).toBe(true);
+});
+
+test("launches an independent review from the review dialog and addresses findings in Main", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const dialog = "label:Start Independent Review";
+
+  await app.press("label:Review");
+  await app.waitFor(dialog);
+  await app.waitFor("Fresh Context · Disposable Snapshot (no implementation history)");
+  await app.waitFor(`${dialog} >> text:f82c10e`);
+  await app.waitFor(`${dialog} >> text:9f8e7d6`);
+  await app.waitFor(`${dialog} >> text:3b7a114`);
+
+  await app.press(`${dialog} >> label:Anthropic Claude`);
+  await app.waitFor(`${dialog} >> label:Claude Opus 4.6`);
+  await app.press(`${dialog} >> label:OpenAI Codex`);
+  await app.waitFor(`${dialog} >> label:GPT-5.4 Codex`);
+  await app.press(`${dialog} >> label:Review effort: XHigh`);
+  await app.press(`${dialog} >> label:Review effort: High`);
+
+  await app.press("label:Start Review");
+  await app.waitFor("label:Independent review thread");
+  await app.waitFor("Security boundaries review");
+  await app.waitFor("Independent Review (no impl history)");
+  await app.waitFor("Codex (GPT-5.4 Codex) · Independent Reviewer");
+  await app.waitFor("label:Task inspector >> label:Security boundaries review");
+
+  await app.type("label:Message", "Can we test skew handling with a mocked clock?");
+  await app.submit("label:Message");
+  await app.waitFor("Can we test skew handling with a mocked clock?");
+
+  await app.press("label:Address findings in Main");
+  expect(app.shows("label:Independent review thread")).toBe(false);
+  expect(app.value("label:Message")).toBe("Address the findings from Security boundaries review.");
 });
