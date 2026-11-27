@@ -60,6 +60,7 @@ export type Conversation = {
   description: string;
   badge?: string;
   status?: Status;
+  readOnly?: boolean;
   modelSelection?: ModelSelection;
   messages: Message[];
   suggestions?: string[];
@@ -76,7 +77,9 @@ export type PreviewWorkspace = {
   rootPath?: string;
   configuration?: {
     repositoryURLs: string[];
+    defaultModel?: ModelSelection;
     generateIndex: boolean;
+    indexingModel?: ModelSelection;
   };
 };
 

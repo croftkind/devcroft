@@ -135,7 +135,6 @@ test("switches workspaces without mixing conversations and opens workspace creat
   expect(app.shows(workTask)).toBe(false);
 
   await app.press("New chat");
-  await app.press("Start Chat");
   await app.type("label:Message", "Local personal chat");
   await app.submit("label:Message");
   await app.waitFor("label:Local personal chat");
@@ -190,14 +189,14 @@ test("creates a preview workspace from the dialog with a profile and repository 
   await app.clear(url);
   await app.type(url, firstRepo);
   await app.submit(url);
-  await app.waitFor("1 added");
+  await app.waitFor("1 added · Git SSH or HTTPS");
   await app.type(url, firstRepo);
   await app.press("Add");
   await app.waitFor("This repository is already added.");
   await app.press(`label:Remove ${firstRepo}`);
-  await app.waitFor("0 added");
+  await app.waitFor("Git SSH or HTTPS");
   await app.press("Add");
-  await app.waitFor("1 added");
+  await app.waitFor("1 added · Git SSH or HTTPS");
   await app.type(url, secondRepo);
   await app.setViewport(540, 420);
   await app.scroll("label:Create New Workspace", 220);
@@ -634,18 +633,20 @@ test("shows only the selected model's reasoning efforts and keeps changes in its
 
 test("uses the agent selected at creation as the new conversation's model and provider", async () => {
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const dialog = "label:New Task";
 
   await app.press("label:New conversation");
   await app.press("label:New Task");
   await app.type("label:Task Name", "Audit access rules");
-  await app.press("label:Agent model");
-  await app.chooseMenuItem("GPT-5.4 Codex");
-  await app.press("label:Reasoning effort");
-  expect(app.shows("Max")).toBe(false);
-  await app.chooseMenuItem("Medium");
+  await app.waitFor("devcroft/audit-access-rules");
+  await app.press(`${dialog} >> label:OpenAI Codex`);
+  await app.waitFor(`${dialog} >> label:GPT-5.4 Codex`);
+  expect(app.shows(`${dialog} >> label:Task effort: Max`)).toBe(false);
+  await app.press(`${dialog} >> label:Task effort: Medium`);
   await app.press("Create Task");
 
   await app.waitFor("label:Reasoning effort: Medium");
+  await app.waitFor("Codex (GPT-5.4 Codex)");
   await app.press("label:Model");
   await app.waitFor("label:GPT-5.4 Codex");
   expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
@@ -909,4 +910,87 @@ test("navigates PR files from the file tree and jumps to unresolved comments wit
   await app.waitFor("label:PR comment card sarah-m");
   expect(app.shows("label:Unresolved comment by alex-k")).toBe(true);
   expect(app.layout("label:PR comment card sarah-m")?.clipped).toBe(false);
+});
+
+test("creates a workspace with repository indexing enabled and opens the read-only setup chat", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Workspace");
+  await app.press("label:New Workspace");
+  await app.waitFor("~/devcroft/workspaces/untitled-workspace");
+  await app.waitFor("Inherited by new chats & tasks");
+  await app.type("label:Workspace Name", "test-2");
+  await app.press("label:Default model");
+  await app.chooseMenuItem("GPT-5.4 Codex");
+  await app.press("label:Default reasoning effort");
+  await app.chooseMenuItem("Medium");
+  await app.waitFor("label:Indexing model");
+
+  await app.press("label:Generate initial workspace repository index and AGENTS.md");
+  expect(app.shows("label:Indexing model")).toBe(false);
+  await app.press("label:Generate initial workspace repository index and AGENTS.md");
+  await app.waitFor("label:Indexing model");
+
+  await app.type("label:Repository Git URL", "git@github.com:org/test-2.git");
+  await app.submit("label:Repository Git URL");
+  await app.press("Create Workspace");
+
+  await app.waitFor("Workspace setup & repository index");
+  await app.waitFor("read-only");
+  await app.waitFor("1 repo indexed · read-only");
+  await app.waitFor("Explore repository topology");
+  await app.waitFor("Inspect generated AGENTS.md");
+
+  await app.press("label:New conversation");
+  await app.press("label:New Workspace Chat");
+  await app.waitFor("GPT-5.4 Codex");
+  await app.waitFor("label:Reasoning effort: Medium");
+});
+
+test("creates a numbered task from the New Task dialog with worktree bootstrap and empty inspector sections", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const dialog = "label:New Task";
+
+  await app.press("label:New conversation");
+  await app.press("label:New Task");
+  await app.waitFor("devcroft/new-task");
+  await app.waitFor("Starts the Main thread");
+  await app.waitFor("Fixed effort");
+  await app.waitFor(`${dialog} >> label:Task effort: XHigh`);
+  await app.waitFor(`${dialog} >> label:Task effort: Max`);
+
+  await app.type("label:Task Name", "Test task");
+  await app.waitFor("devcroft/test-task");
+  await app.type("label:Initial Prompt", "Some task related prompt");
+  await app.press("Create Task");
+
+  await app.waitFor("Task #75");
+  await app.waitFor("#75");
+  await app.waitFor("Some task related prompt");
+  await app.waitFor("Claude (Claude Opus 4.6)");
+  await app.waitFor("4 tool calls · isolated worktree ready");
+  await app.waitFor("No repositories modified yet");
+  await app.waitFor("No linked artifacts yet");
+  await app.waitFor("Delegate parallel Child thread");
+  await app.waitFor("Start Independent Review");
+});
+
+test("starts a workspace chat directly without a dialog and lets the user pick a model in the thread", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:New conversation");
+  await app.press("label:New Workspace Chat");
+  expect(app.shows("Start Chat")).toBe(false);
+  await app.waitFor("read-only");
+  await app.waitFor("Write a message to start the conversation.");
+
+  await app.press("label:Model");
+  await app.press("label:GPT-5.4 Codex");
+  await app.type("label:Message", "How do cluster-service and shared-proto interact?");
+  await app.submit("label:Message");
+  await app.waitFor("label:How do cluster-service and shared-proto interact?");
+
+  await app.press("label:Model");
+  await app.waitFor("Thread provider");
+  expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
 });

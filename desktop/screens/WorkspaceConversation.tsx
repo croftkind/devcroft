@@ -90,6 +90,7 @@ export function WorkspaceConversation(props: {
   effect(() => {
     conversationId();
     timeline?.scrollTo({ y: 0, animated: false });
+    if (props.composerOpen && props.conversation.messages.length === 0) input?.focus();
   });
 
   const submit = (text: string) => {
@@ -157,7 +158,11 @@ export function WorkspaceConversation(props: {
                 </Button>
               </View>
               <View class="min-w-0 flex-row items-center gap-1.5">
-                <WorkspaceModelPicker value={props.conversation.modelSelection ?? defaultModelSelection} onChange={props.onModel} />
+                <WorkspaceModelPicker
+                  value={props.conversation.modelSelection ?? defaultModelSelection}
+                  allowAllProviders={props.conversation.messages.length === 0}
+                  onChange={props.onModel}
+                />
                 <Button
                   accessibilityLabel="Send message"
                   disabled={!props.draft.trim()}

@@ -6,10 +6,10 @@ import { Icon, IconButton } from "./workspaceUI";
 import type { TaskTool } from "./WorkspaceViews";
 
 const sections = [
-  { id: "repositories", title: "Modified repositories" },
-  { id: "threads", title: "Threads & Reviews" },
-  { id: "artifacts", title: "Artifacts" },
-  { id: "pull-requests", title: "Pull requests" },
+  { id: "repositories", title: "Modified repositories", empty: "No repositories modified yet", showWhenEmpty: true },
+  { id: "threads", title: "Threads & Reviews", empty: "No child threads or reviews yet.", showWhenEmpty: true },
+  { id: "artifacts", title: "Artifacts", empty: "No linked artifacts yet", showWhenEmpty: true },
+  { id: "pull-requests", title: "Pull requests", empty: "No linked pull requests yet", showWhenEmpty: false },
 ] as const;
 
 const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ececf0]";
@@ -178,17 +178,17 @@ export function WorkspaceInspector(props: {
     <View accessibilityLabel="Task inspector" class={`w-[296px] shrink-0 px-2.5 py-3 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}>
       <Scroll class="min-h-0 shrink overflow-hidden rounded-xl border border-[#29292f] bg-[#151518]" scrollbar={false}>
         {props.overlay && <View class="items-end px-1"><IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} /></View>}
-        {sections.map(({ id, title }) => {
+        {sections.map(({ id, title, empty, showWhenEmpty }) => {
           const items = () => props.items.filter((item) => item.section === id);
           const open = () => !props.collapsed.has(id);
           const threads = id === "threads";
           const Row = sectionRows[id];
-          return () => (items().length > 0 || threads) && (
+          return () => (items().length > 0 || showWhenEmpty) && (
             <Collapsible open={open()} class="border-b border-[#29292f] px-2 py-1 last:border-transparent"
               content={
                 <View class="gap-1.5 pb-1">
                   {items().map((item) => <Row item={item} selected={props.selectedId === item.id} onSelect={props.onSelect} />)}
-                  {!items().length && <Text class="px-1 py-1.5 text-[11px] text-[#9999a6]">No child threads or reviews yet.</Text>}
+                  {!items().length && <Text class="px-1.5 py-1.5 text-[11px] text-[#7a7a88]">{empty}</Text>}
                 </View>
               }>
               <View class="min-w-0 flex-row items-center gap-1 pr-0.5">

@@ -19,7 +19,7 @@ export type ProviderId = keyof typeof providers;
 export const providerIds = Object.keys(providers) as ProviderId[];
 
 export const models = {
-  opus: { label: "Claude Opus 4.6", slug: "claude-opus-4-6", provider: providers.claude, efforts: ["Low", "Medium", "High", "Max"] },
+  opus: { label: "Claude Opus 4.6", slug: "claude-opus-4-6", provider: providers.claude, efforts: ["Low", "Medium", "High", "XHigh", "Max"] },
   sonnet: { label: "Claude Sonnet 4.6", slug: "claude-sonnet-4-6", provider: providers.claude, efforts: ["Low", "Medium", "High"] },
   haiku: { label: "Claude Haiku 4.5", slug: "claude-haiku-4-5", provider: providers.claude, efforts: ["Fixed"] },
   codex: { label: "GPT-5.4 Codex", slug: "gpt-5-4-codex", provider: providers.codex, efforts: ["Low", "Medium", "High", "XHigh"] },

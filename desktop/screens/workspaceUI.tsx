@@ -46,6 +46,7 @@ const iconPaths = {
   edit: "M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z",
   close: "m5 5 14 14M19 5 5 19",
   check: "m5 12 4 4L19 6",
+  checkCircle: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z m-13 0 2 2 4-4",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7",
 } satisfies Record<string, string>;
 

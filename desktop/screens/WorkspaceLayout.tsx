@@ -2,6 +2,7 @@ import { Scroll, Storage, Text, View, batch, cleanup, computed, effect, keymap, 
 import { Button, Input, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import { ArtifactView } from "./ArtifactView";
+import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { PullRequestView } from "./PullRequestView";
 import { RepositoryView } from "./RepositoryView";
@@ -138,7 +139,7 @@ export function WorkspaceLayout() {
     ...item, unresolved: item.unresolved - resolvedComments().filter((comment) => comment.startsWith(`${item.id}/`)).length,
   };
   const resolveComment = (id: string) => resolvedComments.update((comments) => comments.includes(id) ? comments : [...comments, id]);
-  const taskItems = computed(() => (conversation()?.items ?? []).map((item) => itemWithReviewStatus(agents().find(({ id }) => id === item.id) ?? item)));
+  const taskItems = computed(() => (conversation()?.items ?? []).map((item) => itemWithReviewStatus(item.id === "main" ? item : (agents().find(({ id }) => id === item.id) ?? item))));
   const taskTerminalVisible = computed(() => task() && taskTerminalOpen());
   const browsing = () => page() === "threads" || page() === "general";
   const inDetail = () => !!inspection() || !!tool();
@@ -203,6 +204,39 @@ export function WorkspaceLayout() {
     workspace.set(next);
   });
 
+  const createWorkspace = (next: PreviewWorkspace) => batch(() => {
+    saveWorkspace(next);
+    if (next.configuration?.generateIndex) {
+      const selection = next.configuration.indexingModel ?? defaultModelSelection;
+      const model = models[selection.model];
+      const count = next.repositoryCount;
+      const repoLabel = `${count} ${count === 1 ? "repo" : "repos"}`;
+      const linkedLabel = `${count} ${count === 1 ? "repository" : "repositories"} linked`;
+      const setupChat: Conversation = {
+        id: `setup-${next.id}`,
+        kind: "chat",
+        readOnly: true,
+        title: "Workspace setup & repository index",
+        time: "now",
+        description: `${repoLabel} indexed · read-only`,
+        modelSelection: selection,
+        messages: [
+          {
+            id: `setup-msg-${next.id}`,
+            author: "devcroft",
+            time: "just now",
+            model: `${model.slug} · ${selection.effort.toLowerCase()}`,
+            markdown: `Workspace \`${next.name}\` created under the **${next.category}** profile (${linkedLabel}). Initial cross-repo index and \`AGENTS.md\` generated with **${model.label}**.`,
+          },
+        ],
+        suggestions: ["Explore repository topology", "Inspect generated AGENTS.md"],
+      };
+      conversationsByWorkspace.update((entries) => new Map(entries).set(next.id, [setupChat]));
+    }
+    switchWorkspace(next);
+    createWorkspaceOpen.set(false);
+  });
+
   const choose = (id: string) => batch(() => {
     selections.update((entries) => new Map(entries).set(scope(), id));
     closeDetail();
@@ -218,15 +252,80 @@ export function WorkspaceLayout() {
     const active = conversation();
     if (active) replaceConversation({ ...active, modelSelection });
   };
-  const newConversation = (kind: Conversation["kind"], values: WorkspaceActionValues) => batch(() => {
-    if (!browsing() || (page() === "general" && kind === "task")) navigate("threads");
+  const startNewChat = () => batch(() => {
+    newMenuOpen.set(false);
+    if (!browsing()) navigate("threads");
     const id = `local-${++nextLocalId}`;
-    const title = values.title || values.prompt.split("\n")[0].slice(0, 72) || "New chat";
+    const inGeneral = page() === "general";
+    const repoCount = workspace().repositoryCount;
+    const repoLabel = `${repoCount} ${repoCount === 1 ? "repo" : "repos"}`;
     setConversations([{
-      id, kind, title, time: "Now", description: values.prompt ? "1 message" : "Draft",
-      status: kind === "task" ? "To Do" : undefined,
+      id,
+      kind: "chat",
+      readOnly: !inGeneral,
+      title: "New chat",
+      time: "now",
+      description: inGeneral ? "Draft" : `Workspace Chat · ${repoLabel}`,
+      modelSelection: inGeneral
+        ? (conversation()?.modelSelection ?? defaultModelSelection)
+        : (workspace().configuration?.defaultModel ?? conversation()?.modelSelection ?? defaultModelSelection),
+      messages: [],
+    }, ...conversations()]);
+    query.set("");
+    choose(id);
+  });
+
+  const createTask = (values: WorkspaceActionValues) => batch(() => {
+    if (!browsing() || page() === "general") navigate("threads");
+    const id = `local-${++nextLocalId}`;
+    const title = values.title || values.prompt.split("\n")[0].slice(0, 72) || "New task";
+    let maxTaskNumber = 74;
+    for (const list of conversationsByWorkspace().values()) {
+      for (const entry of list) {
+        if (entry.number && entry.number > maxTaskNumber) maxTaskNumber = entry.number;
+      }
+    }
+    const number = maxTaskNumber + 1;
+    const slug = title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || `task-${number}`;
+    const branch = `devcroft-next/${slug}`;
+    const repoCount = workspace().repositoryCount;
+    const repoLabel = `${repoCount} ${repoCount === 1 ? "repo" : "repos"}`;
+    const model = models[values.modelSelection.model];
+    const effort = values.modelSelection.effort;
+    const messages: Conversation["messages"] = [];
+    if (values.prompt) {
+      messages.push({ id: `initial-${id}`, author: "user", time: "just now", note: "started task", text: values.prompt });
+    }
+    messages.push({
+      id: `ready-${id}`,
+      author: "devcroft",
+      authorName: `${model.provider.name} (${model.label})`,
+      time: "just now",
+      note: "Ready",
+      model: `${model.slug} · ${effort.toLowerCase()}`,
+      activity: "4 tool calls · isolated worktree ready",
+      markdown: `Isolated git worktree provisioned on \`${branch}\` using **${model.label}**. Use the compact thread strip above to spawn parallel Child threads, launch an Independent Review, or inspect Diff/Editor.`,
+    });
+    setConversations([{
+      id,
+      kind: "task",
+      number,
+      title,
+      time: "now",
+      description: `${repoLabel} · ${branch}`,
+      status: "In Progress",
       modelSelection: values.modelSelection,
-      messages: values.prompt ? [{ id: "initial", author: "user", time: "Just now", text: values.prompt }] : [],
+      messages,
+      suggestions: ["Delegate parallel Child thread", "Start Independent Review"],
+      items: [
+        {
+          id: "main",
+          section: "threads",
+          title: "Main",
+          subtitle: `${model.provider.name} · ${model.label}`,
+          detail: values.prompt || "Main task thread.",
+        },
+      ],
     }, ...conversations()]);
     query.set("");
     choose(id);
@@ -264,7 +363,7 @@ export function WorkspaceLayout() {
   };
   cleanup(keymap.bind({
     "mod+k": () => { if (!workspaceDialogOpen() && !headerDialog()) focusSearch(); },
-    "mod+n": () => { if (!workspaceDialogOpen() && !headerDialog()) action.set("chat"); },
+    "mod+n": () => { if (!workspaceDialogOpen() && !headerDialog()) startNewChat(); },
     [terminalShortcut]: () => toggleHeaderDialog("terminal"),
     [quickSwitcherShortcut]: () => toggleHeaderDialog("switcher"),
   }, { when: "always" }));
@@ -279,7 +378,7 @@ export function WorkspaceLayout() {
   });
   effect(() => {
     if (!newMenuOpen()) return;
-    const chat = keymap.bind("c", () => openAction("chat"));
+    const chat = keymap.bind("c", () => startNewChat());
     const task = page() === "general" ? undefined : keymap.bind("t", () => openAction("task"));
     return () => { chat(); task?.(); };
   });
@@ -422,7 +521,7 @@ export function WorkspaceLayout() {
       replaceConversation({ ...active, items: [...(active.items ?? []), item] });
       if (collapsedInspectorSections().has("threads")) toggleInspectorSection("threads");
       openItem(item);
-    } else if (mode && mode !== "review") newConversation(mode, values);
+    } else if (mode === "task") createTask(values);
   });
 
   const selectTool = (id: TaskTool) => batch(() => {
@@ -723,7 +822,7 @@ export function WorkspaceLayout() {
                     <Text class={shortcutClass}>T</Text>
                   </MenuItem>
                 )}
-                <MenuItem accessibilityLabel="New Workspace Chat" class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]" onSelect={() => openAction("chat")}>
+                <MenuItem accessibilityLabel="New Workspace Chat" class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]" onSelect={startNewChat}>
                   <Icon name="bubble" color="#7ea9f4" size={15} />
                   <View class="flex-1 gap-0.5">
                     <Text class="text-xs font-semibold text-[#ededf1]">{page() === "general" ? "New Chat" : "New Workspace Chat"}</Text>
@@ -996,6 +1095,9 @@ export function WorkspaceLayout() {
                 {page() !== "general" && <WorkspaceMark initials={workspace().initials} color={workspace().color} />}
                 {browsing() && windowSize().width >= 1050 && conversation() && <Text class="text-[12px] text-[#a1a1ad]">{page() === "general" ? "General Chat" : workspace().name} /</Text>}
                 <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#e9e9ee]">{browsing() ? conversation()?.title ?? pages[page()] : pages[page()]}</Text>
+                {browsing() && conversation()?.readOnly && (
+                  <Text class="shrink-0 rounded-full border border-[#2b3c61] bg-[#141e33] px-2 py-0.5 font-mono text-[10px] text-[#8ab4fb]">read-only</Text>
+                )}
                 {task() && conversation()?.number && <Text class="shrink-0 rounded-full bg-[#153128] px-1.5 py-0.5 font-mono text-[10px] text-[#69d5a7]">#{conversation()?.number}</Text>}
                 {task() && conversation()?.status && (
                   <MenuButton
@@ -1120,11 +1222,12 @@ export function WorkspaceLayout() {
                         <WorkspaceDetail item={currentInspection()} tool={tool()} workspace={workspace()} onBack={closeDetail} onApprove={(item) => updateAgent(item, "Running")} resolvedComments={resolvedComments()} onResolve={resolveComment} />
                       ) : conversation() ? (
                         <WorkspaceConversation conversation={conversation()!} items={taskItems()} draft={drafts()[selected()!] ?? ""} compact={compact()} composerOpen
+                          placeholder={conversation()?.readOnly ? "Ask across workspace repos (read-only). @ files, [[wiki]]" : undefined}
                           onDraft={updateDraft} onSubmit={send} onCompact={() => compact.update((enabled) => !enabled)} onModel={changeModel} onOpen={openItem} />
                       ) : (
                         <View class="min-w-0 flex-1 items-center justify-center gap-3">
                           <Text class="text-sm text-[#a1a1ad]">Start a conversation in {page() === "general" ? "General Chat" : workspace().name}.</Text>
-                          <ToolbarButton label="New chat" icon="plus" onPress={() => action.set("chat")} />
+                          <ToolbarButton label="New chat" icon="plus" onPress={startNewChat} />
                         </View>
                       )}
                     </View>
@@ -1195,11 +1298,19 @@ export function WorkspaceLayout() {
           onClose={() => batch(() => { action.set(undefined); reviewRepository.set(undefined); })}
           onSubmit={startIndependentReview}
         />
-      ) : action() ? (
-        <WorkspaceActionDialog action={action()!} workspace={workspace()} initialModel={(conversation()?.modelSelection ?? defaultModelSelection).model}
-          repositories={actionRepositories()} onClose={() => action.set(undefined)} onSubmit={submitAction} />
+      ) : action() === "task" ? (
+        <CreateTaskDialog
+          workspace={workspace()}
+          repositories={actionRepositories()}
+          initialSelection={workspace().configuration?.defaultModel ?? conversation()?.modelSelection ?? defaultModelSelection}
+          onClose={() => action.set(undefined)}
+          onSubmit={submitAction}
+        />
+      ) : action() === "child" ? (
+        <WorkspaceActionDialog initialModel={(conversation()?.modelSelection ?? defaultModelSelection).model}
+          onClose={() => action.set(undefined)} onSubmit={submitAction} />
       ) : null}
-      {() => createWorkspaceOpen() && <CreateWorkspaceDialog workspaces={workspaces()} onClose={() => createWorkspaceOpen.set(false)} onCreate={(next) => batch(() => { saveWorkspace(next); switchWorkspace(next); createWorkspaceOpen.set(false); })} />}
+      {() => createWorkspaceOpen() && <CreateWorkspaceDialog workspaces={workspaces()} onClose={() => createWorkspaceOpen.set(false)} onCreate={createWorkspace} />}
     </View>
   );
 }
