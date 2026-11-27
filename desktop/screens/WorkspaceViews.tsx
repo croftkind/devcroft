@@ -215,53 +215,211 @@ export function WorkspaceDetail(props: {
   );
 }
 
-const settingsSections = ["General & Profile", "Repositories & Branches", "Agent Defaults & Rules", "Environment & Hooks"];
+export const settingsSectionMeta = [
+  { id: "General & Profile", subtitle: "Name, root path & profile binding", icon: "grid" },
+  { id: "Repositories & Branches", subtitle: "Attached repos & worktree policy", icon: "folder" },
+  { id: "Agent Defaults & Rules", subtitle: "Default model, effort & AGENTS.md", icon: "settings" },
+  { id: "Environment & Hooks", subtitle: "Env vars, setup hook & removal", icon: "terminal" },
+] as const;
+
+const settingsSections = settingsSectionMeta.map(({ id }) => id);
+const accentPalette = ["#059669", "#2563eb", "#6d28d9", "#b45309", "#b91c1c", "#0e7490", "#be185d"];
 
 export function WorkspaceSettings(props: { workspace: PreviewWorkspace; section: string; onSave: (workspace: PreviewWorkspace) => void }) {
   const name = signal(props.workspace.name);
   const initials = signal(props.workspace.initials);
-  const root = signal(workspacePath(props.workspace));
+  const root = signal(props.workspace.rootPath ?? `~/devcroft-next/workspaces/${props.workspace.id}`);
   const color = signal(props.workspace.color);
   const profile = signal(props.workspace.category);
+  const workspaceId = computed(() => props.workspace.id);
+
+  effect(() => {
+    workspaceId();
+    name.set(props.workspace.name);
+    initials.set(props.workspace.initials);
+    root.set(props.workspace.rootPath ?? `~/devcroft-next/workspaces/${props.workspace.id}`);
+    color.set(props.workspace.color);
+    profile.set(props.workspace.category);
+  });
+
+  const dirty = () =>
+    name().trim() !== props.workspace.name
+    || initials().trim() !== props.workspace.initials
+    || root().trim() !== (props.workspace.rootPath ?? `~/devcroft-next/workspaces/${props.workspace.id}`)
+    || color() !== props.workspace.color
+    || profile() !== props.workspace.category;
+
+  const canSave = () => name().trim().length > 0 && initials().trim().length > 0 && root().trim().length > 0;
+
+  const save = () => {
+    if (!canSave()) return;
+    props.onSave({
+      ...props.workspace,
+      name: name().trim(),
+      initials: initials().trim(),
+      rootPath: root().trim(),
+      color: color(),
+      category: profile(),
+    });
+  };
+
+  const profileSlug = () => profile() === "Work" ? "work" : "personal";
+  const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
+
   return (
-    <Scroll class="min-h-0 flex-1" contentClass="gap-4 p-5">
-      <Text class={titleClass}>{props.section}</Text>
-      {props.section === settingsSections[0] ? (
-        <View class={`${shellClass} max-w-[640px] gap-3 p-4`}>
-          <Text class="text-xs font-semibold text-[#dddde5]">Workspace name</Text>
-          <View class="flex-row items-center gap-2">
-            <WorkspaceMark initials={initials()} color={color()} size="large" />
-            <Input accessibilityLabel="Workspace name" value={name()} onChange={({ value }) => name.set(value)} class="h-9 flex-1 rounded-md border border-[#35353c] px-2 text-sm text-white" />
+    <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
+      <View class="w-full max-w-[760px] gap-5">
+        <View class="flex-row items-start justify-between gap-4">
+          <View class="min-w-0 flex-1 gap-1">
+            <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
+            <Text class="text-[12px] text-[#7c7c8a]">
+              {props.section === settingsSections[0]
+                ? "Identity, root filesystem path, and credential profile bound to this workspace."
+                : currentMeta().subtitle}
+            </Text>
           </View>
-          <View class="flex-row gap-3">
-            <View class="w-[100px] gap-1">
-              <Text class="text-xs font-semibold text-[#dddde5]">Badge code</Text>
-              <Input accessibilityLabel="Badge code" maxLength={3} value={initials()} onChange={({ value }) => initials.set(value.toUpperCase())} class="h-8 rounded-md border border-[#35353c] px-2 font-mono text-xs text-white" />
-            </View>
-            <View class="min-w-0 flex-1 gap-1">
-              <Text class="text-xs font-semibold text-[#dddde5]">Root path</Text>
-              <Input accessibilityLabel="Root path" value={root()} onChange={({ value }) => root.set(value)} class="h-8 rounded-md border border-[#35353c] px-2 font-mono text-xs text-white" />
-            </View>
-          </View>
-          <View class="flex-row gap-2">
-            {["#059669", "#365bdc", "#a52d59", "#b86721", "#8461bf"].map((accent) => (
-              <Button accessibilityLabel={`Workspace accent ${accent}`} class="h-6 w-6 rounded-md border-2" style={{ backgroundColor: accent, borderColor: color() === accent ? "#f4f4f6" : accent }} onPress={() => color.set(accent)} />
-            ))}
-          </View>
-          <View class="flex-row gap-2">
-            {(["Work", "Personal"] as const).map((category) => <Button class={toolbarButtonClass} selected={profile() === category} onPress={() => profile.set(category)}><WorkspaceBadge category={category} /></Button>)}
-          </View>
-          <ToolbarButton label="Save workspace" icon="check" onPress={() => { if (name().trim() && initials().trim() && root().trim()) props.onSave({ ...props.workspace, name: name().trim(), initials: initials().trim(), rootPath: root().trim(), color: color(), category: profile() }); }} />
+          {props.section === settingsSections[0] && (
+            <Button
+              accessibilityLabel="Save changes"
+              disabled={!canSave()}
+              onPress={save}
+              class={`h-8 shrink-0 items-center justify-center rounded-lg px-3.5 focus-visible:border-[#729ce3] ${dirty()
+                ? "bg-[#ededf2] hover:bg-white"
+                : "bg-[#8d8d98] hover:bg-[#a6a6b2]"}`}
+            >
+              <Text class="text-[12px] font-semibold text-[#141419]">Save changes</Text>
+            </Button>
+          )}
         </View>
-      ) : (
-        <View class={`${shellClass} max-w-[640px] gap-3 p-4`}>
-          {props.section === settingsSections[1] ? (
-            <Text class={secondaryClass}>{props.workspace.repositoryCount} repositories · Default branch: main</Text>
-          ) : props.section === settingsSections[2] ? (
-            <Text class={secondaryClass}>Claude Opus 4.6 · High effort · Review requests before granting permission</Text>
-          ) : <Text class={secondaryClass}>Workspace environment · No configured hooks</Text>}
-        </View>
-      )}
+
+        {props.section === settingsSections[0] ? (
+          <>
+            <View class="gap-4 rounded-xl border border-[#24242b] bg-[#111115] p-4">
+              <View class="flex-row gap-3">
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Workspace Name</Text>
+                  <Input
+                    accessibilityLabel="Workspace name"
+                    value={name()}
+                    onChange={({ value }) => name.set(value)}
+                    class="h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 text-[13px] text-[#ededf2] focus:border-[#729ce3]"
+                  />
+                </View>
+                <View class="w-[220px] shrink-0 gap-1.5">
+                  <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Badge Code</Text>
+                  <Input
+                    accessibilityLabel="Badge code"
+                    maxLength={3}
+                    value={initials()}
+                    onChange={({ value }) => initials.set(value.toUpperCase())}
+                    class="h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[13px] text-[#ededf2] focus:border-[#729ce3]"
+                  />
+                </View>
+              </View>
+
+              <View class="gap-1.5">
+                <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Workspace Root Path</Text>
+                <Input
+                  accessibilityLabel="Root path"
+                  value={root()}
+                  onChange={({ value }) => root.set(value)}
+                  class="h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12.5px] text-[#dedee6] focus:border-[#729ce3]"
+                />
+                <Text class="font-mono text-[10.5px] leading-[16px] text-[#6d6d7b]">
+                  Canonical repo clones live under {root().trim() || workspacePath(props.workspace)}/repos; isolated task worktrees live under {root().trim() || workspacePath(props.workspace)}/worktrees.
+                </Text>
+              </View>
+
+              <View class="gap-2">
+                <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Workspace Accent</Text>
+                <View class="flex-row items-center gap-2">
+                  {accentPalette.map((accent) => {
+                    const active = () => color() === accent;
+                    return (
+                      <Button
+                        accessibilityLabel={`Workspace accent ${accent}`}
+                        selected={active()}
+                        onPress={() => color.set(accent)}
+                        class="h-7 w-7 items-center justify-center rounded-lg border-2"
+                        style={{ backgroundColor: accent, borderColor: active() ? "#f4f4f6" : "transparent" }}
+                      >
+                        {active() && <Icon name="check" size={12} color="#ffffff" />}
+                      </Button>
+                    );
+                  })}
+                </View>
+              </View>
+            </View>
+
+            <View class="gap-3.5 rounded-xl border border-[#24242b] bg-[#111115] p-4">
+              <View class="flex-row items-start justify-between gap-3">
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-[13px] font-semibold text-[#efeff4]">Bound Profile</Text>
+                  <Text class="text-[11.5px] text-[#7c7c8a]">
+                    Determines provider API/subscription credentials, GitHub identity, and inherited skills.
+                  </Text>
+                </View>
+                <WorkspaceBadge category={profile()} />
+              </View>
+
+              <View class="flex-row gap-3">
+                <Button
+                  accessibilityLabel="Work Profile"
+                  selected={profile() === "Work"}
+                  onPress={() => profile.set("Work")}
+                  class="min-w-0 flex-1 gap-1 rounded-xl border border-[#282832] bg-[#0e0e13] p-3 hover:bg-[#15151d] selected:border-[#3c507a] selected:bg-[#141a29]"
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-[12.5px] font-semibold text-[#efeff4]">Work Profile</Text>
+                    {profile() === "Work" && <Icon name="check" size={12} color="#62c99d" />}
+                  </View>
+                  <Text class="text-[11px] leading-[16px] text-[#7c7c8a]">
+                    Anthropic Enterprise, OpenAI Codex Org &amp; GitHub Work SSH keys
+                  </Text>
+                </Button>
+
+                <Button
+                  accessibilityLabel="Personal Profile"
+                  selected={profile() === "Personal"}
+                  onPress={() => profile.set("Personal")}
+                  class="min-w-0 flex-1 gap-1 rounded-xl border border-[#282832] bg-[#0e0e13] p-3 hover:bg-[#15151d] selected:border-[#55447c] selected:bg-[#1a1626]"
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-[12.5px] font-semibold text-[#efeff4]">Personal Profile</Text>
+                    {profile() === "Personal" && <Icon name="check" size={12} color="#62c99d" />}
+                  </View>
+                  <Text class="text-[11px] leading-[16px] text-[#7c7c8a]">
+                    Personal Claude Pro, Codex Plus &amp; Personal GitHub identity
+                  </Text>
+                </Button>
+              </View>
+
+              <View class="flex-row flex-wrap gap-4 rounded-lg border border-[#23232c] bg-[#0b0b0e] px-3.5 py-2.5">
+                {[
+                  ["CLAUDE_CONFIG_DIR", `~/.devcroft/profiles/${profileSlug()}/claude`],
+                  ["CODEX_HOME", `~/.devcroft/profiles/${profileSlug()}/codex`],
+                  ["GH_CONFIG_DIR", `~/.devcroft/profiles/${profileSlug()}/gh`],
+                ].map(([envKey, envValue]) => (
+                  <View class="min-w-[180px] flex-1 gap-0.5">
+                    <Text class="font-mono text-[10px] uppercase text-[#6d6d7b]">{envKey}</Text>
+                    <Text class="font-mono text-[11px] text-[#c8c8d4]">{envValue}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          </>
+        ) : (
+          <View class="gap-3 rounded-xl border border-[#24242b] bg-[#111115] p-4">
+            {props.section === settingsSections[1] ? (
+              <Text class={secondaryClass}>{props.workspace.repositoryCount} repositories attached · Default branch: main · Copy-on-write task clones enabled.</Text>
+            ) : props.section === settingsSections[2] ? (
+              <Text class={secondaryClass}>Claude Opus 4.6 · High effort · Review requests before granting write permissions · AGENTS.md inherited from workspace root.</Text>
+            ) : (
+              <Text class={secondaryClass}>Workspace environment inherits {profile()} profile credentials · No custom setup hooks configured.</Text>
+            )}
+          </View>
+        )}
+      </View>
     </Scroll>
   );
 }

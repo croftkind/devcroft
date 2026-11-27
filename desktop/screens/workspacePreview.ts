@@ -33,11 +33,17 @@ export type InspectorItem = {
   title: string;
   subtitle?: string;
   meta?: string;
+  time?: string;
+  source?: string;
+  branch?: string;
+  syncStatus?: string;
+  watched?: boolean;
   additions?: string;
   deletions?: string;
   detail: string;
   status?: AgentStatus;
   checks?: string;
+  checksDetail?: string;
   unresolved?: number;
   repository?: string;
   lockOwnerId?: string;
@@ -158,21 +164,21 @@ export const previewAgents: InspectorItem[] = [
 ];
 
 export const previewRepositories: InspectorItem[] = [
-  { id: "cluster-diff", section: "repositories", title: "cluster-service", subtitle: "Write lock · Fix AES-GCM cookie padding", lockOwnerId: "parity", additions: "+142", deletions: "−18", detail: "The token handler resolves permissions and adds payload encryption parity coverage." },
-  { id: "config-diff", section: "repositories", title: "qdrant-cloud-config", additions: "+24", deletions: "−4", detail: "Routes the staging endpoint to cluster-service." },
-  { id: "shared-proto", section: "repositories", title: "shared-proto", detail: "Shared Go and TypeScript service definitions." },
+  { id: "cluster-diff", section: "repositories", title: "cluster-service", subtitle: "Write lock · Fix AES-GCM cookie padding", lockOwnerId: "parity", checkpoint: "f82c10e", branch: "main", syncStatus: "↓3", additions: "+142", deletions: "−18", detail: "The token handler resolves permissions and adds payload encryption parity coverage." },
+  { id: "config-diff", section: "repositories", title: "qdrant-cloud-config", checkpoint: "9f8e7d6", branch: "main", syncStatus: "↑1 ↓2", additions: "+24", deletions: "−4", detail: "Routes the staging endpoint to cluster-service." },
+  { id: "shared-proto", section: "repositories", title: "shared-proto", checkpoint: "3b7a114", branch: "main", syncStatus: "✓ synced", detail: "Shared Go and TypeScript service definitions." },
 ];
 
 export const previewArtifacts: InspectorItem[] = [
-  { id: "token-flow", section: "artifacts", title: "Token Encryption Flow", subtitle: "Interactive HTML", meta: "v3", detail: "Resolve effective permissions, build the token payload, seal it with AES-GCM, and return the encoded cookie." },
-  { id: "cookie-inspector", section: "artifacts", title: "Cookie Payload Inspector", subtitle: "Interactive HTML", meta: "v2", detail: "Inspect the sample cookie payload and expiration." },
-  { id: "share-flow", section: "artifacts", title: "Share Modal Preview", subtitle: "Interactive HTML", meta: "v1", detail: "Preview a read-only link to a draft." },
+  { id: "token-flow", section: "artifacts", title: "Token Encryption Flow", subtitle: "Interactive HTML", meta: "v3", time: "2h ago", source: "Task #74 · Main", detail: "Interactive sequence diagram mapping cluster-service AES-256-GCM sealing to Traefik middleware validation." },
+  { id: "cookie-inspector", section: "artifacts", title: "Cookie Payload Inspector", subtitle: "Interactive HTML", meta: "v2", time: "1h ago", source: "Task #74 · Fix AES-GCM cookie padding", detail: "Inspect the sample AES-256-GCM cookie payload, claims, and expiration TTL." },
+  { id: "share-flow", section: "artifacts", title: "Share Modal Preview", subtitle: "Interactive HTML", meta: "v1", time: "2d ago", source: "Task #71 · Main", detail: "Preview a read-only link sharing flow for workspace drafts." },
 ];
 
 export const previewPullRequests: InspectorItem[] = [
-  { id: "pr-74", section: "pull-requests", title: "#74 · cluster-service", subtitle: "Migrate CreateEphemeralDashboardToken RPC", meta: "Open", checks: "Passing", unresolved: 2, additions: "+142", deletions: "−18", detail: "Moves the dashboard token RPC and verifies cookie encryption parity." },
-  { id: "pr-19", section: "pull-requests", title: "#19 · qdrant-cloud-config", subtitle: "Route EphemeralDashboardTokenService", meta: "Draft", checks: "Running", unresolved: 1, additions: "+24", deletions: "−4", detail: "Updates staging routing after the service change merges." },
-  { id: "pr-69", section: "pull-requests", title: "#69 · cluster-service", subtitle: "Implement Read-Only Share Link for Drafts", meta: "Merged", detail: "Ships a read-only draft link with expiration coverage." },
+  { id: "pr-74", section: "pull-requests", title: "#74 · cluster-service", subtitle: "Migrate CreateEphemeralDashboardToken RPC", meta: "Open", time: "2h", watched: true, repository: "cluster-service", branch: "devcroft-next/task-74 → main", checkpoint: "d4e5f6a", checks: "Passing", checksDetail: "CI Passing · 14 tests", unresolved: 2, additions: "+142", deletions: "−18", detail: "Moves the dashboard token RPC and verifies cookie encryption parity." },
+  { id: "pr-19", section: "pull-requests", title: "#19 · qdrant-cloud-config", subtitle: "Route EphemeralDashboardTokenService", meta: "Draft", time: "1h", watched: false, repository: "qdrant-cloud-config", branch: "devcroft-next/task-74 → main", checkpoint: "9b42e10", checks: "Running", checksDetail: "CI Running · 6 tests", unresolved: 1, additions: "+24", deletions: "−4", detail: "Updates staging routing after the service change merges." },
+  { id: "pr-69", section: "pull-requests", title: "#69 · cluster-service", subtitle: "Fix AES-GCM cookie padding mismatch", meta: "Merged", time: "1d", watched: false, repository: "cluster-service", branch: "fix/aes-gcm-padding → main", checkpoint: "7a19c04", checks: "Passing", checksDetail: "CI Passing · 14 tests", additions: "+28", deletions: "−9", detail: "Ships unpadded RawURLEncoding compatibility for Traefik middleware." },
 ];
 
 export type InboxNotification = {

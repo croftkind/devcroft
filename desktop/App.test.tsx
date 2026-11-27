@@ -799,3 +799,114 @@ test("launches an independent review from the review dialog and addresses findin
   expect(app.shows("label:Independent review thread")).toBe(false);
   expect(app.value("label:Message")).toBe("Address the findings from Security boundaries review.");
 });
+
+test("navigates Artifacts, Pull Requests, Repositories, and Settings tabs with interactive demo state", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Artifacts >> nth=0");
+  await app.waitFor("label:Artifact viewer");
+  await app.waitFor("Artifact Chat");
+  await app.press("label:Reference in chat");
+  expect(app.value("label:Artifact chat message")).toBe("@Token Encryption Flow (AES-256-GCM Seal) ");
+  await app.press("label:Source");
+  await app.waitFor("label:Artifact source: Token Encryption Flow");
+  await app.press("label:Preview");
+  await app.press("label:Explain Artifact");
+  await app.waitFor("Explain Token Encryption Flow.");
+
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Pull request review");
+  await app.waitFor("PR #74 Review Chat");
+  await app.waitFor("0/3 viewed");
+  await app.press("label:Mark public_ephemeral_dashboard_token_service.go viewed");
+  await app.waitFor("1/3 viewed");
+  expect(app.shows("label:public_ephemeral_dashboard_token_service.go line 42 del")).toBe(false);
+  await app.press("label:Mark public_ephemeral_dashboard_token_service.go viewed");
+  await app.waitFor("0/3 viewed");
+  await app.waitFor("label:public_ephemeral_dashboard_token_service.go line 42 del");
+  await app.press("label:Approve PR");
+  await app.waitFor("label:PR Approved");
+
+  await app.press("label:Repositories");
+  await app.waitFor("label:Repository editor");
+  await app.waitFor("Writable");
+  await app.waitFor("internal/auth/public_ephemeral_dashboard_token_service.go");
+  await app.press("label:Sync all");
+  await app.waitFor("label:Synced");
+
+  await app.press("label:Workspace Settings");
+  await app.waitFor("Bound Profile");
+  await app.waitFor("~/.devcroft/profiles/work/claude");
+  await app.press("label:Personal Profile");
+  await app.waitFor("~/.devcroft/profiles/personal/claude");
+  await app.press("label:Save changes");
+});
+
+test("selects PR diff lines, drafts and queues inline comments, and attaches chat reference chips", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Pull request review");
+
+  await app.press("label:public_ephemeral_dashboard_token_service.go line 42 del");
+  await app.press("label:public_ephemeral_dashboard_token_service.go line 44 add");
+  await app.waitFor("label:Selected lines bar");
+  await app.waitFor("Selected L42-L44");
+  await app.waitFor("Reference (3)");
+
+  await app.press("label:Add line comment");
+  await app.waitFor("label:Draft comment editor");
+  await app.type("label:Draft review comment", "This is sample comment");
+  await app.press("label:Add Draft Comment");
+
+  await app.waitFor("label:Pending GitHub review bar");
+  await app.waitFor("1 comment queued in pending GitHub review (not posted yet).");
+  await app.waitFor("label:Your Draft L42-L44");
+  await app.waitFor("1 draft");
+
+  await app.press("label:Unqueue draft L42-L44");
+  expect(app.shows("label:Pending GitHub review bar")).toBe(false);
+  await app.press("label:Queue draft L42-L44");
+  await app.waitFor("label:Pending GitHub review bar");
+
+  await app.press("label:Approve & Submit");
+  expect(app.shows("label:Pending GitHub review bar")).toBe(false);
+  await app.waitFor("label:PR Approved");
+  await app.waitFor("This is sample comment");
+
+  await app.press("label:public_ephemeral_dashboard_token_service.go line 42 del");
+  await app.press("label:public_ephemeral_dashboard_token_service.go line 44 add");
+  await app.waitFor("label:Selected lines bar");
+  await app.press("label:Reference in chat");
+  expect(app.shows("label:Selected lines bar")).toBe(false);
+  await app.waitFor("label:Chat reference: public_ephemeral_dashboard_token_service.go L42-L44");
+
+  await app.press("label:Remove reference public_ephemeral_dashboard_token_service.go L42-L44");
+  expect(app.shows("label:Chat reference: public_ephemeral_dashboard_token_service.go L42-L44")).toBe(false);
+});
+
+test("navigates PR files from the file tree and jumps to unresolved comments without switching tabs", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Pull request review");
+
+  await app.press("label:PR tree folder internal/auth");
+  expect(app.shows("label:PR file cipher.go")).toBe(false);
+  await app.press("label:PR tree folder internal/auth");
+  await app.waitFor("label:PR file cipher.go");
+
+  await app.press("label:Toggle cipher_test.go");
+  expect(app.shows("label:cipher_test.go line 1 add")).toBe(false);
+  await app.press("label:PR file cipher_test.go");
+  await app.waitFor("label:cipher_test.go line 1 add");
+  expect(app.layout("label:Toggle cipher_test.go")?.clipped).toBe(false);
+
+  await app.press("label:Toggle cipher.go");
+  expect(app.shows("label:PR comment card sarah-m")).toBe(false);
+  await app.press("label:PR unresolved tab");
+  await app.press("label:Unresolved comment by sarah-m");
+  await app.waitFor("label:PR comment card sarah-m");
+  expect(app.shows("label:Unresolved comment by alex-k")).toBe(true);
+  expect(app.layout("label:PR comment card sarah-m")?.clipped).toBe(false);
+});

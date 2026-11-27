@@ -5,7 +5,7 @@ import type { ModelSelection } from "./workspaceModels";
 import type { Conversation, InspectorItem, PreviewWorkspace } from "./workspacePreview";
 import { Icon, StatusDot } from "./workspaceUI";
 
-type DemoFile = {
+export type DemoFile = {
   folder: string;
   name: string;
   path: string;
@@ -231,7 +231,7 @@ const repoDemoFiles: Record<string, { files: DemoFile[]; defaultTabs: string[] }
   },
 };
 
-function filesForRepository(repoName: string): { files: DemoFile[]; defaultTabs: string[] } {
+export function filesForRepository(repoName: string): { files: DemoFile[]; defaultTabs: string[] } {
   const existing = repoDemoFiles[repoName];
   if (existing) return existing;
   const fallback: DemoFile = {
@@ -243,7 +243,7 @@ function filesForRepository(repoName: string): { files: DemoFile[]; defaultTabs:
   return { files: [fallback], defaultTabs: [fallback.path] };
 }
 
-function groupByFolder(files: DemoFile[]) {
+export function groupByFolder(files: DemoFile[]) {
   const groups = new Map<string, DemoFile[]>();
   for (const file of files) {
     const entries = groups.get(file.folder);

@@ -1,7 +1,10 @@
 import { Scroll, Storage, Text, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
 import { Button, Input, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { titleBar } from "nsh/desktop";
+import { ArtifactView } from "./ArtifactView";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
+import { PullRequestView } from "./PullRequestView";
+import { RepositoryView } from "./RepositoryView";
 import { StartReviewDialog } from "./StartReviewDialog";
 import { TaskDiff } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
@@ -15,7 +18,7 @@ import { WorkspaceInspector } from "./WorkspaceInspector";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
-import { WorkspaceDetail, WorkspaceSettings, settingsSections, taskTools, type TaskTool } from "./WorkspaceViews";
+import { WorkspaceDetail, WorkspaceSettings, settingsSectionMeta, settingsSections, taskTools, type TaskTool } from "./WorkspaceViews";
 import { Icon, IconButton, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 import {
   defaultReviewFocus, devcroftConversations, generalConversations, previewAgents, previewArtifacts, previewConversations, previewPullRequests, previewRepositories, previewWorkspaces, snapshotShaFor,
@@ -113,6 +116,14 @@ export function WorkspaceLayout() {
   const settingsSection = signal(settingsSections[0]);
   const filters = ["All", "Open", "Draft", "Watched"] as const;
   const prFilter = signal<(typeof filters)[number]>("All");
+  const artifactMode = signal<"preview" | "source">("preview");
+  const artifactChatOpen = signal(true);
+  const prChatOpen = signal(true);
+  const watchedPrs = signal<Record<string, boolean>>({ "pr-74": true });
+  const approvedPrs = signal<Record<string, boolean>>({});
+  const repoDirty = signal(false);
+  const repoVscodeOpened = signal(false);
+  let saveRepoFile: (() => void) | undefined;
   const synced = signal(false);
   const agentStatuses = signal<Record<string, AgentStatus>>({});
   const reviewUpdates = signal<Record<string, ReviewThreadData>>({});
@@ -145,7 +156,7 @@ export function WorkspaceLayout() {
     }
   });
   const filteredResources = computed(() => resources().filter((item) =>
-    page() !== "pull-requests" || prFilter() === "All" || (prFilter() === "Watched" ? item.id === "pr-74" : item.meta === prFilter())));
+    page() !== "pull-requests" || prFilter() === "All" || (prFilter() === "Watched" ? !!watchedPrs()[item.id] : item.meta === prFilter())));
   const resource = computed(() => {
     const item = selectedItem() ?? filteredResources()[0];
     return item && itemWithReviewStatus(item);
@@ -532,42 +543,157 @@ export function WorkspaceLayout() {
               </View>
             </View>
             {page() === "pull-requests" && (
-              <View class="flex-row gap-1 px-2 pt-2">
+              <View class="flex-row gap-1 border-b border-[#222228] px-2 py-2">
                 {filters.map((filter) => (
-                  <Button class={`${toolbarButtonClass} flex-1 px-1`} selected={prFilter() === filter} onPress={() => batch(() => { prFilter.set(filter); selectedItem.set(undefined); })}>
-                    <Text class="text-[10px] text-[#c6c6d0]">{filter}</Text>
+                  <Button
+                    class="h-6 flex-1 items-center justify-center rounded-md border border-transparent px-1 hover:bg-[#1a1a22] selected:border-[#32323c] selected:bg-[#202028]"
+                    selected={prFilter() === filter}
+                    onPress={() => batch(() => { prFilter.set(filter); selectedItem.set(undefined); })}
+                  >
+                    <Text class={`text-[10.5px] ${prFilter() === filter ? "font-medium text-[#efeff5]" : "text-[#838391]"}`}>{filter}</Text>
                   </Button>
                 ))}
               </View>
             )}
             {page() === "repositories" && resources().length > 0 && (
-              <View class="flex-row items-center justify-between px-3 pt-2">
-                <Text class="text-[10px] font-semibold uppercase text-[#9696a1]">Repositories · {resources().length}</Text>
-                <ToolbarButton label={synced() ? "Synced" : "Sync all"} icon="refresh" onPress={() => synced.set(true)} />
+              <View class="flex-row items-center justify-between px-3 pt-2.5 pb-1">
+                <Text class="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#7c7c8a]">Repositories  {resources().length}</Text>
+                <Button
+                  accessibilityLabel={synced() ? "Synced" : "Sync all"}
+                  onPress={() => synced.set(true)}
+                  class="h-6 flex-row items-center gap-1 rounded-md border border-[#304068] bg-[#161c2c] px-2 hover:bg-[#1d253a]"
+                >
+                  <Icon name="refresh" size={11} color="#7aa2f7" />
+                  <Text class="text-[10.5px] font-medium text-[#8ab4fb]">{synced() ? "Synced" : "Sync all"}</Text>
+                </Button>
               </View>
             )}
-            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1 px-2 py-2">
+            {page() === "settings" && (
+              <View class="flex-row items-center justify-between px-3 pb-1 pt-2.5">
+                <Text class="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#7c7c8a]">Workspace Settings</Text>
+                <Text class="font-mono text-[10px] text-[#6d6d7b]">{workspace().initials}</Text>
+              </View>
+            )}
+            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
               {() => {
                 if (browsing()) {
                   const items = conversations().filter((item) => filterText(`${item.title} ${item.description} #${item.number ?? ""}`));
                   return items.length ? items.map((item) => <ConversationRow item={item} selected={selected() === item.id} onPress={() => choose(item.id)} />)
                     : <Text class="px-2 py-2 text-xs text-[#9696a1]">{query() ? "No matching conversations." : "No conversations yet."}</Text>;
                 }
-                if (page() === "settings") return settingsSections.filter(filterText).map((section) => (
-                  <Button class={sidebarRow} selected={settingsSection() === section} onPress={() => { settingsSection.set(section); if (!sidebarDocked()) sidebarOverride.set(false); }}>
-                    <Text class="text-[12px] font-semibold text-[#dddde5]">{section}</Text>
-                  </Button>
-                ));
-                return filteredResources().filter((item) => filterText(`${item.title} ${item.subtitle ?? ""}`)).map((item) => (
-                  <Button accessibilityLabel={item.title} class={sidebarRow} selected={resource()?.id === item.id} onPress={() => { selectedItem.set(item); if (!sidebarDocked()) sidebarOverride.set(false); }}>
-                    <View class="flex-row items-center gap-2">
-                      <Icon name={page() === "artifacts" ? "layers" : page() === "repositories" ? "folder" : "branch"} size={14} color="#a78bfa" />
-                      <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#dddde5]">{item.title}</Text>
-                      {item.meta && <Text class="text-[10px] text-[#9f9fb0]">{item.meta}</Text>}
-                    </View>
-                    {item.subtitle && <Text class="ml-5 text-[11px] text-[#9292a0]">{item.subtitle}</Text>}
-                  </Button>
-                ));
+                if (page() === "settings") {
+                  return settingsSectionMeta.filter(({ id, subtitle }) => filterText(`${id} ${subtitle}`)).map(({ id, subtitle, icon }) => {
+                    const active = () => settingsSection() === id;
+                    return (
+                      <Button
+                        accessibilityLabel={id}
+                        class={`${sidebarRow} flex-row items-start gap-2`}
+                        selected={active()}
+                        onPress={() => { settingsSection.set(id); if (!sidebarDocked()) sidebarOverride.set(false); }}
+                      >
+                        <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
+                          <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
+                        </View>
+                      </Button>
+                    );
+                  });
+                }
+                if (page() === "artifacts") {
+                  return filteredResources().filter((item) => filterText(`${item.title} ${item.subtitle ?? ""} ${item.source ?? ""}`)).map((item) => {
+                    const active = () => resource()?.id === item.id;
+                    return (
+                      <Button
+                        accessibilityLabel={item.title}
+                        class={`${sidebarRow} gap-1.5`}
+                        selected={active()}
+                        onPress={() => { selectedItem.set(item); artifactMode.set("preview"); if (!sidebarDocked()) sidebarOverride.set(false); }}
+                      >
+                        <View class="flex-row items-center justify-between gap-1.5">
+                          <View class="flex-row items-center gap-1 rounded border border-[#3a2f56] bg-[#221c33] px-1.5 py-0.5">
+                            <Icon name={item.id === "cookie-inspector" ? "code" : item.id === "share-flow" ? "file" : "layers"} size={10} color="#a78bfa" />
+                            <Text class="text-[9.5px] font-medium text-[#bba7f7]">{item.subtitle ?? "Interactive HTML"}</Text>
+                          </View>
+                          <Text class="font-mono text-[10px] text-[#757584]">
+                            {[item.meta, item.time].filter(Boolean).join(" · ")}
+                          </Text>
+                        </View>
+                        <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf2]">{item.title}</Text>
+                        {item.source && <Text class="line-clamp-1 font-mono text-[10px] text-[#787886]">{item.source}</Text>}
+                      </Button>
+                    );
+                  });
+                }
+                if (page() === "pull-requests") {
+                  return filteredResources().filter((item) => filterText(`${item.title} ${item.subtitle ?? ""}`)).map((raw) => {
+                    const item = itemWithReviewStatus(raw);
+                    const active = () => resource()?.id === item.id;
+                    const number = item.title.split(" · ")[0];
+                    const open = item.meta === "Open";
+                    const merged = item.meta === "Merged";
+                    const watched = !!watchedPrs()[item.id];
+                    return (
+                      <Button
+                        accessibilityLabel={item.title}
+                        class={`${sidebarRow} gap-1.5`}
+                        selected={active()}
+                        onPress={() => { selectedItem.set(raw); if (!sidebarDocked()) sidebarOverride.set(false); }}
+                      >
+                        <View class="flex-row items-center gap-1.5">
+                          <View class={`flex-row items-center gap-1 rounded-md border px-1.5 py-0.5 ${open
+                            ? "border-[#285139] bg-[#14281d]"
+                            : merged
+                              ? "border-[#423266] bg-[#211933]"
+                              : "border-[#363640] bg-[#1e1e26]"}`}>
+                            <Icon name="branch" size={10} color={open ? "#6cd095" : merged ? "#b49cf7" : "#9b9ba9"} />
+                            <Text class={`font-mono text-[10px] font-medium ${open ? "text-[#6cd095]" : merged ? "text-[#b49cf7]" : "text-[#c4c4d0]"}`}>
+                              {item.meta} {number}
+                            </Text>
+                          </View>
+                          {watched && <Icon name="eye" size={11} color="#7aa2f7" />}
+                          <Text class="flex-1 text-right font-mono text-[10px] text-[#757584]">{item.time}</Text>
+                        </View>
+                        <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf2]">{item.subtitle ?? item.title}</Text>
+                        <View class="flex-row items-center gap-1.5">
+                          <StatusDot color="#44c797" />
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#838391]">{item.repository ?? workspace().name}</Text>
+                          {item.additions && <Text class="shrink-0 font-mono text-[10px] text-[#58b78f]">{item.additions}</Text>}
+                          {item.deletions && <Text class="shrink-0 font-mono text-[10px] text-[#e16764]">{item.deletions.replace("−", "-")}</Text>}
+                          {item.unresolved !== undefined && item.unresolved > 0 && (
+                            <Text class="shrink-0 rounded border border-[#6e4e1e] bg-[#2e2212] px-1 py-0.5 font-mono text-[9.5px] text-[#f2be5c]">
+                              {item.unresolved} unresolved
+                            </Text>
+                          )}
+                        </View>
+                      </Button>
+                    );
+                  });
+                }
+                return filteredResources().filter((item) => filterText(`${item.title} ${item.subtitle ?? ""}`)).map((item) => {
+                  const active = () => resource()?.id === item.id;
+                  const statusText = synced() ? "✓ synced" : item.syncStatus ?? "✓ synced";
+                  const isSynced = statusText.startsWith("✓");
+                  return (
+                    <Button
+                      accessibilityLabel={item.title}
+                      class={`${sidebarRow} gap-1`}
+                      selected={active()}
+                      onPress={() => { selectedItem.set(item); repoVscodeOpened.set(false); if (!sidebarDocked()) sidebarOverride.set(false); }}
+                    >
+                      <View class="flex-row items-center gap-1.5">
+                        <Icon name="folder" size={12} color={active() ? "#7aa2f7" : "#7c7c8a"} />
+                        <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>{item.title}</Text>
+                        {item.checkpoint && <Text class="shrink-0 font-mono text-[10px] text-[#6d6d7b]">{item.checkpoint}</Text>}
+                      </View>
+                      <View class="flex-row items-center gap-1 pl-4">
+                        <Icon name="branch" size={10} color="#6d6d7b" />
+                        <Text class="flex-1 font-mono text-[10px] text-[#7c7c8a]">{item.branch ?? "main"}</Text>
+                        <Text class={`font-mono text-[10px] ${isSynced ? "text-[#58b78f]" : "text-[#e9a848]"}`}>{statusText}</Text>
+                      </View>
+                    </Button>
+                  );
+                });
               }}
             </Scroll>
             <View class="shrink-0 gap-1 border-t border-[#242428] bg-[#111115] p-2">
@@ -659,6 +785,211 @@ export function WorkspaceLayout() {
                     <Icon name="chevron" size={10} />
                   </MenuButton>
                 )}
+              </View>
+            ) : page() === "artifacts" && resource() ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                  {windowSize().width >= 900 && (
+                    <>
+                      <Text class="shrink-0 text-[12px] text-[#8d8d9b]">{workspace().name}</Text>
+                      <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                    </>
+                  )}
+                  <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#efeff4]">{resource()!.title}</Text>
+                  {resource()!.meta && (
+                    <Text class="shrink-0 rounded border border-[#2d2d35] bg-[#16161c] px-1.5 py-0.5 font-mono text-[10px] text-[#a6a6b4]">
+                      {resource()!.meta}
+                    </Text>
+                  )}
+                  {resource()!.subtitle && windowSize().width >= 980 && (
+                    <Text class="shrink-0 text-[11px] text-[#7c7c8a]">{resource()!.subtitle}</Text>
+                  )}
+                </View>
+                <View class="shrink-0 flex-row items-center gap-1.5">
+                  <View class="flex-row items-center rounded-lg border border-[#292931] bg-[#0c0c10] p-0.5">
+                    {(["preview", "source"] as const).map((mode) => (
+                      <Button
+                        accessibilityLabel={mode === "preview" ? "Preview" : "Source"}
+                        selected={artifactMode() === mode}
+                        onPress={() => artifactMode.set(mode)}
+                        class="h-[22px] items-center justify-center rounded-md px-2 hover:bg-[#191921] selected:bg-[#1f1f28]"
+                      >
+                        <Text class={`text-[11px] ${artifactMode() === mode ? "font-medium text-[#efeff5]" : "text-[#7d7d8c]"}`}>
+                          {mode === "preview" ? "Preview" : "Source"}
+                        </Text>
+                      </Button>
+                    ))}
+                  </View>
+                  {resource()!.source && (
+                    <Button
+                      accessibilityLabel={`Open ${resource()!.source!.split(" · ")[0]}`}
+                      onPress={() => {
+                        const targetTask = resource()!.source!.includes("#71") ? "share-links" : "rpc-migration";
+                        batch(() => { navigate("threads"); choose(targetTask); });
+                      }}
+                      class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#141418] px-2 hover:bg-[#202028]"
+                    >
+                      <Icon name="check" size={11} color="#58b78f" />
+                      <Text class="text-[11px] font-medium text-[#d2d2dc]">{resource()!.source!.split(" · ")[0]}</Text>
+                    </Button>
+                  )}
+                  <IconButton
+                    label="Toggle Artifact Chat"
+                    icon="panelRight"
+                    class="h-7 w-7"
+                    size={15}
+                    selected={artifactChatOpen()}
+                    onPress={() => artifactChatOpen.update((v) => !v)}
+                  />
+                </View>
+              </View>
+            ) : page() === "pull-requests" && resource() ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                {(() => {
+                  const pr = resource()!;
+                  const number = pr.title.split(" · ")[0];
+                  const open = pr.meta === "Open";
+                  const merged = pr.meta === "Merged";
+                  const watched = !!watchedPrs()[pr.id];
+                  const approved = !!approvedPrs()[pr.id];
+                  return (
+                    <>
+                      <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                        <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                        <View class={`shrink-0 flex-row items-center gap-1 rounded-md border px-1.5 py-0.5 ${open
+                          ? "border-[#285139] bg-[#14281d]"
+                          : merged
+                            ? "border-[#423266] bg-[#211933]"
+                            : "border-[#363640] bg-[#1e1e26]"}`}>
+                          <Icon name="branch" size={10} color={open ? "#6cd095" : merged ? "#b49cf7" : "#9b9ba9"} />
+                          <Text class={`font-mono text-[10px] font-medium ${open ? "text-[#6cd095]" : merged ? "text-[#b49cf7]" : "text-[#c4c4d0]"}`}>
+                            {pr.meta}
+                          </Text>
+                        </View>
+                        <Text class="shrink-0 font-mono text-[12px] text-[#8d8d9c]">{number}</Text>
+                        <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#efeff4]">
+                          {pr.subtitle ?? pr.title}
+                        </Text>
+                        {pr.branch && windowSize().width >= 1120 && (
+                          <View class="shrink-0 flex-row items-center gap-1 rounded border border-[#282830] bg-[#131318] px-1.5 py-0.5">
+                            <Icon name="branch" size={10} color="#6d6d7b" />
+                            <Text class="font-mono text-[10px] text-[#8d8d9c]">{pr.branch}</Text>
+                          </View>
+                        )}
+                        {pr.additions && windowSize().width >= 1020 && (
+                          <View class="shrink-0 flex-row items-center gap-1">
+                            <Text class="font-mono text-[10.5px] text-[#58b78f]">{pr.additions}</Text>
+                            {pr.deletions && <Text class="font-mono text-[10.5px] text-[#e16764]">{pr.deletions.replace("−", "-")}</Text>}
+                          </View>
+                        )}
+                        {pr.checksDetail && windowSize().width >= 1200 && (
+                          <View class={`shrink-0 flex-row items-center gap-1 rounded-md border px-2 py-0.5 ${pr.checks === "Passing"
+                            ? "border-[#285139] bg-[#14281d]"
+                            : "border-[#5d461d] bg-[#261d10]"}`}>
+                            <Icon name="check" size={10} color={pr.checks === "Passing" ? "#6cd095" : "#e9b343"} />
+                            <Text class={`font-mono text-[10px] ${pr.checks === "Passing" ? "text-[#6cd095]" : "text-[#e9b343]"}`}>{pr.checksDetail}</Text>
+                            <Icon name="chevron" size={9} color={pr.checks === "Passing" ? "#6cd095" : "#e9b343"} />
+                          </View>
+                        )}
+                      </View>
+                      <View class="shrink-0 flex-row items-center gap-1.5">
+                        {windowSize().width >= 960 && (
+                          <Button
+                            accessibilityLabel="Checkout PR"
+                            onPress={() => batch(() => { navigate("repositories"); selectedItem.set(previewRepositories.find((r) => r.title === pr.repository) ?? previewRepositories[0]); })}
+                            class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b34] bg-[#15151b] px-2 hover:bg-[#21212a]"
+                          >
+                            <Icon name="folder" size={11} color="#9b9ba9" />
+                            <Text class="text-[11px] font-medium text-[#d2d2dc]">Checkout</Text>
+                          </Button>
+                        )}
+                        <Button
+                          accessibilityLabel={watched ? "Watching PR" : "Watch PR"}
+                          selected={watched}
+                          onPress={() => watchedPrs.update((entries) => ({ ...entries, [pr.id]: !entries[pr.id] }))}
+                          class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b34] bg-[#15151b] px-2 hover:bg-[#21212a] selected:border-[#344975] selected:bg-[#152038]"
+                        >
+                          <Icon name="eye" size={11} color={watched ? "#8cb5ff" : "#9b9ba9"} />
+                          <Text class={`text-[11px] font-medium ${watched ? "text-[#8cb5ff]" : "text-[#c8c8d4]"}`}>{watched ? "Watching" : "Watch"}</Text>
+                        </Button>
+                        <Button
+                          accessibilityLabel={approved ? "PR Approved" : "Approve PR"}
+                          onPress={() => approvedPrs.update((entries) => ({ ...entries, [pr.id]: true }))}
+                          class={`h-6 flex-row items-center gap-1 rounded-md px-2.5 ${approved
+                            ? "border border-[#2c5742] bg-[#162d22]"
+                            : "bg-[#ededf2] hover:bg-white"}`}
+                        >
+                          <Icon name="check" size={11} color={approved ? "#6cd095" : "#16161c"} />
+                          <Text class={`text-[11px] font-semibold ${approved ? "text-[#74d6af]" : "text-[#141419]"}`}>{approved ? "Approved" : "Approve PR"}</Text>
+                        </Button>
+                        <IconButton
+                          label="Toggle PR Review Chat"
+                          icon="panelRight"
+                          class="h-7 w-7"
+                          size={15}
+                          selected={prChatOpen()}
+                          onPress={() => prChatOpen.update((v) => !v)}
+                        />
+                      </View>
+                    </>
+                  );
+                })()}
+              </View>
+            ) : page() === "repositories" && resource() ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                  <Text class="shrink-0 text-[12px] text-[#8d8d9b]">{workspace().name}</Text>
+                  <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                  <Text class="shrink-0 text-[12px] font-semibold text-[#efeff4]">{resource()!.title}</Text>
+                  {windowSize().width >= 960 && (
+                    <>
+                      <Text class="shrink-0 text-[11px] text-[#4e4e5a]">·</Text>
+                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#757584]">
+                        ~/devcroft-next/workspaces/{workspace().id}/repos/{resource()!.title}
+                      </Text>
+                    </>
+                  )}
+                </View>
+                <View class="shrink-0 flex-row items-center gap-1.5">
+                  <Button
+                    accessibilityLabel={repoDirty() ? "Save repository file" : "Saved"}
+                    disabled={!repoDirty()}
+                    onPress={() => saveRepoFile?.()}
+                    class={`h-6 flex-row items-center gap-1 rounded-md border px-2 ${repoDirty()
+                      ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
+                      : "border-[#27272e] bg-[#151519] opacity-85"}`}
+                  >
+                    <Icon name="check" size={11} color={repoDirty() ? "#62c99d" : "#6c6c79"} />
+                    <Text class={`text-[11px] font-medium ${repoDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>{repoDirty() ? "Save" : "Saved"}</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Open repository in VS Code"
+                    onPress={() => repoVscodeOpened.set(true)}
+                    class="h-6 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
+                  >
+                    <Icon name="externalLink" size={11} color="#7aa2f7" />
+                    <Text class="text-[11px] font-medium text-[#dce4f7]">{repoVscodeOpened() ? "Opened" : "VS Code"}</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Open repository terminal"
+                    onPress={() => headerDialog.set("terminal")}
+                    class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b34] bg-[#15151b] px-2 hover:bg-[#21212a]"
+                  >
+                    <Icon name="terminal" size={11} color="#9b9ba9" />
+                    <Text class="text-[11px] font-medium text-[#d2d2dc]">Terminal</Text>
+                  </Button>
+                </View>
+              </View>
+            ) : page() === "settings" ? (
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                <WorkspaceMark initials={workspace().initials} color={workspace().color} />
+                <Text class="shrink-0 text-[12px] text-[#8d8d9b]">{workspace().name}</Text>
+                <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                <Text class="shrink-0 text-[12px] text-[#8d8d9b]">Settings</Text>
+                <Text class="shrink-0 text-[12px] text-[#4e4e5a]">/</Text>
+                <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#efeff4]">{settingsSection()}</Text>
               </View>
             ) : (
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
@@ -804,8 +1135,39 @@ export function WorkspaceLayout() {
                 )
               ) : page() === "settings" ? (
                 <WorkspaceSettings workspace={workspace()} section={settingsSection()} onSave={saveWorkspace} />
-              ) : resource() ? (
-                <WorkspaceDetail item={resource()} tool={page() === "repositories" ? "editor" : undefined} workspace={workspace()} onApprove={(item) => updateAgent(item, "Running")} resolvedComments={resolvedComments()} onResolve={resolveComment} />
+              ) : page() === "artifacts" && resource() ? (
+                <ArtifactView
+                  item={resource()!}
+                  mode={artifactMode()}
+                  chatOpen={artifactChatOpen()}
+                  onToggleChat={() => artifactChatOpen.update((v) => !v)}
+                />
+              ) : page() === "pull-requests" && resource() ? (
+                <PullRequestView
+                  item={resource()!}
+                  resolvedComments={resolvedComments()}
+                  chatOpen={prChatOpen()}
+                  onResolve={resolveComment}
+                  onApprovePr={() => approvedPrs.update((entries) => ({ ...entries, [resource()!.id]: true }))}
+                  onToggleChat={() => prChatOpen.update((v) => !v)}
+                />
+              ) : page() === "repositories" && resource() ? (
+                <RepositoryView
+                  workspace={workspace()}
+                  item={resource()!}
+                  savedFiles={editorSavedFiles()}
+                  draftFiles={editorDraftFiles()}
+                  onSaveFile={(key, content) => batch(() => {
+                    editorSavedFiles.update((entries) => ({ ...entries, [key]: content }));
+                    editorDraftFiles.update((entries) => {
+                      const next = { ...entries };
+                      delete next[key];
+                      return next;
+                    });
+                  })}
+                  onDraftFile={(key, content) => editorDraftFiles.update((entries) => ({ ...entries, [key]: content }))}
+                  onDirtyChange={(dirty, save) => { repoDirty.set(dirty); saveRepoFile = save; }}
+                />
               ) : (
                 <View class="min-w-0 flex-1 gap-4 p-5">
                   <Text class="text-[20px] font-semibold text-[#eeeeF2]">{pages[page()]}</Text>
