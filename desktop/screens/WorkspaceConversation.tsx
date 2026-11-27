@@ -1,9 +1,10 @@
 import { Scroll, Text, View, computed, effect, type InputRef, type ScrollRef } from "nsh";
-import { Button, Input, MenuButton, TextView } from "nsh/base";
-import { models } from "./WorkspaceActionDialog";
+import { Button, Input, TextView } from "nsh/base";
 import { AgentCard, toolbarButtonClass } from "./WorkspaceActivity";
+import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
+import { defaultModelSelection, type ModelSelection } from "./workspaceModels";
 import type { Conversation, InspectorItem, Message } from "./workspacePreview";
-import { Icon, StatusDot } from "./workspaceUI";
+import { Icon } from "./workspaceUI";
 
 function TimelineMessage(props: { message: Message; compact: boolean; items: InspectorItem[]; onOpen: (item: InspectorItem) => void; onAddress: (draft: string) => void }) {
   const agent = props.message.author === "devcroft";
@@ -74,12 +75,10 @@ export function WorkspaceConversation(props: {
   draft: string;
   compact: boolean;
   composerOpen: boolean;
-  model: string;
-  effort: string;
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
   onCompact: () => void;
-  onModel: (id: string) => void;
+  onModel: (selection: ModelSelection) => void;
   onOpen: (item: InspectorItem) => void;
 }) {
   let input: InputRef | undefined;
@@ -95,8 +94,6 @@ export function WorkspaceConversation(props: {
     props.onSubmit(text.trim());
     timeline?.scrollToEnd({ animated: false });
   };
-  const model = () => models.find(({ id }) => id === props.model) ?? models[0];
-
   return (
     <View class="min-h-0 min-w-0 flex-1">
       <Scroll
@@ -157,16 +154,7 @@ export function WorkspaceConversation(props: {
                 </Button>
               </View>
               <View class="min-w-0 flex-row items-center gap-1.5">
-                <MenuButton
-                  accessibilityLabel="Model"
-                  class="h-7 min-w-0 flex-row items-center gap-1.5 rounded-lg border border-[#38383f] bg-[#1b1b21] px-2"
-                  items={models.map(({ id, label }) => ({ id, label, checked: id === props.model }))}
-                  onSelect={({ id }) => props.onModel(id)}
-                >
-                  <StatusDot color={model().color} />
-                  <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#dedee6]">{model().label} · {props.effort}</Text>
-                  <Icon name="chevron" size={12} />
-                </MenuButton>
+                <WorkspaceModelPicker value={props.conversation.modelSelection ?? defaultModelSelection} onChange={props.onModel} />
                 <Button
                   accessibilityLabel="Send message"
                   disabled={!props.draft.trim()}

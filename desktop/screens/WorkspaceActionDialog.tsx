@@ -1,21 +1,15 @@
 import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Dialog, Input, MenuButton } from "nsh/base";
 import { toolbarButtonClass } from "./WorkspaceActivity";
+import { modelIds, models, selectModel, type ModelSelection } from "./workspaceModels";
 import type { InspectorItem, PreviewWorkspace } from "./workspacePreview";
 import { Icon, IconButton, workspaceSurfaceClass } from "./workspaceUI";
 
-export type WorkspaceAction = "task" | "chat" | "review";
-export type WorkspaceActionValues = { title: string; prompt: string; model: string; effort: string; };
+export type WorkspaceAction = "task" | "chat" | "review" | "child";
+export type WorkspaceActionValues = { title: string; prompt: string; modelSelection: ModelSelection };
 
-export const models = [
-  { id: "opus", label: "Claude Opus 4.6", color: "#e17c46" },
-  { id: "sonnet", label: "Claude Sonnet 4.6", color: "#e17c46" },
-  { id: "codex", label: "GPT-5.4 Codex", color: "#75cda7" },
-  { id: "gemini", label: "Gemini", color: "#81aaf8" },
-];
-
-const titles: Record<WorkspaceAction, string> = { task: "New Task", chat: "New Workspace Chat", review: "Start Independent Review" };
-const actions: Record<WorkspaceAction, string> = { task: "Create Task", chat: "Start Chat", review: "Start Review" };
+const titles: Record<WorkspaceAction, string> = { task: "New Task", chat: "New Workspace Chat", review: "Start Independent Review", child: "New Child Thread" };
+const actions: Record<WorkspaceAction, string> = { task: "Create Task", chat: "Start Chat", review: "Start Review", child: "Create Child Thread" };
 const labelClass = "text-[12px] font-semibold text-[#c6c6cf]";
 const fieldClass = "min-w-0 rounded-lg border border-[#383840] bg-[#101014] px-3 text-[13px] text-[#ededf1] placeholder:text-[#81818e] focus:border-[#849bf1]";
 
@@ -23,17 +17,27 @@ export function WorkspaceActionDialog(props: {
   action: WorkspaceAction;
   workspace: PreviewWorkspace;
   repositories: InspectorItem[];
-  initialModel: string;
+  initialModel: ModelSelection["model"];
   onClose: () => void;
   onSubmit: (values: WorkspaceActionValues) => void;
 }) {
   const title = signal("");
   const prompt = signal("");
-  const model = signal(props.initialModel);
-  const effort = signal(props.action === "chat" ? "Medium" : "High");
-  const valid = () => props.action !== "task" || title().trim().length > 0;
+  const selection = signal(selectModel(props.initialModel, props.action === "chat" ? "Medium" : "High"));
+  const model = () => models[selection().model];
+  const chooseModel = (id: string) => {
+    const next = modelIds.find((modelId) => modelId === id);
+    if (next) selection.set(selectModel(next, selection().effort));
+  };
+  const chooseEffort = (id: string) => {
+    const effort = model().efforts.find((option) => option === id);
+    if (effort) selection.set({ ...selection(), effort });
+  };
+  const named = props.action === "task" || props.action === "child";
+  const titleLabel = props.action === "child" ? "Thread Name" : "Task Name";
+  const valid = () => !named || title().trim().length > 0;
   const submit = () => {
-    if (valid()) props.onSubmit({ title: title().trim(), prompt: prompt().trim(), model: model(), effort: effort() });
+    if (valid()) props.onSubmit({ title: title().trim(), prompt: prompt().trim(), modelSelection: selection() });
   };
   const review = props.action === "review";
 
@@ -47,19 +51,19 @@ export function WorkspaceActionDialog(props: {
           <IconButton label="Close dialog" icon="close" size={13} onPress={props.onClose} />
         </View>
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
-          {props.action === "task" && (
+          {named && (
             <View class="gap-1.5">
-              <Text class={labelClass}>Task Name</Text>
-              <Input accessibilityLabel="Task Name" autoFocus class={`${fieldClass} h-9`} placeholder="Name this task…" value={title()} onChange={({ value }) => title.set(value)} />
+              <Text class={labelClass}>{titleLabel}</Text>
+              <Input accessibilityLabel={titleLabel} autoFocus class={`${fieldClass} h-9`} placeholder={props.action === "child" ? "Name this thread…" : "Name this task…"} value={title()} onChange={({ value }) => title.set(value)} />
             </View>
           )}
           <View class="gap-1.5">
             <Text class={labelClass}>{review ? "Review Focus" : "Initial Prompt"}</Text>
-            <Input accessibilityLabel={review ? "Review Focus" : "Initial Prompt"} autoFocus={props.action !== "task"} class={`${fieldClass} h-[72px] py-2`} multiline
+            <Input accessibilityLabel={review ? "Review Focus" : "Initial Prompt"} autoFocus={!named} class={`${fieldClass} h-[72px] py-2`} multiline
               placeholder={review ? "What should the reviewer focus on?" : "What would you like to work on?"}
               value={prompt()} onChange={({ value }) => prompt.set(value)} />
           </View>
-          {props.action !== "chat" && (
+          {(props.action === "task" || review) && (
             <View class="gap-1.5">
               <Text class={labelClass}>{review ? "Snapshot revisions" : "Isolated worktrees"}</Text>
               <View class="gap-1.5 rounded-lg border border-[#303037] bg-[#111115] p-2.5">
@@ -76,14 +80,14 @@ export function WorkspaceActionDialog(props: {
           <View class="flex-row gap-3">
             <View class="flex-1 gap-1.5">
               <Text class={labelClass}>Agent model</Text>
-              <MenuButton accessibilityLabel="Agent model" class={toolbarButtonClass} items={models.map(({ id, label }) => ({ id, label, checked: id === model() }))} onSelect={({ id }) => model.set(id)}>
-                <Text class="flex-1 text-[11px] text-[#dddde5]">{models.find(({ id }) => id === model())?.label}</Text><Icon name="chevron" size={11} />
+              <MenuButton accessibilityLabel="Agent model" class={toolbarButtonClass} items={modelIds.map((id) => ({ id, label: models[id].label, checked: id === selection().model }))} onSelect={({ id }) => chooseModel(id)}>
+                <Text class="flex-1 text-[11px] text-[#dddde5]">{model().label}</Text><Icon name="chevron" size={11} />
               </MenuButton>
             </View>
             <View class="w-[130px] gap-1.5">
               <Text class={labelClass}>Reasoning effort</Text>
-              <MenuButton accessibilityLabel="Reasoning effort" class={toolbarButtonClass} items={["Low", "Medium", "High"].map((value) => ({ id: value, label: value, checked: value === effort() }))} onSelect={({ id }) => effort.set(id)}>
-                <Text class="flex-1 text-[11px] text-[#dddde5]">{effort()}</Text><Icon name="chevron" size={11} />
+              <MenuButton accessibilityLabel="Reasoning effort" class={toolbarButtonClass} disabled={model().efforts.length === 1} items={model().efforts.map((id) => ({ id, label: id, checked: id === selection().effort }))} onSelect={({ id }) => chooseEffort(id)}>
+                <Text class="flex-1 text-[11px] text-[#dddde5]">{selection().effort}</Text>{model().efforts.length > 1 && <Icon name="chevron" size={11} />}
               </MenuButton>
             </View>
           </View>

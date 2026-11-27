@@ -1,3 +1,5 @@
+import type { ModelSelection } from "./workspaceModels";
+
 export type Status = "To Do" | "In Progress" | "Done";
 export type AgentStatus = "Blocked" | "Running" | "Completed";
 
@@ -28,6 +30,9 @@ export type InspectorItem = {
   status?: AgentStatus;
   checks?: string;
   unresolved?: number;
+  repository?: string;
+  lockOwnerId?: string;
+  checkpoint?: string;
 };
 
 export type Conversation = {
@@ -39,6 +44,7 @@ export type Conversation = {
   description: string;
   badge?: string;
   status?: Status;
+  modelSelection?: ModelSelection;
   messages: Message[];
   suggestions?: string[];
   items?: InspectorItem[];
@@ -73,12 +79,12 @@ export const previewWorkspaces: PreviewWorkspace[] = [
 export const previewAgents: InspectorItem[] = [
   {
     id: "parity", section: "threads", status: "Blocked", title: "Fix AES-GCM cookie padding & parity tests",
-    subtitle: "Codex · GPT-5.4 Codex · cluster-service", meta: "Permission needed",
+    subtitle: "Codex · GPT-5.4 Codex · cluster-service", meta: "Permission needed", repository: "cluster-service",
     detail: "Verify AES-256-GCM cookie cipher parity against Python vectors and fix RawURLEncoding padding.",
   },
   {
     id: "proto", section: "threads", status: "Running", title: "Regenerate shared-proto Go & TS clients",
-    subtitle: "Codex · shared-proto", meta: "55s",
+    subtitle: "Codex · shared-proto", meta: "55s", repository: "shared-proto",
     detail: "Regenerate the Go and TypeScript clients from the new service contract.",
   },
   {
@@ -88,7 +94,7 @@ export const previewAgents: InspectorItem[] = [
   },
   {
     id: "audit", section: "threads", status: "Completed", title: "Security & routing audit",
-    subtitle: "Independent review · a1b2c3d",
+    subtitle: "Independent review · a1b2c3d", checkpoint: "a1b2c3d",
     detail: "Verified IAM checks and Helm routing. Suggests adding structured audit logging on PermissionDenied and boot-time 32-byte key length assertion.",
   },
   { id: "rate-limit", section: "threads", status: "Blocked", title: "Add per-account rate limiting", subtitle: "Codex · cluster-service", meta: "Uncertain lock", detail: "Waiting for confirmation that the previous checkout session is closed." },
@@ -99,7 +105,7 @@ export const previewAgents: InspectorItem[] = [
 ];
 
 export const previewRepositories: InspectorItem[] = [
-  { id: "cluster-diff", section: "repositories", title: "cluster-service", subtitle: "Write lock · Fix AES-GCM cookie padding", additions: "+142", deletions: "−18", detail: "The token handler resolves permissions and adds payload encryption parity coverage." },
+  { id: "cluster-diff", section: "repositories", title: "cluster-service", subtitle: "Write lock · Fix AES-GCM cookie padding", lockOwnerId: "parity", additions: "+142", deletions: "−18", detail: "The token handler resolves permissions and adds payload encryption parity coverage." },
   { id: "config-diff", section: "repositories", title: "qdrant-cloud-config", additions: "+24", deletions: "−4", detail: "Routes the staging endpoint to cluster-service." },
   { id: "shared-proto", section: "repositories", title: "shared-proto", detail: "Shared Go and TypeScript service definitions." },
 ];
@@ -114,6 +120,48 @@ export const previewPullRequests: InspectorItem[] = [
   { id: "pr-74", section: "pull-requests", title: "#74 · cluster-service", subtitle: "Migrate CreateEphemeralDashboardToken RPC", meta: "Open", checks: "Passing", unresolved: 2, additions: "+142", deletions: "−18", detail: "Moves the dashboard token RPC and verifies cookie encryption parity." },
   { id: "pr-19", section: "pull-requests", title: "#19 · qdrant-cloud-config", subtitle: "Route EphemeralDashboardTokenService", meta: "Draft", checks: "Running", unresolved: 1, additions: "+24", deletions: "−4", detail: "Updates staging routing after the service change merges." },
   { id: "pr-69", section: "pull-requests", title: "#69 · cluster-service", subtitle: "Implement Read-Only Share Link for Drafts", meta: "Merged", detail: "Ships a read-only draft link with expiration coverage." },
+];
+
+export type InboxNotification = {
+  id: string;
+  workspace: string;
+  category: PreviewWorkspace["category"];
+  time: string;
+  title: string;
+  detail: string;
+  unread?: boolean;
+  pullRequestId?: string;
+};
+
+export const previewInbox: InboxNotification[] = [
+  { id: "pr-74-ci", category: "Work", workspace: "cluster-service", time: "12m", unread: true, pullRequestId: "pr-74",
+    title: "PR #74 · 2 draft comments ready & CI green", detail: "Watched PR in cluster-service passed all 14 unit tests; ready for review submission." },
+  { id: "pr-74-comment", category: "Work", workspace: "cluster-service", time: "34m", unread: true, pullRequestId: "pr-74",
+    title: "PR #74 · alex-k left a review comment", detail: "Asked to distinguish IAM upstream failure from explicit PermissionDenied." },
+  { id: "chromatic", category: "Work", workspace: "qdrant-web-ui", time: "48m", unread: true,
+    title: "qdrant-web-ui · Storybook Chromatic build passed", detail: "Visual regression check completed with 0 unexpected snapshots on main." },
+  { id: "main-advanced", category: "Work", workspace: "cluster-service", time: "1h", unread: true,
+    title: "origin/main advanced +2 commits in cluster-service", detail: "New commits landed on internal/iam/client.go since your last fetch." },
+  { id: "shared-proto-release", category: "Work", workspace: "cluster-service", time: "2h", unread: true,
+    title: "shared-proto · v1.18.4 release published", detail: "Buf schema registry published updated EphemeralDashboardToken definitions." },
+  { id: "surface-rfc", category: "Work", workspace: "qdrant-web-ui", time: "3h", unread: true,
+    title: "cloud-design-system · dark surface token RFC approved", detail: "Design systems team signed off on the new monospace syntax color palette." },
+  { id: "pr-19-checks", category: "Work", workspace: "cluster-service", time: "4h", pullRequestId: "pr-19",
+    title: "PR #19 · staging checks started", detail: "The routing update is running through the staging validation suite." },
+  { id: "share-link", category: "Work", workspace: "cluster-service", time: "6h", pullRequestId: "pr-69",
+    title: "PR #69 · read-only share links merged", detail: "The draft sharing flow is now on the main branch." },
+  { id: "ui-tokens", category: "Work", workspace: "qdrant-web-ui", time: "8h",
+    title: "qdrant-web-ui · theme token tests passed", detail: "The theme snapshot suite passed on both light and dark surfaces." },
+  { id: "workspace-index", category: "Personal", workspace: "devcroft", time: "12h",
+    title: "devcroft · workspace index refreshed", detail: "The index picked up the updated desktop package layout." },
+  { id: "dotfiles", category: "Personal", workspace: "chezmoi", time: "1d",
+    title: "chezmoi · dotfiles sync completed", detail: "The local workspace is up to date with its remote branch." },
+  { id: "contract", category: "Work", workspace: "cluster-service", time: "1d",
+    title: "Token service contract review completed", detail: "The review verified the RPC request and response schemas." },
+  { id: "helm", category: "Work", workspace: "cluster-service", time: "2d",
+    title: "qdrant-cloud-config · Helm templates validated", detail: "The staging overlay renders the updated service route." },
+  { id: "design-release", category: "Work", workspace: "qdrant-web-ui", time: "2d",
+    title: "cloud-design-system · component release published", detail: "The release includes updates to the input and tooltip primitives." },
 ];
 
 export const previewConversations: Conversation[] = [
@@ -132,17 +180,17 @@ export const previewConversations: Conversation[] = [
         markdown: "An independent fresh-context review (**Security & routing audit**) ran in a disposable snapshot (`a1b2c3d`) and flagged 1 security hardening recommendation before merge." },
     ],
     suggestions: ["Start independent review on latest commits", "Inspect pending approval in cluster-service child", "Draft PR #74 rollout checklist"],
-    items: [...previewRepositories.slice(0, 2), ...[6, 0, 1, 2, 3, 8].map((index) => previewAgents[index]), ...previewArtifacts.slice(0, 2), ...previewPullRequests.slice(0, 2)],
+    items: [...previewRepositories.slice(0, 2), ...[6, 0, 1, 2, 3].map((index) => previewAgents[index]), ...previewArtifacts.slice(0, 2), ...previewPullRequests.slice(0, 2)],
   },
   {
     id: "rate-limiting", kind: "task", number: 72, title: "Add per-account rate limiting to token RPC", time: "18m", description: "1 repo · uncertain lock", badge: "uncertain", status: "In Progress",
     messages: [{ id: "request", author: "user", time: "18m ago", text: "Add per-account limits for the dashboard token RPC." }],
-    items: [previewAgents[4]],
+    items: [{ id: "rate-limiting-repo", section: "repositories", title: "cluster-service", detail: "Dashboard token RPC rate limiting." }, previewAgents[4], previewAgents[8]],
   },
   {
     id: "share-links", kind: "task", number: 71, title: "Implement Read-Only Share Link for Drafts", time: "2d", description: "1 repo · Done", status: "Done",
     messages: [{ id: "request", author: "user", time: "2d ago", text: "Implement a read-only share link for drafts with optional expiration." }],
-    items: [previewAgents[7], previewArtifacts[2], previewPullRequests[2]],
+    items: [{ id: "share-links-repo", section: "repositories", title: "cluster-service", detail: "Read-only draft links and expiration coverage." }, previewAgents[7], previewArtifacts[2], previewPullRequests[2]],
   },
   {
     id: "architecture", kind: "chat", title: "Architecture brainstorm: ephemeral dashboard tokens", time: "3h", description: "Workspace Chat · 3 repos",

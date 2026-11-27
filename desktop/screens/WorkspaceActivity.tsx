@@ -6,9 +6,9 @@ import { Icon, type IconName } from "./workspaceUI";
 export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#141418] px-2 hover:bg-[#232329] selected:bg-[#292632] focus-visible:border-[#819bf6]";
 export const agentColors: Record<AgentStatus, string> = { Blocked: "#f6a91a", Running: "#71a9fe", Completed: "#44c797" };
 
-export function ToolbarButton(props: { label: string; accessibilityLabel?: string; icon: IconName; selected?: boolean; onPress?: () => void; color?: string }) {
+export function ToolbarButton(props: { label: string; accessibilityLabel?: string; icon: IconName; selected?: boolean; onPress?: () => void; color?: string; class?: string }) {
   return (
-    <Button accessibilityLabel={props.accessibilityLabel ?? props.label} selected={props.selected} onPress={props.onPress} class={toolbarButtonClass}>
+    <Button accessibilityLabel={props.accessibilityLabel ?? props.label} selected={props.selected} onPress={props.onPress} class={`${toolbarButtonClass} ${props.class ?? ""}`}>
       <Icon name={props.icon} size={13} color={props.color} />
       <Text class="text-[11px] font-medium text-[#c6c6d0]">{props.label}</Text>
     </Button>

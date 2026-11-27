@@ -244,6 +244,7 @@ test("keeps an approved agent consistent across the inspector, timeline, and Age
   await app.press("label:Review & Approve");
   await app.press("label:Approve request");
   expect(app.shows("label:Approve request")).toBe(false);
+  expect(app.shows("label:Task inspector >> label:Review & Approve")).toBe(false);
   await app.press("Back to conversation");
   await app.press("label:Open thread: Fix AES-GCM cookie padding & parity tests");
   expect(app.shows("label:Approve request")).toBe(false);
@@ -251,6 +252,62 @@ test("keeps an approved agent consistent across the inspector, timeline, and Age
   await app.press("label:Agents");
   await app.press("Running 3");
   await app.waitFor("Fix AES-GCM cookie padding & parity tests");
+});
+
+test("collapses each task inspector section independently and keeps its state when reopened", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 1050, platform: "macos" });
+  const inspector = "label:Task inspector";
+  const sections = [
+    ["Modified repositories", "cluster-service"],
+    ["Threads & Reviews", "Main"],
+    ["Artifacts", "Token Encryption Flow"],
+    ["Pull requests", "#74 · cluster-service"],
+  ];
+
+  for (const [section, row] of sections) {
+    await app.waitFor(`${inspector} >> label:${row}`);
+    const trigger = `${inspector} >> label:${section}`;
+    await app.press(trigger);
+    expect(app.accessibility(trigger)?.expanded).toBe(false);
+    expect(app.shows(`${inspector} >> label:${row}`)).toBe(false);
+  }
+
+  await app.press("label:Toggle task inspector");
+  expect(app.shows(inspector)).toBe(false);
+  await app.press("label:Toggle task inspector");
+  await app.press(`${inspector} >> label:Artifacts`);
+  await app.waitFor(`${inspector} >> label:Token Encryption Flow`);
+  expect(app.shows(`${inspector} >> label:Main`)).toBe(false);
+  expect(app.shows(`${inspector} >> label:#74 · cluster-service`)).toBe(false);
+});
+
+test("creates a demo child from the inspector and returns to Main", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const inspector = "label:Task inspector";
+
+  await app.press(`${inspector} >> label:Threads & Reviews`);
+  await app.press("label:New child thread");
+  expect(app.enabled("Create Child Thread")).toBe(false);
+  await app.type("label:Thread Name", "Compare staging logs");
+  await app.type("label:Initial Prompt", "Check the staging rollout output.");
+  await app.press("Create Child Thread");
+  await app.waitFor("Check the staging rollout output.");
+  await app.waitFor(`${inspector} >> label:Compare staging logs`);
+  await app.press(`${inspector} >> label:Main`);
+  await app.waitFor("label:Message");
+});
+
+test("opens a repository-scoped review from its inspector row", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const dialog = "label:Start Independent Review";
+
+  await app.press("label:Review: cluster-service");
+  await app.waitFor(`${dialog} >> text:cluster-service`);
+  expect(app.shows(`${dialog} >> text:qdrant-cloud-config`)).toBe(false);
+  await app.press("Cancel");
+
+  await app.press("label:Review");
+  await app.waitFor(`${dialog} >> text:qdrant-cloud-config`);
 });
 
 test("jumps from a completed agent to its owning task", async () => {
@@ -295,4 +352,300 @@ test("keeps PR comment counts in sync when resolving comments", async () => {
 
   await app.press("label:Threads");
   expect(app.shows("2 unresolved")).toBe(false);
+});
+
+test("paginates the global inbox and keeps read notifications in All", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const ci = "label:PR #74 · 2 draft comments ready & CI green";
+  const build = "label:qdrant-web-ui · Storybook Chromatic build passed";
+
+  await app.press("label:Inbox");
+  await app.waitFor("1–6 of 14");
+  expect(app.enabled("label:Previous inbox page")).toBe(false);
+  await app.press("label:Next inbox page");
+  await app.waitFor("7–12 of 14");
+  await app.press("label:Inbox page 3");
+  await app.waitFor("13–14 of 14");
+  expect(app.enabled("label:Next inbox page")).toBe(false);
+
+  await app.press("label:Unread inbox notifications");
+  await app.waitFor("1–6 of 6");
+  await app.press(build);
+  await app.waitFor("1–5 of 5");
+  expect(app.shows(build)).toBe(false);
+  await app.press(ci);
+  await app.waitFor("Migrate CreateEphemeralDashboardToken RPC");
+  expect(app.shows("Global Inbox")).toBe(false);
+
+  await app.press("label:Inbox");
+  await app.waitFor("1–4 of 4");
+  await app.press("Mark all read");
+  await app.waitFor("No unread notifications");
+  expect(app.enabled("Mark all read")).toBe(false);
+  await app.press("label:All inbox notifications");
+  await app.waitFor("1–6 of 14");
+  expect(app.shows(ci)).toBe(true);
+  expect(app.shows(build)).toBe(true);
+
+  await app.setViewport(540, 420);
+  await app.press("label:Next inbox page");
+  await app.waitFor("7–12 of 14");
+  await app.scroll("label:Inbox notifications", 300);
+  await app.press("label:Token service contract review completed");
+});
+
+test("keeps the demo terminal sessions separate and available when reopened", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const prompt = "label:Terminal command";
+
+  await app.press("label:Open terminal");
+  await app.waitFor("~/devcroft/workspaces/cluster-service/repos (workspace root)");
+  await app.press("label:Run pwd");
+  await app.waitFor("$ pwd");
+
+  await app.press("label:Global (~)");
+  await app.waitFor("~ (home directory)");
+  expect(app.shows("$ pwd")).toBe(false);
+  await app.type(prompt, "help");
+  await app.submit(prompt);
+  await app.waitFor("$ help");
+
+  await app.keyboard.press("mod+`");
+  expect(app.shows(prompt)).toBe(false);
+  await app.press("label:Open terminal");
+  await app.waitFor("$ help");
+  await app.press("label:Workspace Root");
+  await app.waitFor("$ pwd");
+  expect(app.shows("$ help")).toBe(false);
+  await app.press("label:Clear terminal");
+  expect(app.shows("$ pwd")).toBe(false);
+  await app.press("label:Global (~)");
+  await app.waitFor("$ help");
+  await app.keyboard.press("escape");
+  expect(app.shows(prompt)).toBe(false);
+
+  await app.setViewport(540, 420);
+  await app.press("label:Open terminal");
+  await app.press("label:Workspace Root");
+  for (let index = 0; index < 6; index++) await app.press("label:Run git status");
+  expect(app.layout(prompt)?.clipped).toBe(false);
+  await app.type(prompt, "pwd");
+  await app.submit(prompt);
+  await app.waitFor("$ pwd");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("mod+j");
+  await app.waitFor("label:Search Quick Switcher");
+});
+
+test("docks a demo terminal with sessions for the current task's modified repositories", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const prompt = "label:Task terminal command";
+  const picker = "label:Task terminal repository";
+  const testCommand = "$ go test ./internal/auth/... -v";
+  const root = "~/devcroft/workspaces/cluster-service/tasks";
+
+  await app.press("label:Terminal");
+  await app.waitFor(prompt);
+  await app.waitFor(testCommand);
+  await app.waitFor("Agent lock · Fix AES-GCM cookie padding & parity tests");
+  expect(app.shows("label:Message")).toBe(true);
+  expect(app.shows("label:Terminal command")).toBe(false);
+  await app.type(prompt, "git status -sb");
+  await app.submit(prompt);
+  await app.waitFor("## devcroft-next/task-74");
+  await app.type(prompt, "pwd");
+
+  await app.press(picker);
+  await app.waitFor("label:Terminal repository: cluster-service");
+  expect(app.shows("label:Terminal repository: shared-proto")).toBe(false);
+  await app.press("label:Terminal repository: qdrant-cloud-config");
+  await app.waitFor(`${root}/task-74/repos/qdrant-cloud-config (devcroft-next/task-74)`);
+  expect(app.value(prompt)).toBe("");
+  expect(app.shows(testCommand)).toBe(false);
+  expect(app.shows("Agent lock · Fix AES-GCM cookie padding & parity tests")).toBe(false);
+  await app.type(prompt, "pwd");
+  await app.submit(prompt);
+  await app.waitFor("$ pwd");
+
+  await app.press("label:Open terminal");
+  await app.waitFor("label:Workspace Root");
+  await app.press("label:Close terminal");
+  await app.waitFor("$ pwd");
+  await app.press("label:Close task terminal");
+  expect(app.shows(prompt)).toBe(false);
+  await app.press("label:Terminal");
+  await app.waitFor("$ pwd");
+  await app.press("label:Clear task terminal");
+  expect(app.shows("$ pwd")).toBe(false);
+
+  await app.press(picker);
+  await app.press("label:Terminal repository: cluster-service");
+  await app.waitFor(testCommand);
+  expect(app.value(prompt)).toBe("pwd");
+
+  await app.press("label:Add per-account rate limiting to token RPC");
+  await app.waitFor(`${root}/task-72/repos/cluster-service (devcroft-next/task-72)`);
+  expect(app.value(prompt)).toBe("");
+  expect(app.shows(testCommand)).toBe(false);
+  await app.press("label:Architecture brainstorm: ephemeral dashboard tokens");
+  expect(app.shows(prompt)).toBe(false);
+  await app.press("label:Migrate “CreateEphemeralDashboardToken” RPC");
+  await app.waitFor(testCommand);
+
+  await app.press("label:New conversation");
+  await app.press("label:New Task");
+  await app.type("label:Task Name", "Task without changes");
+  await app.press("Create Task");
+  await app.waitFor("This task has no modified repositories.");
+  expect(app.shows(picker)).toBe(false);
+  expect(app.shows(prompt)).toBe(false);
+});
+
+test("reveals the task terminal prompt when restoring a long repository transcript", async () => {
+  const app = await open("./App.tsx", { width: 540, height: 420, platform: "macos" });
+  const prompt = "label:Task terminal command";
+  const picker = "label:Task terminal repository";
+
+  await app.press("label:Terminal");
+  for (let index = 0; index < 6; index++) {
+    await app.type(prompt, "git status");
+    await app.submit(prompt);
+  }
+  expect(app.layout(prompt)?.clipped).toBe(false);
+
+  await app.press(picker);
+  await app.press("label:Terminal repository: qdrant-cloud-config");
+  await app.press(picker);
+  await app.press("label:Terminal repository: cluster-service");
+  expect(app.layout(prompt)?.clipped).toBe(false);
+
+  await app.press("label:Close task terminal");
+  await app.press("label:Terminal");
+  expect(app.layout(prompt)?.clipped).toBe(false);
+});
+
+test("resizes the task terminal and restores its height when reopened or relaunched", async () => {
+  const options = { width: 1440, height: 900, platform: "macos" as const };
+  const app = await open("./App.tsx", options);
+  const pane = "label:Task terminal panel";
+  const handle = "label:Resize task terminal";
+  const prompt = "label:Task terminal command";
+
+  await app.press("label:Terminal");
+  const initialHeight = app.layout(pane)!.height;
+  await app.drag(handle, { y: -100 });
+  expect(app.layout(pane)?.height).toBe(initialHeight + 100);
+  await app.drag(handle, { y: 40 });
+  const height = initialHeight + 60;
+  expect(app.layout(pane)?.height).toBe(height);
+
+  await app.press("label:Close task terminal");
+  expect(app.shows(handle)).toBe(false);
+  await app.press("label:Terminal");
+  expect(app.layout(pane)?.height).toBe(height);
+
+  const relaunched = await open("./App.tsx", { ...options, storage: app.storage() });
+  await relaunched.press("label:Terminal");
+  expect(relaunched.layout(pane)?.height).toBe(height);
+
+  await relaunched.setViewport(540, 420);
+  expect(relaunched.layout(pane)!.height).toBeLessThan(height);
+  expect(relaunched.layout(prompt)?.clipped).toBe(false);
+  await relaunched.setViewport(options.width, options.height);
+  expect(relaunched.layout(pane)?.height).toBe(height);
+
+  await relaunched.drag(handle, { y: 350 });
+  expect(relaunched.layout(pane)?.height).toBe(112);
+  expect(relaunched.layout(prompt)?.clipped).toBe(false);
+});
+
+test("jumps to threads and demo surfaces from the Quick Switcher", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+  const search = "label:Search Quick Switcher";
+
+  await app.keyboard.press("mod+j");
+  await app.waitFor(search);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Approve request");
+
+  await app.press("label:Quick Switcher");
+  await app.type(search, "task diff");
+  await app.submit(search);
+  await app.waitFor("Against base");
+
+  await app.keyboard.press("mod+j");
+  await app.type(search, "cookie payload");
+  await app.submit(search);
+  await app.waitFor("Artifact Chat");
+
+  await app.keyboard.press("mod+j");
+  await app.type(search, "pr #19");
+  await app.submit(search);
+  await app.waitFor("PR Review Chat");
+
+  await app.keyboard.press("mod+j");
+  await app.type(search, "terminal");
+  await app.submit(search);
+  await app.waitFor("label:Terminal command");
+  expect(app.shows(search)).toBe(false);
+
+  await app.keyboard.press("mod+j");
+  await app.type(search, "nothing matches this");
+  await app.waitFor("No matching destinations");
+  await app.clear(search);
+  await app.type(search, "wiki");
+  await app.submit(search);
+  await app.waitFor("Dashboard token migration · Runbook");
+});
+
+test("shows only the selected model's reasoning efforts and keeps changes in its thread", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:Reasoning effort: High");
+  await app.press("label:Max");
+  await app.waitFor("label:Reasoning effort: Max");
+
+  await app.press("label:Model");
+  await app.waitFor("Thread provider");
+  expect(app.shows("label:GPT-5.4 Codex")).toBe(false);
+  await app.type("label:Search models", "sonnet");
+  expect(app.shows("label:Claude Opus 4.6")).toBe(false);
+  await app.press("label:Claude Sonnet 4.6");
+  await app.press("label:Reasoning effort: High");
+  expect(app.shows("label:Max")).toBe(false);
+  await app.press("label:Low");
+
+  await app.press("label:Model");
+  await app.press("label:Claude Opus 4.6");
+  await app.waitFor("label:Reasoning effort: Low");
+
+  await app.press("label:Model");
+  await app.press("label:Claude Haiku 4.5");
+  await app.waitFor("label:Reasoning effort: Fixed");
+  expect(app.enabled("label:Reasoning effort: Fixed")).toBe(false);
+
+  await app.press("label:Add per-account rate limiting to token RPC");
+  await app.waitFor("label:Reasoning effort: High");
+  await app.press("label:Migrate “CreateEphemeralDashboardToken” RPC");
+  await app.waitFor("label:Reasoning effort: Fixed");
+});
+
+test("uses the agent selected at creation as the new conversation's model and provider", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
+
+  await app.press("label:New conversation");
+  await app.press("label:New Task");
+  await app.type("label:Task Name", "Audit access rules");
+  await app.press("label:Agent model");
+  await app.chooseMenuItem("GPT-5.4 Codex");
+  await app.press("label:Reasoning effort");
+  expect(app.shows("Max")).toBe(false);
+  await app.chooseMenuItem("Medium");
+  await app.press("Create Task");
+
+  await app.waitFor("label:Reasoning effort: Medium");
+  await app.press("label:Model");
+  await app.waitFor("label:GPT-5.4 Codex");
+  expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
 });

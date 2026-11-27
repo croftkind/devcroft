@@ -34,35 +34,6 @@ const shellClass = "overflow-hidden rounded-xl border border-[#28282f] bg-[#1010
 const titleClass = "text-[20px] font-semibold text-[#eeeeF2]";
 const secondaryClass = "text-[13px] leading-[20px] text-[#a5a5b2]";
 
-export function DemoTerminal(props: { cwd: string; onClose?: () => void }) {
-  const lines = signal<string[]>([]);
-  const command = signal("");
-  const run = (raw: string) => {
-    const input = raw.trim();
-    if (!input) return;
-    if (input === "clear") lines.set([]);
-    else lines.update((previous) => [...previous, `$ ${input}`, input === "pwd" ? props.cwd : input === "git status" ? "On branch task/dashboard-token\nWorking tree clean" : input === "help" ? "Demo commands: pwd, git status, clear" : "Command unavailable in demo terminal."]);
-    command.set("");
-  };
-  return (
-    <View class="min-h-0 flex-1 bg-[#09090b]">
-      <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#28282f] bg-[#141418] px-3">
-        <Icon name="terminal" size={14} />
-        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#c2c2cc]">{props.cwd}</Text>
-        {props.onClose && <IconButton label="Close terminal" icon="close" size={12} onPress={props.onClose} />}
-      </View>
-      <Scroll class="min-h-0 flex-1" contentClass="gap-1.5 p-3">
-        <Text class="font-mono text-xs text-[#64caa3]">Devcroft demo terminal</Text>
-        {() => lines().map((line) => <Text class="font-mono text-xs text-[#d5d5dd]">{line}</Text>)}
-        <View class="flex-row items-center gap-2">
-          <Text class="font-mono text-xs text-[#64caa3]">$</Text>
-          <Input accessibilityLabel="Terminal command" class="h-6 flex-1 font-mono text-xs text-[#e7e7ed]" value={command()} onChange={({ value }) => command.set(value)} onSubmit={({ text }) => run(text)} autoCorrect={false} />
-        </View>
-      </Scroll>
-    </View>
-  );
-}
-
 function ArtifactPreview(props: { item: InspectorItem }) {
   const step = signal(1);
   const preview = signal(true);
@@ -185,64 +156,60 @@ export function WorkspaceDetail(props: {
 
   return (
     <View class="min-h-0 min-w-0 flex-1 flex-row">
-      {props.tool === "terminal" ? (
-        <DemoTerminal cwd={`${workspacePath(props.workspace)}/repos`} onClose={props.onBack} />
-      ) : (
-        <View class="min-h-0 min-w-0 flex-1 gap-3 p-4">
-          <View class="flex-row flex-wrap items-center gap-2">
-            {props.onBack && <ToolbarButton label="Back to conversation" icon="panelLeft" onPress={props.onBack} />}
-            {props.item?.meta && <Text class="text-[11px] text-[#a5a5b2]">{props.item.meta}</Text>}
-            {props.item?.checks && <Text class="text-[11px] text-[#64caa3]">CI {props.item.checks.toLowerCase()}</Text>}
-            {props.item?.unresolved !== undefined && <Text class="text-[11px] text-[#f2bb62]">{props.item.unresolved} unresolved</Text>}
-            {props.tool === "diff" && diffModes.map((mode) => <ToolbarButton label={mode} icon="branch" selected={diffMode() === mode} onPress={() => diffMode.set(mode)} />)}
-            {props.tool === "diff" && diffMode() === "Checkpoints" && <Text class="font-mono text-[10px] text-[#ae98ed]">a1b2c3d</Text>}
-          </View>
-          <Text class={titleClass}>{title()}</Text>
-          {props.item?.detail && props.item.section !== "threads" && <Text class={secondaryClass}>{props.item.detail}</Text>}
-          {() => codeView() ? (
-            <View class={`${shellClass} min-h-0 flex-1 flex-row`}>
-              <View class="w-[140px] shrink-0 gap-1 border-r border-[#28282f] p-2">
-                <Text class="px-1 py-1 text-[10px] font-semibold uppercase text-[#8b8b98]">{editor() ? "Explorer" : "Changed files"}</Text>
-                {files().map(({ name }, index) => <ToolbarButton label={name} icon="file" selected={file() === index} onPress={() => file.set(index)} />)}
-                {review() && <Text class="px-1 py-1 text-[10px] text-[#a5a5b2]">{files().filter(({ name }) => viewed().includes(`${itemId()}/${name}`)).length}/{files().length} viewed</Text>}
-              </View>
-              <View class="min-w-0 flex-1">
-                <View class="h-8 shrink-0 flex-row items-center border-b border-[#28282f] px-2">
-                  {editor() ? files().map(({ name }, index) => <ToolbarButton label={name} icon="file" selected={file() === index} onPress={() => file.set(index)} />)
-                    : <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#a5a5b2]">{currentFile().name}</Text>}
-                  {review() && <ToolbarButton label={viewed().includes(fileKey()) ? "Viewed" : "Mark viewed"} icon="check" onPress={() => viewed.update((previous) => previous.includes(fileKey()) ? previous.filter((id) => id !== fileKey()) : [...previous, fileKey()])} />}
-                </View>
-                {editor() ? (
-                  <Editor class="min-h-0 flex-1" value={editorValues()[fileKey()] ?? currentFile().after} language={currentFile().name} onChange={({ value }) => editorValues.update((values) => ({ ...values, [fileKey()]: value }))} />
-                ) : (
-                  <DiffView class="min-h-0 flex-1" oldValue={oldCode()} newValue={newCode()} language={currentFile().name} layout="unified" softWrap
-                    annotations={props.item?.unresolved && !props.resolvedComments.includes(fileKey())
-                      ? [{ id: fileKey(), side: "new", line: itemId() === "pr-19" ? 2 : 4 }] : []}
-                    renderAnnotation={({ id }) => (
-                      <View class="gap-1.5 border border-[#624819] bg-[#221c14] p-2">
-                        <Text class="text-[11px] font-semibold text-[#f2bb62]">Review comment · Unresolved</Text>
-                        <Text class="text-xs text-[#d9d3ca]">{itemId() === "pr-19" ? "Should staging route to the new endpoint after the service PR merges?" : file() === 0 ? "Can we distinguish an upstream IAM failure from a permission denial?" : "Can we cover legacy cookies with an unpadded payload?"}</Text>
-                        <ToolbarButton label="Resolve comment" icon="check" onPress={() => props.onResolve(id)} />
-                      </View>
-                    )}
-                  />
-                )}
-              </View>
-            </View>
-          ) : props.item?.section === "artifacts" ? <Scroll class="min-h-0 flex-1" contentClass="grow justify-center py-3"><ArtifactPreview item={props.item} /></Scroll>
-            : props.item?.section === "threads" ? (
-              <View class="gap-3">
-                <AgentCard item={props.item} />
-                {props.item.status === "Blocked" && <ToolbarButton label="Approve request" icon="check" onPress={() => props.onApprove(props.item!)} />}
-              </View>
-            ) : (
-              <View class={`${shellClass} gap-2 p-4`}>
-                <Text class="text-sm font-semibold text-[#e7e0fc]">Security & routing audit</Text>
-                <Text class={secondaryClass}>The independent review verified the IAM checks and staging route. Two suggestions are ready to address in Main.</Text>
-              </View>
-            )}
+      <View class="min-h-0 min-w-0 flex-1 gap-3 p-4">
+        <View class="flex-row flex-wrap items-center gap-2">
+          {props.onBack && <ToolbarButton label="Back to conversation" icon="panelLeft" onPress={props.onBack} />}
+          {props.item?.meta && <Text class="text-[11px] text-[#a5a5b2]">{props.item.meta}</Text>}
+          {props.item?.checks && <Text class="text-[11px] text-[#64caa3]">CI {props.item.checks.toLowerCase()}</Text>}
+          {props.item?.unresolved !== undefined && <Text class="text-[11px] text-[#f2bb62]">{props.item.unresolved} unresolved</Text>}
+          {props.tool === "diff" && diffModes.map((mode) => <ToolbarButton label={mode} icon="branch" selected={diffMode() === mode} onPress={() => diffMode.set(mode)} />)}
+          {props.tool === "diff" && diffMode() === "Checkpoints" && <Text class="font-mono text-[10px] text-[#ae98ed]">a1b2c3d</Text>}
         </View>
-      )}
+        <Text class={titleClass}>{title()}</Text>
+        {props.item?.detail && props.item.section !== "threads" && <Text class={secondaryClass}>{props.item.detail}</Text>}
+        {() => codeView() ? (
+          <View class={`${shellClass} min-h-0 flex-1 flex-row`}>
+            <View class="w-[140px] shrink-0 gap-1 border-r border-[#28282f] p-2">
+              <Text class="px-1 py-1 text-[10px] font-semibold uppercase text-[#8b8b98]">{editor() ? "Explorer" : "Changed files"}</Text>
+              {files().map(({ name }, index) => <ToolbarButton label={name} icon="file" selected={file() === index} onPress={() => file.set(index)} />)}
+              {review() && <Text class="px-1 py-1 text-[10px] text-[#a5a5b2]">{files().filter(({ name }) => viewed().includes(`${itemId()}/${name}`)).length}/{files().length} viewed</Text>}
+            </View>
+            <View class="min-w-0 flex-1">
+              <View class="h-8 shrink-0 flex-row items-center border-b border-[#28282f] px-2">
+                {editor() ? files().map(({ name }, index) => <ToolbarButton label={name} icon="file" selected={file() === index} onPress={() => file.set(index)} />)
+                  : <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#a5a5b2]">{currentFile().name}</Text>}
+                {review() && <ToolbarButton label={viewed().includes(fileKey()) ? "Viewed" : "Mark viewed"} icon="check" onPress={() => viewed.update((previous) => previous.includes(fileKey()) ? previous.filter((id) => id !== fileKey()) : [...previous, fileKey()])} />}
+              </View>
+              {editor() ? (
+                <Editor class="min-h-0 flex-1" value={editorValues()[fileKey()] ?? currentFile().after} language={currentFile().name} onChange={({ value }) => editorValues.update((values) => ({ ...values, [fileKey()]: value }))} />
+              ) : (
+                <DiffView class="min-h-0 flex-1" oldValue={oldCode()} newValue={newCode()} language={currentFile().name} layout="unified" softWrap
+                  annotations={props.item?.unresolved && !props.resolvedComments.includes(fileKey())
+                    ? [{ id: fileKey(), side: "new", line: itemId() === "pr-19" ? 2 : 4 }] : []}
+                  renderAnnotation={({ id }) => (
+                    <View class="gap-1.5 border border-[#624819] bg-[#221c14] p-2">
+                      <Text class="text-[11px] font-semibold text-[#f2bb62]">Review comment · Unresolved</Text>
+                      <Text class="text-xs text-[#d9d3ca]">{itemId() === "pr-19" ? "Should staging route to the new endpoint after the service PR merges?" : file() === 0 ? "Can we distinguish an upstream IAM failure from a permission denial?" : "Can we cover legacy cookies with an unpadded payload?"}</Text>
+                      <ToolbarButton label="Resolve comment" icon="check" onPress={() => props.onResolve(id)} />
+                    </View>
+                  )}
+                />
+              )}
+            </View>
+          </View>
+        ) : props.item?.section === "artifacts" ? <Scroll class="min-h-0 flex-1" contentClass="grow justify-center py-3"><ArtifactPreview item={props.item} /></Scroll>
+          : props.item?.section === "threads" ? (
+            <View class="gap-3">
+              <AgentCard item={props.item} />
+              {props.item.status === "Blocked" && <ToolbarButton label="Approve request" icon="check" onPress={() => props.onApprove(props.item!)} />}
+            </View>
+          ) : (
+            <View class={`${shellClass} gap-2 p-4`}>
+              <Text class="text-sm font-semibold text-[#e7e0fc]">Security & routing audit</Text>
+              <Text class={secondaryClass}>The independent review verified the IAM checks and staging route. Two suggestions are ready to address in Main.</Text>
+            </View>
+          )}
+      </View>
       {withChat() && <ContextChat item={props.item!} />}
     </View>
   );
