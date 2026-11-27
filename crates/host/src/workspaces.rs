@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
 };
@@ -10,10 +10,11 @@ use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, CleanupDirtyRepoWarning, CleanupTaskRequest, CleanupTaskResponse,
     CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
-    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, RefreshRepoIndexRequest,
+    EventEnvelope, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
+    GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse, RefreshRepoIndexRequest,
     RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink,
     TaskDiffMode, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskStateRequest, Workspace,
-    WorkspaceRepo, WorkspaceSummary,
+    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,82 @@ use crate::{
     terminal::TerminalManager,
     threads::load_workspace_conversation_summaries,
 };
+
+struct WorkspaceDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl WorkspaceDirGuard {
+    fn path(&self) -> &Path {
+        self.path.as_deref().expect("workspace dir still active")
+    }
+
+    fn keep(mut self) -> PathBuf {
+        self.path.take().expect("workspace dir still active")
+    }
+}
+
+impl Drop for WorkspaceDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn workspace_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "workspace".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+fn allocate_workspace_directory(
+    workspaces_root: &Path,
+    name: &str,
+) -> anyhow::Result<(WorkspaceDirGuard, String)> {
+    let base = workspace_slug(name);
+    for attempt in 0..100u32 {
+        let candidate_id = if attempt == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{}", attempt + 1)
+        };
+        let path = workspaces_root.join(&candidate_id);
+        match fs::create_dir(&path) {
+            Ok(()) => {
+                return Ok((WorkspaceDirGuard { path: Some(path) }, candidate_id));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("allocate workspace directory {}", path.display()));
+            }
+        }
+    }
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    let candidate_id = format!("{base}-{suffix}");
+    let path = workspaces_root.join(&candidate_id);
+    fs::create_dir(&path)
+        .with_context(|| format!("allocate workspace directory {}", path.display()))?;
+    Ok((WorkspaceDirGuard { path: Some(path) }, candidate_id))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct CreationMarker {
@@ -388,8 +465,10 @@ impl WorkspaceManager {
                                 }
                             };
                             let name = entry.file_name();
-                            let Some(id) = name.to_str().filter(|name| name.starts_with("ws-"))
-                            else {
+                            let Some(id) = name.to_str().filter(|name| {
+                                !name.starts_with('.')
+                                    && crate::db::validate_workspace_id(name).is_ok()
+                            }) else {
                                 continue;
                             };
                             let is_dir = match entry.file_type() {
@@ -717,8 +796,8 @@ impl WorkspaceManager {
         let name = require_text(&req.name, "Enter a workspace name")?;
         let routing_rules_json =
             validate_json_object(&req.routing_rules_json, "routing_rules_json")?;
-        if !(3..=10).contains(&req.clone_urls.len()) {
-            return Err(invalid("Enter 3 to 10 repository URLs"));
+        if req.clone_urls.is_empty() {
+            return Err(invalid("Enter at least one repository URL"));
         }
 
         let urls: Vec<_> = req.clone_urls.iter().map(|url| url.trim()).collect();
@@ -761,17 +840,8 @@ impl WorkspaceManager {
         validate_directory_prefix(self.registry.data_root(), &workspaces_root)?;
         fs::create_dir_all(&workspaces_root).context("create workspaces directory")?;
 
-        let directory = tempfile::Builder::new()
-            .prefix("ws-")
-            .rand_bytes(16)
-            .tempdir_in(&workspaces_root)
-            .context("allocate workspace directory")?;
+        let (directory, workspace_id) = allocate_workspace_directory(&workspaces_root, name)?;
         let workspace_root = directory.path().to_path_buf();
-        let workspace_id = workspace_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("invalid generated workspace ID")?
-            .to_owned();
         let marker = CreationMarker {
             workspace_id: workspace_id.clone(),
             command_id: command_id.to_owned(),
@@ -787,9 +857,64 @@ impl WorkspaceManager {
         fs::create_dir(workspace_root.join("artifacts")).context("create artifacts directory")?;
         fs::create_dir(workspace_root.join("skills")).context("create skills directory")?;
 
-        let mut prepared = Vec::with_capacity(repos.len());
-        for (url, repo_name) in repos {
-            let default_branch = clone_repository(url, &repo_name, &repos_root.join(&repo_name))?;
+        let total_repos = repos.len();
+        let mut prepared = Vec::with_capacity(total_repos);
+        for (index, (url, repo_name)) in repos.into_iter().enumerate() {
+            self.events.publish_host(EventEnvelope {
+                seq: 0,
+                scope: "host:workspace_clone".to_owned(),
+                kind: "workspace_repo_clone_progress".to_owned(),
+                payload_json: json!({
+                    "command_id": command_id,
+                    "clone_url": url,
+                    "repo_name": repo_name,
+                    "index": index,
+                    "total": total_repos,
+                    "phase": "cloning",
+                })
+                .to_string(),
+                resnapshot_required: false,
+            });
+            let default_branch =
+                match clone_repository(url, &repo_name, &repos_root.join(&repo_name)) {
+                    Ok(branch) => {
+                        self.events.publish_host(EventEnvelope {
+                            seq: 0,
+                            scope: "host:workspace_clone".to_owned(),
+                            kind: "workspace_repo_clone_progress".to_owned(),
+                            payload_json: json!({
+                                "command_id": command_id,
+                                "clone_url": url,
+                                "repo_name": repo_name,
+                                "index": index,
+                                "total": total_repos,
+                                "phase": "completed",
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        });
+                        branch
+                    }
+                    Err(err) => {
+                        self.events.publish_host(EventEnvelope {
+                            seq: 0,
+                            scope: "host:workspace_clone".to_owned(),
+                            kind: "workspace_repo_clone_progress".to_owned(),
+                            payload_json: json!({
+                                "command_id": command_id,
+                                "clone_url": url,
+                                "repo_name": repo_name,
+                                "index": index,
+                                "total": total_repos,
+                                "phase": "failed",
+                                "error": err.to_string(),
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        });
+                        return Err(err);
+                    }
+                };
             prepared.push((
                 format!("repo-{}", Uuid::new_v4()),
                 repo_name,
@@ -1019,16 +1144,6 @@ impl WorkspaceManager {
         }
 
         ws_db.with_conn(|conn| {
-            let active_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM workspace_repos WHERE removed_at_ms IS NULL",
-                [],
-                |row| row.get(0),
-            )?;
-            if active_count >= 10 {
-                return Err(HostError::FailedPrecondition(
-                    "a workspace can contain at most 10 active repositories".to_owned(),
-                ));
-            }
             let conflict: Option<String> = conn
                 .query_row(
                     "SELECT repo_name FROM workspace_repos
@@ -2767,6 +2882,181 @@ impl WorkspaceManager {
         })
     }
 
+    pub fn get_workspace_chat_drift(
+        &self,
+        req: &GetWorkspaceChatDriftRequest,
+    ) -> Result<GetWorkspaceChatDriftResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let conversation_id = require_text(&req.conversation_id, "conversation_id is required")?;
+        let explicit_attempt_id = non_empty(req.attempt_id.trim());
+        let ws_db = self.registry.open(workspace_id)?;
+
+        let active_repo_ids = ws_db.with_conn(|conn| {
+            let conv_kind: Option<String> = conn
+                .query_row(
+                    "SELECT kind FROM conversations WHERE conversation_id = ?1",
+                    params![conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match conv_kind.as_deref() {
+                None => {
+                    return Err(HostError::NotFound(format!(
+                        "conversation '{conversation_id}' was not found"
+                    )));
+                }
+                Some("workspace_chat") => {}
+                Some(other) => {
+                    return Err(HostError::InvalidArgument(format!(
+                        "conversation '{conversation_id}' has kind '{other}', expected 'workspace_chat'"
+                    )));
+                }
+            }
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id
+                 FROM workspace_repos
+                 WHERE removed_at_ms IS NULL
+                 ORDER BY repo_name ASC",
+            )?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })?;
+
+        self.with_repo_locks(workspace_id, &active_repo_ids, || {
+            let (resolved_attempt, active_repos, chat_refs) = ws_db.with_conn(|conn| {
+                let resolved_attempt: Option<String> = if let Some(explicit) = explicit_attempt_id {
+                    Some(explicit.to_owned())
+                } else {
+                    let latest_completed: Option<String> = conn
+                        .query_row(
+                            "SELECT a.attempt_id
+                             FROM attempts a
+                             JOIN work_requests wr ON wr.request_id = a.request_id
+                             WHERE wr.conversation_id = ?1
+                               AND a.status = 'completed'
+                             ORDER BY COALESCE(a.completed_at_ms, a.created_at_ms) DESC, a.rowid DESC
+                             LIMIT 1",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    match latest_completed {
+                        Some(id) => Some(id),
+                        None => conn
+                            .query_row(
+                                "SELECT wcr.attempt_id
+                                 FROM workspace_chat_repo_refs wcr
+                                 JOIN attempts a ON a.attempt_id = wcr.attempt_id
+                                 WHERE wcr.conversation_id = ?1
+                                 ORDER BY a.created_at_ms DESC, a.rowid DESC
+                                 LIMIT 1",
+                                params![conversation_id],
+                                |row| row.get(0),
+                            )
+                            .optional()?,
+                    }
+                };
+
+                let mut chat_refs: HashMap<String, (String, String, String)> = HashMap::new();
+                if let Some(att_id) = &resolved_attempt {
+                    let mut stmt = conn.prepare(
+                        "SELECT workspace_repo_id, turn_start_oid, discussed_ref_name, discussed_oid
+                         FROM workspace_chat_repo_refs
+                         WHERE conversation_id = ?1 AND attempt_id = ?2",
+                    )?;
+                    let mut rows = stmt.query(params![conversation_id, att_id])?;
+                    while let Some(row) = rows.next()? {
+                        chat_refs.insert(row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?));
+                    }
+                }
+
+                let mut stmt = conn.prepare(
+                    "SELECT workspace_repo_id, repo_name, discovery_rel_path
+                     FROM workspace_repos
+                     WHERE removed_at_ms IS NULL
+                     ORDER BY repo_name ASC",
+                )?;
+                let active_repos: Vec<(String, String, String)> = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((resolved_attempt, active_repos, chat_refs))
+            })?;
+
+            let mut repos = Vec::with_capacity(active_repos.len());
+            for (repo_id, repo_name, rel_path) in active_repos {
+                let discovery_path = ws_db.workspace_dir().join(&rel_path);
+                if !fs::symlink_metadata(&discovery_path).is_ok_and(|m| m.is_dir()) {
+                    continue;
+                }
+                let live_head = inspect_repo_head(&discovery_path)?;
+                let has_uncommitted_changes =
+                    !repo_status_porcelain(&discovery_path)?.trim().is_empty();
+                let (turn_start_oid, discussed_ref_name, discussed_oid, head_moved, summary) =
+                    if let Some((turn_start, discussed_ref, discussed_sha)) = chat_refs.get(&repo_id)
+                    {
+                        let moved = live_head.head_oid != *discussed_sha
+                            || (!discussed_ref.trim().is_empty()
+                                && live_head.ref_name != *discussed_ref);
+                        let summary = if moved || has_uncommitted_changes {
+                            format_drift_disclosure_summary(
+                                &repo_name,
+                                discussed_ref,
+                                discussed_sha,
+                                &live_head.ref_name,
+                                &live_head.head_oid,
+                                moved,
+                                has_uncommitted_changes,
+                            )
+                        } else {
+                            String::new()
+                        };
+                        (
+                            turn_start.clone(),
+                            discussed_ref.clone(),
+                            discussed_sha.clone(),
+                            moved,
+                            summary,
+                        )
+                    } else {
+                        (
+                            String::new(),
+                            live_head.ref_name.clone(),
+                            live_head.head_oid.clone(),
+                            false,
+                            if has_uncommitted_changes {
+                                format!(
+                                    "Repository '{repo_name}' has uncommitted changes in the workspace clone."
+                                )
+                            } else {
+                                String::new()
+                            },
+                        )
+                    };
+
+                repos.push(WorkspaceChatRepoRef {
+                    workspace_repo_id: repo_id,
+                    repo_name,
+                    turn_start_oid,
+                    discussed_ref_name,
+                    discussed_oid,
+                    live_ref_name: live_head.ref_name,
+                    live_oid: live_head.head_oid,
+                    head_moved,
+                    has_uncommitted_changes,
+                    summary,
+                });
+            }
+
+            Ok(GetWorkspaceChatDriftResponse {
+                conversation_id: conversation_id.to_owned(),
+                attempt_id: resolved_attempt.unwrap_or_default(),
+                repos,
+            })
+        })
+    }
+
     pub fn prepare_task(
         &self,
         req: &GetTaskRequest,
@@ -3031,6 +3321,71 @@ impl WorkspaceManager {
 
     pub fn delete_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
         self.cleanup_task(req, "delete")
+    }
+
+    pub fn cancel_task_cleanup(&self, req: &GetTaskRequest) -> Result<Task, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+
+        ws_db.with_tx_post_commit(
+            |tx| {
+                let row: Option<(String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT cleanup_phase, cleanup_op FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((cleanup_phase, _cleanup_op)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "task '{task_id}' was not found"
+                    )));
+                };
+                match cleanup_phase.as_str() {
+                    "active" => Ok(None),
+                    "confirming" => {
+                        let now = now_ms();
+                        tx.execute(
+                            "UPDATE tasks
+                             SET cleanup_op = NULL, cleanup_phase = 'active',
+                                 cleanup_command_id = NULL, cleanup_payload_hash = NULL,
+                                 updated_at_ms = ?1
+                             WHERE task_id = ?2",
+                            params![now, task_id],
+                        )?;
+                        tx.execute(
+                            "DELETE FROM command_receipts
+                             WHERE command_kind IN ('archive_task', 'delete_task')
+                               AND json_extract(response_json, '$.task_id') = ?1
+                               AND json_extract(response_json, '$.cleanup_phase') = 'confirming'",
+                            params![task_id],
+                        )?;
+                        let evt = append_stream_event(
+                            tx,
+                            &format!("workspace:{workspace_id}"),
+                            "task_cleanup_cancelled",
+                            &json!({ "task_id": task_id }),
+                        )?;
+                        Ok(Some(evt))
+                    }
+                    "deleting_files" | "archived" => Err(HostError::FailedPrecondition(format!(
+                        "cannot cancel cleanup for task '{task_id}' in phase '{cleanup_phase}'"
+                    ))),
+                    other => Err(HostError::FailedPrecondition(format!(
+                        "cannot cancel cleanup for task '{task_id}' in phase '{other}'"
+                    ))),
+                }
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        self.get_task(req)
     }
 
     fn cleanup_task(
@@ -4016,4 +4371,31 @@ fn validate_directory_prefix(root: &Path, destination: &Path) -> anyhow::Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_slug_and_collision_allocation_are_readable_and_atomic() {
+        assert_eq!(workspace_slug("Hugo Themes"), "hugo-themes");
+        assert_eq!(workspace_slug("  My App (v2)!  "), "my-app-v2");
+        assert_eq!(workspace_slug("___"), "workspace");
+
+        let temp = tempfile::tempdir().unwrap();
+        let (first, first_id) = allocate_workspace_directory(temp.path(), "Hugo Themes").unwrap();
+        assert_eq!(first_id, "hugo-themes");
+        assert!(temp.path().join("hugo-themes").is_dir());
+
+        let (second, second_id) = allocate_workspace_directory(temp.path(), "Hugo Themes").unwrap();
+        assert_eq!(second_id, "hugo-themes-2");
+        assert!(temp.path().join("hugo-themes-2").is_dir());
+
+        // Dropping unkept guard cleans up automatically; keeping persists it.
+        drop(second);
+        assert!(!temp.path().join("hugo-themes-2").exists());
+        let kept = first.keep();
+        assert!(kept.is_dir());
+    }
 }

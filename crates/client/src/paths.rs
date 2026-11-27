@@ -285,7 +285,7 @@ impl EnvRoots {
             .map(PathBuf::from);
 
         Ok(Self {
-            default_preview: data_home.join("devcroft-next"),
+            default_preview: home.join("devcroft-next"),
             stable_default: data_home.join("devcroft"),
             stable_override,
             config_file: config_dir.join(SETTINGS_FILE_NAME),
@@ -442,6 +442,15 @@ mod tests {
             Paths::resolve_with_config(&config_file, None, &default_preview, &stable, None)?;
         assert_eq!(reset.paths.root, canonical_destination(&default_preview)?);
         assert!(reset.saved_dir.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn default_preview_dir_is_home_devcroft_next_and_distinct_from_stable() -> Result<()> {
+        let roots = EnvRoots::from_environment()?;
+        let home = env::home_dir().context("home dir")?;
+        assert_eq!(roots.default_preview, home.join("devcroft-next"));
+        assert_ne!(roots.default_preview, roots.stable_default);
         Ok(())
     }
 }

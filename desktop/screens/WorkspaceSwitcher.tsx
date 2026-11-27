@@ -1,14 +1,16 @@
 import { Text, View, effect, keymap, signal } from "nsh";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
-import { workspacePath, type PreviewWorkspace } from "./workspacePreview";
+import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
+import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { Icon, WorkspaceBadge, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 
 export function WorkspaceSwitcher(props: {
-  workspace: PreviewWorkspace;
-  workspaces: PreviewWorkspace[];
-  onSelect: (workspace: PreviewWorkspace) => void;
+  workspace: WorkspaceSummaryDto | null;
+  workspaces: WorkspaceSummaryDto[];
+  profiles: ProfileDto[];
+  onSelect: (workspaceId: string) => void;
   onNew: () => void;
 }) {
   const open = signal(false);
@@ -19,6 +21,9 @@ export function WorkspaceSwitcher(props: {
   effect(() => {
     if (open()) return keymap.bind(newWorkspaceShortcut, createWorkspace);
   });
+
+  const profileLabel = (profileId: string) =>
+    props.profiles.find((p) => p.profileId === profileId)?.name ?? "Profile";
 
   return (
     <View class="h-11 shrink-0 justify-center px-2">
@@ -33,11 +38,24 @@ export function WorkspaceSwitcher(props: {
             accessibilityLabel="Workspace"
             class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent bg-[#1c1c21] px-2 hover:bg-[#232329] focus-visible:border-[#729ce3]"
           >
-            <WorkspaceMark initials={props.workspace.initials} color={props.workspace.color} />
-            <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">{props.workspace.name}</Text>
-            <WorkspaceBadge category={props.workspace.category} />
-            <View class="flex-1" />
-            <Text class="text-[10px] text-[#858591]">{props.workspace.repositoryCount} {props.workspace.repositoryCount === 1 ? "repo" : "repos"}</Text>
+            {props.workspace ? (
+              <>
+                <WorkspaceMark
+                  initials={workspaceInitials(props.workspace.name)}
+                  color={workspaceAccentColor(props.workspace.workspaceId)}
+                />
+                <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">
+                  {props.workspace.name}
+                </Text>
+                <WorkspaceBadge label={profileLabel(props.workspace.profileId)} />
+                <View class="flex-1" />
+                <Text class="text-[10px] text-[#858591]">
+                  {props.workspace.repoCount} {props.workspace.repoCount === 1 ? "repo" : "repos"}
+                </Text>
+              </>
+            ) : (
+              <Text class="min-w-0 flex-1 text-[12.5px] font-semibold text-[#b8b8c4]">No workspace</Text>
+            )}
             <Icon name="chevron" size={12} />
           </View>
         )}
@@ -46,26 +64,26 @@ export function WorkspaceSwitcher(props: {
           <Text class="text-[10px] font-semibold uppercase tracking-[0.8px] text-[#858591]">Workspaces</Text>
           <Text class="text-[10px] text-[#858591]">{props.workspaces.length}</Text>
         </View>
-        {props.workspaces.map((workspace) => (
+        {props.workspaces.map((ws) => (
           <MenuItem
-            accessibilityLabel={workspace.name}
+            accessibilityLabel={ws.name}
             role="menuitemradio"
-            checked={props.workspace.id === workspace.id}
-            onSelect={() => props.onSelect(workspace)}
+            checked={props.workspace?.workspaceId === ws.workspaceId}
+            onSelect={() => props.onSelect(ws.workspaceId)}
             class="min-w-0 flex-row items-center gap-2 rounded-lg px-2 py-1.5 checked:bg-[#202025] focus:bg-[#27272e] hover:bg-[#27272e]"
           >
-            <WorkspaceMark initials={workspace.initials} color={workspace.color} />
+            <WorkspaceMark initials={workspaceInitials(ws.name)} color={workspaceAccentColor(ws.workspaceId)} />
             <View class="min-w-0 flex-1">
               <View class="flex-row items-center gap-1.5">
-                <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#e8e8ed]">{workspace.name}</Text>
-                <WorkspaceBadge category={workspace.category} />
+                <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#e8e8ed]">{ws.name}</Text>
+                <WorkspaceBadge label={profileLabel(ws.profileId)} />
               </View>
               <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">
-                {`${workspace.repositoryCount} ${workspace.repositoryCount === 1 ? "repo" : "repos"} · ${workspacePath(workspace)}`}
+                {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeTaskCount} active tasks
               </Text>
             </View>
             <View class="w-3.5 shrink-0 items-center">
-              {props.workspace.id === workspace.id && <Icon name="check" size={13} color="#6ac999" />}
+              {props.workspace?.workspaceId === ws.workspaceId && <Icon name="check" size={13} color="#6ac999" />}
             </View>
           </MenuItem>
         ))}

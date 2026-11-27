@@ -1,0 +1,896 @@
+import { Scroll, Text, View, batch, computed, effect, signal } from "nsh";
+import { Button, Input, Select } from "nsh/base";
+import { Application } from "nsh/desktop";
+import {
+  HostBridge,
+  WorkspaceHost,
+  type DataDirectoryInfoDto,
+  type ProfileDto,
+  type ProviderInstanceInputDto,
+  type WorkspaceDto,
+} from "devcroft-next/native";
+import { nextCommandId, shortSha } from "./hostUtils";
+import {
+  modelsForProviderKind,
+  providerKindIds,
+  providerMeta,
+  providers,
+  type ProviderKindId,
+} from "./workspaceModels";
+import { Icon, IconButton, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
+
+export const globalSettingsSectionMeta = [
+  { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
+  { id: "Profiles & Providers", subtitle: "Credentials, Codex / Claude / Scripted", icon: "agents" },
+] as const;
+
+export const workspaceSettingsSectionMeta = [
+  { id: "Workspace & Repos", subtitle: "Attached repos, index & workspace deletion", icon: "grid" },
+] as const;
+
+export const settingsSectionMeta = [
+  ...globalSettingsSectionMeta,
+  ...workspaceSettingsSectionMeta,
+] as const;
+
+export type SettingsSectionId = (typeof settingsSectionMeta)[number]["id"];
+export const settingsSections = settingsSectionMeta.map(({ id }) => id);
+
+const cardClass = "gap-4 rounded-xl border border-[#24242b] bg-[#111115] p-4";
+const inputClass = "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 text-[12.5px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]";
+const monoInputClass = "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]";
+const labelClass = "text-[11.5px] font-medium text-[#b5b5c2]";
+const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
+const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45";
+const dangerBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#612d31] bg-[#2a1518] px-3 hover:bg-[#3a1c20] disabled:opacity-45";
+
+type EditableInstance = {
+  providerInstanceId: string;
+  provider: ProviderKindId;
+  displayName: string;
+  homeDir: string;
+  appDataDir: string;
+  sharedDefaultAccount: boolean;
+  defaultModel: string;
+  defaultEffort: string;
+};
+
+function makeInstance(kind: ProviderKindId): EditableInstance {
+  const firstModel = modelsForProviderKind(kind)[0];
+  return {
+    providerInstanceId: "",
+    provider: kind,
+    displayName: providers[kind].name,
+    homeDir: "",
+    appDataDir: "",
+    sharedDefaultAccount: kind === "antigravity",
+    defaultModel: firstModel.slug,
+    defaultEffort: firstModel.efforts.includes("High") ? "high" : "",
+  };
+}
+
+export function SettingsView(props: {
+  section: SettingsSectionId;
+  dataDir: DataDirectoryInfoDto | null;
+  profiles: ProfileDto[];
+  workspace: WorkspaceDto | null;
+  onDataDirChanged: (info: DataDirectoryInfoDto) => void;
+  onProfilesChanged: () => Promise<void>;
+  onWorkspaceChanged: (ws: WorkspaceDto) => void;
+  onWorkspaceDeleted: (workspaceId: string) => Promise<void>;
+}) {
+  // --- Data directory state ---
+  const dataDirInput = signal(props.dataDir?.savedDir || props.dataDir?.activeDir || "");
+  const dataDirPending = signal(false);
+  const dataDirMessage = signal("");
+  const dataDirError = signal("");
+
+  effect(() => {
+    const info = props.dataDir;
+    if (info) {
+      dataDirInput.set(info.savedDir || info.activeDir);
+    }
+  });
+
+  const saveDataDir = async (nextDir: string) => {
+    if (dataDirPending()) return;
+    dataDirPending.set(true);
+    dataDirError.set("");
+    dataDirMessage.set("");
+    try {
+      const updated = await HostBridge.setDataDirectory(nextDir.trim());
+      props.onDataDirChanged(updated);
+      dataDirInput.set(updated.savedDir || updated.activeDir);
+      dataDirMessage.set(
+        updated.restartRequired
+          ? "Saved. Restart the host and app to switch to the new folder."
+          : "Storage folder saved.",
+      );
+    } catch (err) {
+      dataDirError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      dataDirPending.set(false);
+    }
+  };
+
+  const browseDataDir = async () => {
+    if (dataDirPending()) return;
+    dataDirError.set("");
+    dataDirMessage.set("");
+    try {
+      const initial = dataDirInput().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
+      const picked = await HostBridge.pickDirectory("Choose Devcroft Next Data Directory", initial);
+      if (!picked) return;
+      dataDirInput.set(picked);
+      await saveDataDir(picked);
+    } catch (err) {
+      dataDirError.set(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const restartHostAndApp = async () => {
+    dataDirPending.set(true);
+    dataDirError.set("");
+    try {
+      await HostBridge.stopHost();
+      Application.restart();
+    } catch (err) {
+      dataDirError.set(err instanceof Error ? err.message : String(err));
+      dataDirPending.set(false);
+    }
+  };
+
+  // --- Profile editor state ---
+  const selectedProfileId = signal<string | "__new__">(props.profiles[0]?.profileId ?? "__new__");
+  const profileName = signal("");
+  const ghConfigDir = signal("");
+  const gitAuthorName = signal("");
+  const gitAuthorEmail = signal("");
+  const sshCommand = signal("");
+  const skillsDir = signal("");
+  const instructionsMd = signal("");
+  const instances = signal<EditableInstance[]>([makeInstance("codex")]);
+  const profilePending = signal(false);
+  const profileError = signal("");
+  const profileSuccess = signal("");
+
+  const loadProfileForm = (id: string | "__new__") => {
+    profileError.set("");
+    profileSuccess.set("");
+    if (id === "__new__") {
+      batch(() => {
+        selectedProfileId.set("__new__");
+        profileName.set("");
+        ghConfigDir.set("");
+        gitAuthorName.set("");
+        gitAuthorEmail.set("");
+        sshCommand.set("");
+        skillsDir.set("");
+        instructionsMd.set("");
+        instances.set([makeInstance("codex")]);
+      });
+      return;
+    }
+    const found = props.profiles.find((p) => p.profileId === id);
+    if (!found) return;
+    batch(() => {
+      selectedProfileId.set(found.profileId);
+      profileName.set(found.name);
+      ghConfigDir.set(found.ghConfigDir);
+      gitAuthorName.set(found.gitAuthorName);
+      gitAuthorEmail.set(found.gitAuthorEmail);
+      sshCommand.set(found.sshCommand);
+      skillsDir.set(found.skillsDir);
+      instructionsMd.set(found.instructionsMd);
+      instances.set(
+        found.providerInstances.length > 0
+          ? found.providerInstances.map((inst) => ({
+              providerInstanceId: inst.providerInstanceId,
+              provider: (inst.provider in providers ? inst.provider : "codex") as ProviderKindId,
+              displayName: inst.displayName,
+              homeDir: inst.homeDir,
+              appDataDir: inst.appDataDir,
+              sharedDefaultAccount: inst.sharedDefaultAccount,
+              defaultModel: inst.defaultModel,
+              defaultEffort: inst.defaultEffort,
+            }))
+          : [makeInstance("codex")],
+      );
+    });
+  };
+
+  const profileCount = computed(() => props.profiles.map((p) => `${p.profileId}:${p.updatedAtMs}`).join(","));
+  effect(() => {
+    profileCount();
+    const current = selectedProfileId();
+    if (current !== "__new__") {
+      const exists = props.profiles.some((p) => p.profileId === current);
+      if (exists) loadProfileForm(current);
+      else if (props.profiles[0]) loadProfileForm(props.profiles[0].profileId);
+      else loadProfileForm("__new__");
+    }
+  });
+
+  const updateInstance = (index: number, patch: Partial<EditableInstance>) => {
+    instances.update((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
+
+  const saveProfile = async () => {
+    if (profilePending() || !profileName().trim()) return;
+    profilePending.set(true);
+    profileError.set("");
+    profileSuccess.set("");
+    try {
+      const payloadInstances: ProviderInstanceInputDto[] = instances().map((inst) => ({
+        providerInstanceId: inst.providerInstanceId,
+        provider: inst.provider,
+        displayName: inst.displayName.trim() || providers[inst.provider].name,
+        homeDir: inst.homeDir.trim(),
+        appDataDir: inst.appDataDir.trim(),
+        sharedDefaultAccount: inst.sharedDefaultAccount,
+        defaultModel: inst.defaultModel.trim(),
+        defaultEffort: inst.defaultEffort.trim(),
+        configJson: "{}",
+      }));
+      const saved = await HostBridge.upsertProfile(
+        nextCommandId("profile"),
+        selectedProfileId() === "__new__" ? "" : selectedProfileId(),
+        profileName().trim(),
+        ghConfigDir().trim(),
+        gitAuthorName().trim(),
+        gitAuthorEmail().trim(),
+        sshCommand().trim(),
+        instructionsMd(),
+        skillsDir().trim(),
+        payloadInstances,
+      );
+      await props.onProfilesChanged();
+      selectedProfileId.set(saved.profileId);
+      profileSuccess.set(`Saved profile "${saved.name}".`);
+    } catch (err) {
+      profileError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      profilePending.set(false);
+    }
+  };
+
+  const deleteSelectedProfile = async () => {
+    const id = selectedProfileId();
+    if (profilePending() || id === "__new__") return;
+    profilePending.set(true);
+    profileError.set("");
+    profileSuccess.set("");
+    try {
+      await HostBridge.deleteProfile(nextCommandId("del-profile"), id);
+      await props.onProfilesChanged();
+      loadProfileForm(props.profiles.find((p) => p.profileId !== id)?.profileId ?? "__new__");
+      profileSuccess.set("Profile deleted.");
+    } catch (err) {
+      profileError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      profilePending.set(false);
+    }
+  };
+
+  // --- Workspace & repos state ---
+  const newRepoUrl = signal("");
+  const wsPending = signal(false);
+  const wsError = signal("");
+  const wsMessage = signal("");
+  const confirmDeleteWs = signal(false);
+
+  const addRepo = async () => {
+    const ws = props.workspace;
+    const url = newRepoUrl().trim();
+    if (!ws || !url || wsPending()) return;
+    wsPending.set(true);
+    wsError.set("");
+    wsMessage.set("");
+    try {
+      const updated = await WorkspaceHost.addRepo(nextCommandId("add-repo"), ws.summary.workspaceId, url);
+      props.onWorkspaceChanged(updated);
+      newRepoUrl.set("");
+      wsMessage.set("Repository cloned and attached to workspace.");
+    } catch (err) {
+      wsError.set(String(err));
+    } finally {
+      wsPending.set(false);
+    }
+  };
+
+  const removeRepo = async (repoId: string, repoName: string) => {
+    const ws = props.workspace;
+    if (!ws || wsPending()) return;
+    wsPending.set(true);
+    wsError.set("");
+    wsMessage.set("");
+    try {
+      const updated = await WorkspaceHost.removeRepo(nextCommandId("rm-repo"), ws.summary.workspaceId, repoId);
+      props.onWorkspaceChanged(updated);
+      wsMessage.set(`Removed repository "${repoName}".`);
+    } catch (err) {
+      wsError.set(String(err));
+    } finally {
+      wsPending.set(false);
+    }
+  };
+
+  const refreshRepoIndex = async () => {
+    const ws = props.workspace;
+    if (!ws || wsPending()) return;
+    wsPending.set(true);
+    wsError.set("");
+    wsMessage.set("");
+    try {
+      const updated = await WorkspaceHost.refreshRepoIndex(nextCommandId("refresh-index"), ws.summary.workspaceId);
+      props.onWorkspaceChanged(updated);
+      wsMessage.set("Repository index refreshed.");
+    } catch (err) {
+      wsError.set(String(err));
+    } finally {
+      wsPending.set(false);
+    }
+  };
+
+  const deleteWorkspace = async () => {
+    const ws = props.workspace;
+    if (!ws || wsPending()) return;
+    wsPending.set(true);
+    wsError.set("");
+    try {
+      await WorkspaceHost.delete(nextCommandId("del-ws"), ws.summary.workspaceId);
+      confirmDeleteWs.set(false);
+      await props.onWorkspaceDeleted(ws.summary.workspaceId);
+    } catch (err) {
+      wsError.set(String(err));
+    } finally {
+      wsPending.set(false);
+    }
+  };
+
+  const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
+
+  return (
+    <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
+      <View class="w-full max-w-[780px] gap-5">
+        <View class="gap-1">
+          <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
+          <Text class="text-[12px] text-[#7c7c8a]">{currentMeta().subtitle}</Text>
+        </View>
+
+        {() => props.section === "Data Directory" ? (
+          <View class="gap-4">
+            {props.dataDir?.overriddenByEnv && (
+              <View class="flex-row items-start gap-2.5 rounded-xl border border-[#5f471c] bg-[#241b0d] px-3.5 py-2.5">
+                <View class="pt-0.5"><Icon name="alert" size={14} color="#f0b649" /></View>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-[12px] font-medium text-[#f5d28c]">
+                    Overridden by DEVCROFT_NEXT_DATA_DIR
+                  </Text>
+                  <Text class="text-[11.5px] leading-[17px] text-[#dfc28a]">
+                    The running host is currently using {props.dataDir.activeDir}. Any folder you choose below is saved for when that environment variable is unset.
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            <View class={cardClass}>
+              <View class="gap-1">
+                <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
+                <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                  Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated task checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
+                </Text>
+              </View>
+
+              <View class="gap-1.5">
+                <View class="flex-row items-center gap-2">
+                  <Input
+                    accessibilityLabel="Data directory path"
+                    value={dataDirInput()}
+                    onChange={({ value }) => dataDirInput.set(value)}
+                    placeholder={props.dataDir?.defaultDir || "/Users/you/Documents/DevcroftNext"}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={`${monoInputClass} min-w-0 flex-1`}
+                  />
+                  <Button
+                    accessibilityLabel="Choose data directory"
+                    disabled={dataDirPending()}
+                    onPress={() => void browseDataDir()}
+                    class={secondaryBtnClass}
+                  >
+                    <Icon name="folder" size={13} color="#8ab4fb" />
+                    <Text class="text-[12px] font-medium text-[#e4e4ec]">Browse…</Text>
+                  </Button>
+                </View>
+                <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
+                  Default: {props.dataDir?.defaultDir || "platform default"} · Must stay separate from stable Devcroft's data folder.
+                </Text>
+              </View>
+
+              {props.dataDir?.restartRequired && !props.dataDir?.overriddenByEnv && (
+                <View class="gap-1 rounded-lg border border-[#2d4a3c] bg-[#102019] px-3 py-2.5">
+                  <Text class="text-[11.5px] font-medium text-[#82dfb0]">Restart required to apply new folder</Text>
+                  <Text class="font-mono text-[11px] text-[#9dc4b0]">
+                    Currently running in: {props.dataDir.activeDir}
+                  </Text>
+                  <Text class="font-mono text-[11px] text-[#c7edd9]">
+                    After restart: {props.dataDir.savedDir || props.dataDir.defaultDir}
+                  </Text>
+                </View>
+              )}
+
+              {dataDirError() ? (
+                <Text role="alert" class="text-[12px] text-[#f09a9e]">{dataDirError()}</Text>
+              ) : null}
+              {dataDirMessage() ? (
+                <Text class="text-[12px] text-[#6cd09d]">{dataDirMessage()}</Text>
+              ) : null}
+
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Button
+                  accessibilityLabel="Save data directory"
+                  disabled={
+                    dataDirPending() ||
+                    !dataDirInput().trim() ||
+                    dataDirInput().trim() === (props.dataDir?.savedDir || props.dataDir?.activeDir || "")
+                  }
+                  onPress={() => void saveDataDir(dataDirInput())}
+                  class={primaryBtnClass}
+                >
+                  <Text class="text-[12px] font-semibold text-[#141419]">
+                    {dataDirPending() ? "Saving…" : "Save Path"}
+                  </Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Reset data directory to default"
+                  disabled={dataDirPending() || !props.dataDir?.savedDir}
+                  onPress={() => void saveDataDir("")}
+                  class={secondaryBtnClass}
+                >
+                  <Text class="text-[12px] font-medium text-[#d4d4de]">Reset to Default</Text>
+                </Button>
+                {props.dataDir?.restartRequired && (
+                  <Button
+                    accessibilityLabel="Restart host and app"
+                    disabled={dataDirPending()}
+                    onPress={() => void restartHostAndApp()}
+                    class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#325b47] bg-[#142a1f] px-3 hover:bg-[#1a3829]"
+                  >
+                    <Icon name="refresh" size={12} color="#6cd09d" />
+                    <Text class="text-[12px] font-medium text-[#82dfb0]">Restart Host &amp; App</Text>
+                  </Button>
+                )}
+              </View>
+            </View>
+          </View>
+        ) : props.section === "Profiles & Providers" ? (
+          <View class="gap-4">
+            <View class="flex-row flex-wrap items-center gap-2">
+              {props.profiles.map((prof) => {
+                const active = () => selectedProfileId() === prof.profileId;
+                return (
+                  <Button
+                    accessibilityLabel={`Select profile ${prof.name}`}
+                    selected={active()}
+                    onPress={() => loadProfileForm(prof.profileId)}
+                    class="h-8 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#131318] px-3 hover:bg-[#1b1b23] selected:border-[#4b679e] selected:bg-[#161e30]"
+                  >
+                    <Text class="text-[12px] font-medium text-[#ededf2]">{prof.name}</Text>
+                    <Text class="font-mono text-[10px] text-[#848494]">{prof.providerInstances.length}</Text>
+                  </Button>
+                );
+              })}
+              <Button
+                accessibilityLabel="New Profile"
+                selected={selectedProfileId() === "__new__"}
+                onPress={() => loadProfileForm("__new__")}
+                class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dashed border-[#363642] bg-[#111116] px-3 hover:bg-[#1a1a22] selected:border-[#60b990]"
+              >
+                <Icon name="plus" size={12} color="#6cd09d" />
+                <Text class="text-[12px] font-medium text-[#d8d8e2]">New Profile</Text>
+              </Button>
+            </View>
+
+            <View class={cardClass}>
+              <View class="flex-row gap-3">
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>Profile Name</Text>
+                  <Input
+                    accessibilityLabel="Profile Name"
+                    value={profileName()}
+                    onChange={({ value }) => profileName.set(value)}
+                    placeholder="e.g. Work or Personal"
+                    class={inputClass}
+                  />
+                </View>
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>GitHub Config Dir (GH_CONFIG_DIR)</Text>
+                  <Input
+                    accessibilityLabel="GitHub Config Dir"
+                    value={ghConfigDir()}
+                    onChange={({ value }) => ghConfigDir.set(value)}
+                    placeholder="Optional isolated gh config directory"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+              </View>
+
+              <View class="flex-row gap-3">
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>Git Author Name</Text>
+                  <Input
+                    accessibilityLabel="Git Author Name"
+                    value={gitAuthorName()}
+                    onChange={({ value }) => gitAuthorName.set(value)}
+                    placeholder="Optional"
+                    class={inputClass}
+                  />
+                </View>
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>Git Author Email</Text>
+                  <Input
+                    accessibilityLabel="Git Author Email"
+                    value={gitAuthorEmail()}
+                    onChange={({ value }) => gitAuthorEmail.set(value)}
+                    placeholder="Optional"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+              </View>
+
+              <View class="flex-row gap-3">
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>Skills Directory</Text>
+                  <Input
+                    accessibilityLabel="Skills Directory"
+                    value={skillsDir()}
+                    onChange={({ value }) => skillsDir.set(value)}
+                    placeholder="Optional absolute path to profile skills"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+                <View class="min-w-0 flex-1 gap-1.5">
+                  <Text class={labelClass}>GIT_SSH_COMMAND</Text>
+                  <Input
+                    accessibilityLabel="Git SSH Command"
+                    value={sshCommand()}
+                    onChange={({ value }) => sshCommand.set(value)}
+                    placeholder="Optional custom SSH command"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+              </View>
+
+              <View class="gap-1.5">
+                <Text class={labelClass}>Profile Instructions (AGENTS.md)</Text>
+                <Input
+                  accessibilityLabel="Profile Instructions"
+                  multiline
+                  value={instructionsMd()}
+                  onChange={({ value }) => instructionsMd.set(value)}
+                  placeholder="Optional instructions inherited by every workspace in this profile..."
+                  class="h-20 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] p-2.5 font-mono text-[11.5px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]"
+                />
+              </View>
+
+              <View class="gap-2.5 border-t border-[#22222a] pt-3">
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-[12.5px] font-semibold text-[#efeff4]">Provider Instances</Text>
+                  <View class="flex-row gap-1.5">
+                    {providerKindIds.map((kind) => (
+                      <Button
+                        accessibilityLabel={`Add ${providers[kind].name} provider`}
+                        onPress={() => instances.update((list) => [...list, makeInstance(kind)])}
+                        class="h-6 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                      >
+                        <StatusDot color={providers[kind].color} />
+                        <Text class="text-[10.5px] text-[#d4d4de]">+ {providers[kind].name}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                </View>
+
+                {instances().map((inst, index) => (
+                  <View class="gap-2.5 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
+                    <View class="flex-row items-center gap-2">
+                      <StatusDot color={providerMeta(inst.provider).color} />
+                      <Select
+                        accessibilityLabel={`Provider type ${index + 1}`}
+                        items={providerKindIds.map((k) => ({ value: k, title: providers[k].label }))}
+                        value={inst.provider}
+                        onChange={({ value }) => {
+                          const nextKind = value as ProviderKindId;
+                          const firstModel = modelsForProviderKind(nextKind)[0];
+                          updateInstance(index, {
+                            provider: nextKind,
+                            displayName: providers[nextKind].name,
+                            defaultModel: firstModel.slug,
+                            sharedDefaultAccount: nextKind === "antigravity",
+                          });
+                        }}
+                        cover={false}
+                        offset={4}
+                        popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
+                        itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
+                        trigger={(
+                          <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
+                            <Text class="text-[11.5px] font-medium text-[#ededf2]">{providerMeta(inst.provider).label}</Text>
+                            <Icon name="chevron" size={10} color="#7c7c8a" />
+                          </View>
+                        )}
+                      />
+                      <Input
+                        accessibilityLabel={`Provider display name ${index + 1}`}
+                        value={inst.displayName}
+                        onChange={({ value }) => updateInstance(index, { displayName: value })}
+                        placeholder="Display name"
+                        class="h-7 min-w-0 flex-1 rounded-md border border-[#2c2c35] bg-[#121217] px-2 text-[11.5px] text-[#ededf2]"
+                      />
+                      <IconButton
+                        label={`Remove provider ${inst.displayName}`}
+                        icon="trash"
+                        size={12}
+                        class="h-7 w-7"
+                        disabled={instances().length <= 1}
+                        onPress={() => instances.update((list) => list.filter((_, i) => i !== index))}
+                      />
+                    </View>
+
+                    <View class="flex-row gap-2">
+                      <View class="min-w-0 flex-1 gap-1">
+                        <Text class="text-[10.5px] text-[#858594]">Default Model</Text>
+                        <Input
+                          accessibilityLabel={`Provider default model ${index + 1}`}
+                          value={inst.defaultModel}
+                          onChange={({ value }) => updateInstance(index, { defaultModel: value })}
+                          placeholder="e.g. gpt-5.4-codex"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                        />
+                      </View>
+                      <View class="w-[120px] shrink-0 gap-1">
+                        <Text class="text-[10.5px] text-[#858594]">Default Effort</Text>
+                        <Input
+                          accessibilityLabel={`Provider default effort ${index + 1}`}
+                          value={inst.defaultEffort}
+                          onChange={({ value }) => updateInstance(index, { defaultEffort: value })}
+                          placeholder="high"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                        />
+                      </View>
+                    </View>
+
+                    <View class="flex-row gap-2">
+                      <View class="min-w-0 flex-1 gap-1">
+                        <Text class="text-[10.5px] text-[#858594]">
+                          {inst.provider === "codex"
+                            ? "CODEX_HOME"
+                            : inst.provider === "claude"
+                              ? "CLAUDE_CONFIG_DIR"
+                              : "Isolated Home Dir"}
+                        </Text>
+                        <Input
+                          accessibilityLabel={`Provider home dir ${index + 1}`}
+                          value={inst.homeDir}
+                          onChange={({ value }) => updateInstance(index, { homeDir: value })}
+                          placeholder="Optional absolute path"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                        />
+                      </View>
+                      {inst.provider === "antigravity" && (
+                        <View class="min-w-0 flex-1 gap-1">
+                          <Text class="text-[10.5px] text-[#858594]">App Data Dir (--app-data-dir)</Text>
+                          <Input
+                            accessibilityLabel={`Provider app data dir ${index + 1}`}
+                            value={inst.appDataDir}
+                            onChange={({ value }) => updateInstance(index, { appDataDir: value })}
+                            placeholder="Optional absolute path"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                          />
+                        </View>
+                      )}
+                    </View>
+
+                    {inst.provider === "antigravity" && (
+                      <Text class="text-[10.5px] text-[#e8be6c]">
+                        Antigravity shares the host account session when isolated dirs are omitted.
+                      </Text>
+                    )}
+                  </View>
+                ))}
+              </View>
+
+              {profileError() ? (
+                <Text role="alert" class="text-[12px] text-[#f09a9e]">{profileError()}</Text>
+              ) : null}
+              {profileSuccess() ? (
+                <Text class="text-[12px] text-[#6cd09d]">{profileSuccess()}</Text>
+              ) : null}
+
+              <View class="flex-row items-center justify-between gap-2 pt-1">
+                {selectedProfileId() !== "__new__" ? (
+                  <Button
+                    accessibilityLabel="Delete Profile"
+                    disabled={profilePending()}
+                    onPress={() => void deleteSelectedProfile()}
+                    class={dangerBtnClass}
+                  >
+                    <Icon name="trash" size={12} color="#f09a9e" />
+                    <Text class="text-[12px] font-medium text-[#f2a8ac]">Delete Profile</Text>
+                  </Button>
+                ) : <View />}
+                <Button
+                  accessibilityLabel="Save Profile"
+                  disabled={profilePending() || !profileName().trim()}
+                  onPress={() => void saveProfile()}
+                  class={primaryBtnClass}
+                >
+                  <Text class="text-[12px] font-semibold text-[#141419]">
+                    {profilePending() ? "Saving…" : selectedProfileId() === "__new__" ? "Create Profile" : "Save Profile"}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        ) : (
+          <View class="gap-4">
+            {props.workspace ? (() => {
+              const ws = props.workspace!;
+              const boundProfile = props.profiles.find((p) => p.profileId === ws.summary.profileId);
+              const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
+              return (
+                <>
+                  <View class={cardClass}>
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="gap-0.5">
+                        <Text class="text-[14px] font-semibold text-[#f1f1f5]">{ws.summary.name}</Text>
+                        <Text class="font-mono text-[11px] text-[#7c7c8a]">ID: {ws.summary.workspaceId}</Text>
+                      </View>
+                      {boundProfile && <WorkspaceBadge label={boundProfile.name} />}
+                    </View>
+
+                    <View class="gap-2 border-t border-[#22222a] pt-3">
+                      <View class="flex-row items-center justify-between">
+                        <Text class="text-[12px] font-semibold text-[#e6e6ee]">
+                          Attached Repositories ({activeRepos.length})
+                        </Text>
+                        <Button
+                          accessibilityLabel="Refresh repository index"
+                          disabled={wsPending()}
+                          onPress={() => void refreshRepoIndex()}
+                          class={secondaryBtnClass}
+                        >
+                          <Icon name="refresh" size={12} color="#7aa2f7" />
+                          <Text class="text-[11.5px] font-medium text-[#cfe0ff]">Refresh Index</Text>
+                        </Button>
+                      </View>
+
+                      <View class="flex-row items-center gap-2">
+                        <Input
+                          accessibilityLabel="Add repository URL"
+                          value={newRepoUrl()}
+                          onChange={({ value }) => newRepoUrl.set(value)}
+                          placeholder="git@github.com:org/repo.git or /absolute/local/repo"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          submitBehavior="submit"
+                          onSubmit={() => void addRepo()}
+                          class={`${monoInputClass} min-w-0 flex-1`}
+                        />
+                        <Button
+                          accessibilityLabel="Attach Repository"
+                          disabled={wsPending() || !newRepoUrl().trim()}
+                          onPress={() => void addRepo()}
+                          class={primaryBtnClass}
+                        >
+                          <Text class="text-[12px] font-semibold text-[#141419]">Add Repo</Text>
+                        </Button>
+                      </View>
+
+                      <View class="gap-1.5">
+                        {activeRepos.map((repo) => (
+                          <View class="flex-row items-center gap-2 rounded-lg border border-[#24242d] bg-[#0d0d11] px-3 py-2">
+                            <Icon name="folder" size={12} color="#7aa2f7" />
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <View class="flex-row items-center gap-2">
+                                <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{repo.repoName}</Text>
+                                <Text class="font-mono text-[10px] text-[#7c7c8a]">{repo.defaultBranch || "main"}</Text>
+                                {repo.indexedCommitSha ? (
+                                  <Text class="font-mono text-[10px] text-[#64be94]">idx {shortSha(repo.indexedCommitSha)}</Text>
+                                ) : null}
+                              </View>
+                              <Text class="line-clamp-1 font-mono text-[10.5px] text-[#6d6d7b]">{repo.cloneUrl}</Text>
+                            </View>
+                            <IconButton
+                              label={`Remove repository ${repo.repoName}`}
+                              icon="trash"
+                              size={12}
+                              class="h-7 w-7"
+                              disabled={wsPending()}
+                              onPress={() => void removeRepo(repo.workspaceRepoId, repo.repoName)}
+                            />
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+
+                    {ws.repoIndexMd ? (
+                      <View class="gap-1.5 border-t border-[#22222a] pt-3">
+                        <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Repository Index Snapshot</Text>
+                        <Text class="rounded-lg border border-[#23232c] bg-[#0b0b0e] p-3 font-mono text-[11px] leading-[17px] text-[#b4b4c2]">
+                          {ws.repoIndexMd}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    {wsError() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{wsError()}</Text> : null}
+                    {wsMessage() ? <Text class="text-[12px] text-[#6cd09d]">{wsMessage()}</Text> : null}
+                  </View>
+
+                  <View class="gap-3 rounded-xl border border-[#4a262b] bg-[#191012] p-4">
+                    <Text class="text-[13px] font-semibold text-[#f3b0b4]">Danger Zone</Text>
+                    <Text class="text-[12px] text-[#c49a9e]">
+                      Deleting this workspace removes its cloned repositories, task checkouts, and local workspace database.
+                    </Text>
+                    <View class="flex-row items-center gap-2">
+                      {confirmDeleteWs() ? (
+                        <>
+                          <Button
+                            accessibilityLabel="Confirm delete workspace"
+                            disabled={wsPending()}
+                            onPress={() => void deleteWorkspace()}
+                            class={dangerBtnClass}
+                          >
+                            <Text class="text-[12px] font-semibold text-[#ffc2c5]">Confirm Delete "{ws.summary.name}"</Text>
+                          </Button>
+                          <Button
+                            accessibilityLabel="Cancel delete workspace"
+                            disabled={wsPending()}
+                            onPress={() => confirmDeleteWs.set(false)}
+                            class={secondaryBtnClass}
+                          >
+                            <Text class="text-[12px] text-[#d0d0da]">Cancel</Text>
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          accessibilityLabel="Delete Workspace"
+                          disabled={wsPending()}
+                          onPress={() => confirmDeleteWs.set(true)}
+                          class={dangerBtnClass}
+                        >
+                          <Icon name="trash" size={12} color="#f09a9e" />
+                          <Text class="text-[12px] font-medium text-[#f2a8ac]">Delete Workspace</Text>
+                        </Button>
+                      )}
+                    </View>
+                  </View>
+                </>
+              );
+            })() : (
+              <View class={cardClass}>
+                <Text class="text-[12.5px] text-[#9b9ba9]">Select or create a workspace to manage its repositories.</Text>
+              </View>
+            )}
+          </View>
+        )}
+      </View>
+    </Scroll>
+  );
+}

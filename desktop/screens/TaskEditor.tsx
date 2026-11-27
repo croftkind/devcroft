@@ -1,507 +1,306 @@
-import { Scroll, Text, View, batch, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
-import { Button, Editor, Menu, MenuItem } from "nsh/base";
-import { TaskSideThread } from "./TaskSideThread";
-import type { ModelSelection } from "./workspaceModels";
-import type { Conversation, InspectorItem, PreviewWorkspace } from "./workspacePreview";
+import { Scroll, Text, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Button, DiffView, Editor, Menu, MenuItem } from "nsh/base";
+import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
+import {
+  bufferKeyFor,
+  repoKeyFor,
+  scopeIdFor,
+  type EditorStore,
+} from "./editorStore";
+import { groupFileEntries } from "./hostUtils";
 import { Icon, StatusDot } from "./workspaceUI";
 
-export type DemoFile = {
-  folder: string;
-  name: string;
-  path: string;
-  content: string;
-};
-
-const repoDemoFiles: Record<string, { files: DemoFile[]; defaultTabs: string[] }> = {
-  "cluster-service": {
-    files: [
-      {
-        folder: "cmd/server",
-        name: "main.go",
-        path: "cmd/server/main.go",
-        content: [
-          "package main",
-          "",
-          "import (",
-          '\t"log"',
-          '\t"net"',
-          "",
-          '\t"google.golang.org/grpc"',
-          '\t"qdrant.io/cluster-service/internal/auth"',
-          '\tpb "qdrant.io/shared-proto/auth/v1"',
-          ")",
-          "",
-          "func main() {",
-          '\tlis, err := net.Listen("tcp", ":8081")',
-          "\tif err != nil {",
-          "\t\tlog.Fatal(err)",
-          "\t}",
-          "",
-          "\tsrv := grpc.NewServer()",
-          "\tpb.RegisterEphemeralDashboardTokenServiceServer(srv, auth.NewTokenService())",
-          "\tlog.Fatal(srv.Serve(lis))",
-          "}",
-          "",
-        ].join("\n"),
-      },
-      {
-        folder: "internal/auth",
-        name: "public_ephemeral_dashboard_token_service.go",
-        path: "internal/auth/public_ephemeral_dashboard_token_service.go",
-        content: [
-          "package auth",
-          "",
-          "import (",
-          '\t"context"',
-          '\t"time"',
-          "",
-          '\t"google.golang.org/grpc/codes"',
-          '\t"google.golang.org/grpc/status"',
-          '\tpb "qdrant.io/shared-proto/auth/v1"',
-          ")",
-          "",
-          "func (s *TokenService) CreateEphemeralDashboardToken(",
-          "\tctx context.Context,",
-          "\treq *pb.CreateEphemeralDashboardTokenRequest,",
-          ") (*pb.CreateEphemeralDashboardTokenResponse, error) {",
-          "\tperms, err := s.iam.GetEffectivePermissions(ctx, req.AccountId, req.ClusterId)",
-          "\tif err != nil || !perms.CanOpenDashboard {",
-          '\t\treturn nil, status.Error(codes.PermissionDenied, "insufficient dashboard permissions")',
-          "\t}",
-          "",
-          "\ttoken, err := s.cipher.SealCookie(req.ClusterId, 15*time.Minute)",
-          "\tif err != nil {",
-          '\t\treturn nil, status.Errorf(codes.Internal, "seal cookie: %v", err)',
-          "\t}",
-          "",
-          "\treturn &pb.CreateEphemeralDashboardTokenResponse{Token: token}, nil",
-          "}",
-        ].join("\n"),
-      },
-      {
-        folder: "internal/auth",
-        name: "cipher.go",
-        path: "internal/auth/cipher.go",
-        content: [
-          "package auth",
-          "",
-          "import (",
-          '\t"crypto/aes"',
-          '\t"crypto/cipher"',
-          '\t"crypto/rand"',
-          '\t"encoding/base64"',
-          '\t"fmt"',
-          '\t"io"',
-          '\t"time"',
-          ")",
-          "",
-          "type CookieCipher struct {",
-          "\tkey []byte",
-          "}",
-          "",
-          "func (c *CookieCipher) SealCookie(clusterID string, ttl time.Duration) (string, error) {",
-          "\tblock, err := aes.NewCipher(c.key)",
-          "\tif err != nil {",
-          "\t\treturn \"\", err",
-          "\t}",
-          "\tgcm, err := cipher.NewGCM(block)",
-          "\tif err != nil {",
-          "\t\treturn \"\", err",
-          "\t}",
-          "\tnonce := make([]byte, gcm.NonceSize())",
-          "\tif _, err := io.ReadFull(rand.Reader, nonce); err != nil {",
-          "\t\treturn \"\", err",
-          "\t}",
-          '\tpayload := fmt.Sprintf("%s:%d", clusterID, time.Now().Add(ttl).Unix())',
-          "\tsealed := gcm.Seal(nonce, nonce, []byte(payload), nil)",
-          '\treturn "local:v1:" + base64.RawURLEncoding.EncodeToString(sealed), nil',
-          "}",
-        ].join("\n"),
-      },
-      {
-        folder: "internal/auth",
-        name: "cipher_test.go",
-        path: "internal/auth/cipher_test.go",
-        content: [
-          "package auth",
-          "",
-          "import (",
-          '\t"strings"',
-          '\t"testing"',
-          '\t"time"',
-          ")",
-          "",
-          "func TestCookieCipherMatchesPython(t *testing.T) {",
-          "\tc := &CookieCipher{key: make([]byte, 32)}",
-          '\ttoken, err := c.SealCookie("qdr-prod-eu-01", 15*time.Minute)',
-          "\tif err != nil {",
-          "\t\tt.Fatalf(\"seal cookie: %v\", err)",
-          "\t}",
-          '\tif !strings.HasPrefix(token, "local:v1:") || strings.Contains(token, "=") {',
-          '\t\tt.Fatalf("unexpected cookie encoding: %s", token)',
-          "\t}",
-          "}",
-        ].join("\n"),
-      },
-    ],
-    defaultTabs: [
-      "internal/auth/public_ephemeral_dashboard_token_service.go",
-      "internal/auth/cipher.go",
-      "internal/auth/cipher_test.go",
-      "cmd/server/main.go",
-    ],
-  },
-  "qdrant-cloud-config": {
-    files: [
-      {
-        folder: "deploy/traefik",
-        name: "dashboard-token-route.yaml",
-        path: "deploy/traefik/dashboard-token-route.yaml",
-        content: [
-          "apiVersion: traefik.io/v1alpha1",
-          "kind: IngressRoute",
-          "metadata:",
-          "  name: dashboard-token-rpc",
-          "  namespace: qdrant-cloud",
-          "spec:",
-          "  entryPoints:",
-          "    - websecure",
-          "  routes:",
-          "    - match: PathPrefix(`/auth.v1.EphemeralDashboardTokenService`)",
-          "      kind: Rule",
-          "      services:",
-          "        - name: cluster-service-grpc",
-          "          port: 8081",
-          "          scheme: h2c",
-        ].join("\n"),
-      },
-      {
-        folder: "deploy/kustomize/staging",
-        name: "kustomization.yaml",
-        path: "deploy/kustomize/staging/kustomization.yaml",
-        content: [
-          "apiVersion: kustomize.config.k8s.io/v1beta1",
-          "kind: Kustomization",
-          "resources:",
-          "  - ../../traefik/dashboard-token-route.yaml",
-          "patches:",
-          "  - target:",
-          "      kind: IngressRoute",
-          "      name: dashboard-token-rpc",
-          "    patch: |-",
-          "      - op: replace",
-          "        path: /metadata/namespace",
-          "        value: qdrant-cloud-staging",
-        ].join("\n"),
-      },
-    ],
-    defaultTabs: [
-      "deploy/traefik/dashboard-token-route.yaml",
-      "deploy/kustomize/staging/kustomization.yaml",
-    ],
-  },
-  "shared-proto": {
-    files: [
-      {
-        folder: "proto/auth/v1",
-        name: "dashboard_token.proto",
-        path: "proto/auth/v1/dashboard_token.proto",
-        content: [
-          'syntax = "proto3";',
-          "",
-          "package auth.v1;",
-          "",
-          "service EphemeralDashboardTokenService {",
-          "  rpc CreateEphemeralDashboardToken(CreateEphemeralDashboardTokenRequest)",
-          "      returns (CreateEphemeralDashboardTokenResponse);",
-          "}",
-          "",
-          "message CreateEphemeralDashboardTokenRequest {",
-          "  string account_id = 1;",
-          "  string cluster_id = 2;",
-          "}",
-          "",
-          "message CreateEphemeralDashboardTokenResponse {",
-          "  string token = 1;",
-          "}",
-        ].join("\n"),
-      },
-    ],
-    defaultTabs: ["proto/auth/v1/dashboard_token.proto"],
-  },
-};
-
-export function filesForRepository(repoName: string): { files: DemoFile[]; defaultTabs: string[] } {
-  const existing = repoDemoFiles[repoName];
-  if (existing) return existing;
-  const fallback: DemoFile = {
-    folder: "src",
-    name: "README.md",
-    path: "src/README.md",
-    content: `# ${repoName}\n\nTask worktree files for ${repoName}.\n`,
-  };
-  return { files: [fallback], defaultTabs: [fallback.path] };
-}
-
-export function groupByFolder(files: DemoFile[]) {
-  const groups = new Map<string, DemoFile[]>();
-  for (const file of files) {
-    const entries = groups.get(file.folder);
-    if (entries) entries.push(file);
-    else groups.set(file.folder, [file]);
-  }
-  return [...groups.entries()].map(([folder, entries]) => ({ folder, files: entries }));
-}
-
 export function TaskEditor(props: {
-  workspace: PreviewWorkspace;
-  conversation: Conversation;
-  items: InspectorItem[];
-  initialRepository?: InspectorItem;
-  draft: string;
-  threadOpen: boolean;
-  savedFiles: Record<string, string>;
-  draftFiles: Record<string, string>;
-  onSaveFile: (key: string, content: string) => void;
-  onDraftFile: (key: string, content: string) => void;
-  onDraftMessage: (draft: string) => void;
-  onSubmitMessage: (text: string) => void;
-  onModel: (selection: ModelSelection) => void;
-  onApprove: (item: InspectorItem) => void;
-  onOpenItem: (item: InspectorItem) => void;
+  workspaceId: string;
+  task: TaskDto;
+  initialRepoId?: string;
+  store: EditorStore;
   onBack: () => void;
-  onOpenThreadPanel: () => void;
 }) {
-  const repositories = computed(() => {
-    const taskRepos = props.items.filter(({ section }) => section === "repositories");
-    if (taskRepos.length > 0) return taskRepos;
-    return [{
-      id: props.workspace.id,
-      section: "repositories" as const,
-      title: props.workspace.name,
-      detail: `Task checkout for ${props.workspace.name}.`,
-    }];
-  });
-
-  const selectedRepoId = signal<string | undefined>(props.initialRepository?.id);
-  const openTabsByRepo = signal<Record<string, string[]>>({});
-  const activeTabByRepo = signal<Record<string, string>>({});
   const collapsedFolders = signal(new Set<string>());
-  const sideThreadId = signal<string>("main");
-  const vscodeOpened = signal(false);
+  const externalStatus = signal("");
 
-  const taskId = computed(() => props.conversation.id);
-  effect(() => {
-    taskId();
-    selectedRepoId.set(props.initialRepository?.id);
-    sideThreadId.set("main");
-    vscodeOpened.set(false);
-  });
+  const taskScopeId = computed(() =>
+    scopeIdFor("task_repo", props.workspaceId, props.task.summary.taskId),
+  );
+  const readyRepos = computed(() => props.task.repos.filter((repo) => repo.checkoutPhase === "ready"));
+  const repositories = computed(() => (readyRepos().length > 0 ? readyRepos() : props.task.repos));
 
   effect(() => {
-    const initial = props.initialRepository;
-    if (initial && initial.section === "repositories") {
-      selectedRepoId.set(initial.id);
+    const initial = props.initialRepoId;
+    if (initial && repositories().some((r) => r.workspaceRepoId === initial)) {
+      props.store.setSelectedRepo(taskScopeId(), initial);
     }
   });
 
-  const activeRepo = computed(() => repositories().find(({ id }) => id === selectedRepoId()) ?? repositories()[0]);
-  const repoScopeKey = computed(() => `${props.workspace.id}/${props.conversation.id}/${activeRepo().id}`);
-  const repoBundle = computed(() => filesForRepository(activeRepo().title));
-  const folderGroups = computed(() => groupByFolder(repoBundle().files));
+  const activeRepo = computed<TaskRepoDto | undefined>(() => {
+    const chosenId = props.store.selectedRepoByScope()[taskScopeId()];
+    return repositories().find((r) => r.workspaceRepoId === chosenId) ?? repositories()[0];
+  });
 
-  const openTabPaths = computed(() => openTabsByRepo()[repoScopeKey()] ?? repoBundle().defaultTabs);
-  const activeFilePath = computed(() => {
-    const saved = activeTabByRepo()[repoScopeKey()];
+  const activeRepoKey = computed(() => {
+    const repo = activeRepo();
+    return repo
+      ? repoKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId)
+      : "";
+  });
+
+  effect(() => {
+    const repo = activeRepo();
+    if (!repo) return;
+    const key = activeRepoKey();
+    if (!props.store.fileListsByRepo()[key]) {
+      void props.store.loadFiles("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId);
+    }
+  });
+
+  const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
+  const folderGroups = computed(() => groupFileEntries(fileListState()?.entries ?? []));
+  const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
+  const activePath = computed(() => {
+    const saved = props.store.activeTabByRepo()[activeRepoKey()];
     const tabs = openTabPaths();
     if (saved && tabs.includes(saved)) return saved;
-    return tabs[0];
-  });
-  const activeFile = computed(() => repoBundle().files.find(({ path }) => path === activeFilePath()));
-
-  const lockOwner = computed(() => {
-    const id = activeRepo().lockOwnerId;
-    return id ? props.items.find((item) => item.id === id && item.status !== "Completed") : undefined;
-  });
-  const isLocked = computed(() => !!lockOwner());
-
-  const fileKey = (path: string) => `${repoScopeKey()}/${path}`;
-  const savedContent = (file: DemoFile) => props.savedFiles[fileKey(file.path)] ?? file.content;
-  const currentContent = (file: DemoFile) => props.draftFiles[fileKey(file.path)] ?? savedContent(file);
-  const isFileDirty = (file: DemoFile) => !isLocked() && currentContent(file) !== savedContent(file);
-  const activeDirty = computed(() => {
-    const file = activeFile();
-    return !!file && isFileDirty(file);
+    return tabs[0] ?? "";
   });
 
-  const saveActiveFile = () => {
-    const file = activeFile();
-    if (!file || isLocked() || !isFileDirty(file)) return;
-    props.onSaveFile(fileKey(file.path), currentContent(file));
+  const activeBufferKey = computed(() => {
+    const repo = activeRepo();
+    const path = activePath();
+    if (!repo || !path) return "";
+    return bufferKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
+  });
+  const activeBuffer = computed(() => {
+    const key = activeBufferKey();
+    return key ? props.store.buffers()[key] : undefined;
+  });
+
+  const lockAttemptId = computed(() =>
+    activeRepo()?.writeLockAttemptId || activeBuffer()?.lockedByAttemptId || "",
+  );
+  const isLocked = computed(() => !!lockAttemptId() || !!activeBuffer()?.readOnly);
+  const isDirty = computed(() => {
+    const buf = activeBuffer();
+    return !!buf && !isLocked() && buf.content !== buf.savedContent;
+  });
+
+  const saveActive = () => {
+    const key = activeBufferKey();
+    if (key && isDirty()) void props.store.saveBuffer(key);
   };
 
-  cleanup(keymap.bind("mod+s", () => saveActiveFile(), { when: "always", overFocused: true }));
+  cleanup(keymap.bind("mod+s", () => saveActive(), { when: "always", overFocused: true }));
 
-  const openFile = (path: string) => batch(() => {
-    const scope = repoScopeKey();
-    const tabs = openTabPaths();
-    if (!tabs.includes(path)) {
-      openTabsByRepo.update((entries) => ({ ...entries, [scope]: [...tabs, path] }));
+  const toggleFolder = (folder: string) =>
+    collapsedFolders.update((prev) => {
+      const key = `${activeRepoKey()}/${folder}`;
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  const openExternal = async () => {
+    const repo = activeRepo();
+    if (!repo) return;
+    externalStatus.set("Opening…");
+    try {
+      await HostBridge.openExternalEditor("VS Code", props.workspaceId, repo.canonicalRelPath);
+      externalStatus.set("Opened");
+    } catch (err) {
+      externalStatus.set(String(err));
     }
-    activeTabByRepo.update((entries) => ({ ...entries, [scope]: path }));
-  });
-
-  const closeTab = (path: string) => batch(() => {
-    const scope = repoScopeKey();
-    const tabs = openTabPaths();
-    const index = tabs.indexOf(path);
-    if (index < 0) return;
-    const nextTabs = tabs.filter((entry) => entry !== path);
-    openTabsByRepo.update((entries) => ({ ...entries, [scope]: nextTabs }));
-    if (activeFilePath() === path) {
-      const fallback = nextTabs[Math.min(index, nextTabs.length - 1)] ?? "";
-      activeTabByRepo.update((entries) => ({ ...entries, [scope]: fallback }));
-    }
-  });
-
-  const toggleFolder = (folder: string) => collapsedFolders.update((previous) => {
-    const key = `${repoScopeKey()}/${folder}`;
-    const next = new Set(previous);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
+  };
 
   const showExplorer = computed(() => windowSize().width >= 700);
-
-  const openHoldingThread = () => {
-    const owner = lockOwner();
-    if (!owner) return;
-    if (windowSize().width >= 640) {
-      batch(() => {
-        sideThreadId.set(owner.id);
-        props.onOpenThreadPanel();
-      });
-    } else {
-      props.onOpenItem(owner);
-    }
-  };
-
-  const taskHeading = () => props.conversation.number
-    ? `#${props.conversation.number} ${props.conversation.title}`
-    : props.conversation.title;
+  const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
-    <View accessibilityLabel="Task editor" class="relative min-h-0 min-w-0 flex-1 flex-row bg-[#0a0a0b]">
-      <View class="min-h-0 min-w-0 flex-1 p-2.5">
-        <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
-          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-            <Button
-              accessibilityLabel="Back to conversation"
-              onPress={props.onBack}
-              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a] focus-visible:border-[#729ce3]"
-            >
-              <Icon name="arrowLeft" size={11} color="#9e9eac" />
-              <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
-            </Button>
-            <Icon name="file" size={13} color="#7aa2f7" />
-            <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Editor</Text>
-            <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">{taskHeading()}</Text>
-            <Button
-              accessibilityLabel={activeDirty() ? "Save file" : "Saved"}
-              disabled={!activeDirty()}
-              onPress={saveActiveFile}
-              class={`h-6 shrink-0 flex-row items-center gap-1 rounded-md border px-2 focus-visible:border-[#729ce3] ${activeDirty()
+    <View accessibilityLabel="Task editor" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
+      <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
+        <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
+          <Button
+            accessibilityLabel="Back to conversation"
+            onPress={props.onBack}
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
+          >
+            <Icon name="arrowLeft" size={11} color="#9e9eac" />
+            <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
+          </Button>
+          <Icon name="file" size={13} color="#7aa2f7" />
+          <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Editor</Text>
+          <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">{props.task.summary.title}</Text>
+          <Button
+            accessibilityLabel="Refresh file list"
+            onPress={() => {
+              const repo = activeRepo();
+              if (repo) {
+                void props.store.loadFiles("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId);
+                void props.store.refreshOpenBuffersForTask(props.workspaceId, props.task.summary.taskId);
+              }
+            }}
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
+          >
+            <Icon name="refresh" size={11} color="#9b9ba9" />
+          </Button>
+          <Button
+            accessibilityLabel={isDirty() ? "Save file" : "Saved"}
+            disabled={!isDirty() || !!activeBuffer()?.saving}
+            onPress={saveActive}
+            class={`h-6 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
+              isDirty()
                 ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
-                : "border-[#27272e] bg-[#151519] opacity-85"}`}
+                : "border-[#27272e] bg-[#151519] opacity-80"
+            }`}
+          >
+            <Icon name="check" size={11} color={isDirty() ? "#62c99d" : "#6c6c79"} />
+            <Text class={`text-[11px] font-medium ${isDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
+              {activeBuffer()?.saving ? "Saving…" : isDirty() ? "Save" : "Saved"}
+            </Text>
+          </Button>
+          <Button
+            accessibilityLabel="Open in VS Code"
+            onPress={() => void openExternal()}
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
+          >
+            <Icon name="externalLink" size={11} color="#7aa2f7" />
+            <Text class="text-[11px] font-medium text-[#dce4f7]">{externalStatus() || "VS Code"}</Text>
+          </Button>
+        </View>
+
+        {() => isLocked() && activeRepo() && (
+          <View
+            accessibilityLabel="Write lock warning"
+            class="shrink-0 flex-row items-center gap-2 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5"
+          >
+            <Icon name="lock" size={12} color="#eaa735" />
+            <Text class="min-w-0 flex-1 text-[11px] text-[#f1bd57]">
+              Read-only — Agent {lockAttemptId() ? `(${lockAttemptId().slice(0, 10)}) ` : ""}holds the write lock on{" "}
+              {activeRepo()!.repoName}. Clean buffers auto-reload when the lock releases.
+            </Text>
+          </View>
+        )}
+
+        {() => activeBuffer()?.diskChangedWhileDirty && (
+          <View
+            accessibilityLabel="Dirty draft conflict banner"
+            class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#5f471c] bg-[#261c0e] px-3 py-1.5"
+          >
+            <Icon name="alert" size={12} color="#f6b64b" />
+            <Text class="min-w-0 flex-1 text-[11px] text-[#f5d28c]">
+              File changed on disk while you have unsaved edits.
+            </Text>
+            <Button
+              accessibilityLabel="Compare disk changes"
+              onPress={() => props.store.toggleCompare(activeBufferKey())}
+              class="h-6 items-center justify-center rounded-md border border-[#6e5225] bg-[#332613] px-2 hover:bg-[#423219]"
             >
-              <Icon name="check" size={11} color={activeDirty() ? "#62c99d" : "#6c6c79"} />
-              <Text class={`text-[11px] font-medium ${activeDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
-                {activeDirty() ? "Save" : "Saved"}
+              <Text class="text-[10.5px] font-medium text-[#f6deb0]">
+                {activeBuffer()!.compareOpen ? "Hide Compare" : "Compare"}
               </Text>
             </Button>
             <Button
-              accessibilityLabel="Open in VS Code"
-              onPress={() => vscodeOpened.set(true)}
-              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433] focus-visible:border-[#729ce3]"
+              accessibilityLabel="Reload from disk"
+              onPress={() => props.store.reloadFromDisk(activeBufferKey())}
+              class="h-6 items-center justify-center rounded-md border border-[#355c4c] bg-[#162922] px-2 hover:bg-[#1d362c]"
             >
-              <Icon name="externalLink" size={11} color="#7aa2f7" />
-              <Text class="text-[11px] font-medium text-[#dce4f7]">{vscodeOpened() ? "Opened" : "VS Code"}</Text>
+              <Text class="text-[10.5px] font-medium text-[#82dfb0]">Reload from disk</Text>
+            </Button>
+            <Button
+              accessibilityLabel="Keep draft"
+              onPress={() => props.store.keepDraft(activeBufferKey())}
+              class="h-6 items-center justify-center rounded-md border border-[#363644] bg-[#1a1a22] px-2 hover:bg-[#242430]"
+            >
+              <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
             </Button>
           </View>
+        )}
 
-          {() => lockOwner() && (
-            <View accessibilityLabel="Write lock warning" class="shrink-0 flex-row items-center gap-2 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5">
-              <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-                <Icon name="lock" size={12} color="#eaa735" />
-                <Text class="text-[11px] font-semibold text-[#f1bd57]">Read-only</Text>
-                <Text class="text-[11px] text-[#d8b16a]">— {lockOwner()!.title} holds the write lock on</Text>
-                <View class="flex-row items-center">
-                  <Text class="rounded border border-[#4c3a1d] bg-[#2d2314] px-1.5 py-0.5 font-mono text-[10px] text-[#eedcb8]">{activeRepo().title}</Text>
-                  <Text class="text-[11px] text-[#d8b16a]">.</Text>
-                </View>
-              </View>
-              <Button
-                accessibilityLabel="Open holding thread"
-                onPress={openHoldingThread}
-                class="h-6 shrink-0 items-center justify-center rounded-md border border-[#72511e] bg-[#362712] px-2.5 hover:bg-[#463318] focus-visible:border-[#edad48]"
-              >
-                <Text class="text-[11px] font-medium text-[#f4c668]">Open holding thread</Text>
-              </Button>
-            </View>
-          )}
+        {() => (activeBuffer()?.error ? (
+          <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
+            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
+          </View>
+        ) : null)}
 
-          <View class="min-h-0 flex-1 flex-row">
-            {() => showExplorer() && (
-              <View accessibilityLabel="Editor explorer" class="w-[214px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
-                <View class="border-b border-[#222228] p-2">
+        <View class="min-h-0 flex-1 flex-row">
+          {() => showExplorer() && (
+            <View accessibilityLabel="Editor explorer" class="w-[224px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
+              <View class="border-b border-[#222228] p-2">
+                {activeRepo() ? (
                   <Menu
                     align="start"
                     offset={4}
                     popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-                    popupStyle={{ width: 214 }}
+                    popupStyle={{ width: 224 }}
                     trigger={
                       <View
                         role="button"
                         accessibilityLabel="Editor repository"
-                        accessibilityHint={activeRepo().title}
-                        class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#141418] px-2 hover:bg-[#1c1c23] focus-visible:border-[#729ce3]"
+                        accessibilityHint={activeRepo()!.repoName}
+                        class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#141418] px-2 hover:bg-[#1c1c23]"
                       >
                         <Icon name="folder" size={12} color="#779cf2" />
-                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#e4e4ec]">{activeRepo().title}</Text>
+                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#e4e4ec]">
+                          {activeRepo()!.repoName}
+                        </Text>
                         {isLocked() && <Icon name="lock" size={11} color="#eaa735" />}
                         <Icon name="chevron" size={11} color="#7c7c8a" />
                       </View>
                     }
                   >
-                    {repositories().map((repo) => {
-                      const locked = !!repo.lockOwnerId && props.items.some((item) => item.id === repo.lockOwnerId && item.status !== "Completed");
-                      return (
-                        <MenuItem
-                          accessibilityLabel={`Editor repository: ${repo.title}`}
-                          role="menuitemradio"
-                          checked={repo.id === activeRepo().id}
-                          class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329] focus:bg-[#282830]"
-                          indicatorClass="absolute right-2"
-                          indicator={<View>{repo.id === activeRepo().id && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                          onSelect={() => selectedRepoId.set(repo.id)}
-                        >
-                          <Icon name={locked ? "lock" : "folder"} size={11} color={locked ? "#eaa735" : "#8b8b99"} />
-                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#dedee6]">{repo.title}</Text>
-                        </MenuItem>
-                      );
-                    })}
+                    {repositories().map((repo) => (
+                      <MenuItem
+                        accessibilityLabel={`Editor repository: ${repo.repoName}`}
+                        role="menuitemradio"
+                        checked={repo.workspaceRepoId === activeRepo()!.workspaceRepoId}
+                        class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329]"
+                        indicatorClass="absolute right-2"
+                        indicator={
+                          <View>
+                            {repo.workspaceRepoId === activeRepo()!.workspaceRepoId && (
+                              <Icon name="check" size={11} color="#62c99d" />
+                            )}
+                          </View>
+                        }
+                        onSelect={() => props.store.setSelectedRepo(taskScopeId(), repo.workspaceRepoId)}
+                      >
+                        <Icon
+                          name={repo.writeLockAttemptId ? "lock" : "folder"}
+                          size={11}
+                          color={repo.writeLockAttemptId ? "#eaa735" : "#8b8b99"}
+                        />
+                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#dedee6]">
+                          {repo.repoName}
+                        </Text>
+                      </MenuItem>
+                    ))}
                   </Menu>
-                </View>
+                ) : (
+                  <Text class="text-[11px] text-[#7c7c8a]">No task repos</Text>
+                )}
+              </View>
 
-                <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
-                  <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
-                  <Text class="font-mono text-[10px] text-[#6d6d7b]">{repoBundle().files.length}</Text>
-                </View>
+              <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
+                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
+                <Text class="font-mono text-[10px] text-[#6d6d7b]">
+                  {fileListState()?.loading ? "…" : fileListState()?.entries.length ?? 0}
+                </Text>
+              </View>
 
-                <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-1.5 pb-2">
-                  {() => folderGroups().map(({ folder, files }) => {
-                    const folderKey = `${repoScopeKey()}/${folder}`;
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-1.5 pb-2">
+                {() => {
+                  const state = fileListState();
+                  if (state?.error) {
+                    return <Text class="px-2 py-2 text-[11px] text-[#f09a9e]">{state.error}</Text>;
+                  }
+                  if (state?.loading && folderGroups().length === 0) {
+                    return <Text class="px-2 py-2 text-[11px] text-[#7c7c8a]">Loading files…</Text>;
+                  }
+                  if (folderGroups().length === 0) {
+                    return <Text class="px-2 py-2 text-[11px] text-[#7c7c8a]">No files found.</Text>;
+                  }
+                  return folderGroups().map(({ folder, files }) => {
+                    const folderKey = `${activeRepoKey()}/${folder}`;
                     const open = () => !collapsedFolders().has(folderKey);
                     return (
                       <View class="gap-0.5">
@@ -510,21 +309,29 @@ export function TaskEditor(props: {
                           accessibilityLabel={`Folder ${folder}`}
                           accessibilityState={{ expanded: open() }}
                           onPress={() => toggleFolder(folder)}
-                          class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#17171e] focus-visible:border-[#729ce3]"
+                          class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#17171e]"
                         >
                           <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
                           <Icon name="folder" size={12} color="#7c7c8b" />
                           <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#8d8d9c]">{folder}</Text>
                         </View>
                         {open() && files.map((file) => {
-                          const selected = () => activeFile()?.path === file.path;
-                          const dirty = () => isFileDirty(file);
+                          const selected = () => activePath() === file.path;
+                          const bKey = activeRepo()
+                            ? bufferKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, file.path)
+                            : "";
+                          const buf = () => props.store.buffers()[bKey];
+                          const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
                           return (
                             <Button
                               accessibilityLabel={`Open file ${file.name}`}
                               selected={selected()}
-                              onPress={() => openFile(file.path)}
-                              class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent pl-5 pr-2 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31] focus-visible:border-[#729ce3]"
+                              onPress={() => {
+                                if (activeRepo()) {
+                                  props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, file.path);
+                                }
+                              }}
+                              class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent pl-5 pr-2 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31]"
                             >
                               <Icon name="file" size={12} color={selected() ? "#7da5f8" : "#6e6e7c"} />
                               <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
@@ -536,67 +343,106 @@ export function TaskEditor(props: {
                         })}
                       </View>
                     );
-                  })}
-                </Scroll>
-              </View>
-            )}
-
-            <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
-              <Scroll horizontal scrollbar={false} class="h-[35px] shrink-0 border-b border-[#24242a] bg-[#0e0e12]" contentClass="flex-row items-stretch">
-                {() => openTabPaths().map((path) => {
-                  const file = repoBundle().files.find((entry) => entry.path === path);
-                  if (!file) return null;
-                  const active = () => activeFile()?.path === file.path;
-                  const dirty = () => isFileDirty(file);
-                  return (
-                    <View
-                      class={`group h-full shrink-0 flex-row items-center border-r border-[#24242a] border-t-2 ${active()
-                        ? "border-t-[#5c8af5] bg-[#121217]"
-                        : "border-t-transparent bg-[#0e0e12] hover:bg-[#15151b]"}`}
-                    >
-                      <Button
-                        accessibilityLabel={`Tab ${file.name}`}
-                        selected={active()}
-                        onPress={() => openFile(file.path)}
-                        class="h-full flex-row items-center gap-1.5 pl-3 pr-1.5 focus-visible:bg-[#1b1b24]"
-                      >
-                        <Icon name="file" size={12} color={active() ? "#7da5f8" : "#6b6b78"} />
-                        {isLocked() && <Icon name="lock" size={10} color="#eaa735" />}
-                        <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
-                          {file.name}
-                        </Text>
-                        {dirty() && <StatusDot color="#e9b343" />}
-                      </Button>
-                      <Button
-                        accessibilityLabel={`Close tab ${file.name}`}
-                        onPress={() => closeTab(file.path)}
-                        class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] focus-visible:border-[#729ce3] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                      >
-                        <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
-                      </Button>
-                    </View>
-                  );
-                })}
+                  });
+                }}
               </Scroll>
+            </View>
+          )}
 
-              {() => activeFile() ? (
+          <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+            <Scroll horizontal scrollbar={false} class="h-[35px] shrink-0 border-b border-[#24242a] bg-[#0e0e12]" contentClass="flex-row items-stretch">
+              {() => openTabPaths().map((path) => {
+                const name = fileName(path);
+                const active = () => activePath() === path;
+                const bKey = activeRepo()
+                  ? bufferKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path)
+                  : "";
+                const buf = () => props.store.buffers()[bKey];
+                const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
+                return (
+                  <View
+                    class={`group h-full shrink-0 flex-row items-center border-r border-[#24242a] border-t-2 ${
+                      active()
+                        ? "border-t-[#5c8af5] bg-[#121217]"
+                        : "border-t-transparent bg-[#0e0e12] hover:bg-[#15151b]"
+                    }`}
+                  >
+                    <Button
+                      accessibilityLabel={`Tab ${name}`}
+                      selected={active()}
+                      onPress={() => {
+                        if (activeRepo()) {
+                          props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path);
+                        }
+                      }}
+                      class="h-full flex-row items-center gap-1.5 pl-3 pr-1.5"
+                    >
+                      <Icon name="file" size={12} color={active() ? "#7da5f8" : "#6b6b78"} />
+                      {isLocked() && <Icon name="lock" size={10} color="#eaa735" />}
+                      <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
+                        {name}
+                      </Text>
+                      {dirty() && <StatusDot color="#e9b343" />}
+                    </Button>
+                    <Button
+                      accessibilityLabel={`Close tab ${name}`}
+                      onPress={() => {
+                        if (activeRepo()) {
+                          props.store.closeTab("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path);
+                        }
+                      }}
+                      class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+                    >
+                      <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
+                    </Button>
+                  </View>
+                );
+              })}
+            </Scroll>
+
+            {() => activeBuffer() && activeRepo() ? (
+              activeBuffer()!.loading ? (
+                <View class="min-h-0 flex-1 items-center justify-center">
+                  <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
+                </View>
+              ) : activeBuffer()!.compareOpen ? (
+                <View class="min-h-0 flex-1">
+                  <View class="h-[30px] shrink-0 flex-row items-center justify-between border-b border-[#1f1f26] bg-[#121218] px-3">
+                    <Text class="font-mono text-[11px] text-[#c8c8d4]">
+                      Compare: Disk (left/old) vs. Your Unsaved Draft (right/new)
+                    </Text>
+                    <Button onPress={() => props.store.toggleCompare(activeBufferKey())} class="h-5 items-center justify-center rounded px-2 hover:bg-[#20202a]">
+                      <Text class="text-[10.5px] text-[#9ebcff]">Back to Editor</Text>
+                    </Button>
+                  </View>
+                  <DiffView
+                    class="min-h-0 flex-1 bg-[#0b0b0e]"
+                    oldValue={activeBuffer()!.diskContent}
+                    newValue={activeBuffer()!.content}
+                    language={fileName(activePath())}
+                    layout="unified"
+                    fontSize={12}
+                    lineHeight={21}
+                  />
+                </View>
+              ) : (
                 <>
                   <View class="h-[30px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
                     <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                      <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeRepo().title}</Text>
+                      <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeRepo()!.repoName}</Text>
                       <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{activeFile()!.path}</Text>
+                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{activePath()}</Text>
                     </View>
-                    <Text class={`shrink-0 font-mono text-[10px] ${isLocked() ? "text-[#7d7d8b]" : activeDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-                      {isLocked() ? "Read-only (Agent Lock)" : activeDirty() ? "Modified" : "Editable"}
+                    <Text class={`shrink-0 font-mono text-[10px] ${isLocked() ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
+                      {isLocked() ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Editable"}
                     </Text>
                   </View>
                   <View class="min-h-0 flex-1 bg-[#0b0b0e] pt-1.5">
                     <Editor
-                      accessibilityLabel={`Code editor: ${activeFile()!.name}`}
+                      accessibilityLabel={`Code editor: ${fileName(activePath())}`}
                       class="min-h-0 flex-1 bg-[#0b0b0e]"
-                      value={currentContent(activeFile()!)}
-                      language={activeFile()!.name}
+                      value={activeBuffer()!.content}
+                      language={fileName(activePath())}
                       readOnly={isLocked()}
                       fontSize={12.5}
                       lineHeight={21}
@@ -609,37 +455,21 @@ export function TaskEditor(props: {
                         content: "bg-[#0b0b0e] px-2",
                       }}
                       onChange={({ value }) => {
-                        if (!isLocked()) props.onDraftFile(fileKey(activeFile()!.path), value);
+                        if (!isLocked()) props.store.updateDraft(activeBufferKey(), value);
                       }}
                     />
                   </View>
                 </>
-              ) : (
-                <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
-                  <Icon name="file" size={20} color="#585866" />
-                  <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
-                </View>
-              )}
-            </View>
+              )
+            ) : (
+              <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
+                <Icon name="file" size={20} color="#585866" />
+                <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
+              </View>
+            )}
           </View>
         </View>
       </View>
-
-      <TaskSideThread
-        open={props.threadOpen}
-        conversation={props.conversation}
-        items={props.items}
-        selectedThreadId={sideThreadId()}
-        draft={props.draft}
-        placeholderFor={(title) => activeFile() ? `Ask ${title} about this file...` : `Ask ${title}...`}
-        onSelectThread={(id) => sideThreadId.set(id)}
-        onDraftMessage={props.onDraftMessage}
-        onSubmitMessage={props.onSubmitMessage}
-        onModel={props.onModel}
-        onApprove={props.onApprove}
-        onOpenItem={props.onOpenItem}
-        onBack={props.onBack}
-      />
     </View>
   );
 }

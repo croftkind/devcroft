@@ -1,996 +1,1799 @@
 import { expect, open, test } from "nsh/test";
+import type {
+  ConversationSnapshotDto,
+  DataDirectoryInfoDto,
+  EventEnvelopeDto,
+  ProfileDto,
+  TaskDiffResultDto,
+  TaskDto,
+  TerminalInfoDto,
+  WorkspaceChatDriftResultDto,
+  WorkspaceDto,
+} from "devcroft-next/native";
 import {
   SAMPLE_ARTIFACT_INNER_HTML,
   buildArtifactHostHtml,
   parseArtifactMessage,
 } from "./screens/artifactSandbox";
+import { parseUnifiedPatch } from "./screens/hostUtils";
 
-function defaultSpikeMocks(overrides?: Record<string, (...args: any[]) => unknown>) {
-  return {
-    "WorkspaceHost.list": async () => [],
-    "PreviewHost.connect": async () => ({
-      hostId: "test-preview",
-      channel: "next",
-      protocolMajor: 1,
-      checkoutStrategy: "cow_clone",
-    }),
-    "PreviewHost.getThread": async () => ({
-      threadId: "spike-thread",
-      taskId: "spike-task",
-      kind: "task_parent",
-      revision: 1,
-      highWaterSeq: 1,
-      items: [],
-      runs: [],
-      pendingRequests: [],
-    }),
-    "PreviewHost.subscribeEvents": async () => ({ close: () => {} }),
-    "PreviewHost.listTerminals": async () => [
+type MockState = {
+  dataDir: DataDirectoryInfoDto;
+  profiles: ProfileDto[];
+  workspaces: WorkspaceDto[];
+  tasks: Record<string, TaskDto>;
+  conversations: Record<string, ConversationSnapshotDto>;
+  chatDrift: Record<string, WorkspaceChatDriftResultDto>;
+  diffs: Record<string, TaskDiffResultDto>;
+  files: Record<string, { content: string; sha: string; readOnly?: boolean; lockedByAttemptId?: string }>;
+  terminals: TerminalInfoDto[];
+  eventHandler?: (env: EventEnvelopeDto) => void;
+  calls: { name: string; args: unknown[] }[];
+};
+
+function createFixtureState(): MockState {
+  const now = Date.now();
+  const profile: ProfileDto = {
+    profileId: "prof-work",
+    name: "Work",
+    ghConfigDir: "/tmp/gh-work",
+    gitAuthorName: "Dev User",
+    gitAuthorEmail: "dev@example.com",
+    sshCommand: "",
+    instructionsMd: "",
+    skillsDir: "",
+    providerInstances: [
       {
-        terminalId: "term-test-1",
-        cwd: "/tmp",
-        cols: 80,
-        rows: 24,
-        label: "spike-pty",
-        alive: true,
+        providerInstanceId: "pi-codex-1",
+        profileId: "prof-work",
+        provider: "codex",
+        displayName: "Codex Work",
+        homeDir: "/tmp/codex-work",
+        appDataDir: "",
+        sharedDefaultAccount: false,
+        defaultModel: "gpt-5.4-codex",
+        defaultEffort: "high",
+        configJson: "{}",
+        createdAtMs: now,
+        updatedAtMs: now,
+      },
+      {
+        providerInstanceId: "pi-scripted-1",
+        profileId: "prof-work",
+        provider: "scripted",
+        displayName: "Scripted Local",
+        homeDir: "",
+        appDataDir: "",
+        sharedDefaultAccount: false,
+        defaultModel: "scripted-v1",
+        defaultEffort: "",
+        configJson: "{}",
+        createdAtMs: now,
+        updatedAtMs: now,
       },
     ],
-    "PreviewHost.openTerminal": async () => ({
-      terminalId: "term-test-1",
-      cwd: "/tmp",
-      cols: 80,
-      rows: 24,
-      label: "spike-pty",
-      alive: true,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  const ws: WorkspaceDto = {
+    summary: {
+      workspaceId: "ws-1",
+      profileId: "prof-work",
+      name: "cluster-platform",
+      repoCount: 2,
+      activeTaskCount: 1,
+      attentionCount: 1,
+      runningThreadCount: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    routingRulesJson: JSON.stringify({
+      defaultProviderInstanceId: "pi-codex-1",
+      defaultModel: "gpt-5.4-codex",
+      defaultEffort: "High",
     }),
-    "PreviewHost.getSampleDiff": async () => ({
-      title: "Sample Multi-Repo Diff",
-      unifiedPatch:
-        "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n",
-    }),
-    ...overrides,
+    repoIndexMd: "# cluster-platform\n- api\n- web\n",
+    repoIndexUpdatedAtMs: now,
+    repos: [
+      {
+        workspaceRepoId: "repo-api",
+        repoName: "api",
+        cloneUrl: "/repos/api",
+        discoveryRelPath: "repos/api",
+        defaultBranch: "main",
+        indexedCommitSha: "1111111aaaaaaa",
+        removedAtMs: 0,
+        createdAtMs: now,
+      },
+      {
+        workspaceRepoId: "repo-web",
+        repoName: "web",
+        cloneUrl: "/repos/web",
+        discoveryRelPath: "repos/web",
+        defaultBranch: "main",
+        indexedCommitSha: "2222222bbbbbbb",
+        removedAtMs: 0,
+        createdAtMs: now,
+      },
+    ],
+    tasks: [
+      {
+        taskId: "task-1",
+        workspaceId: "ws-1",
+        title: "Add rate limiting",
+        userState: "in_progress",
+        sourceChatId: "conv-chat-1",
+        cleanupOp: "",
+        cleanupPhase: "active",
+        checkoutReadyCount: 2,
+        checkoutTotalCount: 2,
+        checkoutFailedCount: 0,
+        runningThreadCount: 1,
+        pendingApprovalCount: 1,
+        blockerCount: 0,
+        uncertainCount: 0,
+        createdAtMs: now,
+        updatedAtMs: now,
+      },
+    ],
+    workspaceChats: [
+      {
+        conversationId: "conv-chat-1",
+        workspaceId: "ws-1",
+        profileId: "",
+        taskId: "",
+        parentConversationId: "",
+        pullRequestId: "",
+        kind: "workspace_chat",
+        title: "Architecture exploration",
+        providerInstanceId: "pi-codex-1",
+        pinnedRefsJson: "{}",
+        activeAttemptStatus: "completed",
+        queuedCount: 0,
+        pendingRequestCount: 0,
+        blocked: false,
+        revision: 2,
+        createdAtMs: now - 60000,
+        updatedAtMs: now - 30000,
+      },
+    ],
+  };
+
+  const task1: TaskDto = {
+    summary: ws.tasks[0],
+    taskRelPath: "tasks/task-1",
+    mainConversationId: "conv-task-1",
+    childConversations: [],
+    reviewConversations: [],
+    repos: [
+      {
+        workspaceRepoId: "repo-api",
+        repoName: "api",
+        strategy: "cow_clone",
+        canonicalRelPath: "tasks/task-1/repos/api",
+        branchName: "devcroft-next/task-1",
+        baseRef: "main",
+        baseOid: "aaaa1111",
+        checkoutPhase: "ready",
+        checkoutError: "",
+        writeLockAttemptId: "att-1",
+        latestCheckpointOid: "cccc3333",
+        modified: true,
+        linesAdded: 12,
+        linesDeleted: 2,
+        updatedAtMs: now,
+      },
+      {
+        workspaceRepoId: "repo-web",
+        repoName: "web",
+        strategy: "cow_clone",
+        canonicalRelPath: "tasks/task-1/repos/web",
+        branchName: "devcroft-next/task-1",
+        baseRef: "main",
+        baseOid: "bbbb2222",
+        checkoutPhase: "ready",
+        checkoutError: "",
+        writeLockAttemptId: "",
+        latestCheckpointOid: "",
+        modified: false,
+        linesAdded: 0,
+        linesDeleted: 0,
+        updatedAtMs: now,
+      },
+    ],
+    artifacts: [],
+    pullRequests: [],
+    driftDisclosures: [],
+  };
+
+  const taskConv: ConversationSnapshotDto = {
+    summary: {
+      conversationId: "conv-task-1",
+      workspaceId: "ws-1",
+      profileId: "",
+      taskId: "task-1",
+      parentConversationId: "",
+      pullRequestId: "",
+      kind: "task_main",
+      title: "Add rate limiting",
+      providerInstanceId: "pi-codex-1",
+      pinnedRefsJson: "{}",
+      activeAttemptStatus: "waiting_for_input",
+      queuedCount: 0,
+      pendingRequestCount: 1,
+      blocked: false,
+      revision: 3,
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    highWaterSeq: 10,
+    items: [
+      {
+        itemId: "item-1",
+        conversationId: "conv-task-1",
+        itemSeq: 1,
+        role: "user",
+        kind: "message",
+        content: "Implement per-account rate limiting in api.",
+        anchorsJson: "[]",
+        attemptId: "att-1",
+        metadataJson: "{}",
+        createdAtMs: now - 10000,
+      },
+      {
+        itemId: "item-2",
+        conversationId: "conv-task-1",
+        itemSeq: 2,
+        role: "assistant",
+        kind: "message",
+        content: "Adding token bucket limiter in `src/limiter.rs`.",
+        anchorsJson: "[]",
+        attemptId: "att-1",
+        metadataJson: "{}",
+        createdAtMs: now - 5000,
+      },
+    ],
+    workRequests: [
+      {
+        requestId: "req-1",
+        commandId: "cmd-1",
+        conversationId: "conv-task-1",
+        sourceKind: "user",
+        providerInstanceId: "pi-codex-1",
+        model: "gpt-5.4-codex",
+        effort: "high",
+        optionsJson: "{}",
+        targetRepos: [],
+        anchorsJson: "[]",
+        prompt: "Implement per-account rate limiting in api.",
+        wakeDepth: 0,
+        status: "running",
+        createdAtMs: now - 10000,
+        updatedAtMs: now - 5000,
+      },
+    ],
+    attempts: [
+      {
+        attemptId: "att-1",
+        requestId: "req-1",
+        attemptNo: 1,
+        status: "waiting_for_input",
+        cwd: "/tmp/ws/tasks/task-1/repos",
+        tempDir: "/tmp/scratch",
+        lockedRepos: ["api"],
+        processPid: 1234,
+        processStartMs: now,
+        nativeConversationId: "nat-1",
+        nativeTurnId: "turn-1",
+        summary: "",
+        errorMessage: "",
+        createdAtMs: now - 10000,
+        acknowledgedAtMs: now - 9000,
+        completedAtMs: 0,
+      },
+    ],
+    pendingRequests: [
+      {
+        runtimeRequestId: "rr-perm-1",
+        attemptId: "att-1",
+        conversationId: "conv-task-1",
+        nativeRequestId: "nat-req-1",
+        kind: "permission",
+        status: "pending",
+        title: "Run cargo test in api",
+        detail: "Agent requests permission to execute unit tests.",
+        options: [],
+        decision: "",
+        answerJson: "",
+        createdAtMs: now - 2000,
+        resolvedAtMs: 0,
+      },
+    ],
+    delegations: [],
+  };
+
+  const chatConv: ConversationSnapshotDto = {
+    summary: ws.workspaceChats[0],
+    highWaterSeq: 5,
+    items: [
+      {
+        itemId: "chat-item-1",
+        conversationId: "conv-chat-1",
+        itemSeq: 1,
+        role: "user",
+        kind: "message",
+        content: "Where should rate limiting live?",
+        anchorsJson: "[]",
+        attemptId: "chat-att-1",
+        metadataJson: "{}",
+        createdAtMs: now - 40000,
+      },
+    ],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    delegations: [],
+  };
+
+  const diffPatch = [
+    "diff --git a/src/limiter.rs b/src/limiter.rs",
+    "--- a/src/limiter.rs",
+    "+++ b/src/limiter.rs",
+    "@@ -1,3 +1,4 @@",
+    " pub fn check_limit() -> bool {",
+    "-    true",
+    "+    // Enforce per-account quota",
+    "+    true",
+    " }",
+  ].join("\n");
+
+  return {
+    dataDir: {
+      activeDir: "/Users/dev/devcroft-next",
+      savedDir: "",
+      defaultDir: "/Users/dev/devcroft-next",
+      overriddenByEnv: false,
+      restartRequired: false,
+    },
+    profiles: [profile],
+    workspaces: [ws],
+    tasks: { "task-1": task1 },
+    conversations: { "conv-task-1": taskConv, "conv-chat-1": chatConv },
+    chatDrift: {
+      "conv-chat-1": {
+        conversationId: "conv-chat-1",
+        attemptId: "chat-att-1",
+        repos: [
+          {
+            workspaceRepoId: "repo-api",
+            repoName: "api",
+            turnStartOid: "aaaa1111",
+            discussedRefName: "main",
+            discussedOid: "aaaa1111",
+            liveRefName: "main",
+            liveOid: "dddd9999",
+            headMoved: true,
+            hasUncommittedChanges: false,
+            summary: "Repository 'api' HEAD on main moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
+          },
+        ],
+      },
+    },
+    diffs: {
+      "against_base:": {
+        taskId: "task-1",
+        mode: "against_base",
+        repos: [
+          {
+            workspaceRepoId: "repo-api",
+            repoName: "api",
+            baseOid: "aaaa1111",
+            headOid: "cccc3333",
+            unifiedPatch: diffPatch,
+            linesAdded: 2,
+            linesDeleted: 1,
+            dirty: false,
+          },
+        ],
+      },
+      "uncommitted:": {
+        taskId: "task-1",
+        mode: "uncommitted",
+        repos: [],
+      },
+      "attempt_checkpoint:att-1": {
+        taskId: "task-1",
+        mode: "attempt_checkpoint",
+        repos: [
+          {
+            workspaceRepoId: "repo-api",
+            repoName: "api",
+            baseOid: "aaaa1111",
+            headOid: "cccc3333",
+            unifiedPatch: diffPatch,
+            linesAdded: 2,
+            linesDeleted: 1,
+            dirty: false,
+          },
+        ],
+      },
+    },
+    files: {
+      "task_repo:task-1:repo-api:src/limiter.rs": {
+        content: "pub fn check_limit() -> bool {\n    true\n}\n",
+        sha: "sha-api-v1",
+        readOnly: true,
+        lockedByAttemptId: "att-1",
+      },
+      "task_repo:task-1:repo-web:src/app.ts": {
+        content: "export const version = 1;\n",
+        sha: "sha-web-v1",
+        readOnly: false,
+        lockedByAttemptId: "",
+      },
+      "workspace_root::repo-api:src/limiter.rs": {
+        content: "// workspace root copy\npub fn check_limit() -> bool { true }\n",
+        sha: "sha-ws-v1",
+      },
+    },
+    terminals: [],
+    calls: [],
   };
 }
 
-test("opens the workspace with no host and keeps drafts scoped to each conversation", async () => {
-  let connectionAttempts = 0;
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: {
-      "devcroft-next/native": defaultSpikeMocks({
-        "PreviewHost.connect": async () => {
-          connectionAttempts += 1;
-          throw new Error("Host unavailable");
-        },
-      }),
+function buildNativeMocks(state: MockState) {
+  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+  const record = (name: string, args: unknown[]) => state.calls.push({ name, args });
+  return {
+    "HostBridge.connect": async () => {
+      record("HostBridge.connect", []);
+      return {
+        hostId: "host-test-1",
+        channel: "next",
+        protocolMajor: 2,
+        checkoutStrategy: "cow_clone",
+        dataDir: state.dataDir.activeDir,
+        dataDirOverriddenByEnv: state.dataDir.overriddenByEnv,
+      };
     },
-  });
-
-  const migration = "label:Migrate “CreateEphemeralDashboardToken” RPC";
-  const shareLinks = "label:Implement Read-Only Share Link for Drafts";
-  await app.waitFor("label:Token Encryption Flow");
-  expect(connectionAttempts).toBe(0);
-
-  await app.press("Draft PR #74 rollout checklist");
-  expect(app.value("label:Message")).toBe("Draft PR #74 rollout checklist");
-  await app.type("label:Search conversations", "share link");
-  expect(app.shows(migration)).toBe(false);
-  await app.press(shareLinks);
-  expect(app.value("label:Message")).toBe("");
-  expect(app.shows("label:Share Modal Preview")).toBe(true);
-  await app.type("label:Message", "Review expiration defaults");
-  await app.press("label:Send message");
-  await app.waitFor("Review expiration defaults");
-  expect(app.value("label:Message")).toBe("");
-
-  await app.press("label:Clear search");
-  await app.press(migration);
-  expect(app.value("label:Message")).toBe("Draft PR #74 rollout checklist");
-});
-
-test("keeps the conversation list and inspector available when the window narrows", async () => {
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": defaultSpikeMocks() },
-  });
-
-  await app.waitFor("label:Token Encryption Flow");
-  await app.setViewport(720, 600);
-  expect(app.shows("label:Search conversations")).toBe(false);
-  expect(app.shows("label:Token Encryption Flow")).toBe(false);
-
-  await app.press("label:Toggle task inspector");
-  await app.press("label:Token Encryption Flow");
-  await app.waitFor("Back to conversation");
-  await app.press("Back to conversation");
-  await app.press("label:Close inspector");
-  await app.press("label:Show conversations");
-  await app.press("label:Workspace");
-  await app.waitFor("label:chezmoi");
-  await app.keyboard.press("escape");
-  await app.press("label:Architecture brainstorm: ephemeral dashboard tokens");
-  expect(app.shows("label:Search conversations")).toBe(false);
-  await app.waitFor("Can the existing dashboard read cookies generated by the new service?");
-});
-
-test("switches workspaces without mixing conversations and opens workspace creation from the menu", async () => {
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": defaultSpikeMocks() },
-  });
-
-  const switcher = "label:Workspace";
-  const workTask = "label:Migrate “CreateEphemeralDashboardToken” RPC";
-  await app.press("label:Implement Read-Only Share Link for Drafts");
-  await app.type("label:Message", "Check revocation behavior");
-  await app.press(switcher);
-  await app.press("label:chezmoi");
-  await app.waitFor("Start a conversation in chezmoi.");
-  expect(app.shows(workTask)).toBe(false);
-
-  await app.press("New chat");
-  await app.type("label:Message", "Local personal chat");
-  await app.submit("label:Message");
-  await app.waitFor("label:Local personal chat");
-  await app.press(switcher);
-  await app.press("label:cluster-service");
-  expect(app.shows("label:Local personal chat")).toBe(false);
-  expect(app.value("label:Message")).toBe("Check revocation behavior");
-
-  await app.press(switcher);
-  await app.keyboard.press("shift+w");
-  await app.waitFor("label:Create New Workspace");
-  await app.keyboard.press("escape");
-  expect(app.shows("label:Create New Workspace")).toBe(false);
-  expect(app.value("label:Message")).toBe("Check revocation behavior");
-});
-
-test("creates a preview workspace from the dialog with a profile and repository list", async () => {
-  let hostConnections = 0;
-  const app = await open("./App.tsx", {
-    width: 1100,
-    height: 740,
-    platform: "macos",
-    modules: {
-      "devcroft-next/native": defaultSpikeMocks({
-        "PreviewHost.connect": async () => {
-          hostConnections += 1;
-          throw new Error("Host unavailable");
-        },
-      }),
+    "HostBridge.getDataDirectory": async () => clone(state.dataDir),
+    "HostBridge.setDataDirectory": async (dir: string) => {
+      record("HostBridge.setDataDirectory", [dir]);
+      state.dataDir = {
+        ...state.dataDir,
+        savedDir: dir,
+        restartRequired: dir.length > 0 && dir !== state.dataDir.activeDir,
+      };
+      return clone(state.dataDir);
     },
+    "HostBridge.stopHost": async () => true,
+    "HostBridge.listProfiles": async () => clone(state.profiles),
+    "HostBridge.upsertProfile": async (...args: unknown[]) => {
+      record("HostBridge.upsertProfile", args);
+      const [
+        ,
+        profileId,
+        name,
+        ghConfigDir,
+        gitAuthorName,
+        gitAuthorEmail,
+        sshCommand,
+        instructionsMd,
+        skillsDir,
+        instances,
+      ] = args as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        Array<{
+          providerInstanceId: string;
+          provider: string;
+          displayName: string;
+          homeDir: string;
+          appDataDir: string;
+          sharedDefaultAccount: boolean;
+          defaultModel: string;
+          defaultEffort: string;
+          configJson: string;
+        }>,
+      ];
+      const existing = state.profiles.find((p) => p.profileId === profileId);
+      const now = Date.now();
+      const id = existing?.profileId ?? `prof-${state.profiles.length + 1}`;
+      const saved: ProfileDto = {
+        profileId: id,
+        name,
+        ghConfigDir: ghConfigDir ?? "",
+        gitAuthorName: gitAuthorName ?? "",
+        gitAuthorEmail: gitAuthorEmail ?? "",
+        sshCommand: sshCommand ?? "",
+        instructionsMd: instructionsMd ?? "",
+        skillsDir: skillsDir ?? "",
+        providerInstances: (instances ?? []).map((inst, idx) => ({
+          providerInstanceId: inst.providerInstanceId || `pi-${id}-${idx + 1}`,
+          profileId: id,
+          provider: inst.provider,
+          displayName: inst.displayName,
+          homeDir: inst.homeDir,
+          appDataDir: inst.appDataDir,
+          sharedDefaultAccount: inst.sharedDefaultAccount,
+          defaultModel: inst.defaultModel,
+          defaultEffort: inst.defaultEffort,
+          configJson: inst.configJson || "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        })),
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      };
+      state.profiles = existing
+        ? state.profiles.map((p) => (p.profileId === saved.profileId ? saved : p))
+        : [...state.profiles, saved];
+      return clone(saved);
+    },
+    "HostBridge.deleteProfile": async (...args: unknown[]) => {
+      record("HostBridge.deleteProfile", args);
+      throw new Error("profile is still referenced by workspace 'cluster-platform'");
+    },
+    "HostBridge.openExternalEditor": async (...args: unknown[]) => {
+      record("HostBridge.openExternalEditor", args);
+      return true;
+    },
+    "HostBridge.pickDirectory": async (...args: unknown[]) => {
+      record("HostBridge.pickDirectory", args);
+      const [title] = args as [string];
+      if (title.includes("Repository")) return "/Users/dev/repos/solo-app";
+      return "/Users/dev/CustomDevcroftNext";
+    },
+    "HostBridge.detectEnvironment": async () => ({
+      gitUserName: "Ada Lovelace",
+      gitUserEmail: "ada@example.com",
+      codexAvailable: true,
+      claudeAvailable: true,
+      antigravityAvailable: false,
+      defaultCodexHome: "/Users/dev/.codex",
+      defaultClaudeDir: "/Users/dev/.claude",
+      defaultGhConfigDir: "/Users/dev/.config/gh",
+    }),
+
+    "WorkspaceHost.list": async () => clone(state.workspaces.map((w) => w.summary)),
+    "WorkspaceHost.get": async (wsId: string) => {
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
+      if (!ws) throw new Error(`workspace ${wsId} not found`);
+      return clone(ws);
+    },
+    "WorkspaceHost.create": async (...args: unknown[]) => {
+      record("WorkspaceHost.create", args);
+      const [, profileId, name, urls, routingRulesJson] = args as [string, string, string, string[], string];
+      const ws: WorkspaceDto = {
+        summary: {
+          workspaceId: `ws-${state.workspaces.length + 1}`,
+          profileId,
+          name,
+          repoCount: urls.length,
+          activeTaskCount: 0,
+          attentionCount: 0,
+          runningThreadCount: 0,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        },
+        routingRulesJson,
+        repoIndexMd: "",
+        repoIndexUpdatedAtMs: 0,
+        repos: urls.map((u, idx) => ({
+          workspaceRepoId: `repo-new-${idx}`,
+          repoName: u.split("/").pop()?.replace(/\.git$/, "") || `repo-${idx}`,
+          cloneUrl: u,
+          discoveryRelPath: `repos/repo-${idx}`,
+          defaultBranch: "main",
+          indexedCommitSha: "",
+          removedAtMs: 0,
+          createdAtMs: Date.now(),
+        })),
+        tasks: [],
+        workspaceChats: [],
+      };
+      state.workspaces = [...state.workspaces, ws];
+      return ws;
+    },
+    "WorkspaceHost.delete": async () => true,
+    "WorkspaceHost.addRepo": async (_cmd: string, wsId: string, cloneUrl: string) => {
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      ws.repos = [
+        ...ws.repos,
+        {
+          workspaceRepoId: `repo-added-${ws.repos.length}`,
+          repoName: cloneUrl.split("/").pop()?.replace(/\.git$/, "") || "added",
+          cloneUrl,
+          discoveryRelPath: "repos/added",
+          defaultBranch: "main",
+          indexedCommitSha: "",
+          removedAtMs: 0,
+          createdAtMs: Date.now(),
+        },
+      ];
+      return { ...ws };
+    },
+    "WorkspaceHost.removeRepo": async (_cmd: string, wsId: string, repoId: string) => {
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      ws.repos = ws.repos.filter((r) => r.workspaceRepoId !== repoId);
+      return { ...ws };
+    },
+    "WorkspaceHost.refreshRepoIndex": async (_cmd: string, wsId: string) => {
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      ws.repoIndexMd = "# Refreshed Index";
+      return { ...ws };
+    },
+    "WorkspaceHost.createTask": async (...args: unknown[]) => {
+      record("WorkspaceHost.createTask", args);
+      const [, wsId, title, sourceChatId] = args as [string, string, string, string];
+      const newTaskId = `task-${Object.keys(state.tasks).length + 1}`;
+      const mainConvId = `conv-${newTaskId}`;
+      const now = Date.now();
+      const summary = {
+        taskId: newTaskId,
+        workspaceId: wsId,
+        title,
+        userState: "todo",
+        sourceChatId,
+        cleanupOp: "",
+        cleanupPhase: "active",
+        checkoutReadyCount: 2,
+        checkoutTotalCount: 2,
+        checkoutFailedCount: 0,
+        runningThreadCount: 0,
+        pendingApprovalCount: 0,
+        blockerCount: 0,
+        uncertainCount: 0,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      const taskDto: TaskDto = {
+        summary,
+        taskRelPath: `tasks/${newTaskId}`,
+        mainConversationId: mainConvId,
+        childConversations: [],
+        reviewConversations: [],
+        repos: state.tasks["task-1"].repos.map((r) => ({ ...r, writeLockAttemptId: "", modified: false, linesAdded: 0, linesDeleted: 0 })),
+        artifacts: [],
+        pullRequests: [],
+        driftDisclosures: sourceChatId
+          ? [
+              {
+                workspaceRepoId: "repo-api",
+                repoName: "api",
+                discussedRefName: "main",
+                discussedOid: "aaaa1111",
+                liveRefName: "main",
+                liveOid: "dddd9999",
+                headMoved: true,
+                hasUncommittedChanges: false,
+                summary: "Repository 'api' moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
+              },
+            ]
+          : [],
+      };
+      state.tasks[newTaskId] = taskDto;
+      state.conversations[mainConvId] = {
+        summary: {
+          conversationId: mainConvId,
+          workspaceId: wsId,
+          profileId: "",
+          taskId: newTaskId,
+          parentConversationId: "",
+          pullRequestId: "",
+          kind: "task_main",
+          title,
+          providerInstanceId: "",
+          pinnedRefsJson: "{}",
+          activeAttemptStatus: "unspecified",
+          queuedCount: 0,
+          pendingRequestCount: 0,
+          blocked: false,
+          revision: 0,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        highWaterSeq: 1,
+        items: [],
+        workRequests: [],
+        attempts: [],
+        pendingRequests: [],
+        delegations: [],
+      };
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      ws.tasks = [summary, ...ws.tasks];
+      return taskDto;
+    },
+    "WorkspaceHost.getTask": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
+    "WorkspaceHost.retryTaskCheckouts": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
+    "WorkspaceHost.updateTaskState": async (_cmd: string, _wsId: string, taskId: string, userState: string) => {
+      record("WorkspaceHost.updateTaskState", [taskId, userState]);
+      state.tasks[taskId].summary.userState = userState;
+      return clone(state.tasks[taskId]);
+    },
+    "WorkspaceHost.archiveTask": async (_cmd: string, _wsId: string, taskId: string, confirm: boolean) => {
+      record("WorkspaceHost.archiveTask", [taskId, confirm]);
+      return {
+        taskId,
+        cleanupOp: "archive",
+        cleanupPhase: confirm ? "archived" : "confirming",
+        deleted: false,
+        warnings: confirm
+          ? []
+          : [
+              {
+                workspaceRepoId: "repo-api",
+                repoName: "api",
+                hasUncommittedChanges: true,
+                localOnlyCommitCount: 1,
+              },
+            ],
+      };
+    },
+    "WorkspaceHost.deleteTask": async (_cmd: string, _wsId: string, taskId: string, confirm: boolean) => {
+      record("WorkspaceHost.deleteTask", [taskId, confirm]);
+      return {
+        taskId,
+        cleanupOp: "delete",
+        cleanupPhase: confirm ? "deleted" : "confirming",
+        deleted: confirm,
+        warnings: [],
+      };
+    },
+    "WorkspaceHost.cancelTaskCleanup": async (_wsId: string, taskId: string) => {
+      record("WorkspaceHost.cancelTaskCleanup", [taskId]);
+      state.tasks[taskId].summary.cleanupPhase = "active";
+      state.tasks[taskId].summary.cleanupOp = "";
+      return clone(state.tasks[taskId]);
+    },
+    "WorkspaceHost.getTaskDiff": async (_wsId: string, _taskId: string, mode: string, attemptId: string) => {
+      record("WorkspaceHost.getTaskDiff", [mode, attemptId]);
+      return state.diffs[`${mode}:${attemptId}`] ?? { taskId: _taskId, mode, repos: [] };
+    },
+    "WorkspaceHost.getWorkspaceChatDrift": async (_wsId: string, convId: string) => {
+      return state.chatDrift[convId] ?? { conversationId: convId, attemptId: "", repos: [] };
+    },
+
+    "ThreadHost.listConversations": async () => [],
+    "ThreadHost.getConversation": async (_wsId: string, _profId: string, convId: string) =>
+      clone(state.conversations[convId]),
+    "ThreadHost.createConversation": async (...args: unknown[]) => {
+      record("ThreadHost.createConversation", args);
+      const [, wsId, , , , kind, title, providerInstanceId] = args as string[];
+      const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
+      const snap: ConversationSnapshotDto = {
+        summary: {
+          conversationId: convId,
+          workspaceId: wsId,
+          profileId: "",
+          taskId: "",
+          parentConversationId: "",
+          pullRequestId: "",
+          kind,
+          title,
+          providerInstanceId,
+          pinnedRefsJson: "{}",
+          activeAttemptStatus: "unspecified",
+          queuedCount: 0,
+          pendingRequestCount: 0,
+          blocked: false,
+          revision: 0,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        },
+        highWaterSeq: 1,
+        items: [],
+        workRequests: [],
+        attempts: [],
+        pendingRequests: [],
+        delegations: [],
+      };
+      state.conversations[convId] = snap;
+      return snap;
+    },
+    "ThreadHost.enqueueWork": async (...args: unknown[]) => {
+      record("ThreadHost.enqueueWork", args);
+      const [, , , convId, providerInstanceId, model, effort, , prompt] = args as string[];
+      const conv = state.conversations[convId];
+      if (conv) {
+        conv.summary.providerInstanceId = providerInstanceId;
+        conv.items = [
+          ...conv.items,
+          {
+            itemId: `item-${conv.items.length + 1}`,
+            conversationId: convId,
+            itemSeq: conv.items.length + 1,
+            role: "user",
+            kind: "message",
+            content: prompt,
+            anchorsJson: "[]",
+            attemptId: "att-new",
+            metadataJson: "{}",
+            createdAtMs: Date.now(),
+          },
+        ];
+        conv.workRequests = [
+          ...conv.workRequests,
+          {
+            requestId: `req-${conv.workRequests.length + 1}`,
+            commandId: "cmd",
+            conversationId: convId,
+            sourceKind: "user",
+            providerInstanceId,
+            model,
+            effort,
+            optionsJson: "{}",
+            targetRepos: [],
+            anchorsJson: "[]",
+            prompt,
+            wakeDepth: 0,
+            status: "running",
+            createdAtMs: Date.now(),
+            updatedAtMs: Date.now(),
+          },
+        ];
+      }
+      return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
+    },
+    "ThreadHost.cancelAttempt": async (...args: unknown[]) => {
+      record("ThreadHost.cancelAttempt", args);
+      return { attempt: null, deduplicated: false };
+    },
+    "ThreadHost.retryAttempt": async (...args: unknown[]) => {
+      record("ThreadHost.retryAttempt", args);
+      return { workRequest: null, attempt: null, deduplicated: false };
+    },
+    "ThreadHost.resolveUncertainAttempt": async (...args: unknown[]) => {
+      record("ThreadHost.resolveUncertainAttempt", args);
+      const conv = state.conversations["conv-task-1"];
+      if (conv) {
+        conv.attempts = conv.attempts.map((a) => ({ ...a, status: "interrupted", lockedRepos: [] }));
+      }
+      state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+      return { attempt: null, releasedRepos: ["api"], deduplicated: false };
+    },
+    "ThreadHost.answerRequest": async (...args: unknown[]) => {
+      record("ThreadHost.answerRequest", args);
+      const [, , , rrId, decision, answerJson] = args as string[];
+      const conv = state.conversations["conv-task-1"];
+      const req = conv.pendingRequests.find((r) => r.runtimeRequestId === rrId);
+      conv.pendingRequests = conv.pendingRequests.filter((r) => r.runtimeRequestId !== rrId);
+      return { ...(req ?? {}), status: "answered", decision, answerJson };
+    },
+    "ThreadHost.subscribeEvents": async (
+      wsId: string,
+      _profId: string,
+      scope: string,
+      afterSeq: number,
+      onEvent: (env: EventEnvelopeDto) => void,
+    ) => {
+      record("ThreadHost.subscribeEvents", [wsId, scope, afterSeq]);
+      state.eventHandler = onEvent;
+      return { close: () => {} };
+    },
+
+    "ContentHost.listFiles": async (_wsId: string, scope: string, taskId: string, repoId: string) => {
+      const prefix = `${scope}:${taskId}:${repoId}:`;
+      const entries = Object.keys(state.files)
+        .filter((k) => k.startsWith(prefix))
+        .map((k) => ({ relPath: k.slice(prefix.length), isDir: false, sizeBytes: state.files[k].content.length }));
+      const taskRepo = scope === "task_repo" ? state.tasks[taskId]?.repos.find((r) => r.workspaceRepoId === repoId) : undefined;
+      return {
+        entries,
+        truncated: false,
+        readOnly: !!taskRepo?.writeLockAttemptId,
+        lockedByAttemptId: taskRepo?.writeLockAttemptId ?? "",
+        lockedByConversationId: "",
+      };
+    },
+    "ContentHost.readFile": async (_wsId: string, scope: string, taskId: string, repoId: string, relPath: string) => {
+      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+      const f = state.files[key];
+      if (!f) throw new Error(`file ${relPath} not found`);
+      return {
+        relPath,
+        content: f.content,
+        contentSha256: f.sha,
+        readOnly: !!f.readOnly,
+        lockedByAttemptId: f.lockedByAttemptId ?? "",
+        lockedByConversationId: "",
+      };
+    },
+    "ContentHost.saveFile": async (
+      _cmd: string,
+      _wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      relPath: string,
+      content: string,
+      expectedSha: string,
+    ) => {
+      record("ContentHost.saveFile", [scope, taskId, repoId, relPath, expectedSha]);
+      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+      const existing = state.files[key];
+      if (existing?.readOnly) throw new Error("repo_locked_by_agent");
+      if (existing && expectedSha && existing.sha !== expectedSha) {
+        throw new Error("content_sha256_mismatch");
+      }
+      const nextSha = `sha-saved-${Date.now()}`;
+      state.files[key] = { content, sha: nextSha, readOnly: false, lockedByAttemptId: "" };
+      return { relPath, contentSha256: nextSha, deduplicated: false };
+    },
+
+    "TerminalHost.open": async (
+      scope: string,
+      workspaceId: string,
+      taskId: string,
+      repoName: string,
+      _cwd: string,
+      cols: number,
+      rows: number,
+      label: string,
+    ) => {
+      record("TerminalHost.open", [scope, workspaceId, taskId, repoName, label]);
+      const info: TerminalInfoDto = {
+        terminalId: `term-${state.terminals.length + 1}`,
+        scope,
+        workspaceId,
+        taskId,
+        repoName,
+        cwd: taskId ? `/tmp/ws/tasks/${taskId}/repos/${repoName}` : "/tmp/ws/repos",
+        cols,
+        rows,
+        label,
+        alive: true,
+      };
+      state.terminals = [...state.terminals, info];
+      return info;
+    },
+    "TerminalHost.list": async (workspaceId: string, taskId: string) =>
+      state.terminals.filter(
+        (t) => t.workspaceId === workspaceId && (taskId ? t.taskId === taskId : t.scope === "workspace_root"),
+      ),
+    "TerminalHost.close": async (terminalId: string) => {
+      record("TerminalHost.close", [terminalId]);
+      state.terminals = state.terminals.filter((t) => t.terminalId !== terminalId);
+      return true;
+    },
+  };
+}
+
+test("connects to host, renders task main with fixed provider pill, approval card, and cancel action", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
 
-  const name = "label:Workspace Name";
-  const url = "label:Repository Git URL";
-  const firstRepo = "https://github.com/example/api.git";
-  const secondRepo = "git@github.com:example/web.git";
-  await app.press("label:Workspace");
-  await app.press("label:New Workspace");
-  expect(app.enabled("Create Workspace")).toBe(false);
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Run cargo test in api");
+  expect(app.shows("label:Fixed thread provider: Codex Work")).toBe(true);
 
-  await app.type(name, "Cluster Service");
-  await app.waitFor("A workspace with this name already exists.");
-  await app.clear(name);
-  await app.type(name, "Billing Platform");
-  await app.waitFor("~/devcroft/workspaces/billing-platform");
-  await app.press("label:Profile");
-  await app.press("Personal");
+  await app.press("label:Allow request");
+  await app.waitFor("label:Cancel active run");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(true);
 
-  await app.type(url, "not a repository");
-  await app.press("Add");
-  await app.waitFor("Enter a Git URL or absolute repository path.");
-  await app.clear(url);
-  await app.type(url, firstRepo);
-  await app.submit(url);
-  await app.waitFor("1 added · Git SSH or HTTPS");
-  await app.type(url, firstRepo);
-  await app.press("Add");
-  await app.waitFor("This repository is already added.");
-  await app.press(`label:Remove ${firstRepo}`);
-  await app.waitFor("Git SSH or HTTPS");
-  await app.press("Add");
-  await app.waitFor("1 added · Git SSH or HTTPS");
-  await app.type(url, secondRepo);
-  await app.setViewport(540, 420);
-  await app.scroll("label:Create New Workspace", 220);
-  await app.press("label:Generate initial workspace repository index and AGENTS.md");
-  await app.press("Create Workspace");
-  await app.waitFor("Start a conversation in Billing Platform.");
-  expect(hostConnections).toBe(0);
-
-  await app.setViewport(1100, 740);
-  await app.press("label:Workspace");
-  await app.waitFor("label:Billing Platform");
-  await app.waitFor("2 repos · ~/devcroft/workspaces/billing-platform");
+  await app.press("label:Cancel active run");
+  expect(state.calls.some((c) => c.name === "ThreadHost.cancelAttempt")).toBe(true);
 });
 
-test("sandboxes HTML artifacts without allow-same-origin and parses selection bridge", () => {
+test("shows workspace_chat drift banner and spawns a task carrying source_chat_id and drift disclosures", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Architecture exploration");
+  await app.press("label:Architecture exploration");
+  await app.waitFor("label:Workspace chat status bar");
+  await app.waitFor(
+    "Repository 'api' HEAD on main moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
+  );
+
+  await app.press("label:Create Task from Chat");
+  await app.waitFor("label:New Task");
+  await app.type("label:Task Name", "Follow-up from chat");
+  await app.press("label:New Task >> label:Create Task");
+
+  await app.waitFor("label:Task drift disclosure");
+  expect(
+    state.calls.some(
+      (c) => c.name === "WorkspaceHost.createTask" && c.args[2] === "Follow-up from chat" && c.args[3] === "conv-chat-1",
+    ),
+  ).toBe(true);
+});
+
+test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
+  const state = createFixtureState();
+  state.conversations["conv-task-1"].attempts[0].status = "uncertain";
+  state.conversations["conv-task-1"].pendingRequests = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("label:Uncertain attempt warning");
+  await app.press("label:Resolve uncertain as interrupted");
+  expect(state.calls.some((c) => c.name === "ThreadHost.resolveUncertainAttempt")).toBe(true);
+});
+
+test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows saving unlocked repo", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Task editor");
+  await app.waitFor("label:Write lock warning");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("Read-only (Agent Lock)");
+
+  // Switch to unlocked web repo and open app.ts
+  await app.press("label:Editor repository");
+  await app.press("label:Editor repository: web");
+  await app.waitFor("label:Open file app.ts");
+  await app.press("label:Open file app.ts");
+  await app.waitFor("Editable");
+});
+
+test("opens grouped TaskDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Diff");
+  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Diff file limiter.rs");
+
+  await app.press("label:Uncommitted");
+  await app.waitFor("No uncommitted changes in this task.");
+
+  await app.press("label:Checkpoints");
+  await app.waitFor("label:Select checkpoint attempt");
+  await app.waitFor("label:Diff file limiter.rs");
+  expect(
+    state.calls.some((c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1"),
+  ).toBe(true);
+});
+
+test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("label:Data directory path");
+  expect(app.shows("label:Threads")).toBe(false);
+  expect(app.shows("label:Workspace Repositories")).toBe(false);
+  expect(app.shows("label:Workspace Settings")).toBe(false);
+  await app.press("label:Choose data directory");
+  await app.waitFor("label:Restart host and app");
+  expect(state.calls.some((c) => c.name === "HostBridge.pickDirectory")).toBe(true);
+  expect(
+    state.calls.some((c) => c.name === "HostBridge.setDataDirectory" && c.args[0] === "/Users/dev/CustomDevcroftNext"),
+  ).toBe(true);
+
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Profile Name");
+  await app.press("label:Delete Profile");
+  await app.waitFor("profile is still referenced by workspace 'cluster-platform'");
+});
+
+test("streams live text_delta events and supports retrying a failed request", async () => {
+  const state = createFixtureState();
+  state.conversations["conv-task-1"].workRequests[0].status = "failed";
+  state.conversations["conv-task-1"].attempts[0].status = "failed";
+  state.conversations["conv-task-1"].attempts[0].errorMessage = "provider exited unexpectedly";
+  state.conversations["conv-task-1"].pendingRequests = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Retry last request");
+  await app.press("label:Retry last request");
+  expect(state.calls.some((c) => c.name === "ThreadHost.retryAttempt")).toBe(true);
+
+  // Emit a live streaming delta over the workspace event channel.
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-task-1",
+    kind: "text_delta",
+    payloadJson: JSON.stringify({ conversation_id: "conv-task-1", text: "Streaming live output" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Streaming live output");
+});
+
+test("auto-reloads clean TaskEditor buffer on lock release and shows conflict banner for dirty draft", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Task editor");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("Read-only (Agent Lock)");
+
+  // Simulate lock release + updated file content on disk -> clean buffer auto-reloads & becomes editable.
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: "pub fn check_limit() -> bool {\n    false\n}\n",
+    sha: "sha-api-v2",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  await app.host.send("devcroft:event", {
+    seq: 11,
+    scope: "workspace:ws-1",
+    kind: "task_repo_locks_changed",
+    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Editable");
+
+  // Edit buffer locally (dirty) while disk changes again -> non-destructive Compare/Reload/Keep banner appears.
+  await app.type("label:Code editor: limiter.rs", "// local draft\n");
+  await app.waitFor("Modified");
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: "pub fn check_limit() -> bool {\n    // disk v3\n    false\n}\n",
+    sha: "sha-api-v3",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  await app.host.send("devcroft:event", {
+    seq: 12,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Dirty draft conflict banner");
+  await app.press("label:Reload from disk");
+  await app.waitFor("Editable");
+});
+
+test("opens dual-scope TaskTerminal and WorkspaceTerminal backed by TerminalHost", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Terminal");
+  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Task terminal agent lock badge");
+  expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "task_scoped")).toBe(true);
+
+  await app.press("label:Open terminal");
+  await app.waitFor("label:Workspace Terminal");
+  expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
+});
+
+test("archive task dialog previews dirty repo warnings before confirming", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Archive task");
+  await app.waitFor("Local work will be discarded:");
+  await app.press("label:Confirm Archive Task");
+  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveTask" && c.args[1] === true)).toBe(true);
+});
+
+test("walks a new user through 2-step onboarding: storage + profile/providers -> 1-repo workspace", async () => {
+  const state = createFixtureState();
+  state.profiles = [];
+  state.workspaces = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Welcome to Devcroft Next");
+  await app.waitFor("label:Onboarding storage folder");
+  // Empty workspace sidebar stays tucked away during onboarding.
+  expect(app.shows("label:New conversation")).toBe(false);
+
+  // Pick a custom storage folder inline during profile setup.
+  await app.press("label:Browse onboarding storage folder");
+  await app.waitFor("label:Restart for new storage folder");
+  expect(
+    state.calls.some((c) => c.name === "HostBridge.setDataDirectory" && c.args[0] === "/Users/dev/CustomDevcroftNext"),
+  ).toBe(true);
+
+  // Save profile with detected providers and advance to Step 2.
+  await app.press("label:Save profile and continue");
+  await app.waitFor("label:Onboarding workspace name");
+  expect(state.calls.some((c) => c.name === "HostBridge.upsertProfile" && c.args[2] === "Personal")).toBe(true);
+
+  // Browse a single local repository and create the first workspace.
+  await app.press("label:Browse local repository");
+  await app.waitFor("solo-app");
+  await app.press("label:Create first workspace");
+  await app.waitFor("Start exploring solo-app or create a task.");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "WorkspaceHost.create" &&
+        c.args[2] === "solo-app" &&
+        Array.isArray(c.args[3]) &&
+        c.args[3].length === 1 &&
+        c.args[3][0] === "/Users/dev/repos/solo-app",
+    ),
+  ).toBe(true);
+});
+
+test("shows per-repository clone progress (Cloned, Failed) in the repository list", async () => {
+  const state = createFixtureState();
+  state.workspaces = [];
+
+  const mocks = buildNativeMocks(state);
+  mocks["WorkspaceHost.create"] = async () => {
+    throw new Error("clone failed for repo-two");
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("label:Onboarding workspace name");
+  await app.type("label:Onboarding repository URL", "git@github.com:org/repo-one.git");
+  await app.press("label:Add onboarding repository");
+  await app.type("label:Onboarding repository URL", "git@github.com:org/repo-two.git");
+  await app.press("label:Add onboarding repository");
+
+  await app.press("label:Create first workspace");
+  await app.waitFor("label:Cloning: repo-one");
+  await app.waitFor("label:Queued: repo-two");
+  await app.waitFor("clone failed for repo-two");
+
+  // Deliver live per-repo progress events and verify each repository row updates its icon.
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "host:workspace_clone",
+    kind: "workspace_repo_clone_progress",
+    payloadJson: JSON.stringify({
+      clone_url: "git@github.com:org/repo-one.git",
+      repo_name: "repo-one",
+      index: 0,
+      total: 2,
+      phase: "completed",
+    }),
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "host:workspace_clone",
+    kind: "workspace_repo_clone_progress",
+    payloadJson: JSON.stringify({
+      clone_url: "git@github.com:org/repo-two.git",
+      repo_name: "repo-two",
+      index: 1,
+      total: 2,
+      phase: "cloning",
+    }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("label:Cloned: repo-one");
+  await app.waitFor("label:Cloning: repo-two");
+});
+
+test("resubscribes workspace event stream after resnapshotRequired and stream error", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  const initialSubs = state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents").length;
+  expect(initialSubs).toBeGreaterThanOrEqual(1);
+
+  // Track seq cursor then trigger resnapshotRequired -> must resubscribe from seq 0.
+  await app.host.send("devcroft:event", {
+    seq: 42,
+    scope: "workspace:ws-1",
+    kind: "task_updated",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "workspace:ws-1",
+    kind: "resnapshot",
+    payloadJson: JSON.stringify({ reason: "lagged" }),
+    resnapshotRequired: true,
+  });
+  await app.waitUntil(
+    () => state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents").length > initialSubs,
+  );
+  const afterResnap = state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents");
+  expect(afterResnap[afterResnap.length - 1].args[2]).toBe(0);
+
+  // Track seq 55 then simulate stream error / EOF -> reconnects with afterSeq 55.
+  await app.host.send("devcroft:event", {
+    seq: 55,
+    scope: "workspace:ws-1",
+    kind: "task_updated",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:stream_error", { message: "stream_closed" });
+  await app.waitUntil(
+    () => state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents").length > afterResnap.length,
+    { timeout: 2500 },
+  );
+  const afterReconnect = state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents");
+  expect(afterReconnect[afterReconnect.length - 1].args[2]).toBe(55);
+});
+
+test("cancelling Archive or Delete cleanup dialog calls CancelTaskCleanup to restore active state", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Archive task");
+  await app.waitFor("Local work will be discarded:");
+  await app.press("label:Cancel cleanup");
+  await app.waitFor("label:Archive task");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(1);
+
+  await app.press("label:Delete task");
+  await app.waitFor("All task checkouts are clean with no local-only commits.");
+  await app.press("label:Cancel cleanup");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(2);
+});
+
+test("keepDraft rebases savedContent onto disk version in both TaskEditor and RepositoryView", async () => {
+  const state = createFixtureState();
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: "A",
+    sha: "sha-A",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  state.files["workspace_root::repo-api:README.md"] = {
+    content: "A",
+    sha: "sha-ws-A",
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // 1. TaskEditor scope: saved "A" -> type "C" ("CA") -> disk becomes "CA" (sha-CA) -> Keep draft rebases savedContent to "CA" -> no longer Modified!
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("Editable");
+
+  await app.type("label:Code editor: limiter.rs", "C");
+  await app.waitFor("Modified");
+
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: "CA",
+    sha: "sha-CA",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  await app.host.send("devcroft:event", {
+    seq: 20,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Dirty draft conflict banner");
+  await app.press("label:Keep draft");
+  // Because savedContent was rebased onto diskContent ("CA"), matching draft clears Modified state.
+  await app.waitFor("Editable");
+  expect(app.shows("Modified")).toBe(false);
+
+  // Also verify saving a kept draft when disk diverges ("B") uses the rebased disk SHA ("sha-B").
+  await app.type("label:Code editor: limiter.rs", "X");
+  await app.waitFor("Modified");
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: "B",
+    sha: "sha-B",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  await app.host.send("devcroft:event", {
+    seq: 21,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Dirty draft conflict banner");
+  await app.press("label:Keep draft");
+  await app.waitFor("Modified");
+  await app.press("label:Save file");
+  await app.waitFor("Editable");
+  expect(
+    state.calls.some((c) => c.name === "ContentHost.saveFile" && c.args[0] === "task_repo" && c.args[4] === "sha-B"),
+  ).toBe(true);
+
+  // 2. RepositoryView scope: return to main layout to access sidebar, then repeat for workspace_root repo file.
+  await app.press("label:Back to conversation");
+  await app.waitFor("label:Workspace Repositories");
+  await app.press("label:Workspace Repositories");
+  await app.press("label:api");
+  await app.waitFor("label:Open repo file README.md");
+  await app.press("label:Open repo file README.md");
+  await app.waitFor("Workspace Root");
+
+  await app.type("label:Repository code editor: README.md", "C");
+  await app.waitFor("Modified");
+
+  state.files["workspace_root::repo-api:README.md"] = {
+    content: "CA",
+    sha: "sha-ws-CA",
+  };
+  await app.host.send("devcroft:event", {
+    seq: 22,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Repository dirty draft conflict banner");
+  await app.press("label:Keep repository draft");
+  await app.waitUntil(() => !app.shows("Modified"));
+  expect(app.shows("Modified")).toBe(false);
+});
+
+test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses after switching", async () => {
+  const state = createFixtureState();
+  const ws2: WorkspaceDto = {
+    summary: {
+      workspaceId: "ws-2",
+      profileId: "prof-1",
+      name: "payments-platform",
+      repoCount: 0,
+      activeTaskCount: 0,
+      attentionCount: 0,
+      runningThreadCount: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    },
+    routingRulesJson: "{}",
+    repoIndexMd: "",
+    repoIndexUpdatedAtMs: 0,
+    repos: [],
+    tasks: [],
+    workspaceChats: [],
+  };
+  state.workspaces.push(ws2);
+
+  let releaseStaleWs1: (() => void) | undefined;
+  let ws1Calls = 0;
+  const mocks = buildNativeMocks(state);
+  const origWsGet = mocks["WorkspaceHost.get"];
+  mocks["WorkspaceHost.get"] = async (wsId: string) => {
+    if (wsId === "ws-1") {
+      ws1Calls += 1;
+      if (ws1Calls === 2) {
+        await new Promise<void>((resolve) => { releaseStaleWs1 = resolve; });
+      }
+    }
+    return origWsGet(wsId);
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  // Trigger a refresh of ws-1 (which will stall on releaseStaleWs1).
+  void app.host.send("devcroft:event", {
+    seq: 30,
+    scope: "workspace:ws-1",
+    kind: "task_updated",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => !!releaseStaleWs1);
+
+  // Switch to ws-2 while ws-1 refresh is still in flight.
+  await app.press("label:Workspace");
+  await app.press("label:payments-platform");
+  await app.waitFor("Start exploring payments-platform or create a task.");
+
+  // Now complete the stale ws-1 response -> active workspace must stay payments-platform!
+  releaseStaleWs1?.();
+  await app.wait(30);
+  expect(app.shows("Start exploring payments-platform or create a task.")).toBe(true);
+});
+
+test("preserves created task and reuses enqueue command_id when initial enqueue fails in CreateTaskDialog", async () => {
+  const state = createFixtureState();
+  let failEnqueueOnce = true;
+  const mocks = buildNativeMocks(state);
+  const origEnqueue = mocks["ThreadHost.enqueueWork"];
+  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+    if (failEnqueueOnce) {
+      failEnqueueOnce = false;
+      state.calls.push({ name: "ThreadHost.enqueueWork", args });
+      throw new Error("transient host timeout");
+    }
+    return origEnqueue(...args);
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New conversation");
+  await app.press("label:New Task");
+  await app.waitFor("label:Task Name");
+  await app.type("label:Task Name", "Idempotent Task");
+  await app.type("label:Initial Prompt", "Implement feature safely");
+  await app.press("label:New Task >> label:Create Task");
+  await app.waitFor("transient host timeout");
+  await app.waitFor("Retry Initial Prompt");
+
+  // Retry: must NOT call createTask a second time and must reuse the same enqueue command_id!
+  await app.press("label:New Task >> label:Create Task");
+  await app.waitFor("Idempotent Task");
+
+  const createCalls = state.calls.filter((c) => c.name === "WorkspaceHost.createTask");
+  const enqueueCalls = state.calls.filter((c) => c.name === "ThreadHost.enqueueWork");
+  expect(createCalls.length).toBe(1);
+  expect(enqueueCalls.length).toBe(2);
+  expect(enqueueCalls[0].args[0]).toBe(enqueueCalls[1].args[0]);
+});
+
+test("encodes question answers as JSON strings matching Codex adapter expectations", async () => {
+  const state = createFixtureState();
+  state.conversations["conv-task-1"].pendingRequests = [
+    {
+      runtimeRequestId: "rr-q1",
+      attemptId: "att-1",
+      conversationId: "conv-task-1",
+      nativeRequestId: "native-q1",
+      kind: "question",
+      title: "Which database should we target?",
+      detail: "Pick one option or type a custom engine.",
+      options: ["Postgres", "SQLite"],
+      status: "pending",
+      decision: "",
+      answerJson: "",
+      createdAtMs: Date.now(),
+      resolvedAtMs: 0,
+    },
+  ];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Which database should we target?");
+  await app.press("label:Answer: Postgres");
+  const ansCall = state.calls.find((c) => c.name === "ThreadHost.answerRequest");
+  expect(ansCall).toBeDefined();
+  expect(ansCall?.args[5]).toBe(JSON.stringify("Postgres"));
+});
+
+test("discards stale TaskDiff responses when switching diff modes out of order", async () => {
+  const state = createFixtureState();
+  let stallNextAgainstBase = false;
+  const releaseAgainstBase: Array<() => void> = [];
+  const mocks = buildNativeMocks(state);
+  const origDiff = mocks["WorkspaceHost.getTaskDiff"];
+  mocks["WorkspaceHost.getTaskDiff"] = async (wsId: string, taskId: string, mode: string, attemptId: string) => {
+    if (mode === "against_base" && stallNextAgainstBase) {
+      stallNextAgainstBase = false;
+      await new Promise<void>((resolve) => { releaseAgainstBase.push(resolve); });
+    }
+    return origDiff(wsId, taskId, mode, attemptId);
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Diff");
+  await app.waitFor("label:Diff file limiter.rs");
+
+  // Trigger a slow Against base refresh via file_saved, then switch to Uncommitted before it resolves.
+  stallNextAgainstBase = true;
+  const evDone = app.host.send("devcroft:event", {
+    seq: 40,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => releaseAgainstBase.length > 0);
+
+  await app.press("label:Uncommitted");
+  await app.waitFor("No uncommitted changes in this task.");
+
+  // Now resolve the earlier slow Against base response -> Uncommitted view must NOT be overwritten!
+  for (const release of releaseAgainstBase) release();
+  await evDone;
+  await app.wait(30);
+  expect(app.shows("No uncommitted changes in this task.")).toBe(true);
+  expect(app.shows("label:Diff file limiter.rs")).toBe(false);
+});
+
+test("parses Git unified diffs with mnemonic prefixes and quoted non-ASCII filenames", () => {
+  const mnemonicAndUtf8 = [
+    "diff --git c/src/notes.txt i/src/notes.txt",
+    "index 1111111..2222222 100644",
+    "--- c/src/notes.txt",
+    "+++ i/src/notes.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    'diff --git "a/docs/caf\\303\\251.txt" "b/docs/caf\\303\\251.txt"',
+    "new file mode 100644",
+    "--- /dev/null",
+    '+++ "b/docs/caf\\303\\251.txt"',
+    "@@ -0,0 +1 @@",
+    "+bonjour",
+  ].join("\n");
+
+  const files = parseUnifiedPatch({
+    workspaceRepoId: "repo-1",
+    repoName: "api",
+    baseOid: "aaa",
+    headOid: "bbb",
+    unifiedPatch: mnemonicAndUtf8,
+    linesAdded: 2,
+    linesDeleted: 1,
+    dirty: true,
+  });
+
+  expect(files.map((f) => f.path)).toEqual(["src/notes.txt", "docs/café.txt"]);
+  expect(files.map((f) => f.name)).toEqual(["notes.txt", "café.txt"]);
+});
+
+test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero repositories", async () => {
+  const state = createFixtureState();
+  state.workspaces[0].repos = [];
+  state.workspaces[0].summary.repoCount = 0;
+  state.files["workspace_root:::AGENTS.md"] = {
+    content: "# Workspace rules\n",
+    sha: "sha-agents-1",
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace Repositories");
+  await app.waitFor("label:Workspace Root");
+  await app.waitFor("label:Open repo file AGENTS.md");
+  await app.press("label:Open repo file AGENTS.md");
+  await app.waitFor("# Workspace rules");
+
+  await app.type("label:Repository code editor: AGENTS.md", "Keep it simple.\n");
+  await app.waitFor("label:Save repository file");
+  await app.press("label:Save repository file");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "ContentHost.saveFile"
+        && c.args[0] === "workspace_root"
+        && c.args[2] === ""
+        && c.args[3] === "AGENTS.md",
+    ),
+  ).toBe(true);
+});
+
+test("sandboxed artifact bridge builds hardened srcdoc and parses selection messages", () => {
   const html = buildArtifactHostHtml(SAMPLE_ARTIFACT_INNER_HTML);
   expect(html).toContain('sandbox="allow-scripts"');
   expect(html).not.toContain("allow-same-origin");
-
-  const valid = parseArtifactMessage(
+  const parsed = parseArtifactMessage(
     JSON.stringify({
       channel: "devcroft-artifact-v1",
       kind: "selection",
-      quote: "Milestone 1",
-      elementSelector: "h2#spike-heading",
-      tag: "h2",
+      elementSelector: "#hero",
+      quote: "Hello",
+      tag: "div",
       sandboxIsolated: true,
     }),
   );
-  expect(valid).toEqual({
-    channel: "devcroft-artifact-v1",
-    kind: "selection",
-    quote: "Milestone 1",
-    elementSelector: "h2#spike-heading",
-    tag: "h2",
-    sandboxIsolated: true,
-  });
-  expect(parseArtifactMessage('{"channel":"other"}')).toBeNull();
-});
-
-test("keeps an approved agent consistent across the inspector, timeline, and Agents", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Review & Approve");
-  await app.press("label:Approve request");
-  expect(app.shows("label:Approve request")).toBe(false);
-  expect(app.shows("label:Task inspector >> label:Review & Approve")).toBe(false);
-  await app.press("Back to conversation");
-  await app.press("label:Open thread: Fix AES-GCM cookie padding & parity tests");
-  expect(app.shows("label:Approve request")).toBe(false);
-
-  await app.press("label:Agents");
-  await app.press("Running 3");
-  await app.waitFor("Fix AES-GCM cookie padding & parity tests");
-});
-
-test("collapses each task inspector section independently and keeps its state when reopened", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 1050, platform: "macos" });
-  const inspector = "label:Task inspector";
-  const sections = [
-    ["Modified repositories", "cluster-service"],
-    ["Threads & Reviews", "Main"],
-    ["Artifacts", "Token Encryption Flow"],
-    ["Pull requests", "#74 · cluster-service"],
-  ];
-
-  for (const [section, row] of sections) {
-    await app.waitFor(`${inspector} >> label:${row}`);
-    const trigger = `${inspector} >> label:${section}`;
-    await app.press(trigger);
-    expect(app.accessibility(trigger)?.expanded).toBe(false);
-    expect(app.shows(`${inspector} >> label:${row}`)).toBe(false);
+  expect(parsed?.kind).toBe("selection");
+  if (parsed?.kind === "selection") {
+    expect(parsed.elementSelector).toBe("#hero");
   }
-
-  await app.press("label:Toggle task inspector");
-  expect(app.shows(inspector)).toBe(false);
-  await app.press("label:Toggle task inspector");
-  await app.press(`${inspector} >> label:Artifacts`);
-  await app.waitFor(`${inspector} >> label:Token Encryption Flow`);
-  expect(app.shows(`${inspector} >> label:Main`)).toBe(false);
-  expect(app.shows(`${inspector} >> label:#74 · cluster-service`)).toBe(false);
-});
-
-test("creates a demo child from the inspector and returns to Main", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const inspector = "label:Task inspector";
-
-  await app.press(`${inspector} >> label:Threads & Reviews`);
-  await app.press("label:New child thread");
-  expect(app.enabled("Create Child Thread")).toBe(false);
-  await app.type("label:Thread Name", "Compare staging logs");
-  await app.type("label:Initial Prompt", "Check the staging rollout output.");
-  await app.press("Create Child Thread");
-  await app.waitFor("Check the staging rollout output.");
-  await app.waitFor(`${inspector} >> label:Compare staging logs`);
-  await app.press(`${inspector} >> label:Main`);
-  await app.waitFor("label:Message");
-});
-
-test("opens a repository-scoped review from its inspector row", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const dialog = "label:Start Independent Review";
-
-  await app.press("label:Review: cluster-service");
-  await app.waitFor(`${dialog} >> text:cluster-service`);
-  expect(app.shows(`${dialog} >> text:qdrant-cloud-config`)).toBe(false);
-  await app.press("Cancel");
-
-  await app.press("label:Review");
-  await app.waitFor(`${dialog} >> text:qdrant-cloud-config`);
-});
-
-test("jumps from a completed agent to its owning task", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Agents");
-  await app.press("Completed 4");
-  await app.press("label:Jump to thread: Implement Read-Only Share Link for Drafts");
-  await app.waitFor("#71");
-  expect(app.shows("#74")).toBe(false);
-});
-
-test("creates a task and starts an independent review using demo state", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:New conversation");
-  await app.press("label:New Task");
-  expect(app.enabled("Create Task")).toBe(false);
-  await app.type("label:Task Name", "Review staging rollout");
-  await app.type("label:Initial Prompt", "Check the demo configuration.");
-  await app.press("Create Task");
-  await app.waitFor("label:Review staging rollout");
-  await app.waitFor("Check the demo configuration.");
-
-  await app.press("label:Review");
-  await app.clear("label:Review Focus");
-  await app.type("label:Review Focus", "Focus on the staging route.");
-  await app.press("Start Review");
-  await app.waitFor("Focus on the staging route.");
-  await app.press("label:Agents");
-  await app.press("Running 3");
-  await app.waitFor("label:Jump to thread: Independent review");
-});
-
-test("keeps PR comment counts in sync when resolving comments", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Pull Requests");
-  await app.waitFor("2 unresolved");
-  await app.press("label:Resolve comment");
-  await app.waitFor("1 unresolved");
-  expect(app.shows("2 unresolved")).toBe(false);
-
-  await app.press("label:Threads");
-  expect(app.shows("2 unresolved")).toBe(false);
-});
-
-test("paginates the global inbox and keeps read notifications in All", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const ci = "label:PR #74 · 2 draft comments ready & CI green";
-  const build = "label:qdrant-web-ui · Storybook Chromatic build passed";
-
-  await app.press("label:Inbox");
-  await app.waitFor("1–6 of 14");
-  expect(app.enabled("label:Previous inbox page")).toBe(false);
-  await app.press("label:Next inbox page");
-  await app.waitFor("7–12 of 14");
-  await app.press("label:Inbox page 3");
-  await app.waitFor("13–14 of 14");
-  expect(app.enabled("label:Next inbox page")).toBe(false);
-
-  await app.press("label:Unread inbox notifications");
-  await app.waitFor("1–6 of 6");
-  await app.press(build);
-  await app.waitFor("1–5 of 5");
-  expect(app.shows(build)).toBe(false);
-  await app.press(ci);
-  await app.waitFor("Migrate CreateEphemeralDashboardToken RPC");
-  expect(app.shows("Global Inbox")).toBe(false);
-
-  await app.press("label:Inbox");
-  await app.waitFor("1–4 of 4");
-  await app.press("Mark all read");
-  await app.waitFor("No unread notifications");
-  expect(app.enabled("Mark all read")).toBe(false);
-  await app.press("label:All inbox notifications");
-  await app.waitFor("1–6 of 14");
-  expect(app.shows(ci)).toBe(true);
-  expect(app.shows(build)).toBe(true);
-
-  await app.setViewport(540, 420);
-  await app.press("label:Next inbox page");
-  await app.waitFor("7–12 of 14");
-  await app.scroll("label:Inbox notifications", 300);
-  await app.press("label:Token service contract review completed");
-});
-
-test("keeps the demo terminal sessions separate and available when reopened", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const prompt = "label:Terminal command";
-
-  await app.press("label:Open terminal");
-  await app.waitFor("~/devcroft/workspaces/cluster-service/repos (workspace root)");
-  await app.press("label:Run pwd");
-  await app.waitFor("$ pwd");
-
-  await app.press("label:Global (~)");
-  await app.waitFor("~ (home directory)");
-  expect(app.shows("$ pwd")).toBe(false);
-  await app.type(prompt, "help");
-  await app.submit(prompt);
-  await app.waitFor("$ help");
-
-  await app.keyboard.press("mod+`");
-  expect(app.shows(prompt)).toBe(false);
-  await app.press("label:Open terminal");
-  await app.waitFor("$ help");
-  await app.press("label:Workspace Root");
-  await app.waitFor("$ pwd");
-  expect(app.shows("$ help")).toBe(false);
-  await app.press("label:Clear terminal");
-  expect(app.shows("$ pwd")).toBe(false);
-  await app.press("label:Global (~)");
-  await app.waitFor("$ help");
-  await app.keyboard.press("escape");
-  expect(app.shows(prompt)).toBe(false);
-
-  await app.setViewport(540, 420);
-  await app.press("label:Open terminal");
-  await app.press("label:Workspace Root");
-  for (let index = 0; index < 6; index++) await app.press("label:Run git status");
-  expect(app.layout(prompt)?.clipped).toBe(false);
-  await app.type(prompt, "pwd");
-  await app.submit(prompt);
-  await app.waitFor("$ pwd");
-  await app.keyboard.press("escape");
-  await app.keyboard.press("mod+j");
-  await app.waitFor("label:Search Quick Switcher");
-});
-
-test("docks a demo terminal with sessions for the current task's modified repositories", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const prompt = "label:Task terminal command";
-  const picker = "label:Task terminal repository";
-  const testCommand = "$ go test ./internal/auth/... -v";
-  const root = "~/devcroft/workspaces/cluster-service/tasks";
-
-  await app.press("label:Terminal");
-  await app.waitFor(prompt);
-  await app.waitFor(testCommand);
-  await app.waitFor("Agent lock · Fix AES-GCM cookie padding & parity tests");
-  expect(app.shows("label:Message")).toBe(true);
-  expect(app.shows("label:Terminal command")).toBe(false);
-  await app.type(prompt, "git status -sb");
-  await app.submit(prompt);
-  await app.waitFor("## devcroft-next/task-74");
-  await app.type(prompt, "pwd");
-
-  await app.press(picker);
-  await app.waitFor("label:Terminal repository: cluster-service");
-  expect(app.shows("label:Terminal repository: shared-proto")).toBe(false);
-  await app.press("label:Terminal repository: qdrant-cloud-config");
-  await app.waitFor(`${root}/task-74/repos/qdrant-cloud-config (devcroft-next/task-74)`);
-  expect(app.value(prompt)).toBe("");
-  expect(app.shows(testCommand)).toBe(false);
-  expect(app.shows("Agent lock · Fix AES-GCM cookie padding & parity tests")).toBe(false);
-  await app.type(prompt, "pwd");
-  await app.submit(prompt);
-  await app.waitFor("$ pwd");
-
-  await app.press("label:Open terminal");
-  await app.waitFor("label:Workspace Root");
-  await app.press("label:Close terminal");
-  await app.waitFor("$ pwd");
-  await app.press("label:Close task terminal");
-  expect(app.shows(prompt)).toBe(false);
-  await app.press("label:Terminal");
-  await app.waitFor("$ pwd");
-  await app.press("label:Clear task terminal");
-  expect(app.shows("$ pwd")).toBe(false);
-
-  await app.press(picker);
-  await app.press("label:Terminal repository: cluster-service");
-  await app.waitFor(testCommand);
-  expect(app.value(prompt)).toBe("pwd");
-
-  await app.press("label:Add per-account rate limiting to token RPC");
-  await app.waitFor(`${root}/task-72/repos/cluster-service (devcroft-next/task-72)`);
-  expect(app.value(prompt)).toBe("");
-  expect(app.shows(testCommand)).toBe(false);
-  await app.press("label:Architecture brainstorm: ephemeral dashboard tokens");
-  expect(app.shows(prompt)).toBe(false);
-  await app.press("label:Migrate “CreateEphemeralDashboardToken” RPC");
-  await app.waitFor(testCommand);
-
-  await app.press("label:New conversation");
-  await app.press("label:New Task");
-  await app.type("label:Task Name", "Task without changes");
-  await app.press("Create Task");
-  await app.waitFor("This task has no modified repositories.");
-  expect(app.shows(picker)).toBe(false);
-  expect(app.shows(prompt)).toBe(false);
-});
-
-test("reveals the task terminal prompt when restoring a long repository transcript", async () => {
-  const app = await open("./App.tsx", { width: 540, height: 420, platform: "macos" });
-  const prompt = "label:Task terminal command";
-  const picker = "label:Task terminal repository";
-
-  await app.press("label:Terminal");
-  for (let index = 0; index < 6; index++) {
-    await app.type(prompt, "git status");
-    await app.submit(prompt);
-  }
-  expect(app.layout(prompt)?.clipped).toBe(false);
-
-  await app.press(picker);
-  await app.press("label:Terminal repository: qdrant-cloud-config");
-  await app.press(picker);
-  await app.press("label:Terminal repository: cluster-service");
-  expect(app.layout(prompt)?.clipped).toBe(false);
-
-  await app.press("label:Close task terminal");
-  await app.press("label:Terminal");
-  expect(app.layout(prompt)?.clipped).toBe(false);
-});
-
-test("resizes the task terminal and restores its height when reopened or relaunched", async () => {
-  const options = { width: 1440, height: 900, platform: "macos" as const };
-  const app = await open("./App.tsx", options);
-  const pane = "label:Task terminal panel";
-  const handle = "label:Resize task terminal";
-  const prompt = "label:Task terminal command";
-
-  await app.press("label:Terminal");
-  const initialHeight = app.layout(pane)!.height;
-  await app.drag(handle, { y: -100 });
-  expect(app.layout(pane)?.height).toBe(initialHeight + 100);
-  await app.drag(handle, { y: 40 });
-  const height = initialHeight + 60;
-  expect(app.layout(pane)?.height).toBe(height);
-
-  await app.press("label:Close task terminal");
-  expect(app.shows(handle)).toBe(false);
-  await app.press("label:Terminal");
-  expect(app.layout(pane)?.height).toBe(height);
-
-  const relaunched = await open("./App.tsx", { ...options, storage: app.storage() });
-  await relaunched.press("label:Terminal");
-  expect(relaunched.layout(pane)?.height).toBe(height);
-
-  await relaunched.setViewport(540, 420);
-  expect(relaunched.layout(pane)!.height).toBeLessThan(height);
-  expect(relaunched.layout(prompt)?.clipped).toBe(false);
-  await relaunched.setViewport(options.width, options.height);
-  expect(relaunched.layout(pane)?.height).toBe(height);
-
-  await relaunched.drag(handle, { y: 350 });
-  expect(relaunched.layout(pane)?.height).toBe(112);
-  expect(relaunched.layout(prompt)?.clipped).toBe(false);
-});
-
-test("jumps to threads and demo surfaces from the Quick Switcher", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const search = "label:Search Quick Switcher";
-
-  await app.keyboard.press("mod+j");
-  await app.waitFor(search);
-  await app.keyboard.press("down");
-  await app.keyboard.press("enter");
-  await app.waitFor("label:Approve request");
-
-  await app.press("label:Quick Switcher");
-  await app.type(search, "task diff");
-  await app.submit(search);
-  await app.waitFor("Against base");
-
-  await app.keyboard.press("mod+j");
-  await app.type(search, "cookie payload");
-  await app.submit(search);
-  await app.waitFor("Artifact Chat");
-
-  await app.keyboard.press("mod+j");
-  await app.type(search, "pr #19");
-  await app.submit(search);
-  await app.waitFor("PR Review Chat");
-
-  await app.keyboard.press("mod+j");
-  await app.type(search, "terminal");
-  await app.submit(search);
-  await app.waitFor("label:Terminal command");
-  expect(app.shows(search)).toBe(false);
-
-  await app.keyboard.press("mod+j");
-  await app.type(search, "nothing matches this");
-  await app.waitFor("No matching destinations");
-  await app.clear(search);
-  await app.type(search, "wiki");
-  await app.submit(search);
-  await app.waitFor("Dashboard token migration · Runbook");
-});
-
-test("shows only the selected model's reasoning efforts and keeps changes in its thread", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Reasoning effort: High");
-  await app.press("label:Max");
-  await app.waitFor("label:Reasoning effort: Max");
-
-  await app.press("label:Model");
-  await app.waitFor("Thread provider");
-  expect(app.shows("label:GPT-5.4 Codex")).toBe(false);
-  await app.type("label:Search models", "sonnet");
-  expect(app.shows("label:Claude Opus 4.6")).toBe(false);
-  await app.press("label:Claude Sonnet 4.6");
-  await app.press("label:Reasoning effort: High");
-  expect(app.shows("label:Max")).toBe(false);
-  await app.press("label:Low");
-
-  await app.press("label:Model");
-  await app.press("label:Claude Opus 4.6");
-  await app.waitFor("label:Reasoning effort: Low");
-
-  await app.press("label:Model");
-  await app.press("label:Claude Haiku 4.5");
-  await app.waitFor("label:Reasoning effort: Fixed");
-  expect(app.enabled("label:Reasoning effort: Fixed")).toBe(false);
-
-  await app.press("label:Add per-account rate limiting to token RPC");
-  await app.waitFor("label:Reasoning effort: High");
-  await app.press("label:Migrate “CreateEphemeralDashboardToken” RPC");
-  await app.waitFor("label:Reasoning effort: Fixed");
-});
-
-test("uses the agent selected at creation as the new conversation's model and provider", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const dialog = "label:New Task";
-
-  await app.press("label:New conversation");
-  await app.press("label:New Task");
-  await app.type("label:Task Name", "Audit access rules");
-  await app.waitFor("devcroft/audit-access-rules");
-  await app.press(`${dialog} >> label:OpenAI Codex`);
-  await app.waitFor(`${dialog} >> label:GPT-5.4 Codex`);
-  expect(app.shows(`${dialog} >> label:Task effort: Max`)).toBe(false);
-  await app.press(`${dialog} >> label:Task effort: Medium`);
-  await app.press("Create Task");
-
-  await app.waitFor("label:Reasoning effort: Medium");
-  await app.waitFor("Codex (GPT-5.4 Codex)");
-  await app.press("label:Model");
-  await app.waitFor("label:GPT-5.4 Codex");
-  expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
-});
-
-test("opens the lock-aware task editor with explorer, tabs, lock banner, and side-by-side thread", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Editor");
-  await app.waitFor("label:Task editor");
-  expect(app.shows("label:Search conversations")).toBe(false);
-  await app.waitFor("label:Write lock warning");
-  await app.waitFor("Read-only (Agent Lock)");
-  await app.waitFor("internal/auth/public_ephemeral_dashboard_token_service.go");
-  await app.waitFor("label:Task thread panel");
-
-  await app.press("label:Close tab cipher.go");
-  expect(app.shows("label:Tab cipher.go")).toBe(false);
-  await app.press("label:Open file cipher.go");
-  await app.waitFor("label:Tab cipher.go");
-  await app.waitFor("internal/auth/cipher.go");
-
-  await app.press("label:Folder internal/auth");
-  expect(app.shows("label:Open file cipher.go")).toBe(false);
-  await app.press("label:Folder internal/auth");
-  await app.waitFor("label:Open file cipher.go");
-
-  await app.press("label:Editor repository");
-  await app.press("label:Editor repository: qdrant-cloud-config");
-  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
-  await app.waitFor("Editable");
-  expect(app.shows("label:Write lock warning")).toBe(false);
-
-  await app.press("label:Editor repository");
-  await app.press("label:Editor repository: cluster-service");
-  await app.waitFor("label:Write lock warning");
-  await app.press("label:Open holding thread");
-  await app.waitFor("label:Approve request");
-
-  await app.press("label:Active side thread");
-  await app.press("label:Side thread: Main");
-  await app.type("label:Thread side message", "Double check the 15m TTL constant");
-  await app.submit("label:Thread side message");
-  await app.waitFor("Double check the 15m TTL constant");
-
-  await app.press("label:Thread");
-  await app.waitFor("label:Message");
-  await app.waitFor("Double check the 15m TTL constant");
-  expect(app.shows("label:Search conversations")).toBe(true);
-});
-
-test("opens the task editor for a specific repository and toggles the side thread panel", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Editor: qdrant-cloud-config");
-  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
-  expect(app.shows("label:Write lock warning")).toBe(false);
-  expect(app.shows("label:Task thread panel")).toBe(true);
-
-  await app.press("label:Toggle task thread panel");
-  expect(app.shows("label:Task thread panel")).toBe(false);
-  await app.press("label:Toggle task thread panel");
-  expect(app.shows("label:Task thread panel")).toBe(true);
-
-  await app.setViewport(720, 600);
-  await app.waitFor("label:Back to conversation");
-  expect(app.layout("label:Back to conversation")?.clipped).toBe(false);
-});
-
-test("opens the multi-repo task diff view, switches modes, references files, and jumps to editor", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Diff");
-  await app.waitFor("label:Task diff");
-  expect(app.shows("label:Search conversations")).toBe(false);
-  await app.waitFor("Diff · cluster-service");
-  await app.waitFor("+166");
-  await app.waitFor("-22");
-  await app.waitFor("label:Diff file public_ephemeral_dashboard_token_service.go");
-  await app.waitFor("label:Diff file routing-rules.patch.yaml");
-  await app.waitFor("label:Task thread panel");
-
-  await app.press("label:Diff file routing-rules.patch.yaml");
-  await app.waitFor("Diff · qdrant-cloud-config");
-  await app.waitFor("clusters/prod/routing-rules.patch.yaml");
-
-  await app.press("label:Uncommitted");
-  await app.waitFor("@@ working tree changes @@");
-  await app.press("label:Checkpoints");
-  await app.waitFor("devcroft-next/task-74 · checkpoint 9b42e10");
-  await app.press("label:Against base");
-  await app.waitFor("@@ -12,9 +12,15 @@ spec.routes");
-
-  await app.press("label:Diff repository qdrant-cloud-config");
-  expect(app.shows("label:Diff file routing-rules.patch.yaml")).toBe(false);
-  await app.press("label:Diff repository qdrant-cloud-config");
-  await app.waitFor("label:Diff file routing-rules.patch.yaml");
-
-  await app.press("label:Reference diff in chat");
-  expect(app.value("label:Thread side message")).toBe("@qdrant-cloud-config/clusters/prod/routing-rules.patch.yaml ");
-
-  await app.press("label:Open in task editor");
-  await app.waitFor("label:Task editor");
-  await app.waitFor("deploy/traefik/dashboard-token-route.yaml");
-  expect(app.shows("label:Write lock warning")).toBe(false);
-});
-
-test("opens the task diff scoped to a specific repository from the inspector", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Diff: qdrant-cloud-config");
-  await app.waitFor("label:Task diff");
-  await app.waitFor("Diff · qdrant-cloud-config");
-  await app.waitFor("clusters/prod/routing-rules.patch.yaml");
-
-  await app.press("label:Thread");
-  await app.waitFor("label:Message");
-  expect(app.shows("label:Search conversations")).toBe(true);
-});
-
-test("launches an independent review from the review dialog and addresses findings in Main", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const dialog = "label:Start Independent Review";
-
-  await app.press("label:Review");
-  await app.waitFor(dialog);
-  await app.waitFor("Fresh Context · Disposable Snapshot (no implementation history)");
-  await app.waitFor(`${dialog} >> text:f82c10e`);
-  await app.waitFor(`${dialog} >> text:9f8e7d6`);
-  await app.waitFor(`${dialog} >> text:3b7a114`);
-
-  await app.press(`${dialog} >> label:Anthropic Claude`);
-  await app.waitFor(`${dialog} >> label:Claude Opus 4.6`);
-  await app.press(`${dialog} >> label:OpenAI Codex`);
-  await app.waitFor(`${dialog} >> label:GPT-5.4 Codex`);
-  await app.press(`${dialog} >> label:Review effort: XHigh`);
-  await app.press(`${dialog} >> label:Review effort: High`);
-
-  await app.press("label:Start Review");
-  await app.waitFor("label:Independent review thread");
-  await app.waitFor("Security boundaries review");
-  await app.waitFor("Independent Review (no impl history)");
-  await app.waitFor("Codex (GPT-5.4 Codex) · Independent Reviewer");
-  await app.waitFor("label:Task inspector >> label:Security boundaries review");
-
-  await app.type("label:Message", "Can we test skew handling with a mocked clock?");
-  await app.submit("label:Message");
-  await app.waitFor("Can we test skew handling with a mocked clock?");
-
-  await app.press("label:Address findings in Main");
-  expect(app.shows("label:Independent review thread")).toBe(false);
-  expect(app.value("label:Message")).toBe("Address the findings from Security boundaries review.");
-});
-
-test("navigates Artifacts, Pull Requests, Repositories, and Settings tabs with interactive demo state", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Artifacts >> nth=0");
-  await app.waitFor("label:Artifact viewer");
-  await app.waitFor("Artifact Chat");
-  await app.press("label:Reference in chat");
-  expect(app.value("label:Artifact chat message")).toBe("@Token Encryption Flow (AES-256-GCM Seal) ");
-  await app.press("label:Source");
-  await app.waitFor("label:Artifact source: Token Encryption Flow");
-  await app.press("label:Preview");
-  await app.press("label:Explain Artifact");
-  await app.waitFor("Explain Token Encryption Flow.");
-
-  await app.press("label:Pull Requests");
-  await app.waitFor("label:Pull request review");
-  await app.waitFor("PR #74 Review Chat");
-  await app.waitFor("0/3 viewed");
-  await app.press("label:Mark public_ephemeral_dashboard_token_service.go viewed");
-  await app.waitFor("1/3 viewed");
-  expect(app.shows("label:public_ephemeral_dashboard_token_service.go line 42 del")).toBe(false);
-  await app.press("label:Mark public_ephemeral_dashboard_token_service.go viewed");
-  await app.waitFor("0/3 viewed");
-  await app.waitFor("label:public_ephemeral_dashboard_token_service.go line 42 del");
-  await app.press("label:Approve PR");
-  await app.waitFor("label:PR Approved");
-
-  await app.press("label:Repositories");
-  await app.waitFor("label:Repository editor");
-  await app.waitFor("Writable");
-  await app.waitFor("internal/auth/public_ephemeral_dashboard_token_service.go");
-  await app.press("label:Sync all");
-  await app.waitFor("label:Synced");
-
-  await app.press("label:Workspace Settings");
-  await app.waitFor("Bound Profile");
-  await app.waitFor("~/.devcroft/profiles/work/claude");
-  await app.press("label:Personal Profile");
-  await app.waitFor("~/.devcroft/profiles/personal/claude");
-  await app.press("label:Save changes");
-});
-
-test("selects PR diff lines, drafts and queues inline comments, and attaches chat reference chips", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Pull Requests");
-  await app.waitFor("label:Pull request review");
-
-  await app.press("label:public_ephemeral_dashboard_token_service.go line 42 del");
-  await app.press("label:public_ephemeral_dashboard_token_service.go line 44 add");
-  await app.waitFor("label:Selected lines bar");
-  await app.waitFor("Selected L42-L44");
-  await app.waitFor("Reference (3)");
-
-  await app.press("label:Add line comment");
-  await app.waitFor("label:Draft comment editor");
-  await app.type("label:Draft review comment", "This is sample comment");
-  await app.press("label:Add Draft Comment");
-
-  await app.waitFor("label:Pending GitHub review bar");
-  await app.waitFor("1 comment queued in pending GitHub review (not posted yet).");
-  await app.waitFor("label:Your Draft L42-L44");
-  await app.waitFor("1 draft");
-
-  await app.press("label:Unqueue draft L42-L44");
-  expect(app.shows("label:Pending GitHub review bar")).toBe(false);
-  await app.press("label:Queue draft L42-L44");
-  await app.waitFor("label:Pending GitHub review bar");
-
-  await app.press("label:Approve & Submit");
-  expect(app.shows("label:Pending GitHub review bar")).toBe(false);
-  await app.waitFor("label:PR Approved");
-  await app.waitFor("This is sample comment");
-
-  await app.press("label:public_ephemeral_dashboard_token_service.go line 42 del");
-  await app.press("label:public_ephemeral_dashboard_token_service.go line 44 add");
-  await app.waitFor("label:Selected lines bar");
-  await app.press("label:Reference in chat");
-  expect(app.shows("label:Selected lines bar")).toBe(false);
-  await app.waitFor("label:Chat reference: public_ephemeral_dashboard_token_service.go L42-L44");
-
-  await app.press("label:Remove reference public_ephemeral_dashboard_token_service.go L42-L44");
-  expect(app.shows("label:Chat reference: public_ephemeral_dashboard_token_service.go L42-L44")).toBe(false);
-});
-
-test("navigates PR files from the file tree and jumps to unresolved comments without switching tabs", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Pull Requests");
-  await app.waitFor("label:Pull request review");
-
-  await app.press("label:PR tree folder internal/auth");
-  expect(app.shows("label:PR file cipher.go")).toBe(false);
-  await app.press("label:PR tree folder internal/auth");
-  await app.waitFor("label:PR file cipher.go");
-
-  await app.press("label:Toggle cipher_test.go");
-  expect(app.shows("label:cipher_test.go line 1 add")).toBe(false);
-  await app.press("label:PR file cipher_test.go");
-  await app.waitFor("label:cipher_test.go line 1 add");
-  expect(app.layout("label:Toggle cipher_test.go")?.clipped).toBe(false);
-
-  await app.press("label:Toggle cipher.go");
-  expect(app.shows("label:PR comment card sarah-m")).toBe(false);
-  await app.press("label:PR unresolved tab");
-  await app.press("label:Unresolved comment by sarah-m");
-  await app.waitFor("label:PR comment card sarah-m");
-  expect(app.shows("label:Unresolved comment by alex-k")).toBe(true);
-  expect(app.layout("label:PR comment card sarah-m")?.clipped).toBe(false);
-});
-
-test("creates a workspace with repository indexing enabled and opens the read-only setup chat", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:Workspace");
-  await app.press("label:New Workspace");
-  await app.waitFor("~/devcroft/workspaces/untitled-workspace");
-  await app.waitFor("Inherited by new chats & tasks");
-  await app.type("label:Workspace Name", "test-2");
-  await app.press("label:Default model");
-  await app.chooseMenuItem("GPT-5.4 Codex");
-  await app.press("label:Default reasoning effort");
-  await app.chooseMenuItem("Medium");
-  await app.waitFor("label:Indexing model");
-
-  await app.press("label:Generate initial workspace repository index and AGENTS.md");
-  expect(app.shows("label:Indexing model")).toBe(false);
-  await app.press("label:Generate initial workspace repository index and AGENTS.md");
-  await app.waitFor("label:Indexing model");
-
-  await app.type("label:Repository Git URL", "git@github.com:org/test-2.git");
-  await app.submit("label:Repository Git URL");
-  await app.press("Create Workspace");
-
-  await app.waitFor("Workspace setup & repository index");
-  await app.waitFor("read-only");
-  await app.waitFor("1 repo indexed · read-only");
-  await app.waitFor("Explore repository topology");
-  await app.waitFor("Inspect generated AGENTS.md");
-
-  await app.press("label:New conversation");
-  await app.press("label:New Workspace Chat");
-  await app.waitFor("GPT-5.4 Codex");
-  await app.waitFor("label:Reasoning effort: Medium");
-});
-
-test("creates a numbered task from the New Task dialog with worktree bootstrap and empty inspector sections", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-  const dialog = "label:New Task";
-
-  await app.press("label:New conversation");
-  await app.press("label:New Task");
-  await app.waitFor("devcroft/new-task");
-  await app.waitFor("Starts the Main thread");
-  await app.waitFor("Fixed effort");
-  await app.waitFor(`${dialog} >> label:Task effort: XHigh`);
-  await app.waitFor(`${dialog} >> label:Task effort: Max`);
-
-  await app.type("label:Task Name", "Test task");
-  await app.waitFor("devcroft/test-task");
-  await app.type("label:Initial Prompt", "Some task related prompt");
-  await app.press("Create Task");
-
-  await app.waitFor("Task #75");
-  await app.waitFor("#75");
-  await app.waitFor("Some task related prompt");
-  await app.waitFor("Claude (Claude Opus 4.6)");
-  await app.waitFor("4 tool calls · isolated worktree ready");
-  await app.waitFor("No repositories modified yet");
-  await app.waitFor("No linked artifacts yet");
-  await app.waitFor("Delegate parallel Child thread");
-  await app.waitFor("Start Independent Review");
-});
-
-test("starts a workspace chat directly without a dialog and lets the user pick a model in the thread", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos" });
-
-  await app.press("label:New conversation");
-  await app.press("label:New Workspace Chat");
-  expect(app.shows("Start Chat")).toBe(false);
-  await app.waitFor("read-only");
-  await app.waitFor("Write a message to start the conversation.");
-
-  await app.press("label:Model");
-  await app.press("label:GPT-5.4 Codex");
-  await app.type("label:Message", "How do cluster-service and shared-proto interact?");
-  await app.submit("label:Message");
-  await app.waitFor("label:How do cluster-service and shared-proto interact?");
-
-  await app.press("label:Model");
-  await app.waitFor("Thread provider");
-  expect(app.shows("label:Claude Sonnet 4.6")).toBe(false);
 });

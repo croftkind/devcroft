@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::Context;
 use devcroft_next_protocol::v1::{
-    FileScope, ReadFileRequest, ReadFileResponse, SaveFileRequest, SaveFileResponse,
-    WorkspaceFileRef,
+    FileEntry, FileScope, ListFilesRequest, ListFilesResponse, ReadFileRequest, ReadFileResponse,
+    SaveFileRequest, SaveFileResponse, WorkspaceFileRef,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -314,6 +314,128 @@ impl ContentManager {
                     locked_by_conversation_id: String::new(),
                 })
             })
+    }
+
+    pub fn list_files(&self, req: &ListFilesRequest) -> Result<ListFilesResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let scope = FileScope::try_from(req.scope).map_err(|_| {
+            HostError::InvalidArgument(format!("invalid FileScope value {}", req.scope))
+        })?;
+        if scope == FileScope::Unspecified {
+            return Err(HostError::InvalidArgument(
+                "file scope is required".to_owned(),
+            ));
+        }
+        let max_entries = if req.max_entries <= 0 {
+            1000usize
+        } else {
+            (req.max_entries as usize).min(5000)
+        };
+        let prefix_components = if req.rel_prefix.is_empty() {
+            Vec::new()
+        } else {
+            parse_safe_rel_path(&req.rel_prefix)?
+        };
+        let ws_db = self.registry.open(&workspace_id)?;
+
+        match scope {
+            FileScope::Unspecified => unreachable!(),
+            FileScope::TaskRepo => {
+                let task_id =
+                    require_text(&req.task_id, "task_id is required for FILE_SCOPE_TASK_REPO")?
+                        .to_owned();
+                let workspace_repo_id = require_text(
+                    &req.workspace_repo_id,
+                    "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
+                )?
+                .to_owned();
+                self.checkout_io_locks.with_repo_io_locks(
+                    &workspace_id,
+                    &task_id,
+                    std::slice::from_ref(&workspace_repo_id),
+                    || {
+                        let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                        if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task '{task_id}' checkouts are unavailable while cleanup_phase is '{}'",
+                                state.cleanup_phase
+                            )));
+                        }
+                        if state.checkout_phase != "ready" {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                                state.checkout_phase
+                            )));
+                        }
+                        let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
+                        let (entries, truncated) = walk_safe_files(
+                            &ws_db,
+                            &repo_root,
+                            &prefix_components,
+                            max_entries,
+                            false,
+                        )?;
+                        let read_only =
+                            state.cleanup_phase != "active" || state.locked_by_attempt_id.is_some();
+                        Ok(ListFilesResponse {
+                            entries,
+                            truncated,
+                            read_only,
+                            locked_by_attempt_id: state.locked_by_attempt_id.unwrap_or_default(),
+                            locked_by_conversation_id: state
+                                .locked_by_conversation_id
+                                .unwrap_or_default(),
+                        })
+                    },
+                )
+            }
+            FileScope::WorkspaceRoot => {
+                if !req.task_id.trim().is_empty() {
+                    return Err(HostError::InvalidArgument(
+                        "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                    ));
+                }
+                let repo_id_trimmed = req.workspace_repo_id.trim();
+                if !repo_id_trimmed.is_empty() {
+                    let workspace_repo_id = repo_id_trimmed.to_owned();
+                    return self.workspaces.with_repo_locks(
+                        &workspace_id,
+                        std::slice::from_ref(&workspace_repo_id),
+                        || {
+                            let discovery_rel_path =
+                                load_active_repo_discovery_rel_path(&ws_db, &workspace_repo_id)?;
+                            let root_dir = ws_db.workspace_dir().join(discovery_rel_path);
+                            let (entries, truncated) = walk_safe_files(
+                                &ws_db,
+                                &root_dir,
+                                &prefix_components,
+                                max_entries,
+                                false,
+                            )?;
+                            Ok(ListFilesResponse {
+                                entries,
+                                truncated,
+                                read_only: false,
+                                locked_by_attempt_id: String::new(),
+                                locked_by_conversation_id: String::new(),
+                            })
+                        },
+                    );
+                }
+                self.with_workspace_root_lock(&workspace_id, || {
+                    let root_dir = ws_db.workspace_dir().to_path_buf();
+                    let (entries, truncated) =
+                        walk_safe_files(&ws_db, &root_dir, &prefix_components, max_entries, true)?;
+                    Ok(ListFilesResponse {
+                        entries,
+                        truncated,
+                        read_only: false,
+                        locked_by_attempt_id: String::new(),
+                        locked_by_conversation_id: String::new(),
+                    })
+                })
+            }
+        }
     }
 
     pub fn save_file(&self, req: SaveFileRequest) -> Result<SaveFileResponse, HostError> {
@@ -1359,4 +1481,115 @@ fn atomic_write_file(
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     format!("{digest:x}")
+}
+
+fn is_skipped_list_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | ".next" | "dist" | "build" | "__pycache__" | ".venv"
+    )
+}
+
+fn walk_safe_files(
+    ws_db: &WorkspaceDb,
+    root_dir: &Path,
+    prefix_components: &[String],
+    max_entries: usize,
+    filter_workspace_root_entries: bool,
+) -> Result<(Vec<FileEntry>, bool), HostError> {
+    ensure_root_dir_safe(ws_db, root_dir)?;
+    let mut start_dir = root_dir.to_path_buf();
+    for seg in prefix_components {
+        if filter_workspace_root_entries && is_forbidden_workspace_root_entry(seg) {
+            return Err(HostError::InvalidArgument(format!(
+                "path '{}' is not accessible via FILE_SCOPE_WORKSPACE_ROOT",
+                prefix_components.join("/")
+            )));
+        }
+        start_dir.push(seg);
+        let meta = match fs::symlink_metadata(&start_dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), false));
+            }
+            Err(err) => return Err(HostError::from(err)),
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(HostError::InvalidArgument(format!(
+                "prefix '{}' is not a real directory",
+                prefix_components.join("/")
+            )));
+        }
+    }
+
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut stack: Vec<(PathBuf, String, bool)> = vec![(
+        start_dir,
+        prefix_components.join("/"),
+        prefix_components.is_empty(),
+    )];
+
+    while let Some((dir, rel_prefix, at_root)) = stack.pop() {
+        let read_dir = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(HostError::from(err)),
+        };
+        let mut children: Vec<(String, PathBuf)> = Vec::new();
+        for entry in read_dir {
+            let entry = entry.map_err(HostError::from)?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if is_skipped_list_dir(&name) {
+                continue;
+            }
+            if at_root
+                && filter_workspace_root_entries
+                && (is_forbidden_workspace_root_entry(&name) || name.eq_ignore_ascii_case("repos"))
+            {
+                continue;
+            }
+            children.push((name, entry.path()));
+        }
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut subdirs = Vec::new();
+        for (name, path) in children {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let rel_path = if rel_prefix.is_empty() {
+                name
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if meta.is_dir() {
+                subdirs.push((path, rel_path, false));
+            } else if meta.is_file() {
+                if entries.len() >= max_entries {
+                    truncated = true;
+                    break;
+                }
+                entries.push(FileEntry {
+                    rel_path,
+                    is_dir: false,
+                    size_bytes: meta.len() as i64,
+                });
+            }
+        }
+        if truncated {
+            break;
+        }
+        for sub in subdirs.into_iter().rev() {
+            stack.push(sub);
+        }
+    }
+
+    entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok((entries, truncated))
 }

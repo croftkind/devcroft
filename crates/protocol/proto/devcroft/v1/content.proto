@@ -42,6 +42,29 @@ message SaveFileResponse {
   bool deduplicated = 3;
 }
 
+message FileEntry {
+  string rel_path = 1;
+  bool is_dir = 2;
+  int64 size_bytes = 3;
+}
+
+message ListFilesRequest {
+  string workspace_id = 1;
+  FileScope scope = 2;
+  string task_id = 3;
+  string workspace_repo_id = 4;
+  string rel_prefix = 5;
+  int32 max_entries = 6;
+}
+
+message ListFilesResponse {
+  repeated FileEntry entries = 1;
+  bool truncated = 2;
+  bool read_only = 3;
+  string locked_by_attempt_id = 4;
+  string locked_by_conversation_id = 5;
+}
+
 message ArtifactRecord {
   string artifact_id = 1;
   string workspace_id = 2;
@@ -202,6 +225,7 @@ message SubmitPrReviewResponse {
 service WorkspaceContentService {
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
   rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
   rpc UpsertArtifact(UpsertArtifactRequest) returns (GetArtifactResponse);

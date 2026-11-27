@@ -1,235 +1,494 @@
-import { Scroll, Text, View, batch, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
-import { Button, Dialog, Input, Menu, MenuItem } from "nsh/base";
-import { workspacePath, type Conversation, type InspectorItem, type PreviewWorkspace } from "./workspacePreview";
+import { Scroll, Text, View, batch, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Button, Dialog, Menu, MenuItem } from "nsh/base";
+import {
+  GhosttyTerminal,
+  TerminalHost,
+  type TaskDto,
+  type TerminalInfoDto,
+  type WorkspaceSummaryDto,
+} from "devcroft-next/native";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
 
 export const terminalShortcut = "mod+`";
 
-type TerminalEntry = { command: string; output: string };
-const globalSession = Symbol("global terminal");
-const quickCommands = ["ls -1", "git status", "pwd"];
-const tabClass = "h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#1e1e23] selected:bg-[#212126] focus-visible:bg-[#282831]";
-const commandClass = "h-[22px] justify-center rounded-md border border-[#28282e] bg-[#17171b] px-1.5 hover:bg-[#222229] focus-visible:border-[#729ce3]";
-const clearClass = "h-6 shrink-0 justify-center rounded px-1 hover:bg-[#222229] focus-visible:bg-[#27272f]";
-const testCommand = "go test ./internal/auth/... -v";
-const testOutput = "--- PASS: TestCookieCipherMatchesPython (0.01s)\n--- PASS: TestCreateEphemeralDashboardToken (0.04s)\nPASS  ok  qdrant.io/cluster-service/internal/auth  0.182s";
+type GhosttyTerminalRef = {
+  focus(): void;
+  sendText(text: string): Promise<boolean>;
+  text(): Promise<string>;
+  reset(): void;
+};
 
-function commandOutput(command: string, cwd: string, directories: string[], branch?: string) {
-  const status = "## main...origin/main";
-  const missingRepository = "fatal: not a git repository";
-  switch (command) {
-    case "pwd": return cwd;
-    case "ls":
-    case "ls -1": return directories.map((name) => `${name}/`).join("   ");
-    case "git status": {
-      if (!branch) return missingRepository;
-      const tracking = branch === "main" ? "\nYour branch is up to date with 'origin/main'.\n" : "";
-      return `On branch ${branch}${tracking}\nNothing to commit, working tree clean`;
-    }
-    case "git status -sb": return branch === "main" ? status : branch ? `## ${branch}` : missingRepository;
-    case "help": return "Demo commands: ls -1, git status, git status -sb, pwd, clear";
-    default: {
-      const repository = /^git -C ([^\s]+) status -sb$/.exec(command)?.[1];
-      return branch === "main" && repository && directories.includes(repository) ? status : "Command unavailable in demo terminal.";
-    }
-  }
-}
+const tabClass =
+  "h-6 shrink-0 flex-row items-center gap-1.5 rounded-md border border-transparent px-2 hover:bg-[#1e1e23] selected:border-[#30303a] selected:bg-[#212128]";
 
-function createTerminalSession(
-  session: () => string | symbol,
-  initialEntries: () => TerminalEntry[],
-  outputFor: (command: string) => string,
-) {
-  const sessions = signal(new Map<string | symbol, { entries: TerminalEntry[]; draft: string }>());
-  const current = () => sessions().get(session()) ?? { entries: initialEntries(), draft: "" };
-  let input: InputRef | undefined;
+export function WorkspaceTerminal(props: {
+  open: boolean;
+  workspace: WorkspaceSummaryDto | null;
+  onClose: () => void;
+}) {
+  const terminals = signal<TerminalInfoDto[]>([]);
+  const activeId = signal<string>("");
+  const status = signal("detached");
+  const loading = signal(false);
+  const error = signal("");
+  let termRef: GhosttyTerminalRef | undefined;
 
-  const revealPrompt = () => input?.reveal({ vertical: "end", animated: false });
-  const focusPrompt = () => {
-    input?.focus();
-    revealPrompt();
-  };
-  const setInput = (node: InputRef | undefined) => {
-    input = node;
-    revealPrompt();
-  };
-  const update = (changes: Partial<ReturnType<typeof current>>) => {
-    sessions.update((previous) => new Map(previous).set(session(), { ...current(), ...changes }));
-  };
-  const clear = () => {
-    update({ entries: [] });
-    focusPrompt();
-  };
-  const run = (raw: string) => {
-    const command = raw.trim();
-    if (!command) return;
-    update({ entries: command === "clear" ? [] : [...current().entries, { command, output: outputFor(command) }], draft: "" });
-    focusPrompt();
-  };
-  return { current, run, clear, focusPrompt, revealPrompt, setInput, setDraft: (draft: string) => update({ draft }) };
-}
-
-function TerminalTranscript(props: { label: string; promptLabel: string; heading: string; placeholder: string; session: ReturnType<typeof createTerminalSession> }) {
-  return (
-    <Scroll class="min-h-0 flex-1" contentClass="gap-1 px-3 py-3" accessibilityLabel={props.label}>
-      <Text class="font-mono text-xs text-[#81818f]">{props.heading}</Text>
-      {props.session.current().entries.map(({ command, output }) => (
-        <View selectable class="gap-1">
-          <Text class="font-mono text-xs text-[#dedee6]">$ {command}</Text>
-          {output && output.split("\n").map((line) => (
-            <Text class="font-mono text-xs" style={{ color: /^(## |--- PASS:)/.test(line) ? "#62c99d" : "#a3a3b1" }}>{line}</Text>
-          ))}
-        </View>
-      ))}
-      <View class="flex-row items-center gap-1.5">
-        <Text class="font-mono text-xs text-[#62c99d]">$</Text>
-        <Input ref={props.session.setInput} accessibilityLabel={props.promptLabel} autoFocus autoCorrect={false} submitBehavior="submit"
-          class="h-6 min-w-0 flex-1 font-mono text-xs text-[#ededf2] placeholder:text-[#676775]" value={props.session.current().draft}
-          placeholder={props.placeholder} onChange={({ value }) => props.session.setDraft(value)} onSubmit={({ text }) => props.session.run(text)} />
-      </View>
-    </Scroll>
+  const activeTerminal = computed(() =>
+    terminals().find((t) => t.terminalId === activeId()) ?? terminals()[0],
   );
-}
 
-export function WorkspaceTerminal(props: { open: boolean; workspace: PreviewWorkspace; repositories: string[]; onClose: () => void }) {
-  const global = signal(false);
-  const session = () => global() ? globalSession : props.workspace.id;
-  const cwd = () => global() ? "~" : `${workspacePath(props.workspace)}/repos`;
-  const directories = () => global() ? ["Desktop", "Documents", "devcroft"] : props.repositories;
-  const terminal = createTerminalSession(session, () => session() === "cluster-service" ? [
-    { command: "ls -1", output: commandOutput("ls -1", cwd(), directories(), "main") },
-    { command: "git -C cluster-service status -sb", output: "## main...origin/main" },
-  ] : [], (command) => commandOutput(command, cwd(), directories(), global() ? undefined : "main"));
-  const selectScope = (next: boolean) => batch(() => {
-    global.set(next);
-    terminal.focusPrompt();
+  const openNewTab = async () => {
+    const ws = props.workspace;
+    if (!ws || loading()) return;
+    loading.set(true);
+    error.set("");
+    try {
+      const idx = terminals().length + 1;
+      const created = await TerminalHost.open(
+        "workspace_root",
+        ws.workspaceId,
+        "",
+        "",
+        "",
+        110,
+        32,
+        `ws-${idx}`,
+      );
+      batch(() => {
+        terminals.update((prev) => [...prev.filter((t) => t.terminalId !== created.terminalId), created]);
+        activeId.set(created.terminalId);
+      });
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      loading.set(false);
+    }
+  };
+
+  const syncTabs = async (workspaceId: string) => {
+    loading.set(true);
+    error.set("");
+    try {
+      const list = await TerminalHost.list(workspaceId, "");
+      const rootTerms = list.filter((t) => t.scope === "workspace_root" && t.alive);
+      if (rootTerms.length > 0) {
+        batch(() => {
+          terminals.set(rootTerms);
+          if (!rootTerms.some((t) => t.terminalId === activeId())) {
+            activeId.set(rootTerms[0].terminalId);
+          }
+        });
+      } else {
+        const created = await TerminalHost.open(
+          "workspace_root",
+          workspaceId,
+          "",
+          "",
+          "",
+          110,
+          32,
+          "ws-1",
+        );
+        batch(() => {
+          terminals.set([created]);
+          activeId.set(created.terminalId);
+        });
+      }
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      loading.set(false);
+    }
+  };
+
+  const closeTab = async (terminalId: string) => {
+    try {
+      await TerminalHost.close(terminalId);
+      batch(() => {
+        const next = terminals().filter((t) => t.terminalId !== terminalId);
+        terminals.set(next);
+        if (activeId() === terminalId) {
+          activeId.set(next[0]?.terminalId ?? "");
+        }
+      });
+    } catch (err) {
+      error.set(String(err));
+    }
+  };
+
+  effect(() => {
+    const wsId = props.workspace?.workspaceId;
+    if (props.open && wsId) {
+      void syncTabs(wsId);
+    }
   });
 
   return (
-    <Dialog accessibilityLabel="Terminal" open={props.open} animation="fade" class="absolute inset-0 items-center justify-center"
-      backdropClass="bg-[#00000099]" onOpen={terminal.focusPrompt}
-      onOpenChange={({ open }) => { if (!open) props.onClose(); }}>
-      <View class="overflow-hidden rounded-xl border border-[#33333a] bg-[#101013] shadow-xl"
-        style={{ width: Math.min(1140, windowSize().width - 32), height: Math.min(740, windowSize().height - 56) }}>
+    <Dialog
+      accessibilityLabel="Workspace Terminal"
+      open={props.open}
+      animation="fade"
+      class="absolute inset-0 items-center justify-center"
+      backdropClass="bg-[#00000099]"
+      onOpen={() => termRef?.focus()}
+      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+    >
+      <View
+        class="overflow-hidden rounded-xl border border-[#33333a] bg-[#0e0e11] shadow-xl"
+        style={{ width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
+      >
         <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#27272c] bg-[#121215] px-3">
-          <View class="shrink-0 flex-row items-center gap-0.5 rounded-lg border border-[#28282e] p-0.5">
-            <Button accessibilityLabel="Workspace Root" selected={!global()} class={tabClass} onPress={() => selectScope(false)}>
-              <StatusDot color="#5cbc92" />
-              <Text class={`text-[11px] ${global() ? "text-[#9999a7]" : "text-[#f1f1f4]"}`}>Workspace Root</Text>
-            </Button>
-            <Button accessibilityLabel="Global (~)" selected={global()} class={tabClass} onPress={() => selectScope(true)}>
-              <Icon name="terminal" size={11} />
-              <Text class={`text-[11px] ${global() ? "text-[#f1f1f4]" : "text-[#9999a7]"}`}>Global (~)</Text>
-            </Button>
+          <View class="shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#28282e] bg-[#17171c] px-2 py-1">
+            <StatusDot color="#5cbc92" />
+            <Text class="text-[11px] font-medium text-[#f1f1f4]">Workspace Root</Text>
           </View>
-          <View class="h-4 w-px shrink-0 bg-[#26262b]" />
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9292a2]">{cwd()}</Text>
-          {!global() && <View class="shrink-0 flex-row items-center gap-1 rounded border border-[#2b2b30] px-1.5 py-0.5">
-            <Icon name="branch" size={10} />
-            <Text class="font-mono text-[10px] text-[#9393a1]">main</Text>
-          </View>}
-          <Button accessibilityLabel="Clear terminal" class={clearClass} onPress={terminal.clear}>
-            <Text class="text-[11px] text-[#a7a7b4]">Clear</Text>
+          <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1">
+            {() => terminals().map((term) => {
+              const selected = () => activeTerminal()?.terminalId === term.terminalId;
+              return (
+                <View class="flex-row items-center">
+                  <Button
+                    accessibilityLabel={`Workspace terminal tab ${term.label || term.terminalId}`}
+                    selected={selected()}
+                    onPress={() => activeId.set(term.terminalId)}
+                    class={tabClass}
+                  >
+                    <Icon name="terminal" size={11} color={selected() ? "#62c99d" : "#8b8b99"} />
+                    <Text class={`font-mono text-[11px] ${selected() ? "text-[#f1f1f4]" : "text-[#9999a7]"}`}>
+                      {term.label || term.terminalId.slice(0, 8)}
+                    </Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel={`Close workspace terminal tab ${term.label || term.terminalId}`}
+                    onPress={() => void closeTab(term.terminalId)}
+                    class="ml-0.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d]"
+                  >
+                    <Icon name="close" size={9} color="#858594" />
+                  </Button>
+                </View>
+              );
+            })}
+          </Scroll>
+          <Button
+            accessibilityLabel="New workspace terminal tab"
+            disabled={!props.workspace || loading()}
+            onPress={() => void openNewTab()}
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d35] bg-[#17171d] px-2 hover:bg-[#23232b] disabled:opacity-45"
+          >
+            <Icon name="plus" size={10} color="#62c99d" />
+            <Text class="text-[11px] text-[#d8d8e2]">Tab</Text>
           </Button>
+          <Text class="shrink-0 font-mono text-[10px] text-[#848494]">{status()}</Text>
           <IconButton label="Close terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
         </View>
-        <TerminalTranscript label="Terminal transcript" promptLabel="Terminal command" session={terminal}
-          heading={`${cwd()} (${global() ? "home directory" : "workspace root"})`}
-          placeholder={global() ? "Run command in ~..." : `Run command in ${props.workspace.name}/repos...`} />
-        <View class="h-9 shrink-0 flex-row items-center gap-1.5 border-t border-[#27272c] bg-[#121215] px-3">
-          {quickCommands.map((command) => (
-            <Button accessibilityLabel={`Run ${command}`} class={commandClass} onPress={() => terminal.run(command)}>
-              <Text class="font-mono text-[10px] text-[#a5a5b3]">{command}</Text>
-            </Button>
-          ))}
-          <View class="flex-1" />
-          <Text class="font-mono text-[10px] text-[#9191a0]">Session persists when hidden</Text>
-          <Text class={`${commandClass} px-1 font-mono text-[10px] text-[#a5a5b3]`}>{keymap.label(terminalShortcut)}</Text>
+
+        {error() ? (
+          <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
+            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+          </View>
+        ) : null}
+
+        <View class="min-h-0 flex-1 bg-[#0b0b0e]">
+          {() => activeTerminal() ? (
+            <GhosttyTerminal
+              ref={(node) => { termRef = node as GhosttyTerminalRef | undefined; }}
+              terminalId={activeTerminal()!.terminalId}
+              scrollback={2000}
+              onStatusChange={({ status: next }) => status.set(next)}
+              onExit={() => status.set("exited")}
+            />
+          ) : (
+            <View class="min-h-0 flex-1 items-center justify-center gap-2 p-4">
+              <Text class="text-xs text-[#8a8a98]">
+                {props.workspace ? "No active workspace terminal tab." : "Select a workspace to open a terminal."}
+              </Text>
+              {props.workspace && (
+                <Button
+                  accessibilityLabel="Open workspace terminal"
+                  onPress={() => void openNewTab()}
+                  class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
+                >
+                  <Text class="text-[11.5px] text-[#ededf2]">Open Shell</Text>
+                </Button>
+              )}
+            </View>
+          )}
+        </View>
+
+        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-[#27272c] bg-[#121215] px-3">
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#808090]">
+            {activeTerminal()?.cwd || `${props.workspace?.name ?? "workspace"}/repos`}
+          </Text>
+          <Text class="font-mono text-[10px] text-[#9191a0]">
+            Persistent host PTY · {keymap.label(terminalShortcut)}
+          </Text>
         </View>
       </View>
     </Dialog>
   );
 }
 
-export function TaskTerminal(props: { open: boolean; workspace: PreviewWorkspace; task?: Conversation; items: InspectorItem[]; onClose: () => void }) {
-  const selections = signal(new Map<string, string>());
-  const repositories = computed(() => props.items.filter(({ section }) => section === "repositories"));
-  const taskKey = () => JSON.stringify([props.workspace.id, props.task?.id]);
-  const repository = computed(() => repositories().find(({ id }) => id === selections().get(taskKey())) ?? repositories()[0]);
-  const visible = computed(() => props.open && !!props.task);
-  const hasRepository = computed(() => !!repository());
-  const sessionKey = computed(() => JSON.stringify([props.workspace.id, props.task?.id, repository()?.id]));
-  const taskNumber = () => props.task?.number ?? props.task?.id;
-  const branch = () => `devcroft-next/task-${taskNumber()}`;
-  const cwd = () => `${workspacePath(props.workspace)}/tasks/task-${taskNumber()}/repos/${repository()?.title}`;
-  const seededTests = () => props.workspace.id === "cluster-service" && props.task?.number === 74 && repository()?.id === "cluster-diff";
-  const lockOwner = computed(() => {
-    const id = repository()?.lockOwnerId;
-    return id ? props.items.find((item) => item.id === id && item.status !== "Completed") : undefined;
+export function TaskTerminal(props: {
+  open: boolean;
+  workspaceId: string;
+  task: TaskDto | null;
+  onClose: () => void;
+}) {
+  const terminalsByTask = signal<Record<string, TerminalInfoDto[]>>({});
+  const activeTabByTask = signal<Record<string, string>>({});
+  const selectedRepoByTask = signal<Record<string, string>>({});
+  const status = signal("detached");
+  const loading = signal(false);
+  const error = signal("");
+
+  const taskId = computed(() => props.task?.summary.taskId ?? "");
+  const taskKey = computed(() => `${props.workspaceId}:${taskId()}`);
+  const tabs = computed(() => terminalsByTask()[taskKey()] ?? []);
+  const activeTab = computed(() => {
+    const chosen = activeTabByTask()[taskKey()];
+    return tabs().find((t) => t.terminalId === chosen) ?? tabs()[0];
   });
-  const terminal = createTerminalSession(sessionKey,
-    () => seededTests() ? [{ command: testCommand, output: testOutput }] : [],
-    (command) => seededTests() && command === testCommand ? testOutput : commandOutput(command, cwd(), [], branch()));
-  effect(() => {
-    sessionKey();
-    if (visible() && hasRepository()) terminal.revealPrompt();
-  });
-  const selectRepository = (id: string) => batch(() => {
-    selections.update((previous) => new Map(previous).set(taskKey(), id));
-    terminal.focusPrompt();
+  const selectedRepoName = computed(() => selectedRepoByTask()[taskKey()] ?? "");
+  const activeRepoLock = computed(() => {
+    const tab = activeTab();
+    const task = props.task;
+    if (!tab || !task) return undefined;
+    if (tab.repoName) {
+      return task.repos.find((r) => r.repoName === tab.repoName && !!r.writeLockAttemptId);
+    }
+    return task.repos.find((r) => !!r.writeLockAttemptId);
   });
 
-  return <>{() => visible() && (
-    <View accessibilityLabel="Task terminal panel" class="min-h-0 min-w-0 flex-1 bg-[#101013]" onLayout={terminal.revealPrompt}>
-      <View class="h-[38px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#121215] px-2.5">
-        {hasRepository() && (
-          <Menu align="start" offset={4} popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-            popupStyle={{ width: 216 }} trigger={
-              <View role="button" accessibilityLabel="Task terminal repository" accessibilityHint={repository()?.title}
-                class="h-[26px] shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#17171b] px-2 hover:bg-[#232329] focus-visible:border-[#729ce3]">
-                <Icon name="terminal" size={12} />
-                <Text class="font-mono text-xs text-[#eeeef2]">{repository()?.title}</Text>
-                <Icon name="chevron" size={10} />
-              </View>
-            }>
-            {repositories().map(({ id, title }) => (
-              <MenuItem accessibilityLabel={`Terminal repository: ${title}`} role="menuitemradio" checked={id === repository()?.id}
-                class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329] focus:bg-[#282830]"
-                indicatorClass="absolute right-2" indicator={<View>{id === repository()?.id && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                onSelect={() => selectRepository(id)}>
+  const openTaskTab = async (repoName: string) => {
+    const tid = taskId();
+    if (!props.workspaceId || !tid || loading()) return;
+    loading.set(true);
+    error.set("");
+    try {
+      const idx = tabs().length + 1;
+      const label = repoName ? `${repoName} #${idx}` : `task #${idx}`;
+      const created = await TerminalHost.open(
+        "task_scoped",
+        props.workspaceId,
+        tid,
+        repoName,
+        "",
+        100,
+        24,
+        label,
+      );
+      batch(() => {
+        terminalsByTask.update((prev) => ({
+          ...prev,
+          [taskKey()]: [...(prev[taskKey()] ?? []).filter((t) => t.terminalId !== created.terminalId), created],
+        }));
+        activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: created.terminalId }));
+      });
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      loading.set(false);
+    }
+  };
+
+  const syncTaskTabs = async (wsId: string, tid: string) => {
+    const key = `${wsId}:${tid}`;
+    loading.set(true);
+    error.set("");
+    try {
+      const list = await TerminalHost.list(wsId, tid);
+      const live = list.filter((t) => t.scope === "task_scoped" && t.alive);
+      if (live.length > 0) {
+        batch(() => {
+          terminalsByTask.update((prev) => ({ ...prev, [key]: live }));
+          const existingActive = activeTabByTask()[key];
+          if (!existingActive || !live.some((t) => t.terminalId === existingActive)) {
+            activeTabByTask.update((prev) => ({ ...prev, [key]: live[0].terminalId }));
+          }
+        });
+      } else {
+        const repoName = selectedRepoByTask()[key] ?? "";
+        const created = await TerminalHost.open(
+          "task_scoped",
+          wsId,
+          tid,
+          repoName,
+          "",
+          100,
+          24,
+          repoName ? `${repoName} #1` : "task #1",
+        );
+        batch(() => {
+          terminalsByTask.update((prev) => ({ ...prev, [key]: [created] }));
+          activeTabByTask.update((prev) => ({ ...prev, [key]: created.terminalId }));
+        });
+      }
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      loading.set(false);
+    }
+  };
+
+  const closeTaskTab = async (terminalId: string) => {
+    try {
+      await TerminalHost.close(terminalId);
+      batch(() => {
+        const next = tabs().filter((t) => t.terminalId !== terminalId);
+        terminalsByTask.update((prev) => ({ ...prev, [taskKey()]: next }));
+        if (activeTabByTask()[taskKey()] === terminalId) {
+          activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: next[0]?.terminalId ?? "" }));
+        }
+      });
+    } catch (err) {
+      error.set(String(err));
+    }
+  };
+
+  effect(() => {
+    const wsId = props.workspaceId;
+    const tid = taskId();
+    if (props.open && wsId && tid) {
+      void syncTaskTabs(wsId, tid);
+    }
+  });
+
+  const visible = computed(() => props.open && !!props.task);
+
+  return (
+    <>
+      {() => visible() && (
+        <View accessibilityLabel="Task terminal panel" class="min-h-0 min-w-0 flex-1 bg-[#0e0e11]">
+          <View class="h-[38px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#121215] px-2.5">
+            <Menu
+              align="start"
+              offset={4}
+              popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+              popupStyle={{ width: 220 }}
+              trigger={
+                <View
+                  role="button"
+                  accessibilityLabel="Task terminal repository"
+                  class="h-[26px] shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#17171b] px-2 hover:bg-[#232329]"
+                >
+                  <Icon name="terminal" size={12} />
+                  <Text class="font-mono text-[11px] text-[#eeeef2]">
+                    {selectedRepoName() || "Task root"}
+                  </Text>
+                  <Icon name="chevron" size={10} />
+                </View>
+              }
+            >
+              <MenuItem
+                accessibilityLabel="Terminal repository: Task root"
+                role="menuitemradio"
+                checked={!selectedRepoName()}
+                class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
+                indicatorClass="absolute right-2"
+                indicator={<View>{!selectedRepoName() && <Icon name="check" size={11} color="#62c99d" />}</View>}
+                onSelect={() => selectedRepoByTask.update((prev) => ({ ...prev, [taskKey()]: "" }))}
+              >
                 <Icon name="folder" size={11} />
-                <Text class="font-mono text-[11px] text-[#dedee6]">{title}</Text>
+                <Text class="font-mono text-[11px] text-[#dedee6]">Task root (repos/)</Text>
               </MenuItem>
-            ))}
-          </Menu>
-        )}
-        <Text class="shrink-0 rounded border border-[#292930] bg-[#1a1a1f] px-1.5 py-0.5 font-mono text-[10px] text-[#9696a5]">
-          {props.task?.number ? `Task #${props.task.number}` : "Task"}
-        </Text>
-        {lockOwner() && (
-          <View class="min-w-0 max-w-[390px] shrink flex-row items-center gap-1.5 rounded border border-[#62451e] bg-[#292014] px-1.5 py-0.5">
-            <Icon name="lock" size={10} color="#e9b343" />
-            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10px] text-[#efc15e]">Agent lock · {lockOwner()?.title}</Text>
+              {(props.task?.repos ?? []).map((repo) => (
+                <MenuItem
+                  accessibilityLabel={`Terminal repository: ${repo.repoName}`}
+                  role="menuitemradio"
+                  checked={selectedRepoName() === repo.repoName}
+                  class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
+                  indicatorClass="absolute right-2"
+                  indicator={<View>{selectedRepoName() === repo.repoName && <Icon name="check" size={11} color="#62c99d" />}</View>}
+                  onSelect={() => selectedRepoByTask.update((prev) => ({ ...prev, [taskKey()]: repo.repoName }))}
+                >
+                  <Icon name={repo.writeLockAttemptId ? "lock" : "folder"} size={11} color={repo.writeLockAttemptId ? "#eaa735" : undefined} />
+                  <Text class="font-mono text-[11px] text-[#dedee6]">{repo.repoName}</Text>
+                </MenuItem>
+              ))}
+            </Menu>
+
+            <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1">
+              {() => tabs().map((tab) => {
+                const selected = () => activeTab()?.terminalId === tab.terminalId;
+                return (
+                  <View class="flex-row items-center">
+                    <Button
+                      accessibilityLabel={`Task terminal tab ${tab.label || tab.terminalId}`}
+                      selected={selected()}
+                      onPress={() => activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: tab.terminalId }))}
+                      class={tabClass}
+                    >
+                      <Text class={`font-mono text-[11px] ${selected() ? "text-[#f1f1f4]" : "text-[#9595a3]"}`}>
+                        {tab.label || tab.terminalId.slice(0, 8)}
+                      </Text>
+                    </Button>
+                    <Button
+                      accessibilityLabel={`Close task terminal tab ${tab.label || tab.terminalId}`}
+                      onPress={() => void closeTaskTab(tab.terminalId)}
+                      class="ml-0.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d]"
+                    >
+                      <Icon name="close" size={9} color="#858594" />
+                    </Button>
+                  </View>
+                );
+              })}
+            </Scroll>
+
+            {activeRepoLock() && (
+              <View
+                accessibilityLabel="Task terminal agent lock badge"
+                class="shrink-0 flex-row items-center gap-1 rounded border border-[#62451e] bg-[#292014] px-1.5 py-0.5"
+              >
+                <Icon name="lock" size={10} color="#e9b343" />
+                <Text class="font-mono text-[10px] text-[#efc15e]">
+                  Agent lock · {activeRepoLock()!.repoName}
+                </Text>
+              </View>
+            )}
+
+            <Button
+              accessibilityLabel="New task terminal tab"
+              disabled={loading()}
+              onPress={() => void openTaskTab(selectedRepoName())}
+              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d35] bg-[#17171d] px-2 hover:bg-[#23232b] disabled:opacity-45"
+            >
+              <Icon name="plus" size={10} color="#62c99d" />
+              <Text class="text-[10.5px] text-[#d8d8e2]">Tab</Text>
+            </Button>
+
+            <Text class="shrink-0 font-mono text-[10px] text-[#808090]">{status()}</Text>
+            <IconButton label="Close task terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
           </View>
-        )}
-        <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          {hasRepository() && <>
-            <View class="h-3.5 w-px shrink-0 bg-[#26262b]" />
-            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#777786]">{cwd()}</Text>
-          </>}
+
+          {error() ? (
+            <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1">
+              <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+            </View>
+          ) : null}
+
+          <View class="min-h-0 flex-1 bg-[#0b0b0e]">
+            {() => activeTab() ? (
+              <GhosttyTerminal
+                terminalId={activeTab()!.terminalId}
+                scrollback={2000}
+                onStatusChange={({ status: next }) => status.set(next)}
+                onExit={() => status.set("exited")}
+              />
+            ) : (
+              <View class="min-h-0 flex-1 items-center justify-center gap-2 p-3">
+                <Text class="text-xs text-[#8a8a98]">No active task terminal tab.</Text>
+                <Button
+                  accessibilityLabel="Open task terminal"
+                  onPress={() => void openTaskTab(selectedRepoName())}
+                  class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
+                >
+                  <Text class="text-[11.5px] text-[#ededf2]">Open Task Shell</Text>
+                </Button>
+              </View>
+            )}
+          </View>
         </View>
-        {hasRepository() && windowSize().width >= 700 && <View class="shrink-0 flex-row items-center gap-1">
-          <Icon name="branch" size={11} />
-          <Text class="font-mono text-[10px] text-[#9292a0]">{branch()}</Text>
-        </View>}
-        {hasRepository() && <Button accessibilityLabel="Clear task terminal" class={clearClass} onPress={terminal.clear}>
-          <Text class="text-[11px] text-[#a7a7b4]">Clear</Text>
-        </Button>}
-        <IconButton label="Close task terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
-      </View>
-      {hasRepository() ? <TerminalTranscript label="Task terminal transcript" promptLabel="Task terminal command" session={terminal}
-        heading={`${cwd()} (${branch()})`} placeholder={`Run command in ${repository()?.title}...`} />
-        : <Text class="px-3 py-3 text-xs text-[#a3a3b1]">This task has no modified repositories.</Text>}
-    </View>
-  )}</>;
+      )}
+    </>
+  );
 }

@@ -1621,7 +1621,15 @@ pub fn repo_diff_against_ref(repo_path: &Path, base_ref: &str) -> Result<String>
     git_checked_with_index(
         repo_path,
         &temp_index,
-        ["diff", "--no-ext-diff", "--cached", base_ref, "--"],
+        [
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--cached",
+            base_ref,
+            "--",
+        ],
     )
 }
 
@@ -1640,6 +1648,8 @@ pub fn compute_repo_diff_against_base(repo_path: &Path, base_oid: &str) -> Resul
         [
             "diff",
             "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--cached",
             "--no-color",
             base_oid,
@@ -1688,6 +1698,8 @@ pub fn compute_repo_diff_uncommitted(repo_path: &Path) -> Result<RepoDiffResult>
         [
             "diff",
             "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--cached",
             "--no-color",
             "HEAD",
@@ -1734,6 +1746,8 @@ pub fn compute_repo_diff_commits(
         [
             "diff",
             "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--no-color",
             before_oid,
             after_oid,
@@ -1817,6 +1831,8 @@ pub fn compute_repo_diff_worktree_against_oid(
         [
             "diff",
             "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--cached",
             "--no-color",
             base_oid,
@@ -1970,6 +1986,8 @@ fn diff_real_index_paths(
         OsStr::new("--literal-pathspecs"),
         OsStr::new("diff"),
         OsStr::new("--no-ext-diff"),
+        OsStr::new("--src-prefix=a/"),
+        OsStr::new("--dst-prefix=b/"),
         OsStr::new("--cached"),
         OsStr::new("--no-color"),
         OsStr::new(target_ref),

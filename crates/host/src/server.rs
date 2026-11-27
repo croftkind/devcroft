@@ -24,22 +24,24 @@ use devcroft_next_protocol::{
         DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse,
         EventEnvelope, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
         GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
-        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceRequest, HealthRequest, HealthResponse,
+        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
         InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactsRequest,
         ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
-        ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
-        ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
-        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
-        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
-        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
-        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-        ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-        RetryAttemptResponse, SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest,
-        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse,
-        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
-        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
-        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskStateRequest, UpsertArtifactRequest,
-        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
+        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
+        ListProfilesResponse, ListPullRequestsRequest, ListPullRequestsResponse,
+        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
+        MarkInboxReadRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
+        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
+        RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
+        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
+        StartReviewRequest, StartReviewResponse, SubmitPrReviewRequest, SubmitPrReviewResponse,
+        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
+        UpdateTaskStateRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
+        UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -729,12 +731,30 @@ impl WorkspaceService for WorkspaceServiceImpl {
         self.execute(move |manager| manager.delete_task(req)).await
     }
 
+    async fn cancel_task_cleanup(
+        &self,
+        request: Request<GetTaskRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.cancel_task_cleanup(&req))
+            .await
+    }
+
     async fn get_task_diff(
         &self,
         request: Request<GetTaskDiffRequest>,
     ) -> Result<Response<GetTaskDiffResponse>, Status> {
         let req = request.into_inner();
         self.execute(move |manager| manager.get_task_diff(&req))
+            .await
+    }
+
+    async fn get_workspace_chat_drift(
+        &self,
+        request: Request<GetWorkspaceChatDriftRequest>,
+    ) -> Result<Response<GetWorkspaceChatDriftResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_workspace_chat_drift(&req))
             .await
     }
 }
@@ -1054,6 +1074,14 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
     ) -> Result<Response<SaveFileResponse>, Status> {
         let req = request.into_inner();
         self.execute(move |manager| manager.save_file(req)).await
+    }
+
+    async fn list_files(
+        &self,
+        request: Request<ListFilesRequest>,
+    ) -> Result<Response<ListFilesResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.list_files(&req)).await
     }
 
     async fn list_artifacts(

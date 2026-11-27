@@ -101,7 +101,7 @@ Keep wire types in `crates/protocol` free of NSH, GPUI, SQLite, and provider SDK
 
 ## 4. Startup, Lifecycle & Coexistence
 
-1. **Data directory resolution & coexistence:** Honor `DEVCROFT_NEXT_DATA_DIR` > saved user setting (stored outside the data dir) > platform default (`~/Library/Application Support/devcroft-next` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/devcroft-next` on Linux). Reject any path overlapping stable `Devcroft` (including symlinks) before creating files.
+1. **Data directory resolution & coexistence:** Honor `DEVCROFT_NEXT_DATA_DIR` > saved user setting (stored in OS config dir outside the data dir) > default (`$HOME/devcroft-next`, avoiding spaces in repo/checkout paths while staying isolated from stable `Devcroft`). Reject any path overlapping stable `Devcroft` (`~/Library/Application Support/devcroft` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/devcroft` on Linux, or `DEVCROFT_DATA_DIR`, including symlinks) before creating files.
 2. **Single local daemon & private socket:** `devcroft-next-host serve` acquires `<data-root>/host.lock` and listens on `/tmp/devcroft-next-<uid>/<sha256-of-root>.sock` (directory mode `0o700`).
 3. **Connect or auto-start:** Launching the desktop connects to or spawns `devcroft-next-host serve` and validates `channel` and `protocol_major` via `HostService.Hello`.
 4. **Survive UI exit:** Quitting the desktop leaves `devcroft-next-host` running so active agent runs, terminals, and inbox monitoring survive reconnects. `devcroft-next-host stop` cleanly shuts down the daemon; `status --json` probes without starting.

@@ -1,11 +1,25 @@
+use std::{
+    env,
+    future::Future,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
 use devcroft_next_client::{HostClient, Paths};
 use devcroft_next_protocol::{
     HostInfo,
     v1::{
-        AnswerRequestRequest, CancelRunRequest, CloseTerminalRequest, EventEnvelope,
-        GetThreadRequest, ListTerminalsRequest, OpenTerminalRequest, RunRecord,
-        RuntimeRequestRecord, SampleDiffRequest, StartRunRequest, SubscribeEventsRequest,
-        TerminalInfo, TimelineItem, WriteMode,
+        AnswerRequestRequest, AttemptRecord, AttemptStatus, CancelAttemptRequest,
+        CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
+        CreateConversationRequest, DataDirectoryInfo, DelegationRecord, DelegationStatus,
+        DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry, FileScope,
+        GetConversationRequest, GetDataDirectoryRequest, ListConversationsRequest,
+        ListFilesRequest, ListProfilesRequest, ListTerminalsRequest, OpenTerminalRequest, Profile,
+        ProviderInstance, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
+        RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SetDataDirectoryRequest,
+        SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem, UpsertProfileRequest,
+        WorkRequestRecord, WorkRequestSource, WorkRequestStatus, WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
@@ -25,42 +39,172 @@ pub async fn connect_existing_async() -> Result<Option<HostClient>, String> {
         .map_err(|error| format!("{error:#}"))
 }
 
-/// Connection details reported by the local preview host.
+pub async fn client_async() -> Result<HostClient, String> {
+    if let Some(client) = connect_existing_async().await? {
+        return Ok(client);
+    }
+    let (client, _) = connect_client_async().await?;
+    Ok(client)
+}
+
+pub async fn call_host<T, F>(
+    request: impl FnOnce(HostClient) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    background(async move {
+        let client = client_async().await?;
+        request(client).await
+    })
+    .await
+    .map_err(|error| format!("host worker: {error}"))?
+}
+
 #[derive(JsObject)]
-pub struct Connection {
+pub struct ConnectionDto {
     pub host_id: String,
     pub channel: String,
     pub protocol_major: u32,
     pub checkout_strategy: String,
+    pub data_dir: String,
+    pub data_dir_overridden_by_env: bool,
+}
+
+#[derive(JsObject)]
+pub struct DataDirectoryInfoDto {
+    pub active_dir: String,
+    pub saved_dir: String,
+    pub default_dir: String,
+    pub overridden_by_env: bool,
+    pub restart_required: bool,
+}
+
+#[derive(JsObject)]
+pub struct EnvironmentInfoDto {
+    pub git_user_name: String,
+    pub git_user_email: String,
+    pub codex_available: bool,
+    pub claude_available: bool,
+    pub antigravity_available: bool,
+    pub default_codex_home: String,
+    pub default_claude_dir: String,
+    pub default_gh_config_dir: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderInstanceDto {
+    pub provider_instance_id: String,
+    pub profile_id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub home_dir: String,
+    pub app_data_dir: String,
+    pub shared_default_account: bool,
+    pub default_model: String,
+    pub default_effort: String,
+    pub config_json: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct ProviderInstanceInputDto {
+    pub provider_instance_id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub home_dir: String,
+    pub app_data_dir: String,
+    pub shared_default_account: bool,
+    pub default_model: String,
+    pub default_effort: String,
+    pub config_json: String,
+}
+
+#[derive(JsObject)]
+pub struct ProfileDto {
+    pub profile_id: String,
+    pub name: String,
+    pub gh_config_dir: String,
+    pub git_author_name: String,
+    pub git_author_email: String,
+    pub ssh_command: String,
+    pub instructions_md: String,
+    pub skills_dir: String,
+    pub provider_instances: Vec<ProviderInstanceDto>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct ConversationSummaryDto {
+    pub conversation_id: String,
+    pub workspace_id: String,
+    pub profile_id: String,
+    pub task_id: String,
+    pub parent_conversation_id: String,
+    pub pull_request_id: String,
+    pub kind: String,
+    pub title: String,
+    pub provider_instance_id: String,
+    pub pinned_refs_json: String,
+    pub active_attempt_status: String,
+    pub queued_count: i32,
+    pub pending_request_count: i32,
+    pub blocked: bool,
+    pub revision: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(JsObject)]
 pub struct TimelineItemDto {
     pub item_id: String,
-    pub thread_id: String,
+    pub conversation_id: String,
     pub item_seq: i64,
     pub role: String,
     pub kind: String,
     pub content: String,
-    pub run_id: String,
-    pub created_at_ms: i64,
+    pub anchors_json: String,
+    pub attempt_id: String,
     pub metadata_json: String,
+    pub created_at_ms: i64,
 }
 
 #[derive(JsObject)]
-pub struct RunRecordDto {
-    pub run_id: String,
-    pub thread_id: String,
-    pub task_id: String,
+pub struct WorkRequestDto {
+    pub request_id: String,
+    pub command_id: String,
+    pub conversation_id: String,
+    pub source_kind: String,
     pub provider_instance_id: String,
     pub model: String,
-    pub write_mode: String,
-    pub status: String,
+    pub effort: String,
+    pub options_json: String,
+    pub target_repos: Vec<String>,
+    pub anchors_json: String,
     pub prompt: String,
+    pub wake_depth: i32,
+    pub status: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct AttemptDto {
     pub attempt_id: String,
-    pub attempt_status: String,
+    pub request_id: String,
+    pub attempt_no: i32,
+    pub status: String,
+    pub cwd: String,
+    pub temp_dir: String,
+    pub locked_repos: Vec<String>,
+    pub process_pid: i64,
+    pub process_start_ms: i64,
     pub native_conversation_id: String,
     pub native_turn_id: String,
+    pub summary: String,
     pub error_message: String,
     pub created_at_ms: i64,
     pub acknowledged_at_ms: i64,
@@ -68,11 +212,26 @@ pub struct RunRecordDto {
 }
 
 #[derive(JsObject)]
+pub struct DelegationDto {
+    pub delegation_id: String,
+    pub task_id: String,
+    pub parent_conversation_id: String,
+    pub parent_attempt_id: String,
+    pub child_conversation_id: String,
+    pub child_request_id: String,
+    pub batch_id: String,
+    pub wake_parent: bool,
+    pub status: String,
+    pub result_summary: String,
+    pub created_at_ms: i64,
+    pub settled_at_ms: i64,
+}
+
+#[derive(JsObject)]
 pub struct RuntimeRequestDto {
-    pub request_id: String,
-    pub run_id: String,
+    pub runtime_request_id: String,
     pub attempt_id: String,
-    pub thread_id: String,
+    pub conversation_id: String,
     pub native_request_id: String,
     pub kind: String,
     pub status: String,
@@ -81,25 +240,47 @@ pub struct RuntimeRequestDto {
     pub options: Vec<String>,
     pub decision: String,
     pub answer_json: String,
+    pub created_at_ms: i64,
+    pub resolved_at_ms: i64,
 }
 
 #[derive(JsObject)]
-pub struct ThreadSnapshotDto {
-    pub thread_id: String,
-    pub task_id: String,
-    pub kind: String,
-    pub revision: i64,
+pub struct ConversationSnapshotDto {
+    pub summary: ConversationSummaryDto,
     pub high_water_seq: i64,
     pub items: Vec<TimelineItemDto>,
-    pub runs: Vec<RunRecordDto>,
+    pub work_requests: Vec<WorkRequestDto>,
+    pub attempts: Vec<AttemptDto>,
     pub pending_requests: Vec<RuntimeRequestDto>,
+    pub delegations: Vec<DelegationDto>,
 }
 
 #[derive(JsObject)]
-pub struct StartRunResultDto {
-    pub run: Option<RunRecordDto>,
+pub struct EnqueueWorkResultDto {
+    pub work_request: Option<WorkRequestDto>,
+    pub attempt: Option<AttemptDto>,
     pub user_item: Option<TimelineItemDto>,
-    pub thread_revision: i64,
+    pub conversation_revision: i64,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct CancelAttemptResultDto {
+    pub attempt: Option<AttemptDto>,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct RetryAttemptResultDto {
+    pub work_request: Option<WorkRequestDto>,
+    pub attempt: Option<AttemptDto>,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct ResolveUncertainResultDto {
+    pub attempt: Option<AttemptDto>,
+    pub released_repos: Vec<String>,
     pub deduplicated: bool,
 }
 
@@ -113,8 +294,45 @@ pub struct EventEnvelopeDto {
 }
 
 #[derive(JsObject)]
+pub struct FileEntryDto {
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size_bytes: i64,
+}
+
+#[derive(JsObject)]
+pub struct ListFilesResultDto {
+    pub entries: Vec<FileEntryDto>,
+    pub truncated: bool,
+    pub read_only: bool,
+    pub locked_by_attempt_id: String,
+    pub locked_by_conversation_id: String,
+}
+
+#[derive(JsObject)]
+pub struct ReadFileResultDto {
+    pub rel_path: String,
+    pub content: String,
+    pub content_sha256: String,
+    pub read_only: bool,
+    pub locked_by_attempt_id: String,
+    pub locked_by_conversation_id: String,
+}
+
+#[derive(JsObject)]
+pub struct SaveFileResultDto {
+    pub rel_path: String,
+    pub content_sha256: String,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
 pub struct TerminalInfoDto {
     pub terminal_id: String,
+    pub scope: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub repo_name: String,
     pub cwd: String,
     pub cols: u32,
     pub rows: u32,
@@ -122,13 +340,7 @@ pub struct TerminalInfoDto {
     pub alive: bool,
 }
 
-#[derive(JsObject)]
-pub struct SampleDiffDto {
-    pub title: String,
-    pub unified_patch: String,
-}
-
-/// Active thread event stream subscription. Call `close()` or dispose to cancel.
+/// Active event stream subscription. Call `close()` to cancel.
 #[class(interface)]
 pub struct EventSubscription {
     task: Option<Spawned<()>>,
@@ -136,7 +348,7 @@ pub struct EventSubscription {
 
 #[class]
 impl EventSubscription {
-    /// Cancels the underlying gRPC event stream.
+    /// Cancels the active host event stream subscription.
     pub fn close(&mut self) {
         if let Some(task) = self.task.take() {
             task.cancel();
@@ -144,14 +356,14 @@ impl EventSubscription {
     }
 }
 
-/// Connects the desktop to the local preview host over gRPC on its private UDS.
+/// Host lifecycle, data directory, profile management, and native desktop helpers.
 #[module]
-pub struct PreviewHost;
+pub struct HostBridge;
 
 #[module]
-impl PreviewHost {
-    /// Reports the running host's identity, starting the matching helper if needed.
-    pub async fn connect() -> Result<Connection, String> {
+impl HostBridge {
+    /// Connects to the local host daemon, starting it if needed.
+    pub async fn connect() -> Result<ConnectionDto, String> {
         let info = background(async {
             let (_client, info) = connect_client_async().await?;
             Ok::<_, String>(info)
@@ -159,153 +371,634 @@ impl PreviewHost {
         .await
         .map_err(|error| format!("connection worker: {error}"))??;
         let version = info.version.unwrap_or_default();
-        Ok(Connection {
+        Ok(ConnectionDto {
             host_id: info.host_id,
             channel: version.channel,
             protocol_major: version.protocol_major,
             checkout_strategy: info.checkout_strategy,
+            data_dir: info.data_dir,
+            data_dir_overridden_by_env: info.data_dir_overridden_by_env,
         })
     }
 
-    /// Loads a thread's durable snapshot (timeline items, runs, and pending approvals).
-    pub async fn get_thread(
-        thread_id: String,
-        limit: Option<i32>,
-    ) -> Result<ThreadSnapshotDto, String> {
-        let snap = background(async move {
-            let (client, _) = connect_client_async().await?;
-            let resp = client
-                .thread_service()
-                .get_thread(GetThreadRequest {
-                    thread_id,
-                    limit: limit.unwrap_or(50),
-                    before_item_seq: 0,
-                })
+    /// Reads the host's active, saved, and default data directory state.
+    pub async fn get_data_directory() -> Result<DataDirectoryInfoDto, String> {
+        let info = call_host(move |client| async move {
+            client
+                .host_service()
+                .get_data_directory(GetDataDirectoryRequest {})
                 .await
-                .map_err(|e| e.message().to_owned())?
-                .into_inner();
-            Ok::<_, String>(resp)
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(data_dir_to_dto(info))
+    }
+
+    /// Saves a custom data directory (or resets to default when empty).
+    pub async fn set_data_directory(data_dir: String) -> Result<DataDirectoryInfoDto, String> {
+        let info = call_host(move |client| async move {
+            client
+                .host_service()
+                .set_data_directory(SetDataDirectoryRequest { data_dir })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(data_dir_to_dto(info))
+    }
+
+    /// Stops the running host daemon (used when applying a data directory change).
+    pub async fn stop_host() -> Result<bool, String> {
+        background(async {
+            let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+            let stopped = devcroft_next_client::stop_async(&paths)
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            Ok::<_, String>(stopped.is_some())
         })
         .await
-        .map_err(|e| format!("worker: {e}"))??;
-
-        Ok(ThreadSnapshotDto {
-            thread_id: snap.thread_id,
-            task_id: snap.task_id,
-            kind: thread_kind_str(snap.kind),
-            revision: snap.revision,
-            high_water_seq: snap.high_water_seq,
-            items: snap.items.into_iter().map(timeline_to_dto).collect(),
-            runs: snap.runs.into_iter().map(run_to_dto).collect(),
-            pending_requests: snap
-                .pending_requests
-                .into_iter()
-                .map(request_to_dto)
-                .collect(),
-        })
+        .map_err(|error| format!("stop worker: {error}"))?
     }
 
-    /// Starts a host-backed run using a client-generated idempotency command ID.
-    pub async fn start_run(
-        command_id: String,
-        thread_id: String,
-        task_id: String,
-        prompt: String,
-        write_mode: String,
-        script_spec_json: Option<String>,
-    ) -> Result<StartRunResultDto, String> {
-        let mode = match write_mode.as_str() {
-            "write" => WriteMode::Write as i32,
-            _ => WriteMode::ReadOnly as i32,
-        };
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
+    /// Lists all configured profiles and their provider instances.
+    pub async fn list_profiles() -> Result<Vec<ProfileDto>, String> {
+        let resp = call_host(move |client| async move {
             client
-                .thread_service()
-                .start_run(StartRunRequest {
+                .profile_service()
+                .list_profiles(ListProfilesRequest {})
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.profiles.into_iter().map(profile_to_dto).collect())
+    }
+
+    /// Creates or updates a profile and its provider instances.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_profile(
+        command_id: String,
+        profile_id: String,
+        name: String,
+        gh_config_dir: String,
+        git_author_name: String,
+        git_author_email: String,
+        ssh_command: String,
+        instructions_md: String,
+        skills_dir: String,
+        provider_instances: Vec<ProviderInstanceInputDto>,
+    ) -> Result<ProfileDto, String> {
+        let instances: Vec<ProviderInstanceInput> = provider_instances
+            .into_iter()
+            .map(|inst| ProviderInstanceInput {
+                provider_instance_id: inst.provider_instance_id,
+                provider: parse_provider_kind(&inst.provider),
+                display_name: inst.display_name,
+                home_dir: inst.home_dir,
+                app_data_dir: inst.app_data_dir,
+                shared_default_account: inst.shared_default_account,
+                default_model: inst.default_model,
+                default_effort: inst.default_effort,
+                config_json: inst.config_json,
+            })
+            .collect();
+        let profile = call_host(move |client| async move {
+            client
+                .profile_service()
+                .upsert_profile(UpsertProfileRequest {
                     command_id,
-                    thread_id,
-                    task_id,
-                    provider_instance_id: "scripted-default".into(),
-                    model: "scripted-v1".into(),
-                    write_mode: mode,
-                    prompt,
-                    expected_revision: 0,
-                    script_spec_json: script_spec_json.unwrap_or_default(),
+                    profile_id,
+                    name,
+                    gh_config_dir,
+                    git_author_name,
+                    git_author_email,
+                    ssh_command,
+                    instructions_md,
+                    skills_dir,
+                    provider_instances: instances,
                 })
                 .await
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
         })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
+        .await?;
+        Ok(profile_to_dto(profile))
+    }
 
-        Ok(StartRunResultDto {
-            run: resp.run.map(run_to_dto),
+    /// Deletes a profile (rejected by the host if any workspace still references it).
+    pub async fn delete_profile(command_id: String, profile_id: String) -> Result<bool, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .profile_service()
+                .delete_profile(DeleteProfileRequest {
+                    command_id,
+                    profile_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.deleted)
+    }
+
+    /// Opens a workspace or task directory in an allowlisted external editor.
+    pub async fn open_external_editor(
+        editor: String,
+        workspace_id: String,
+        rel_path: String,
+    ) -> Result<bool, String> {
+        background(async move {
+            let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+            let ws_root = paths.root.join("workspaces").join(&workspace_id);
+            let target = if rel_path.trim().is_empty() {
+                ws_root
+            } else {
+                let candidate = ws_root.join(&rel_path);
+                if !candidate.starts_with(&ws_root) {
+                    return Err("target path escapes workspace".to_owned());
+                }
+                candidate
+            };
+            if !Path::new(&target).exists() {
+                return Err(format!("path '{}' does not exist", target.display()));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let app_name = match editor.as_str() {
+                    "Cursor" => "Cursor",
+                    "Zed" => "Zed",
+                    _ => "Visual Studio Code",
+                };
+                let status = Command::new("open")
+                    .arg("-a")
+                    .arg(app_name)
+                    .arg(&target)
+                    .status()
+                    .map_err(|e| format!("launch {app_name}: {e}"))?;
+                Ok::<_, String>(status.success())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let bin = match editor.as_str() {
+                    "Cursor" => "cursor",
+                    "Zed" => "zed",
+                    _ => "code",
+                };
+                let status = Command::new(bin)
+                    .arg(&target)
+                    .status()
+                    .map_err(|e| format!("launch {bin}: {e}"))?;
+                Ok::<_, String>(status.success())
+            }
+        })
+        .await
+        .map_err(|error| format!("editor launcher: {error}"))?
+    }
+
+    /// Opens the native OS folder chooser dialog and returns the selected directory path, or null if cancelled.
+    pub async fn pick_directory(
+        title: String,
+        initial_dir: String,
+    ) -> Result<Option<String>, String> {
+        background(async move {
+            let prompt = if title.trim().is_empty() {
+                "Choose Folder".to_owned()
+            } else {
+                title
+            };
+            let existing_dir = initial_dir
+                .trim()
+                .strip_suffix('/')
+                .unwrap_or(initial_dir.trim())
+                .to_owned();
+            let has_initial = !existing_dir.is_empty() && Path::new(&existing_dir).is_dir();
+
+            #[cfg(target_os = "macos")]
+            {
+                let script = if has_initial {
+                    "on run argv\nreturn POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))\nend run"
+                } else {
+                    "on run argv\nreturn POSIX path of (choose folder with prompt (item 1 of argv))\nend run"
+                };
+                let mut cmd = Command::new("osascript");
+                cmd.arg("-e").arg(script).arg("--").arg(&prompt);
+                if has_initial {
+                    cmd.arg(&existing_dir);
+                }
+                let output = cmd
+                    .output()
+                    .map_err(|e| format!("open folder chooser: {e}"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if stderr.contains("-128") || stderr.contains("User canceled") {
+                        return Ok(None);
+                    }
+                    return Err(format!("folder chooser failed: {}", stderr.trim()));
+                }
+                let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if raw.is_empty() {
+                    return Ok(None);
+                }
+                let normalized = if raw.len() > 1 {
+                    raw.trim_end_matches('/').to_owned()
+                } else {
+                    raw
+                };
+                Ok(Some(normalized))
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut cmd = Command::new("zenity");
+                cmd.arg("--file-selection")
+                    .arg("--directory")
+                    .arg("--title")
+                    .arg(&prompt);
+                if has_initial {
+                    cmd.arg("--filename").arg(format!("{existing_dir}/"));
+                }
+                let output = cmd.output();
+                let output = match output {
+                    Ok(out) => out,
+                    Err(_) => {
+                        let mut kcmd = Command::new("kdialog");
+                        kcmd.arg("--getexistingdirectory")
+                            .arg(if has_initial { &existing_dir } else { "." })
+                            .arg("--title")
+                            .arg(&prompt);
+                        kcmd.output()
+                            .map_err(|e| format!("open folder chooser (zenity/kdialog): {e}"))?
+                    }
+                };
+                if !output.status.success() {
+                    return Ok(None);
+                }
+                let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if raw.is_empty() {
+                    return Ok(None);
+                }
+                let normalized = if raw.len() > 1 {
+                    raw.trim_end_matches('/').to_owned()
+                } else {
+                    raw
+                };
+                Ok(Some(normalized))
+            }
+        })
+        .await
+        .map_err(|error| format!("folder chooser worker: {error}"))?
+    }
+
+    /// Detects local Git identity, installed provider CLIs, and existing credential directories for onboarding defaults.
+    pub async fn detect_environment() -> Result<EnvironmentInfoDto, String> {
+        background(async move {
+            let git_user_name = run_git_config("user.name");
+            let git_user_email = run_git_config("user.email");
+            let home = env::home_dir();
+
+            let default_codex_home = home
+                .as_ref()
+                .map(|h| h.join(".codex"))
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let default_claude_dir = home
+                .as_ref()
+                .map(|h| h.join(".claude"))
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let default_gh_config_dir = home
+                .as_ref()
+                .map(|h| h.join(".config/gh"))
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+
+            Ok::<_, String>(EnvironmentInfoDto {
+                git_user_name,
+                git_user_email,
+                codex_available: binary_exists("codex", home.as_deref()),
+                claude_available: binary_exists("claude", home.as_deref()),
+                antigravity_available: binary_exists("agy", home.as_deref())
+                    || binary_exists("antigravity", home.as_deref()),
+                default_codex_home,
+                default_claude_dir,
+                default_gh_config_dir,
+            })
+        })
+        .await
+        .map_err(|error| format!("environment detection worker: {error}"))?
+    }
+}
+
+fn run_git_config(key: &str) -> String {
+    Command::new("git")
+        .args(["config", "--global", "--get", key])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn binary_exists(name: &str, home: Option<&Path>) -> bool {
+    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
+        .map(|path| env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(home) = home {
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".bun/bin"));
+        dirs.push(home.join(".npm-global/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.into_iter().any(|dir| dir.join(name).is_file())
+}
+
+/// Conversation, execution, approval, and live event stream operations.
+#[module]
+pub struct ThreadHost;
+
+#[module]
+impl ThreadHost {
+    /// Lists conversations in a workspace or profile scope.
+    pub async fn list_conversations(
+        workspace_id: String,
+        profile_id: String,
+        task_id: String,
+        kind: String,
+    ) -> Result<Vec<ConversationSummaryDto>, String> {
+        let kind_val = parse_conversation_kind(&kind);
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .list_conversations(ListConversationsRequest {
+                    workspace_id,
+                    profile_id,
+                    task_id,
+                    kind: kind_val,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp
+            .conversations
+            .into_iter()
+            .map(conversation_summary_to_dto)
+            .collect())
+    }
+
+    /// Fetches a conversation snapshot including timeline items, work requests, attempts, and pending approvals.
+    pub async fn get_conversation(
+        workspace_id: String,
+        profile_id: String,
+        conversation_id: String,
+        limit: Option<i32>,
+        before_item_seq: Option<i64>,
+    ) -> Result<ConversationSnapshotDto, String> {
+        let snap = call_host(move |client| async move {
+            client
+                .thread_service()
+                .get_conversation(GetConversationRequest {
+                    workspace_id,
+                    profile_id,
+                    conversation_id,
+                    limit: limit.unwrap_or(100),
+                    before_item_seq: before_item_seq.unwrap_or(0),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        conversation_snapshot_to_dto(snap)
+    }
+
+    /// Creates a new conversation (such as a workspace chat).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_conversation(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        task_id: String,
+        parent_conversation_id: String,
+        kind: String,
+        title: String,
+        provider_instance_id: String,
+    ) -> Result<ConversationSnapshotDto, String> {
+        let kind_val = parse_conversation_kind(&kind);
+        let snap = call_host(move |client| async move {
+            client
+                .thread_service()
+                .create_conversation(CreateConversationRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    task_id,
+                    parent_conversation_id,
+                    pull_request_id: String::new(),
+                    kind: kind_val,
+                    title,
+                    provider_instance_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        conversation_snapshot_to_dto(snap)
+    }
+
+    /// Enqueues a user prompt on a conversation and dispatches a provider turn.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_work(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        conversation_id: String,
+        provider_instance_id: String,
+        model: String,
+        effort: String,
+        options_json: String,
+        prompt: String,
+        target_repos: Vec<String>,
+        anchors_json: String,
+        expected_revision: Option<i64>,
+    ) -> Result<EnqueueWorkResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .enqueue_work(EnqueueWorkRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    conversation_id,
+                    provider_instance_id,
+                    model,
+                    effort,
+                    options_json,
+                    prompt,
+                    target_repos,
+                    anchors_json,
+                    expected_revision: expected_revision.unwrap_or(0),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(EnqueueWorkResultDto {
+            work_request: resp.work_request.map(work_request_to_dto),
+            attempt: resp.attempt.map(attempt_to_dto),
             user_item: resp.user_item.map(timeline_to_dto),
-            thread_revision: resp.thread_revision,
+            conversation_revision: resp.conversation_revision,
             deduplicated: resp.deduplicated,
         })
     }
 
-    /// Cancels a queued or active run on the host.
-    pub async fn cancel_run(command_id: String, run_id: String) -> Result<RunRecordDto, String> {
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
-            client
-                .thread_service()
-                .cancel_run(CancelRunRequest { command_id, run_id })
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
-        })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
-        resp.run
-            .map(run_to_dto)
-            .ok_or_else(|| "host omitted run record".to_owned())
-    }
-
-    /// Answers a pending permission or question request for an active run.
-    pub async fn answer_request(
+    /// Requests cooperative cancellation of a running attempt.
+    pub async fn cancel_attempt(
         command_id: String,
-        request_id: String,
-        decision: String,
-        answer_json: Option<String>,
-    ) -> Result<RuntimeRequestDto, String> {
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
+        workspace_id: String,
+        profile_id: String,
+        attempt_id: String,
+    ) -> Result<CancelAttemptResultDto, String> {
+        let resp = call_host(move |client| async move {
             client
                 .thread_service()
-                .answer_request(AnswerRequestRequest {
+                .cancel_attempt(CancelAttemptRequest {
                     command_id,
-                    request_id,
-                    decision,
-                    answer_json: answer_json.unwrap_or_default(),
+                    workspace_id,
+                    profile_id,
+                    attempt_id,
                 })
                 .await
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
         })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
-        resp.request
-            .map(request_to_dto)
-            .ok_or_else(|| "host omitted request record".to_owned())
+        .await?;
+        Ok(CancelAttemptResultDto {
+            attempt: resp.attempt.map(attempt_to_dto),
+            deduplicated: resp.deduplicated,
+        })
     }
 
-    /// Subscribes to live thread/workspace events starting after `after_seq`.
+    /// Retries a failed, interrupted, or cancelled work request.
+    pub async fn retry_attempt(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        request_id: String,
+    ) -> Result<RetryAttemptResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .retry_attempt(RetryAttemptRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(RetryAttemptResultDto {
+            work_request: resp.work_request.map(work_request_to_dto),
+            attempt: resp.attempt.map(attempt_to_dto),
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Resolves an uncertain write attempt and releases its retained repository write locks.
+    pub async fn resolve_uncertain_attempt(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        attempt_id: String,
+        resolution: String,
+        note: String,
+    ) -> Result<ResolveUncertainResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    attempt_id,
+                    resolution,
+                    note,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(ResolveUncertainResultDto {
+            attempt: resp.attempt.map(attempt_to_dto),
+            released_repos: resp.released_repos,
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Answers a pending runtime permission or question request from a provider turn.
+    pub async fn answer_request(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        runtime_request_id: String,
+        decision: String,
+        answer_json: String,
+    ) -> Result<RuntimeRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .answer_request(AnswerRequestRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    runtime_request_id,
+                    decision,
+                    answer_json,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        resp.request
+            .map(runtime_request_to_dto)
+            .ok_or_else(|| "host omitted runtime request record".to_owned())
+    }
+
+    /// Subscribes to live host events for a workspace or conversation scope.
     pub async fn subscribe_events(
+        workspace_id: String,
+        profile_id: String,
         scope: String,
         after_seq: i64,
         on_event: Callback<EventEnvelopeDto>,
         on_error: Callback<String>,
     ) -> Result<EventSubscription, String> {
         let mut stream = background(async move {
-            let (client, _) = connect_client_async().await?;
+            let client = client_async().await?;
             client
                 .thread_service()
-                .subscribe_events(SubscribeEventsRequest { scope, after_seq })
+                .subscribe_events(SubscribeEventsRequest {
+                    workspace_id,
+                    profile_id,
+                    scope,
+                    after_seq,
+                })
                 .await
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
@@ -314,67 +1007,218 @@ impl PreviewHost {
         .map_err(|e| format!("worker: {e}"))??;
 
         let task = spawn(async move {
+            let mut reported_error = false;
             while let Some(item) = stream.next().await {
                 match item {
                     Ok(env) => on_event.post(event_to_dto(env)),
                     Err(status) => {
+                        reported_error = true;
                         on_error.post(status.message().to_owned());
                         break;
                     }
                 }
             }
+            if !reported_error {
+                on_error.post("stream_closed".to_owned());
+            }
         });
 
         Ok(EventSubscription { task: Some(task) })
     }
+}
 
-    /// Opens a host-owned PTY session.
-    pub async fn open_terminal(
-        cwd: Option<String>,
-        cols: Option<u32>,
-        rows: Option<u32>,
-        label: Option<String>,
-    ) -> Result<TerminalInfoDto, String> {
-        let info = background(async move {
-            let (client, _) = connect_client_async().await?;
+/// Lock-aware workspace and task file listing, reading, and saving.
+#[module]
+pub struct ContentHost;
+
+#[module]
+impl ContentHost {
+    /// Lists files inside a task checkout or workspace-root repository, along with lock metadata.
+    pub async fn list_files(
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_prefix: String,
+        max_entries: Option<i32>,
+    ) -> Result<ListFilesResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
             client
-                .terminal_service()
-                .open_terminal(OpenTerminalRequest {
-                    cwd: cwd.unwrap_or_default(),
-                    cols: cols.unwrap_or(80),
-                    rows: rows.unwrap_or(24),
-                    command: Vec::new(),
-                    label: label.unwrap_or_else(|| "spike-shell".into()),
+                .content_service()
+                .list_files(ListFilesRequest {
+                    workspace_id,
+                    scope: scope_val,
+                    task_id,
+                    workspace_repo_id,
+                    rel_prefix,
+                    max_entries: max_entries.unwrap_or(1000),
                 })
                 .await
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
         })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
-        Ok(terminal_to_dto(info))
+        .await?;
+        Ok(ListFilesResultDto {
+            entries: resp
+                .entries
+                .into_iter()
+                .map(|entry: FileEntry| FileEntryDto {
+                    rel_path: entry.rel_path,
+                    is_dir: entry.is_dir,
+                    size_bytes: entry.size_bytes,
+                })
+                .collect(),
+            truncated: resp.truncated,
+            read_only: resp.read_only,
+            locked_by_attempt_id: resp.locked_by_attempt_id,
+            locked_by_conversation_id: resp.locked_by_conversation_id,
+        })
     }
 
-    /// Lists live host-owned terminals for reconnect.
-    pub async fn list_terminals() -> Result<Vec<TerminalInfoDto>, String> {
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
+    /// Reads a UTF-8 file with its SHA-256 hash and agent write-lock status.
+    pub async fn read_file(
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_path: String,
+    ) -> Result<ReadFileResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
             client
-                .terminal_service()
-                .list_terminals(ListTerminalsRequest {})
+                .content_service()
+                .read_file(ReadFileRequest {
+                    file_ref: Some(WorkspaceFileRef {
+                        workspace_id,
+                        scope: scope_val,
+                        task_id,
+                        workspace_repo_id,
+                        rel_path,
+                    }),
+                })
                 .await
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
         })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
+        .await?;
+        let text = String::from_utf8(resp.content)
+            .map_err(|_| "file contains non-UTF-8 binary data".to_owned())?;
+        Ok(ReadFileResultDto {
+            rel_path: resp.file_ref.map(|r| r.rel_path).unwrap_or_default(),
+            content: text,
+            content_sha256: resp.content_sha256,
+            read_only: resp.read_only,
+            locked_by_attempt_id: resp.locked_by_attempt_id,
+            locked_by_conversation_id: resp.locked_by_conversation_id,
+        })
+    }
+
+    /// Saves a UTF-8 file using optimistic SHA-256 locking while respecting agent repo write locks.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_file(
+        command_id: String,
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_path: String,
+        content: String,
+        expected_content_sha256: String,
+    ) -> Result<SaveFileResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .save_file(SaveFileRequest {
+                    command_id,
+                    file_ref: Some(WorkspaceFileRef {
+                        workspace_id,
+                        scope: scope_val,
+                        task_id,
+                        workspace_repo_id,
+                        rel_path,
+                    }),
+                    content: content.into_bytes(),
+                    expected_content_sha256,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(SaveFileResultDto {
+            rel_path: resp.file_ref.map(|r| r.rel_path).unwrap_or_default(),
+            content_sha256: resp.content_sha256,
+            deduplicated: resp.deduplicated,
+        })
+    }
+}
+
+/// Dual-scope persistent PTY sessions (`task_scoped` and `workspace_root`).
+#[module]
+pub struct TerminalHost;
+
+#[module]
+impl TerminalHost {
+    /// Opens a persistent host PTY session scoped to a task checkout or workspace root.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open(
+        scope: String,
+        workspace_id: String,
+        task_id: String,
+        repo_name: String,
+        cwd: String,
+        cols: Option<u32>,
+        rows: Option<u32>,
+        label: String,
+    ) -> Result<TerminalInfoDto, String> {
+        let scope_val = parse_terminal_scope(&scope);
+        let info = call_host(move |client| async move {
+            client
+                .terminal_service()
+                .open_terminal(OpenTerminalRequest {
+                    scope: scope_val,
+                    workspace_id,
+                    task_id,
+                    repo_name,
+                    cwd,
+                    cols: cols.unwrap_or(100),
+                    rows: rows.unwrap_or(28),
+                    command: Vec::new(),
+                    label,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(terminal_to_dto(info))
+    }
+
+    /// Lists persistent PTY sessions for a workspace or task.
+    pub async fn list(
+        workspace_id: String,
+        task_id: String,
+    ) -> Result<Vec<TerminalInfoDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .terminal_service()
+                .list_terminals(ListTerminalsRequest {
+                    workspace_id,
+                    task_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
         Ok(resp.terminals.into_iter().map(terminal_to_dto).collect())
     }
 
-    /// Closes a host-owned terminal session.
-    pub async fn close_terminal(terminal_id: String) -> Result<bool, String> {
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
+    /// Closes a host PTY session by ID.
+    pub async fn close(terminal_id: String) -> Result<bool, String> {
+        let resp = call_host(move |client| async move {
             client
                 .terminal_service()
                 .close_terminal(CloseTerminalRequest { terminal_id })
@@ -382,123 +1226,292 @@ impl PreviewHost {
                 .map(|r| r.into_inner())
                 .map_err(|e| e.message().to_owned())
         })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
+        .await?;
         Ok(resp.closed)
     }
+}
 
-    /// Returns a sample unified patch from the host's workspace service for `DiffView`.
-    pub async fn get_sample_diff() -> Result<SampleDiffDto, String> {
-        let resp = background(async move {
-            let (client, _) = connect_client_async().await?;
-            client
-                .workspace_service()
-                .get_sample_diff(SampleDiffRequest {})
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
-        })
-        .await
-        .map_err(|e| format!("worker: {e}"))??;
-        Ok(SampleDiffDto {
-            title: resp.title,
-            unified_patch: resp.unified_patch,
-        })
+fn data_dir_to_dto(info: DataDirectoryInfo) -> DataDirectoryInfoDto {
+    DataDirectoryInfoDto {
+        active_dir: info.active_dir,
+        saved_dir: info.saved_dir,
+        default_dir: info.default_dir,
+        overridden_by_env: info.overridden_by_env,
+        restart_required: info.restart_required,
     }
 }
 
-fn thread_kind_str(kind: i32) -> String {
+fn provider_kind_str(kind: i32) -> String {
+    match ProviderKind::try_from(kind).unwrap_or(ProviderKind::Unspecified) {
+        ProviderKind::Codex => "codex".into(),
+        ProviderKind::Claude => "claude".into(),
+        ProviderKind::Antigravity => "antigravity".into(),
+        ProviderKind::Scripted => "scripted".into(),
+        ProviderKind::Unspecified => "unspecified".into(),
+    }
+}
+
+fn parse_provider_kind(kind: &str) -> i32 {
     match kind {
-        1 => "discovery".into(),
-        2 => "task_parent".into(),
-        3 => "anchored_reply".into(),
-        4 => "general".into(),
-        _ => "unspecified".into(),
+        "codex" => ProviderKind::Codex as i32,
+        "claude" => ProviderKind::Claude as i32,
+        "antigravity" => ProviderKind::Antigravity as i32,
+        "scripted" => ProviderKind::Scripted as i32,
+        _ => ProviderKind::Unspecified as i32,
     }
 }
 
-fn write_mode_str(mode: i32) -> String {
-    match mode {
-        1 => "read_only".into(),
-        2 => "write".into(),
-        _ => "unspecified".into(),
+fn provider_instance_to_dto(inst: ProviderInstance) -> ProviderInstanceDto {
+    ProviderInstanceDto {
+        provider_instance_id: inst.provider_instance_id,
+        profile_id: inst.profile_id,
+        provider: provider_kind_str(inst.provider),
+        display_name: inst.display_name,
+        home_dir: inst.home_dir,
+        app_data_dir: inst.app_data_dir,
+        shared_default_account: inst.shared_default_account,
+        default_model: inst.default_model,
+        default_effort: inst.default_effort,
+        config_json: inst.config_json,
+        created_at_ms: inst.created_at_ms,
+        updated_at_ms: inst.updated_at_ms,
     }
 }
 
-fn run_status_str(status: i32) -> String {
-    match status {
-        1 => "queued".into(),
-        2 => "dispatching".into(),
-        3 => "running".into(),
-        4 => "waiting_for_input".into(),
-        5 => "completed".into(),
-        6 => "failed".into(),
-        7 => "cancelled".into(),
-        8 => "interrupted".into(),
-        9 => "uncertain".into(),
-        _ => "unspecified".into(),
+fn profile_to_dto(profile: Profile) -> ProfileDto {
+    ProfileDto {
+        profile_id: profile.profile_id,
+        name: profile.name,
+        gh_config_dir: profile.gh_config_dir,
+        git_author_name: profile.git_author_name,
+        git_author_email: profile.git_author_email,
+        ssh_command: profile.ssh_command,
+        instructions_md: profile.instructions_md,
+        skills_dir: profile.skills_dir,
+        provider_instances: profile
+            .provider_instances
+            .into_iter()
+            .map(provider_instance_to_dto)
+            .collect(),
+        created_at_ms: profile.created_at_ms,
+        updated_at_ms: profile.updated_at_ms,
+    }
+}
+
+pub fn conversation_kind_str(kind: i32) -> String {
+    match ConversationKind::try_from(kind).unwrap_or(ConversationKind::Unspecified) {
+        ConversationKind::WorkspaceChat => "workspace_chat".into(),
+        ConversationKind::TaskMain => "task_main".into(),
+        ConversationKind::TaskChild => "task_child".into(),
+        ConversationKind::TaskReview => "task_review".into(),
+        ConversationKind::PrReview => "pr_review".into(),
+        ConversationKind::General => "general".into(),
+        ConversationKind::Unspecified => "unspecified".into(),
+    }
+}
+
+fn parse_conversation_kind(kind: &str) -> i32 {
+    match kind {
+        "workspace_chat" => ConversationKind::WorkspaceChat as i32,
+        "task_main" => ConversationKind::TaskMain as i32,
+        "task_child" => ConversationKind::TaskChild as i32,
+        "task_review" => ConversationKind::TaskReview as i32,
+        "pr_review" => ConversationKind::PrReview as i32,
+        "general" => ConversationKind::General as i32,
+        _ => ConversationKind::Unspecified as i32,
+    }
+}
+
+fn attempt_status_str(status: i32) -> String {
+    match AttemptStatus::try_from(status).unwrap_or(AttemptStatus::Unspecified) {
+        AttemptStatus::Dispatching => "dispatching".into(),
+        AttemptStatus::Running => "running".into(),
+        AttemptStatus::WaitingForInput => "waiting_for_input".into(),
+        AttemptStatus::Cancelling => "cancelling".into(),
+        AttemptStatus::Completed => "completed".into(),
+        AttemptStatus::Failed => "failed".into(),
+        AttemptStatus::Cancelled => "cancelled".into(),
+        AttemptStatus::Interrupted => "interrupted".into(),
+        AttemptStatus::Uncertain => "uncertain".into(),
+        AttemptStatus::Unspecified => "unspecified".into(),
+    }
+}
+
+fn work_request_source_str(source: i32) -> String {
+    match WorkRequestSource::try_from(source).unwrap_or(WorkRequestSource::Unspecified) {
+        WorkRequestSource::User => "user".into(),
+        WorkRequestSource::ParentDelegation => "parent_delegation".into(),
+        WorkRequestSource::ChildCompletionWake => "child_completion_wake".into(),
+        WorkRequestSource::Unspecified => "unspecified".into(),
+    }
+}
+
+fn work_request_status_str(status: i32) -> String {
+    match WorkRequestStatus::try_from(status).unwrap_or(WorkRequestStatus::Unspecified) {
+        WorkRequestStatus::Queued => "queued".into(),
+        WorkRequestStatus::Running => "running".into(),
+        WorkRequestStatus::Completed => "completed".into(),
+        WorkRequestStatus::Failed => "failed".into(),
+        WorkRequestStatus::Cancelled => "cancelled".into(),
+        WorkRequestStatus::Interrupted => "interrupted".into(),
+        WorkRequestStatus::Uncertain => "uncertain".into(),
+        WorkRequestStatus::Unspecified => "unspecified".into(),
+    }
+}
+
+fn delegation_status_str(status: i32) -> String {
+    match DelegationStatus::try_from(status).unwrap_or(DelegationStatus::Unspecified) {
+        DelegationStatus::Active => "active".into(),
+        DelegationStatus::Completed => "completed".into(),
+        DelegationStatus::Blocked => "blocked".into(),
+        DelegationStatus::Failed => "failed".into(),
+        DelegationStatus::Cancelled => "cancelled".into(),
+        DelegationStatus::Unspecified => "unspecified".into(),
     }
 }
 
 fn request_kind_str(kind: i32) -> String {
-    match kind {
-        1 => "permission".into(),
-        2 => "question".into(),
-        _ => "unspecified".into(),
+    match RuntimeRequestKind::try_from(kind).unwrap_or(RuntimeRequestKind::Unspecified) {
+        RuntimeRequestKind::Permission => "permission".into(),
+        RuntimeRequestKind::Question => "question".into(),
+        RuntimeRequestKind::Unspecified => "unspecified".into(),
     }
 }
 
 fn request_status_str(status: i32) -> String {
-    match status {
-        1 => "pending".into(),
-        2 => "answered".into(),
-        3 => "expired".into(),
-        4 => "cancelled".into(),
-        _ => "unspecified".into(),
+    match RuntimeRequestStatus::try_from(status).unwrap_or(RuntimeRequestStatus::Unspecified) {
+        RuntimeRequestStatus::Pending => "pending".into(),
+        RuntimeRequestStatus::Answered => "answered".into(),
+        RuntimeRequestStatus::Expired => "expired".into(),
+        RuntimeRequestStatus::Cancelled => "cancelled".into(),
+        RuntimeRequestStatus::Unspecified => "unspecified".into(),
+    }
+}
+
+fn parse_file_scope(scope: &str) -> i32 {
+    match scope {
+        "task_repo" => FileScope::TaskRepo as i32,
+        "workspace_root" => FileScope::WorkspaceRoot as i32,
+        _ => FileScope::Unspecified as i32,
+    }
+}
+
+fn parse_terminal_scope(scope: &str) -> i32 {
+    match scope {
+        "task_scoped" => TerminalScope::TaskScoped as i32,
+        "workspace_root" => TerminalScope::WorkspaceRoot as i32,
+        _ => TerminalScope::Unspecified as i32,
+    }
+}
+
+fn terminal_scope_str(scope: i32) -> String {
+    match TerminalScope::try_from(scope).unwrap_or(TerminalScope::Unspecified) {
+        TerminalScope::TaskScoped => "task_scoped".into(),
+        TerminalScope::WorkspaceRoot => "workspace_root".into(),
+        TerminalScope::Unspecified => "unspecified".into(),
+    }
+}
+
+pub fn conversation_summary_to_dto(summary: ConversationSummary) -> ConversationSummaryDto {
+    ConversationSummaryDto {
+        conversation_id: summary.conversation_id,
+        workspace_id: summary.workspace_id,
+        profile_id: summary.profile_id,
+        task_id: summary.task_id,
+        parent_conversation_id: summary.parent_conversation_id,
+        pull_request_id: summary.pull_request_id,
+        kind: conversation_kind_str(summary.kind),
+        title: summary.title,
+        provider_instance_id: summary.provider_instance_id,
+        pinned_refs_json: summary.pinned_refs_json,
+        active_attempt_status: attempt_status_str(summary.active_attempt_status),
+        queued_count: summary.queued_count,
+        pending_request_count: summary.pending_request_count,
+        blocked: summary.blocked,
+        revision: summary.revision,
+        created_at_ms: summary.created_at_ms,
+        updated_at_ms: summary.updated_at_ms,
     }
 }
 
 fn timeline_to_dto(item: TimelineItem) -> TimelineItemDto {
     TimelineItemDto {
         item_id: item.item_id,
-        thread_id: item.thread_id,
+        conversation_id: item.conversation_id,
         item_seq: item.item_seq,
         role: item.role,
         kind: item.kind,
         content: item.content,
-        run_id: item.run_id,
-        created_at_ms: item.created_at_ms,
+        anchors_json: item.anchors_json,
+        attempt_id: item.attempt_id,
         metadata_json: item.metadata_json,
+        created_at_ms: item.created_at_ms,
     }
 }
 
-fn run_to_dto(run: RunRecord) -> RunRecordDto {
-    RunRecordDto {
-        run_id: run.run_id,
-        thread_id: run.thread_id,
-        task_id: run.task_id,
-        provider_instance_id: run.provider_instance_id,
-        model: run.model,
-        write_mode: write_mode_str(run.write_mode),
-        status: run_status_str(run.status),
-        prompt: run.prompt,
-        attempt_id: run.attempt_id,
-        attempt_status: run.attempt_status,
-        native_conversation_id: run.native_conversation_id,
-        native_turn_id: run.native_turn_id,
-        error_message: run.error_message,
-        created_at_ms: run.created_at_ms,
-        acknowledged_at_ms: run.acknowledged_at_ms,
-        completed_at_ms: run.completed_at_ms,
-    }
-}
-
-fn request_to_dto(req: RuntimeRequestRecord) -> RuntimeRequestDto {
-    RuntimeRequestDto {
+fn work_request_to_dto(req: WorkRequestRecord) -> WorkRequestDto {
+    WorkRequestDto {
         request_id: req.request_id,
-        run_id: req.run_id,
+        command_id: req.command_id,
+        conversation_id: req.conversation_id,
+        source_kind: work_request_source_str(req.source_kind),
+        provider_instance_id: req.provider_instance_id,
+        model: req.model,
+        effort: req.effort,
+        options_json: req.options_json,
+        target_repos: req.target_repos,
+        anchors_json: req.anchors_json,
+        prompt: req.prompt,
+        wake_depth: req.wake_depth,
+        status: work_request_status_str(req.status),
+        created_at_ms: req.created_at_ms,
+        updated_at_ms: req.updated_at_ms,
+    }
+}
+
+fn attempt_to_dto(att: AttemptRecord) -> AttemptDto {
+    AttemptDto {
+        attempt_id: att.attempt_id,
+        request_id: att.request_id,
+        attempt_no: att.attempt_no,
+        status: attempt_status_str(att.status),
+        cwd: att.cwd,
+        temp_dir: att.temp_dir,
+        locked_repos: att.locked_repos,
+        process_pid: att.process_pid,
+        process_start_ms: att.process_start_ms,
+        native_conversation_id: att.native_conversation_id,
+        native_turn_id: att.native_turn_id,
+        summary: att.summary,
+        error_message: att.error_message,
+        created_at_ms: att.created_at_ms,
+        acknowledged_at_ms: att.acknowledged_at_ms,
+        completed_at_ms: att.completed_at_ms,
+    }
+}
+
+fn delegation_to_dto(del: DelegationRecord) -> DelegationDto {
+    DelegationDto {
+        delegation_id: del.delegation_id,
+        task_id: del.task_id,
+        parent_conversation_id: del.parent_conversation_id,
+        parent_attempt_id: del.parent_attempt_id,
+        child_conversation_id: del.child_conversation_id,
+        child_request_id: del.child_request_id,
+        batch_id: del.batch_id,
+        wake_parent: del.wake_parent,
+        status: delegation_status_str(del.status),
+        result_summary: del.result_summary,
+        created_at_ms: del.created_at_ms,
+        settled_at_ms: del.settled_at_ms,
+    }
+}
+
+fn runtime_request_to_dto(req: RuntimeRequestRecord) -> RuntimeRequestDto {
+    RuntimeRequestDto {
+        runtime_request_id: req.runtime_request_id,
         attempt_id: req.attempt_id,
-        thread_id: req.thread_id,
+        conversation_id: req.conversation_id,
         native_request_id: req.native_request_id,
         kind: request_kind_str(req.kind),
         status: request_status_str(req.status),
@@ -507,7 +1520,39 @@ fn request_to_dto(req: RuntimeRequestRecord) -> RuntimeRequestDto {
         options: req.options,
         decision: req.decision,
         answer_json: req.answer_json,
+        created_at_ms: req.created_at_ms,
+        resolved_at_ms: req.resolved_at_ms,
     }
+}
+
+fn conversation_snapshot_to_dto(
+    snap: ConversationSnapshot,
+) -> Result<ConversationSnapshotDto, String> {
+    let summary = snap
+        .summary
+        .map(conversation_summary_to_dto)
+        .ok_or_else(|| "host omitted conversation summary".to_owned())?;
+    Ok(ConversationSnapshotDto {
+        summary,
+        high_water_seq: snap.high_water_seq,
+        items: snap.items.into_iter().map(timeline_to_dto).collect(),
+        work_requests: snap
+            .work_requests
+            .into_iter()
+            .map(work_request_to_dto)
+            .collect(),
+        attempts: snap.attempts.into_iter().map(attempt_to_dto).collect(),
+        pending_requests: snap
+            .pending_requests
+            .into_iter()
+            .map(runtime_request_to_dto)
+            .collect(),
+        delegations: snap
+            .delegations
+            .into_iter()
+            .map(delegation_to_dto)
+            .collect(),
+    })
 }
 
 fn event_to_dto(env: EventEnvelope) -> EventEnvelopeDto {
@@ -523,6 +1568,10 @@ fn event_to_dto(env: EventEnvelope) -> EventEnvelopeDto {
 fn terminal_to_dto(info: TerminalInfo) -> TerminalInfoDto {
     TerminalInfoDto {
         terminal_id: info.terminal_id,
+        scope: terminal_scope_str(info.scope),
+        workspace_id: info.workspace_id,
+        task_id: info.task_id,
+        repo_name: info.repo_name,
         cwd: info.cwd,
         cols: info.cols,
         rows: info.rows,

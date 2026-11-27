@@ -1,6 +1,5 @@
-import { Canvas, Path2D, Text, View } from "nsh";
+import { Canvas, Path2D, Text, View, createMotion } from "nsh";
 import { Button } from "nsh/base";
-import type { PreviewWorkspace } from "./workspacePreview";
 
 export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
 
@@ -47,6 +46,7 @@ const iconPaths = {
   close: "m5 5 14 14M19 5 5 19",
   check: "m5 12 4 4L19 6",
   checkCircle: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z m-13 0 2 2 4-4",
+  clock: "M12 6v6l4 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7",
 } satisfies Record<string, string>;
 
@@ -68,6 +68,39 @@ export function Icon(props: { name: IconName; size?: number; color?: string }) {
         ctx.stroke(new Path2D(iconPaths[props.name]));
       }}
     />
+  );
+}
+
+export function Spinner(props: { size?: number; color?: string; label?: string }) {
+  const size = props.size ?? 14;
+  const color = props.color ?? "#7aa2f7";
+  const motion = createMotion({ enter: "spin" });
+  return (
+    <View
+      accessibilityLabel={props.label ?? "Loading"}
+      class="shrink-0 items-center justify-center"
+      style={{ width: size, height: size, ...motion.style }}
+    >
+      <Canvas
+        accessibilityElementsHidden
+        style={{ width: size, height: size }}
+        draw={(ctx, bounds) => {
+          const cx = bounds.width / 2;
+          const cy = bounds.height / 2;
+          const r = Math.max(2, bounds.width / 2 - 1.5);
+          ctx.lineWidth = 1.75;
+          ctx.lineCap = "round";
+          ctx.strokeStyle = "rgba(122, 162, 247, 0.22)";
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, -Math.PI / 2, Math.PI * 0.65);
+          ctx.stroke();
+        }}
+      />
+    </View>
   );
 }
 
@@ -105,12 +138,13 @@ export function WorkspaceMark(props: { initials: string; color: string; size?: "
   );
 }
 
-export function WorkspaceBadge(props: { category: PreviewWorkspace["category"] }) {
+export function WorkspaceBadge(props: { label: string }) {
+  const isWork = props.label.toLowerCase().includes("work");
   return (
-    <Text class={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${props.category === "Work"
+    <Text class={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${isWork
       ? "border-[#304569] bg-[#1a2940] text-[#8ab4fb]"
       : "border-[#493c64] bg-[#262035] text-[#bba4f6]"}`}>
-      {props.category}
+      {props.label}
     </Text>
   );
 }

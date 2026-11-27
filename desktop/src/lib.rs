@@ -5,19 +5,28 @@ mod workspaces;
 use nsh_core::prelude::*;
 
 pub use bridge::{
-    Connection, EventEnvelopeDto, EventSubscription, PreviewHost, RunRecordDto, RuntimeRequestDto,
-    SampleDiffDto, StartRunResultDto, TerminalInfoDto, ThreadSnapshotDto, TimelineItemDto,
+    AttemptDto, CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
+    ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto,
+    EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge,
+    ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto,
+    ReadFileResultDto, ResolveUncertainResultDto, RetryAttemptResultDto, RuntimeRequestDto,
+    SaveFileResultDto, TerminalHost, TerminalInfoDto, ThreadHost, TimelineItemDto, WorkRequestDto,
 };
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};
 pub use workspaces::{
-    TaskCheckoutDto, TaskDto, TaskSummaryDto, WorkspaceDto, WorkspaceHost, WorkspaceRepositoryDto,
-    WorkspaceSummaryDto,
+    CleanupDirtyRepoWarningDto, CleanupTaskResultDto, RepoBasePinInputDto, RepoDiffDto,
+    RepoDriftDisclosureDto, TaskArtifactLinkDto, TaskDiffResultDto, TaskDto,
+    TaskPullRequestSummaryDto, TaskRepoDto, TaskSummaryDto, WorkspaceChatDriftResultDto,
+    WorkspaceChatRepoRefDto, WorkspaceDto, WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
 };
 
 #[native_module("devcroft-next/native")]
 fn native(registry: &mut Registry) {
-    registry.module::<PreviewHost>();
+    registry.module::<HostBridge>();
     registry.module::<WorkspaceHost>();
+    registry.module::<ThreadHost>();
+    registry.module::<ContentHost>();
+    registry.module::<TerminalHost>();
     registry.class::<EventSubscription>();
     registry.register::<GhosttyTerminal>();
 }

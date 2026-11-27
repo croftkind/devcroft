@@ -1600,4 +1600,33 @@ mod tests {
             .expect("run /usr/bin/true");
         assert!(is_reap_confirmed(Ok(Ok(status))));
     }
+
+    #[test]
+    fn request_user_input_decodes_json_string_answer_without_object_wrapper() {
+        let pending = PendingCodexRequest {
+            raw_id: json!(1),
+            method: "item/tool/requestUserInput".to_owned(),
+            params: json!({
+                "questions": [
+                    { "id": "q-db", "question": "Which database?" }
+                ]
+            }),
+        };
+        // Exact wire shape sent by WorkspaceConversation (`JSON.stringify("Postgres")`).
+        let resp = build_server_request_response(&pending, "answer", "\"Postgres\"");
+        assert_eq!(
+            resp,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "answers": {
+                        "q-db": {
+                            "answers": ["Postgres"]
+                        }
+                    }
+                }
+            })
+        );
+    }
 }

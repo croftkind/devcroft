@@ -250,6 +250,31 @@ message GetTaskDiffResponse {
   repeated RepoDiff repos = 3;
 }
 
+message WorkspaceChatRepoRef {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string turn_start_oid = 3;
+  string discussed_ref_name = 4;
+  string discussed_oid = 5;
+  string live_ref_name = 6;
+  string live_oid = 7;
+  bool head_moved = 8;
+  bool has_uncommitted_changes = 9;
+  string summary = 10;
+}
+
+message GetWorkspaceChatDriftRequest {
+  string workspace_id = 1;
+  string conversation_id = 2;
+  string attempt_id = 3;
+}
+
+message GetWorkspaceChatDriftResponse {
+  string conversation_id = 1;
+  string attempt_id = 2;
+  repeated WorkspaceChatRepoRef repos = 3;
+}
+
 service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
@@ -264,5 +289,7 @@ service WorkspaceService {
   rpc UpdateTaskState(UpdateTaskStateRequest) returns (Task);
   rpc ArchiveTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc DeleteTask(CleanupTaskRequest) returns (CleanupTaskResponse);
+  rpc CancelTaskCleanup(GetTaskRequest) returns (Task);
   rpc GetTaskDiff(GetTaskDiffRequest) returns (GetTaskDiffResponse);
+  rpc GetWorkspaceChatDrift(GetWorkspaceChatDriftRequest) returns (GetWorkspaceChatDriftResponse);
 }

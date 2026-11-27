@@ -1,19 +1,17 @@
-import { Scroll, Text, View, batch, cleanup, computed, keymap, signal, windowSize, type InputRef } from "nsh";
-import { Button, Dialog, Input, MenuButton, Select } from "nsh/base";
-import { defaultModelSelection, modelIds, models, selectModel, type ModelId, type ModelSelection } from "./workspaceModels";
-import { workspaceBasePath, type PreviewWorkspace } from "./workspacePreview";
-import { Icon, IconButton, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
-
-const profiles = [
-  { value: "Work", title: "Work", detail: "Company Claude, Codex & Antigravity", color: "#5c8ef7" },
-  { value: "Personal", title: "Personal", detail: "Personal Claude Pro, Codex Plus & GitHub", color: "#a78bfa" },
-] satisfies { value: PreviewWorkspace["category"]; title: string; detail: string; color: string }[];
+import { Scroll, Text, View, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
+import { Button, Dialog, Input, Select } from "nsh/base";
+import { HostBridge, WorkspaceHost, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft-next/native";
+import {
+  nextCommandId,
+  subscribeWorkspaceCloneProgress,
+  workspaceInitials,
+  workspaceSlug,
+  type RepoClonePhase,
+} from "./hostUtils";
+import { defaultSelectionForInstances, providerMeta } from "./workspaceModels";
+import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 
 const accentColors = ["#059669", "#2563eb", "#6d28d9", "#b45309", "#be185d", "#0e7490"];
-
-function folderName(name: string) {
-  return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "");
-}
 
 function isRepositoryLocation(value: string) {
   if (value.startsWith("/")) return /^\/[^\r\n]+$/.test(value);
@@ -30,37 +28,43 @@ function isRepositoryLocation(value: string) {
 }
 
 export function CreateWorkspaceDialog(props: {
-  workspaces: PreviewWorkspace[];
+  profiles: ProfileDto[];
+  workspaces: WorkspaceSummaryDto[];
+  dataDir: string;
   onClose: () => void;
-  onCreate: (workspace: PreviewWorkspace) => void;
+  onOpenProfiles: () => void;
+  onCreated: (workspace: WorkspaceDto) => void;
 }) {
   const name = signal("");
   const accent = signal(accentColors[0]);
-  const profile = signal<PreviewWorkspace["category"]>("Work");
-  const defaultModel = signal<ModelSelection>(defaultModelSelection);
+  const profileId = signal(props.profiles[0]?.profileId ?? "");
   const repositoryInput = signal("");
   const repositories = signal<string[]>([]);
-  const generateIndex = signal(true);
-  const indexingModel = signal<ModelSelection>(defaultModelSelection);
+  const cloneStatusByUrl = signal<Record<string, RepoClonePhase>>({});
   const repositoryError = signal("");
+  const submitError = signal("");
+  const submitting = signal(false);
   let repositoryField: InputRef | undefined;
+  let pendingCommand: { key: string; id: string } | undefined;
 
-  const slug = computed(() => folderName(name()));
-  const initials = computed(() => {
-    const words = name().trim().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    return (words.length > 1
-      ? words.slice(0, 2).map((word) => [...word][0]).join("")
-      : [...(words[0] ?? "WS")].slice(0, 2).join("")).toUpperCase();
+  effect(() => {
+    if (!profileId() && props.profiles[0]) {
+      profileId.set(props.profiles[0].profileId);
+    }
   });
+
+  const activeProfile = computed(() =>
+    props.profiles.find((p) => p.profileId === profileId()) ?? props.profiles[0],
+  );
+  const initials = computed(() => workspaceInitials(name() || "WS"));
   const nameError = computed(() => {
-    if (name().trim() && !slug()) return "Enter a name that can be used for the workspace folder.";
-    if (props.workspaces.some((workspace) => workspace.id === slug())) return "A workspace with this name already exists.";
+    const trimmed = name().trim();
+    if (!trimmed) return "";
+    if (props.workspaces.some((ws) => ws.name.toLowerCase() === trimmed.toLowerCase())) {
+      return "A workspace with this name already exists.";
+    }
     return "";
   });
-
-  const activeProfile = () => profiles.find((option) => option.value === profile()) ?? profiles[0];
-  const activeDefaultModel = () => models[defaultModel().model];
-  const activeIndexModel = () => models[indexingModel().model];
 
   const appendRepository = (input: string) => {
     const url = input.trim();
@@ -79,29 +83,72 @@ export function CreateWorkspaceDialog(props: {
     return true;
   };
 
-  const canCreate = () => !!slug() && !nameError();
+  const canCreate = () =>
+    !submitting() &&
+    !!name().trim() &&
+    !nameError() &&
+    !!activeProfile() &&
+    (repositories().length > 0 || !!repositoryInput().trim());
 
-  const create = () => {
-    if (!canCreate() || !appendRepository(repositoryInput())) return;
-    props.onCreate({
-      id: slug(),
-      name: name().trim(),
-      initials: initials(),
-      category: profile(),
-      color: accent(),
-      repositoryCount: repositories().length,
-      configuration: {
-        repositoryURLs: repositories(),
-        defaultModel: defaultModel(),
-        generateIndex: generateIndex(),
-        indexingModel: generateIndex() ? indexingModel() : undefined,
-      },
+  const create = async () => {
+    if (submitting() || !activeProfile()) return;
+    if (!appendRepository(repositoryInput())) return;
+    const trimmedName = name().trim();
+    const urls = repositories();
+    if (!trimmedName || nameError() || urls.length === 0) {
+      if (urls.length === 0) repositoryError.set("Add at least one repository URL or local path.");
+      return;
+    }
+
+    const profile = activeProfile()!;
+    const defaultSel = defaultSelectionForInstances(profile.providerInstances);
+    const routingRules = JSON.stringify({
+      defaultProviderInstanceId: defaultSel.providerInstanceId,
+      defaultModel: defaultSel.model,
+      defaultEffort: defaultSel.effort,
+      accentColor: accent(),
     });
+    const key = JSON.stringify([profile.profileId, trimmedName, urls]);
+    if (pendingCommand?.key !== key) {
+      pendingCommand = { key, id: nextCommandId("create-ws") };
+    }
+
+    submitting.set(true);
+    submitError.set("");
+    const initialStatus: Record<string, RepoClonePhase> = {};
+    urls.forEach((url, idx) => {
+      initialStatus[url] = idx === 0 ? "cloning" : "queued";
+    });
+    cloneStatusByUrl.set(initialStatus);
+
+    const stopProgress = await subscribeWorkspaceCloneProgress(pendingCommand.id, (evt) => {
+      if (!evt.clone_url || !evt.phase) return;
+      cloneStatusByUrl.update((prev) => ({ ...prev, [evt.clone_url!]: evt.phase! }));
+    });
+    try {
+      const created = await WorkspaceHost.create(
+        pendingCommand.id,
+        profile.profileId,
+        trimmedName,
+        urls,
+        routingRules,
+      );
+      const doneStatus: Record<string, RepoClonePhase> = {};
+      for (const url of urls) doneStatus[url] = "completed";
+      cloneStatusByUrl.set(doneStatus);
+      pendingCommand = undefined;
+      props.onCreated(created);
+    } catch (err) {
+      submitError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      stopProgress();
+      submitting.set(false);
+    }
   };
 
   cleanup(keymap.bind({
-    "mod+enter": () => create(),
-    escape: () => props.onClose(),
+    "mod+enter": () => void create(),
+    escape: () => { if (!submitting()) props.onClose(); },
   }, { when: "always", overFocused: true }));
 
   return (
@@ -110,12 +157,12 @@ export function CreateWorkspaceDialog(props: {
       animation="fade"
       backdropClass="bg-[#00000099]"
       closeOnBackdropPress={false}
-      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+      onOpenChange={({ open }) => { if (!open && !submitting()) props.onClose(); }}
       class="absolute inset-0 items-center justify-center"
     >
       <View
         class="overflow-hidden rounded-2xl border border-[#2c2c35] bg-[#141418] shadow-2xl"
-        style={{ width: Math.min(520, windowSize().width - 20), maxHeight: windowSize().height - 24 }}
+        style={{ width: Math.min(540, windowSize().width - 20), maxHeight: windowSize().height - 24 }}
       >
         <View class="h-[52px] shrink-0 flex-row items-center gap-2.5 border-b border-[#25252d] px-4">
           <View
@@ -125,7 +172,7 @@ export function CreateWorkspaceDialog(props: {
             <Icon name="grid" color={accent()} size={13} />
           </View>
           <Text role="header" class="flex-1 text-[14px] font-semibold text-[#f1f1f5]">Create Workspace</Text>
-          <IconButton label="Close workspace dialog" icon="close" size={13} onPress={props.onClose} />
+          <IconButton label="Close workspace dialog" icon="close" size={13} disabled={submitting()} onPress={props.onClose} />
         </View>
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
@@ -156,6 +203,7 @@ export function CreateWorkspaceDialog(props: {
                 autoCorrect={false}
                 autoCapitalize="none"
                 maxLength={64}
+                readonly={submitting()}
                 class="h-10 min-w-0 flex-1 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] px-3 text-[13.5px] text-[#f0f0f5] placeholder:text-[#666674] focus:border-[#729ce3]"
                 value={name()}
                 onChange={({ value }) => name.set(value)}
@@ -163,206 +211,213 @@ export function CreateWorkspaceDialog(props: {
                 onSubmit={() => repositoryField?.focus()}
               />
             </View>
-            <View class="min-w-0 flex-row items-center gap-1.5 pl-[50px]">
-              <Icon name="folder" size={11} color="#6b6b78" />
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#858594]">
-                {workspaceBasePath}/{slug() || "untitled-workspace"}
-              </Text>
-            </View>
+            {props.dataDir ? (
+              <View class="min-w-0 flex-row items-center gap-1.5 pl-[50px]">
+                <Icon name="folder" size={11} color="#6b6b78" />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#858594]">
+                  {props.dataDir}/workspaces/{workspaceSlug(name())}
+                </Text>
+              </View>
+            ) : null}
             {nameError() ? <Text role="alert" class="pl-[50px] text-[11px] text-[#f0a3a6]">{nameError()}</Text> : null}
           </View>
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-[#b8b8c4]">Agent Profile</Text>
-              <Text class="text-[11px] text-[#6f6f7d]">Subscription isolation</Text>
+              <Text class="text-[12px] font-medium text-[#b8b8c4]">Profile</Text>
+              <Text class="text-[11px] text-[#6f6f7d]">Provider credentials &amp; Git identity</Text>
             </View>
-            <Select
-              accessibilityLabel="Profile"
-              items={profiles.map(({ value, title }) => ({ value, title }))}
-              value={profile()}
-              onChange={({ value }) => {
-                const selected = profiles.find((option) => option.value === value);
-                if (selected) profile.set(selected.value);
-              }}
-              cover={false}
-              offset={4}
-              popupClass={`${workspaceSurfaceClass} rounded-xl p-1.5 shadow-xl`}
-              itemClass="rounded-lg px-2.5 py-2 text-[12px] text-[#e8e8ed] selected:bg-[#202026] focus:bg-[#27272e] hover:bg-[#27272e]"
-              trigger={(
-                <View class="h-10 flex-row items-center gap-2 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] px-3 hover:bg-[#14141a] focus-visible:border-[#729ce3]">
-                  <StatusDot color={activeProfile().color} />
-                  <Text class="shrink-0 text-[12.5px] font-semibold text-[#f0f0f5]">{activeProfile().title}</Text>
-                  <Text class="shrink-0 text-[11px] text-[#555562]">·</Text>
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#7c7c8a]">{activeProfile().detail}</Text>
-                  <Icon name="chevron" size={12} color="#7c7c8a" />
-                </View>
-              )}
-            />
-          </View>
-
-          <View class="gap-2">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-[#b8b8c4]">Default Model</Text>
-              <Text class="text-[11px] text-[#6f6f7d]">Inherited by new chats &amp; tasks</Text>
-            </View>
-            <View class="flex-row items-center gap-2">
-              <MenuButton
-                accessibilityLabel="Default model"
-                class="h-10 min-w-0 flex-1 flex-row items-center gap-2 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] px-3 hover:bg-[#14141a] focus-visible:border-[#729ce3]"
-                items={modelIds.map((id) => ({ id, label: models[id].label, checked: id === defaultModel().model }))}
-                onSelect={({ id }) => {
-                  const next = modelIds.find((candidate) => candidate === id);
-                  if (next) defaultModel.set(selectModel(next as ModelId, defaultModel().effort));
-                }}
-              >
-                <StatusDot color={activeDefaultModel().provider.color} />
-                <Text class="shrink-0 text-[12.5px] text-[#8d8d9b]">{activeDefaultModel().provider.name}</Text>
-                <Text class="shrink-0 text-[11px] text-[#555562]">·</Text>
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-medium text-[#f0f0f5]">{activeDefaultModel().label}</Text>
-                <Icon name="chevron" size={12} color="#7c7c8a" />
-              </MenuButton>
-              <MenuButton
-                accessibilityLabel="Default reasoning effort"
-                disabled={activeDefaultModel().efforts.length === 1}
-                class="h-10 shrink-0 flex-row items-center gap-1.5 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] px-3 hover:bg-[#14141a] focus-visible:border-[#729ce3] disabled:opacity-50"
-                items={activeDefaultModel().efforts.map((effort) => ({ id: effort, label: effort, checked: effort === defaultModel().effort }))}
-                onSelect={({ id }) => {
-                  const effort = activeDefaultModel().efforts.find((option) => option === id);
-                  if (effort) defaultModel.set({ ...defaultModel(), effort });
-                }}
-              >
-                <Text class="text-[12.5px] text-[#d8d8e2]">{defaultModel().effort}</Text>
-                {activeDefaultModel().efforts.length > 1 && <Icon name="chevron" size={11} color="#7c7c8a" />}
-              </MenuButton>
-            </View>
+            {props.profiles.length > 0 && activeProfile() ? (
+              <Select
+                accessibilityLabel="Profile"
+                items={props.profiles.map((p) => ({ value: p.profileId, title: p.name }))}
+                value={activeProfile()!.profileId}
+                onChange={({ value }) => { if (value) profileId.set(value); }}
+                cover={false}
+                offset={4}
+                popupClass={`${workspaceSurfaceClass} rounded-xl p-1.5 shadow-xl`}
+                itemClass="rounded-lg px-2.5 py-2 text-[12px] text-[#e8e8ed] selected:bg-[#202026] focus:bg-[#27272e] hover:bg-[#27272e]"
+                trigger={(
+                  <View class="h-10 flex-row items-center gap-2 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] px-3 hover:bg-[#14141a]">
+                    <StatusDot color="#5c8ef7" />
+                    <Text class="shrink-0 text-[12.5px] font-semibold text-[#f0f0f5]">{activeProfile()!.name}</Text>
+                    <Text class="shrink-0 text-[11px] text-[#555562]">·</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#7c7c8a]">
+                      {activeProfile()!.providerInstances.map((i) => providerMeta(i.provider).name).join(", ") || "No providers"}
+                    </Text>
+                    <Icon name="chevron" size={12} color="#7c7c8a" />
+                  </View>
+                )}
+              />
+            ) : (
+              <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#5f471c] bg-[#241b0d] px-3 py-2.5">
+                <Text class="flex-1 text-[11.5px] text-[#f0cf88]">Create a profile first to bind provider credentials.</Text>
+                <Button
+                  accessibilityLabel="Configure Profiles"
+                  onPress={() => { props.onClose(); props.onOpenProfiles(); }}
+                  class="h-7 items-center justify-center rounded-md bg-[#ededf2] px-2.5"
+                >
+                  <Text class="text-[11px] font-semibold text-[#141419]">Open Profiles</Text>
+                </Button>
+              </View>
+            )}
           </View>
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12px] font-medium text-[#b8b8c4]">Repositories</Text>
               <Text class="font-mono text-[10.5px] text-[#6f6f7d]">
-                {repositories().length > 0 ? `${repositories().length} added · Git SSH or HTTPS` : "Git SSH or HTTPS"}
+                {() => {
+                  const statuses = Object.values(cloneStatusByUrl());
+                  if (submitting() && repositories().length > 0) {
+                    const done = statuses.filter((s) => s === "completed").length;
+                    return `${done} / ${repositories().length} cloned`;
+                  }
+                  return repositories().length > 0
+                    ? `${repositories().length} added · Git URL or local path`
+                    : "Git URL or local path";
+                }}
               </Text>
             </View>
-            <View class="h-10 flex-row items-center gap-2 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] pl-3 pr-1.5">
-              <Icon name="link" size={13} color="#6f6f7d" />
-              <Input
-                ref={(node) => { repositoryField = node; }}
-                accessibilityLabel="Repository Git URL"
-                placeholder="git@github.com:org/repo.git or https://..."
-                class="h-full min-w-0 flex-1 font-mono text-[12px] text-[#ededf2] placeholder:text-[#666674]"
-                autoCorrect={false}
-                autoCapitalize="none"
-                value={repositoryInput()}
-                onChange={({ value }) => { repositoryInput.set(value); repositoryError.set(""); }}
-                submitBehavior="submit"
-                onSubmit={({ text }) => appendRepository(text)}
-              />
+            <View class="flex-row items-center gap-2">
+              <View class="h-10 min-w-0 flex-1 flex-row items-center gap-2 rounded-xl border border-[#2c2c35] bg-[#0c0c0f] pl-3 pr-1.5">
+                <Icon name="link" size={13} color="#6f6f7d" />
+                <Input
+                  ref={(node) => { repositoryField = node; }}
+                  accessibilityLabel="Repository Git URL"
+                  placeholder="git@github.com:org/repo.git or /path/to/repo"
+                  class="h-full min-w-0 flex-1 font-mono text-[12px] text-[#ededf2] placeholder:text-[#666674]"
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  readonly={submitting()}
+                  value={repositoryInput()}
+                  onChange={({ value }) => { repositoryInput.set(value); repositoryError.set(""); }}
+                  submitBehavior="submit"
+                  onSubmit={({ text }) => appendRepository(text)}
+                />
+                <Button
+                  disabled={submitting() || !repositoryInput().trim()}
+                  class="h-7 shrink-0 items-center justify-center rounded-lg bg-[#1d1d24] px-3 hover:bg-[#272732] disabled:opacity-45"
+                  onPress={() => { appendRepository(repositoryInput()); repositoryField?.focus(); }}
+                >
+                  <Text class="text-[11.5px] font-medium text-[#d8d8e2]">Add</Text>
+                </Button>
+              </View>
               <Button
-                disabled={!repositoryInput().trim()}
-                class="h-7 shrink-0 items-center justify-center rounded-lg bg-[#1d1d24] px-3 hover:bg-[#272732] focus-visible:border-[#729ce3] disabled:opacity-45"
-                onPress={() => { appendRepository(repositoryInput()); repositoryField?.focus(); }}
+                accessibilityLabel="Browse local repository folder"
+                disabled={submitting()}
+                onPress={() => {
+                  void HostBridge.pickDirectory("Choose Local Git Repository", "")
+                    .then((picked) => { if (picked) appendRepository(picked); })
+                    .catch((err) => repositoryError.set(err instanceof Error ? err.message : String(err)));
+                }}
+                class="h-10 shrink-0 flex-row items-center gap-1.5 rounded-xl border border-[#2c2c35] bg-[#16161c] px-3 hover:bg-[#202029] disabled:opacity-45"
               >
-                <Text class="text-[11.5px] font-medium text-[#d8d8e2]">Add</Text>
+                <Icon name="folder" size={13} color="#8ab4fb" />
+                <Text class="text-[12px] font-medium text-[#e4e4ec]">Browse…</Text>
               </Button>
             </View>
             {repositoryError() ? <Text role="alert" class="text-[11px] text-[#f0a3a6]">{repositoryError()}</Text> : null}
             {() => repositories().length > 0 ? (
               <View class="gap-1.5">
-                {repositories().map((url) => (
-                  <View class="min-h-[34px] flex-row items-center gap-2 rounded-xl border border-[#262630] bg-[#0e0e13] pl-2.5 pr-1">
-                    <Icon name="branch" size={12} color="#7aa2f7" />
-                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#dedee6]">{url}</Text>
-                    <IconButton
-                      label={`Remove ${url}`}
-                      icon="trash"
-                      size={12}
-                      class="h-6 w-6"
-                      onPress={() => {
-                        repositories.update((entries) => entries.filter((entry) => entry !== url));
-                        repositoryError.set("");
+                {repositories().map((url) => {
+                  const phase = () => cloneStatusByUrl()[url];
+                  return (
+                    <View
+                      class={`min-h-[34px] flex-row items-center gap-2 rounded-xl border pl-2.5 pr-2 ${
+                        phase() === "cloning"
+                          ? "border-[#365a96] bg-[#121c2e]"
+                          : phase() === "completed"
+                            ? "border-[#234d39] bg-[#0f1f18]"
+                            : phase() === "failed"
+                              ? "border-[#632f34] bg-[#241316]"
+                              : "border-[#262630] bg-[#0e0e13]"
+                      }`}
+                    >
+                      <Icon name="branch" size={12} color="#7aa2f7" />
+                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#dedee6]">{url}</Text>
+                      {() => {
+                        const current = phase();
+                        if (current === "cloning") {
+                          return (
+                            <View class="h-6 w-6 shrink-0 items-center justify-center">
+                              <Spinner size={14} color="#7aa2f7" label={`Cloning: ${url}`} />
+                            </View>
+                          );
+                        }
+                        if (current === "completed") {
+                          return (
+                            <View
+                              accessibilityLabel={`Cloned: ${url}`}
+                              class="h-6 w-6 shrink-0 items-center justify-center"
+                            >
+                              <Icon name="checkCircle" size={14} color="#6cd09d" />
+                            </View>
+                          );
+                        }
+                        if (current === "failed") {
+                          return (
+                            <View
+                              accessibilityLabel={`Failed: ${url}`}
+                              class="h-6 w-6 shrink-0 items-center justify-center"
+                            >
+                              <Icon name="alert" size={14} color="#f07178" />
+                            </View>
+                          );
+                        }
+                        if (current === "queued") {
+                          return (
+                            <View
+                              accessibilityLabel={`Queued: ${url}`}
+                              class="h-6 w-6 shrink-0 items-center justify-center"
+                            >
+                              <Icon name="clock" size={13} color="#767686" />
+                            </View>
+                          );
+                        }
+                        return (
+                          <IconButton
+                            label={`Remove ${url}`}
+                            icon="trash"
+                            size={12}
+                            class="h-6 w-6"
+                            disabled={submitting()}
+                            onPress={() => {
+                              repositories.update((entries) => entries.filter((entry) => entry !== url));
+                              cloneStatusByUrl.update((prev) => {
+                                const next = { ...prev };
+                                delete next[url];
+                                return next;
+                              });
+                              repositoryError.set("");
+                            }}
+                          />
+                        );
                       }}
-                    />
-                  </View>
-                ))}
+                    </View>
+                  );
+                })}
               </View>
             ) : (
               <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dashed border-[#282832] bg-[#0c0c10] px-3.5 py-3">
-                <Text class="text-[11.5px] text-[#6d6d7b]">Paste a Git URL above and press Enter to link repositories.</Text>
+                <Text class="text-[11.5px] text-[#6d6d7b]">Paste a Git URL or local repo path above and press Enter.</Text>
                 <Text class="font-mono text-[11px] text-[#5e5e6c]">↵</Text>
               </View>
             )}
           </View>
 
-          <View class="overflow-hidden rounded-xl border border-[#262630] bg-[#101014]">
-            <View class="flex-row items-center gap-3 p-3.5">
-              <View
-                class={`h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${generateIndex()
-                  ? "border-[#225742] bg-[#112a20]"
-                  : "border-[#2a2a34] bg-[#16161c]"}`}
-              >
-                <Icon name="spark" size={14} color={generateIndex() ? "#58b78f" : "#7c7c8a"} />
-              </View>
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Text class="text-[12.5px] font-semibold text-[#efeff4]">Generate repository index &amp; AGENTS.md</Text>
-                <Text class="text-[11px] text-[#7c7c8a]">Map cross-repo dependencies automatically upon clone.</Text>
-              </View>
-              <Button
-                accessibilityLabel="Generate initial workspace repository index and AGENTS.md"
-                selected={generateIndex()}
-                onPress={() => generateIndex.update((v) => !v)}
-                class={`h-6 w-11 shrink-0 flex-row items-center rounded-full p-0.5 ${generateIndex()
-                  ? "justify-end bg-[#10b981]"
-                  : "justify-start bg-[#272730]"}`}
-              >
-                <View class="h-5 w-5 rounded-full bg-white shadow" />
-              </Button>
-            </View>
-
-            {() => generateIndex() && (
-              <View class="flex-row items-center justify-between gap-2 border-t border-[#22222b] bg-[#0d0d11] px-3.5 py-2.5">
-                <Text class="text-[11.5px] text-[#858594]">Indexing Model</Text>
-                <View class="flex-row items-center gap-1.5">
-                  <MenuButton
-                    accessibilityLabel="Indexing model"
-                    class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2c2c35] bg-[#141418] px-2.5 hover:bg-[#1e1e26]"
-                    items={modelIds.map((id) => ({ id, label: models[id].label, checked: id === indexingModel().model }))}
-                    onSelect={({ id }) => {
-                      const next = modelIds.find((candidate) => candidate === id);
-                      if (next) indexingModel.set(selectModel(next as ModelId, indexingModel().effort));
-                    }}
-                  >
-                    <StatusDot color={activeIndexModel().provider.color} />
-                    <Text class="text-[11px] text-[#8d8d9b]">{activeIndexModel().provider.name} ·</Text>
-                    <Text class="text-[11px] font-medium text-[#efeff4]">{activeIndexModel().label}</Text>
-                    <Icon name="chevron" size={10} color="#7c7c8a" />
-                  </MenuButton>
-                  <MenuButton
-                    accessibilityLabel="Indexing reasoning effort"
-                    disabled={activeIndexModel().efforts.length === 1}
-                    class="h-7 flex-row items-center gap-1 rounded-lg border border-[#2c2c35] bg-[#141418] px-2.5 hover:bg-[#1e1e26] disabled:opacity-50"
-                    items={activeIndexModel().efforts.map((effort) => ({ id: effort, label: effort, checked: effort === indexingModel().effort }))}
-                    onSelect={({ id }) => {
-                      const effort = activeIndexModel().efforts.find((option) => option === id);
-                      if (effort) indexingModel.set({ ...indexingModel(), effort });
-                    }}
-                  >
-                    <Text class="text-[11px] text-[#d8d8e2]">{indexingModel().effort}</Text>
-                    {activeIndexModel().efforts.length > 1 && <Icon name="chevron" size={10} color="#7c7c8a" />}
-                  </MenuButton>
-                </View>
-              </View>
-            )}
-          </View>
+          {submitError() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{submitError()}</Text> : null}
         </Scroll>
 
         <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-[#25252d] bg-[#121216] px-4">
-          <Text class="font-mono text-[11px] text-[#727280]">⌘↵ to create</Text>
+          <Text class="font-mono text-[11px] text-[#727280]">
+            {submitting() ? "Cloning repositories…" : "⌘↵ to create"}
+          </Text>
           <View class="flex-row items-center gap-2.5">
             <Button
               accessibilityLabel="Cancel"
-              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#202026] focus-visible:border-[#729ce3]"
+              disabled={submitting()}
+              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#202026]"
               onPress={props.onClose}
             >
               <Text class="text-[12.5px] font-medium text-[#b4b4c0]">Cancel</Text>
@@ -370,10 +425,12 @@ export function CreateWorkspaceDialog(props: {
             <Button
               accessibilityLabel="Create Workspace"
               disabled={!canCreate()}
-              class="h-9 items-center justify-center rounded-lg bg-[#ededf2] px-4 hover:bg-white focus-visible:border-[#729ce3] disabled:opacity-45"
-              onPress={create}
+              class="h-9 items-center justify-center rounded-lg bg-[#ededf2] px-4 hover:bg-white disabled:opacity-45"
+              onPress={() => void create()}
             >
-              <Text class="text-[12.5px] font-semibold text-[#141419]">Create Workspace</Text>
+              <Text class="text-[12.5px] font-semibold text-[#141419]">
+                {submitting() ? "Creating…" : "Create Workspace"}
+              </Text>
             </Button>
           </View>
         </View>

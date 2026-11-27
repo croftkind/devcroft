@@ -24,6 +24,7 @@ esac
 export CARGO_TARGET_DIR="$root/target"
 case "${1:-}" in
   dev)
+    cargo build --locked -p devcroft-next-host
     cd desktop
     exec "$nsh" run --target "$platform"
     ;;

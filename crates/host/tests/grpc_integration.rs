@@ -13,16 +13,16 @@ use devcroft_next_protocol::{
         CloseTerminalRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
         CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
         FileScope, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
-        GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceRequest,
-        HealthRequest, ListConversationsRequest, ListInboxRequest, ListProfilesRequest,
-        ListTerminalsRequest, ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest,
-        ProviderInstanceInput, ProviderKind, ReadFileRequest, RefreshRepoIndexRequest,
-        RemoveWorkspaceRepoRequest, RepoBasePin, ResolveUncertainAttemptRequest,
-        RetryAttemptRequest, SaveFileRequest, SetDataDirectoryRequest, SubscribeEventsRequest,
-        SubscribeInboxRequest, TaskDiffMode, TerminalAttachInit, TerminalInput, TerminalResize,
-        TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
-        WorkspaceFileRef, terminal_input::Payload as InputPayload,
-        terminal_output::Payload as OutputPayload,
+        GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        GetWorkspaceRequest, HealthRequest, ListConversationsRequest, ListFilesRequest,
+        ListInboxRequest, ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest,
+        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
+        ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+        SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode,
+        TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpdateTaskStateRequest,
+        UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
     },
 };
 use tokio_stream::StreamExt;
@@ -4385,6 +4385,351 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             .into_inner()
             .closed
     );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_list_files_and_workspace_chat_drift_for_slice1_ui() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _child = ChildGuard(Some(child));
+
+    let codex_home = fixture.root.join("codex-home-27");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (profile_id, scripted_pi, _codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    let (seed_urls, _) = fixture.seed_git_repos(&["api27", "web27", "shared27"]);
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-27".to_owned(),
+            profile_id: profile_id.clone(),
+            name: "slice1-ui-ws".to_owned(),
+            clone_urls: seed_urls,
+            routing_rules_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let repo_id = ws
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api27")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    // Workspace-root ListFiles lists tracked repo files and excludes .git and symlinks.
+    let ws_repo_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("repos/api27");
+    let outside = fixture.root.join("outside-secret.txt");
+    fs::write(&outside, "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, ws_repo_dir.join("escape.txt")).unwrap();
+    fs::create_dir_all(ws_repo_dir.join("node_modules/pkg")).unwrap();
+    fs::write(ws_repo_dir.join("node_modules/pkg/index.js"), "ignored").unwrap();
+
+    let ws_files = client
+        .content_service()
+        .list_files(ListFilesRequest {
+            workspace_id: ws_id.clone(),
+            scope: FileScope::WorkspaceRoot as i32,
+            task_id: String::new(),
+            workspace_repo_id: repo_id.clone(),
+            rel_prefix: String::new(),
+            max_entries: 100,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_paths: Vec<&str> = ws_files
+        .entries
+        .iter()
+        .map(|e| e.rel_path.as_str())
+        .collect();
+    assert!(ws_paths.contains(&"README.md"));
+    assert!(!ws_paths.iter().any(|p| p.contains("escape.txt")));
+    assert!(!ws_paths.iter().any(|p| p.contains("node_modules")));
+    assert!(!ws_paths.iter().any(|p| p.contains(".git")));
+
+    // Create workspace_chat, run one turn to record turn-scoped repo refs, then advance discovery repo.
+    let chat = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-chat-27".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Explore".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let chat_id = chat.summary.unwrap().conversation_id;
+
+    let enq = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-enq-27".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: chat_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::json!({
+                "steps": [{ "kind": "delta", "text": "Looked at api." }]
+            })
+            .to_string(),
+            prompt: "Inspect api".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let chat_attempt_id = enq.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &chat_id,
+        &chat_attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Before external move, drift reports no head_moved.
+    let clean_drift = client
+        .workspace_service()
+        .get_workspace_chat_drift(GetWorkspaceChatDriftRequest {
+            workspace_id: ws_id.clone(),
+            conversation_id: chat_id.clone(),
+            attempt_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(clean_drift.repos.len(), 3);
+    assert!(clean_drift.repos.iter().all(|r| !r.head_moved));
+
+    // Externally commit to workspace discovery clone -> GetWorkspaceChatDrift detects head_moved.
+    fs::write(ws_repo_dir.join("README.md"), "# api27 updated\n").unwrap();
+    git(&ws_repo_dir, &["add", "README.md"]);
+    git(
+        &ws_repo_dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "external move",
+        ],
+    );
+
+    let moved_drift = client
+        .workspace_service()
+        .get_workspace_chat_drift(GetWorkspaceChatDriftRequest {
+            workspace_id: ws_id.clone(),
+            conversation_id: chat_id.clone(),
+            attempt_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(moved_drift.repos.len(), 3);
+    let moved_api = moved_drift
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api27")
+        .unwrap();
+    assert!(moved_api.head_moved);
+    assert!(moved_api.summary.contains("moved"));
+
+    // Task repo ListFiles works cleanly on materialized task checkout.
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-27".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task 27".to_owned(),
+            source_chat_id: chat_id,
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let task_files = client
+        .content_service()
+        .list_files(ListFilesRequest {
+            workspace_id: ws_id,
+            scope: FileScope::TaskRepo as i32,
+            task_id,
+            workspace_repo_id: repo_id,
+            rel_prefix: String::new(),
+            max_entries: 100,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(task_files.entries.iter().any(|e| e.rel_path == "README.md"));
+    assert!(!task_files.read_only);
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _child = ChildGuard(Some(child));
+    let codex_home = fixture.root.join("codex-home-rf");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (profile_id, _scripted_pi, _codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+    let (seed_urls, _) = fixture.seed_git_repos(&["app-rf"]);
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-ws-rf".to_owned(),
+            profile_id,
+            name: "Review Fix".to_owned(),
+            clone_urls: seed_urls,
+            routing_rules_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    assert_eq!(ws_id, "review-fix");
+    let repo_id = ws.repos[0].workspace_repo_id.clone();
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-task-rf".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Cleanup & Diff Test".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let task_repo_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join(&task.repos[0].canonical_rel_path);
+
+    // 1. Archive preview enters confirming -> CancelTaskCleanup returns task to active so saves and Delete work.
+    let arch_preview = client
+        .workspace_service()
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-arch-prev".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(arch_preview.cleanup_phase, "confirming");
+
+    // While confirming, DeleteTask preview is rejected.
+    let del_blocked = client
+        .workspace_service()
+        .delete_task(CleanupTaskRequest {
+            command_id: "cmd-del-blocked".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .await;
+    assert!(del_blocked.is_err());
+
+    let restored = client
+        .workspace_service()
+        .cancel_task_cleanup(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(restored.summary.unwrap().cleanup_phase, "active");
+
+    // Now Delete preview succeeds, and cancelling Delete returns to active too.
+    let del_preview = client
+        .workspace_service()
+        .delete_task(CleanupTaskRequest {
+            command_id: "cmd-del-prev".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            confirm: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(del_preview.cleanup_phase, "confirming");
+
+    let restored2 = client
+        .workspace_service()
+        .cancel_task_cleanup(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(restored2.summary.unwrap().cleanup_phase, "active");
+
+    // 2. Enable diff.mnemonicprefix=true and add a non-ASCII file -> GetTaskDiff emits standard a/ b/ prefixes.
+    git(&task_repo_dir, &["config", "diff.mnemonicprefix", "true"]);
+    fs::write(task_repo_dir.join("README.md"), "# modified\n").unwrap();
+    fs::write(task_repo_dir.join("café.txt"), "bonjour\n").unwrap();
+
+    let diff = client
+        .workspace_service()
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: repo_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(diff.repos.len(), 1);
+    let patch = &diff.repos[0].unified_patch;
+    assert!(patch.contains("diff --git a/README.md b/README.md"));
+    assert!(!patch.contains("diff --git c/README.md"));
+    assert!(patch.contains("+++ b/README.md"));
+    assert!(patch.contains("caf"));
 
     stop_async(&fixture.paths()).await.unwrap();
 }

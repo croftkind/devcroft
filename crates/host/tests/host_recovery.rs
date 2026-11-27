@@ -599,11 +599,34 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let evt_ws = tokio::time::timeout(Duration::from_secs(2), host_stream.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let mut clone_progress_phases = Vec::new();
+    let evt_ws = loop {
+        let evt = tokio::time::timeout(Duration::from_secs(2), host_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if evt.kind == "workspace_repo_clone_progress" {
+            assert_eq!(evt.seq, 0);
+            assert_eq!(evt.scope, "host:workspace_clone");
+            let payload: serde_json::Value = serde_json::from_str(&evt.payload_json).unwrap();
+            assert_eq!(payload["command_id"], "cmd-ws-stream");
+            clone_progress_phases.push(payload["phase"].as_str().unwrap().to_owned());
+            continue;
+        }
+        break evt;
+    };
+    assert_eq!(
+        clone_progress_phases,
+        vec![
+            "cloning",
+            "completed",
+            "cloning",
+            "completed",
+            "cloning",
+            "completed"
+        ]
+    );
     assert_eq!(evt_ws.kind, "workspace_created");
     assert_eq!(evt_ws.seq, 2);
 
