@@ -19,6 +19,9 @@ import {
 } from "./hostUtils";
 import {
   defaultSelectionForInstances,
+  ensureModelsLoadedForConfig,
+  getCachedModelsForConfig,
+  modelsForConfig,
   modelsForProviderKind,
   providers,
   type ProviderKindId,
@@ -58,11 +61,15 @@ const primaryBtnClass =
 
 function defaultProviderConfig(kind: ProviderKindId): SelectedProviderConfig {
   const firstModel = modelsForProviderKind(kind)[0];
+  const defaultEffort = firstModel.defaultEffort
+    || firstModel.efforts.find((eff) => eff.value === "high")?.value
+    || firstModel.efforts[0]?.value
+    || "";
   return {
     kind,
     displayName: providers[kind].name,
     defaultModel: firstModel.slug,
-    defaultEffort: firstModel.efforts.includes("High") ? "high" : "",
+    defaultEffort,
     homeDir: "",
     appDataDir: "",
     sharedDefaultAccount: kind === "antigravity",
@@ -181,6 +188,44 @@ export function OnboardingView(props: {
     if (!activeProfile() && props.profiles.length > 0) {
       activeProfile.set(props.profiles[0]);
       if (step() === "profile") step.set("workspace");
+    }
+  });
+
+  effect(() => {
+    for (const inst of selectedProviders()) {
+      if (inst.kind !== "codex") continue;
+      void ensureModelsLoadedForConfig({
+        provider: inst.kind,
+        homeDir: inst.homeDir,
+        appDataDir: inst.appDataDir,
+        sharedDefaultAccount: inst.sharedDefaultAccount,
+      }).then((entry) => {
+        if (entry.models.length === 0) return;
+        const liveDefault = entry.models.find((m) => m.isDefault) ?? entry.models[0];
+        const currentList = selectedProviders();
+        const needsUpdate = currentList.some(
+          (row) =>
+            row.kind === "codex"
+            && (!row.defaultModel || !entry.models.some((m) => m.slug === row.defaultModel)),
+        );
+        if (!needsUpdate) return;
+        selectedProviders.update((list) =>
+          list.map((row) => {
+            if (row.kind !== "codex") return row;
+            if (row.defaultModel && entry.models.some((m) => m.slug === row.defaultModel)) {
+              return row;
+            }
+            return {
+              ...row,
+              defaultModel: liveDefault.slug,
+              defaultEffort:
+                liveDefault.defaultEffort
+                || liveDefault.efforts[0]?.value
+                || row.defaultEffort,
+            };
+          }),
+        );
+      });
     }
   });
 
@@ -585,21 +630,47 @@ export function OnboardingView(props: {
                 {selectedProviders().length > 0 && (
                   <View class="gap-2 pt-1">
                     {selectedProviders().map((inst) => {
-                      const modelList = modelsForProviderKind(inst.kind);
-                      const chosenModel = modelList.find((m) => m.slug === inst.defaultModel) ?? modelList[0];
+                      const cfg = {
+                        provider: inst.kind,
+                        homeDir: inst.homeDir,
+                        appDataDir: inst.appDataDir,
+                        sharedDefaultAccount: inst.sharedDefaultAccount,
+                      };
+                      const cacheEntry = getCachedModelsForConfig(cfg);
+                      const modelList = modelsForConfig(cfg);
+                      const chosenModel =
+                        modelList.find((m) => m.slug === inst.defaultModel) ?? modelList[0];
+                      const chosenEffort =
+                        chosenModel.efforts.find((eff) => eff.value === inst.defaultEffort)
+                        ?? chosenModel.efforts[0];
                       return (
                         <View class="flex-row flex-wrap items-center gap-2 rounded-xl border border-[#22222c] bg-[#0c0c10] px-3 py-2">
                           <Text class="min-w-[120px] flex-1 text-[11.5px] font-medium text-[#d8d8e4]">
                             {providers[inst.kind].name} defaults
+                            {cacheEntry?.status === "loading" ? " (loading…)" : ""}
                           </Text>
                           <Select
                             accessibilityLabel={`Default model for ${providers[inst.kind].name}`}
-                            items={modelList.map((m) => ({ value: m.slug, title: m.label }))}
-                            value={inst.defaultModel}
-                            onChange={({ value }) => { if (value) updateSelectedProvider(inst.kind, { defaultModel: value }); }}
+                            items={modelList.map((m) => ({
+                              value: m.slug || "__default__",
+                              title: m.label,
+                            }))}
+                            value={chosenModel.slug || "__default__"}
+                            onChange={({ value }) => {
+                              if (!value) return;
+                              const nextSlug = value === "__default__" ? "" : value;
+                              const nextModel = modelList.find((m) => m.slug === nextSlug) ?? modelList[0];
+                              updateSelectedProvider(inst.kind, {
+                                defaultModel: nextSlug,
+                                defaultEffort:
+                                  nextModel.efforts.some((e) => e.value === inst.defaultEffort)
+                                    ? inst.defaultEffort
+                                    : (nextModel.defaultEffort || nextModel.efforts[0]?.value || ""),
+                              });
+                            }}
                             cover={false}
                             offset={4}
-                            popupClass={`${workspaceSurfaceClass} min-w-[190px] rounded-xl p-1.5 shadow-xl`}
+                            popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                             trigger={(
                               <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
@@ -608,11 +679,11 @@ export function OnboardingView(props: {
                               </View>
                             )}
                           />
-                          {chosenModel.efforts.length > 0 && (
+                          {chosenModel.efforts.length > 1 && (
                             <Select
                               accessibilityLabel={`Default effort for ${providers[inst.kind].name}`}
-                              items={chosenModel.efforts.map((eff) => ({ value: eff.toLowerCase(), title: eff }))}
-                              value={inst.defaultEffort || chosenModel.efforts[0].toLowerCase()}
+                              items={chosenModel.efforts.map((eff) => ({ value: eff.value, title: eff.label }))}
+                              value={chosenEffort?.value ?? ""}
                               onChange={({ value }) => { if (value) updateSelectedProvider(inst.kind, { defaultEffort: value }); }}
                               cover={false}
                               offset={4}
@@ -621,7 +692,7 @@ export function OnboardingView(props: {
                               trigger={(
                                 <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
                                   <Text class="text-[11px] font-medium text-[#e5e5ef]">
-                                    {chosenModel.efforts.find((eff) => eff.toLowerCase() === inst.defaultEffort) ?? chosenModel.efforts[0]}
+                                    {chosenEffort?.label ?? "Default"}
                                   </Text>
                                   <Icon name="chevron" size={10} color="#7c7c8a" />
                                 </View>

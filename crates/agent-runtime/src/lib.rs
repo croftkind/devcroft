@@ -29,6 +29,22 @@ pub use scratch::{
 };
 pub use scripted::{ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderEffortOption {
+    pub value: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelInfo {
+    pub slug: String,
+    pub display_name: String,
+    pub description: String,
+    pub is_default: bool,
+    pub default_effort: String,
+    pub supported_efforts: Vec<ProviderEffortOption>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeRequestKind {

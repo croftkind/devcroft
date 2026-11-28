@@ -1,15 +1,29 @@
-import type { ProviderInstanceDto } from "devcroft-next/native";
+import { signal } from "nsh";
+import {
+  HostBridge,
+  type ProfileDto,
+  type ProviderInstanceDto,
+  type ProviderModelInfoDto,
+  type ProviderModelsResultDto,
+} from "devcroft-next/native";
 
-export const effortDescriptions = {
+export const effortDescriptions: Record<string, string> = {
   Low: "Fast, light reasoning",
   Medium: "Balanced speed & depth",
   High: "Thorough multi-step reasoning",
   XHigh: "Extra-high reasoning depth",
-  Max: "Most extensive reasoning",
+  Max: "Maximum reasoning depth",
+  Ultra: "Maximum reasoning with automatic task delegation",
   Fixed: "Fixed reasoning level",
-} as const;
+};
 
-export type ReasoningEffort = keyof typeof effortDescriptions;
+export type ReasoningEffort = string;
+
+export type EffortOption = {
+  value: string;
+  label: string;
+  description: string;
+};
 
 export const providers = {
   codex: { id: "codex", name: "Codex", label: "OpenAI Codex", color: "#44c797" },
@@ -25,20 +39,11 @@ export type ModelOption = {
   slug: string;
   label: string;
   provider: ProviderKindId;
-  efforts: ReasoningEffort[];
+  description?: string;
+  isDefault?: boolean;
+  defaultEffort?: string;
+  efforts: EffortOption[];
 };
-
-export const modelCatalog: readonly ModelOption[] = [
-  { slug: "gpt-5.4-codex", label: "GPT-5.4 Codex", provider: "codex", efforts: ["Low", "Medium", "High", "XHigh"] },
-  { slug: "gpt-5.3-codex", label: "GPT-5.3 Codex", provider: "codex", efforts: ["Low", "Medium", "High", "XHigh"] },
-  { slug: "o3-pro", label: "o3-pro", provider: "codex", efforts: ["Low", "Medium", "High", "XHigh"] },
-  { slug: "claude-opus-4-6", label: "Claude Opus 4.6", provider: "claude", efforts: ["Low", "Medium", "High", "XHigh", "Max"] },
-  { slug: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", provider: "claude", efforts: ["Low", "Medium", "High"] },
-  { slug: "claude-haiku-4-5", label: "Claude Haiku 4.5", provider: "claude", efforts: ["Fixed"] },
-  { slug: "gemini-2.5-pro", label: "Gemini 2.5 Pro", provider: "antigravity", efforts: ["Low", "Medium", "High"] },
-  { slug: "gemini-2.5-flash", label: "Gemini 2.5 Flash", provider: "antigravity", efforts: ["Low", "Medium", "High"] },
-  { slug: "scripted-v1", label: "Scripted v1", provider: "scripted", efforts: ["Fixed"] },
-];
 
 export type ThreadModelSelection = {
   providerInstanceId: string;
@@ -46,40 +51,399 @@ export type ThreadModelSelection = {
   effort: ReasoningEffort;
 };
 
+export type ProviderModelsCacheEntry = {
+  status: "loading" | "ready" | "error";
+  models: ModelOption[];
+  live: boolean;
+  note: string;
+};
+
+export type InlineProviderConfig = {
+  provider: ProviderKindId;
+  homeDir?: string;
+  appDataDir?: string;
+  sharedDefaultAccount?: boolean;
+};
+
+const FIXED_EFFORT: EffortOption = {
+  value: "",
+  label: "Fixed",
+  description: effortDescriptions.Fixed,
+};
+
+const FALLBACK_CODEX_EFFORTS: EffortOption[] = [
+  { value: "low", label: "Low", description: effortDescriptions.Low },
+  { value: "medium", label: "Medium", description: effortDescriptions.Medium },
+  { value: "high", label: "High", description: effortDescriptions.High },
+  { value: "xhigh", label: "XHigh", description: effortDescriptions.XHigh },
+  { value: "max", label: "Max", description: effortDescriptions.Max },
+  { value: "ultra", label: "Ultra", description: effortDescriptions.Ultra },
+];
+
+const FALLBACK_GENERAL_EFFORTS: EffortOption[] = [
+  { value: "low", label: "Low", description: effortDescriptions.Low },
+  { value: "medium", label: "Medium", description: effortDescriptions.Medium },
+  { value: "high", label: "High", description: effortDescriptions.High },
+];
+
+export function formatEffortLabel(raw: string): string {
+  const lowered = raw.trim().toLowerCase();
+  if (!lowered || lowered === "fixed") return "Fixed";
+  switch (lowered) {
+    case "low":
+      return "Low";
+    case "medium":
+      return "Medium";
+    case "high":
+      return "High";
+    case "xhigh":
+      return "XHigh";
+    case "max":
+      return "Max";
+    case "ultra":
+      return "Ultra";
+    default:
+      return lowered.charAt(0).toUpperCase() + lowered.slice(1);
+  }
+}
+
+export function fallbackModelsForProviderKind(kind: string): ModelOption[] {
+  switch (kind) {
+    case "scripted":
+      return [
+        {
+          slug: "scripted-v1",
+          label: "Scripted v1",
+          provider: "scripted",
+          description: "Deterministic local test provider",
+          isDefault: true,
+          defaultEffort: "",
+          efforts: [FIXED_EFFORT],
+        },
+      ];
+    case "codex":
+      return [
+        {
+          slug: "",
+          label: "Codex default",
+          provider: "codex",
+          description: "Uses the active default model configured in Codex",
+          isDefault: true,
+          defaultEffort: "low",
+          efforts: FALLBACK_CODEX_EFFORTS,
+        },
+      ];
+    case "claude":
+      return [
+        {
+          slug: "",
+          label: "Claude default",
+          provider: "claude",
+          description: "Uses the active default model configured in Claude",
+          isDefault: true,
+          defaultEffort: "high",
+          efforts: FALLBACK_GENERAL_EFFORTS,
+        },
+      ];
+    case "antigravity":
+      return [
+        {
+          slug: "",
+          label: "Antigravity default",
+          provider: "antigravity",
+          description: "Uses the active default model configured in Antigravity",
+          isDefault: true,
+          defaultEffort: "high",
+          efforts: FALLBACK_GENERAL_EFFORTS,
+        },
+      ];
+    default:
+      return fallbackModelsForProviderKind("codex");
+  }
+}
+
+const modelCache = signal<Record<string, ProviderModelsCacheEntry>>({});
+const cacheSnapshot = new Map<string, ProviderModelsCacheEntry>();
+const inFlightRequests = new Map<string, Promise<ProviderModelsCacheEntry>>();
+const latestRequestSeq = new Map<string, number>();
+
+export function resetModelCatalogCache() {
+  inFlightRequests.clear();
+  latestRequestSeq.clear();
+  cacheSnapshot.clear();
+  modelCache.set({});
+}
+
+function setCacheEntry(key: string, entry: ProviderModelsCacheEntry) {
+  cacheSnapshot.set(key, entry);
+  modelCache.update((prev) => ({ ...prev, [key]: entry }));
+}
+
+export function instanceModelCacheKey(inst: Pick<ProviderInstanceDto, "providerInstanceId" | "provider" | "homeDir" | "appDataDir" | "sharedDefaultAccount">): string {
+  if (inst.providerInstanceId) {
+    return `pi:${inst.providerInstanceId}:${inst.provider}:${inst.homeDir}:${inst.appDataDir}:${inst.sharedDefaultAccount ? "1" : "0"}`;
+  }
+  return inlineModelCacheKey({
+    provider: (inst.provider in providers ? inst.provider : "codex") as ProviderKindId,
+    homeDir: inst.homeDir,
+    appDataDir: inst.appDataDir,
+    sharedDefaultAccount: inst.sharedDefaultAccount,
+  });
+}
+
+export function inlineModelCacheKey(cfg: InlineProviderConfig): string {
+  return `inline:${cfg.provider}:${(cfg.homeDir ?? "").trim()}:${(cfg.appDataDir ?? "").trim()}:${cfg.sharedDefaultAccount ? "1" : "0"}`;
+}
+
+function dtoToModelOption(provider: ProviderKindId, dto: ProviderModelInfoDto): ModelOption {
+  const efforts: EffortOption[] =
+    dto.supportedEfforts.length > 0
+      ? dto.supportedEfforts.map((eff) => {
+          const label = formatEffortLabel(eff.value);
+          return {
+            value: eff.value.trim().toLowerCase(),
+            label,
+            description: eff.description || effortDescriptions[label] || "",
+          };
+        })
+      : [FIXED_EFFORT];
+
+  return {
+    slug: dto.slug,
+    label: dto.displayName || dto.slug,
+    provider,
+    description: dto.description || undefined,
+    isDefault: dto.isDefault,
+    defaultEffort: dto.defaultEffort || undefined,
+    efforts,
+  };
+}
+
+function entryFromResult(provider: ProviderKindId, result: ProviderModelsResultDto): ProviderModelsCacheEntry {
+  const models = result.models.map((dto) => dtoToModelOption(provider, dto));
+  return {
+    status: "ready",
+    models,
+    live: result.live,
+    note: result.note || "",
+  };
+}
+
+function fetchModelsIntoCache(
+  key: string,
+  provider: ProviderKindId,
+  request: () => Promise<ProviderModelsResultDto>,
+  forceRefresh: boolean,
+): Promise<ProviderModelsCacheEntry> {
+  const existing = cacheSnapshot.get(key);
+  if (!forceRefresh && existing && existing.status === "ready") {
+    return Promise.resolve(existing);
+  }
+  const active = inFlightRequests.get(key);
+  if (!forceRefresh && active) {
+    return active;
+  }
+
+  const seq = (latestRequestSeq.get(key) ?? 0) + 1;
+  latestRequestSeq.set(key, seq);
+
+  setCacheEntry(key, {
+    status: "loading",
+    models: existing?.models ?? [],
+    live: existing?.live ?? false,
+    note: "",
+  });
+
+  const promise = request()
+    .then((result) => {
+      const entry = entryFromResult(provider, result);
+      if (latestRequestSeq.get(key) !== seq) {
+        return cacheSnapshot.get(key) ?? entry;
+      }
+      setCacheEntry(key, entry);
+      return entry;
+    })
+    .catch((err) => {
+      const entry: ProviderModelsCacheEntry = {
+        status: "error",
+        models: existing?.models ?? [],
+        live: false,
+        note: err instanceof Error ? err.message : String(err),
+      };
+      if (latestRequestSeq.get(key) !== seq) {
+        return cacheSnapshot.get(key) ?? entry;
+      }
+      setCacheEntry(key, entry);
+      return entry;
+    })
+    .finally(() => {
+      if (inFlightRequests.get(key) === promise) {
+        inFlightRequests.delete(key);
+      }
+    });
+
+  inFlightRequests.set(key, promise);
+  return promise;
+}
+
+export function ensureModelsLoadedForInstance(
+  inst: ProviderInstanceDto,
+  forceRefresh = false,
+): Promise<ProviderModelsCacheEntry> {
+  const provider = (inst.provider in providers ? inst.provider : "codex") as ProviderKindId;
+  const key = instanceModelCacheKey(inst);
+  if (provider === "scripted") {
+    const existing = cacheSnapshot.get(key);
+    if (existing?.status === "ready") return Promise.resolve(existing);
+    const ready: ProviderModelsCacheEntry = {
+      status: "ready",
+      models: fallbackModelsForProviderKind("scripted"),
+      live: true,
+      note: "",
+    };
+    setCacheEntry(key, ready);
+    return Promise.resolve(ready);
+  }
+  return fetchModelsIntoCache(
+    key,
+    provider,
+    () =>
+      HostBridge.listProviderModels(
+        inst.providerInstanceId,
+        provider,
+        inst.homeDir,
+        inst.appDataDir,
+        inst.sharedDefaultAccount,
+        forceRefresh,
+      ),
+    forceRefresh,
+  );
+}
+
+export function ensureModelsLoadedForConfig(
+  cfg: InlineProviderConfig,
+  forceRefresh = false,
+  fetcher?: (
+    providerInstanceId: string,
+    provider: string,
+    homeDir: string,
+    appDataDir: string,
+    sharedDefaultAccount: boolean,
+    forceRefresh: boolean,
+  ) => Promise<ProviderModelsResultDto>,
+): Promise<ProviderModelsCacheEntry> {
+  const key = inlineModelCacheKey(cfg);
+  if (cfg.provider === "scripted") {
+    const existing = cacheSnapshot.get(key);
+    if (existing?.status === "ready") return Promise.resolve(existing);
+    const ready: ProviderModelsCacheEntry = {
+      status: "ready",
+      models: fallbackModelsForProviderKind("scripted"),
+      live: true,
+      note: "",
+    };
+    setCacheEntry(key, ready);
+    return Promise.resolve(ready);
+  }
+  const runFetch = fetcher ?? HostBridge.listProviderModels;
+  return fetchModelsIntoCache(
+    key,
+    cfg.provider,
+    () =>
+      runFetch(
+        "",
+        cfg.provider,
+        (cfg.homeDir ?? "").trim(),
+        (cfg.appDataDir ?? "").trim(),
+        !!cfg.sharedDefaultAccount,
+        forceRefresh,
+      ),
+    forceRefresh,
+  );
+}
+
+export function prefetchModelsForProfiles(profiles: ProfileDto[]) {
+  for (const profile of profiles) {
+    for (const inst of profile.providerInstances) {
+      if (inst.provider === "codex") {
+        void ensureModelsLoadedForInstance(inst);
+      }
+    }
+  }
+}
+
+export function getCachedModelsForInstance(inst: ProviderInstanceDto): ProviderModelsCacheEntry | undefined {
+  return modelCache()[instanceModelCacheKey(inst)];
+}
+
+export function getCachedModelsForConfig(cfg: InlineProviderConfig): ProviderModelsCacheEntry | undefined {
+  return modelCache()[inlineModelCacheKey(cfg)];
+}
+
 export function providerMeta(kind: string) {
   return providers[(kind in providers ? kind : "codex") as ProviderKindId];
 }
 
-export function modelsForProviderKind(kind: string): ModelOption[] {
-  const matches = modelCatalog.filter((entry) => entry.provider === kind);
-  return matches.length > 0 ? matches : [modelCatalog[0]];
+export function modelsForInstance(inst: ProviderInstanceDto): ModelOption[] {
+  const cached = getCachedModelsForInstance(inst);
+  if (cached && cached.models.length > 0) {
+    return cached.models;
+  }
+  return fallbackModelsForProviderKind(inst.provider);
 }
 
-export function findModelOption(slug: string, providerKind?: string): ModelOption {
-  const exact = modelCatalog.find((entry) => entry.slug === slug);
-  if (exact) return exact;
-  if (slug.trim()) {
-    const kind = (providerKind && providerKind in providers ? providerKind : "codex") as ProviderKindId;
+export function modelsForConfig(cfg: InlineProviderConfig): ModelOption[] {
+  const cached = getCachedModelsForConfig(cfg);
+  if (cached && cached.models.length > 0) {
+    return cached.models;
+  }
+  return fallbackModelsForProviderKind(cfg.provider);
+}
+
+export function modelsForProviderKind(kind: string): ModelOption[] {
+  return fallbackModelsForProviderKind(kind);
+}
+
+export function findModelOption(
+  slug: string,
+  providerKind?: string,
+  candidates?: readonly ModelOption[],
+): ModelOption {
+  const kind = (providerKind && providerKind in providers ? providerKind : "codex") as ProviderKindId;
+  const list = candidates && candidates.length > 0 ? candidates : fallbackModelsForProviderKind(kind);
+  const trimmed = slug.trim();
+  if (trimmed) {
+    const exact = list.find((entry) => entry.slug === trimmed);
+    if (exact) return exact;
     return {
-      slug: slug.trim(),
-      label: slug.trim(),
+      slug: trimmed,
+      label: trimmed,
       provider: kind,
-      efforts: kind === "scripted" ? ["Fixed"] : ["Low", "Medium", "High"],
+      efforts:
+        kind === "scripted"
+          ? [FIXED_EFFORT]
+          : kind === "codex"
+            ? FALLBACK_CODEX_EFFORTS
+            : FALLBACK_GENERAL_EFFORTS,
     };
   }
-  return modelsForProviderKind(providerKind ?? "codex")[0];
+  return list.find((entry) => entry.isDefault) ?? list[0];
 }
 
-export function normalizeEffort(raw: string, efforts: readonly ReasoningEffort[]): ReasoningEffort {
+export function normalizeEffort(raw: string, efforts: readonly EffortOption[]): ReasoningEffort {
   const lowered = raw.trim().toLowerCase();
-  const matched = efforts.find((effort) => effort.toLowerCase() === lowered);
-  if (matched) return matched;
-  if (efforts.includes("High")) return "High";
-  return efforts[0] ?? "Fixed";
+  const matched = efforts.find(
+    (effort) => effort.value.toLowerCase() === lowered || effort.label.toLowerCase() === lowered,
+  );
+  if (matched) return matched.label;
+  const high = efforts.find((effort) => effort.value === "high");
+  if (high) return high.label;
+  return efforts[0]?.label ?? "Fixed";
 }
 
 export function effortToWire(effort: ReasoningEffort): string {
-  return effort === "Fixed" ? "" : effort.toLowerCase();
+  const lowered = effort.trim().toLowerCase();
+  return !lowered || lowered === "fixed" ? "" : lowered;
 }
 
 export function defaultSelectionForInstances(
@@ -93,16 +457,58 @@ export function defaultSelectionForInstances(
     instances[0];
 
   if (!matched) {
+    const fallback = fallbackModelsForProviderKind("codex")[0];
     return {
       providerInstanceId: "",
-      model: preferred?.model || "gpt-5.4-codex",
-      effort: normalizeEffort(preferred?.effort || "High", ["Low", "Medium", "High", "XHigh"]),
+      model: preferred?.model ?? "",
+      effort: normalizeEffort(preferred?.effort || fallback.defaultEffort || "High", fallback.efforts),
     };
   }
 
-  const fallbackModel = matched.defaultModel || modelsForProviderKind(matched.provider)[0].slug;
-  const modelOpt = findModelOption(preferred?.model || fallbackModel, matched.provider);
-  const effort = normalizeEffort(preferred?.effort || matched.defaultEffort || "High", modelOpt.efforts);
+  const candidates = modelsForInstance(matched);
+  const defaultCandidate = candidates.find((entry) => entry.isDefault) ?? candidates[0];
+  const fallbackModel = matched.defaultModel || defaultCandidate.slug;
+  const targetSlug = preferred?.model || fallbackModel;
+  const modelOpt = findModelOption(targetSlug, matched.provider, candidates);
+  const effort = normalizeEffort(
+    preferred?.effort || matched.defaultEffort || modelOpt.defaultEffort || "High",
+    modelOpt.efforts,
+  );
+
+  return {
+    providerInstanceId: matched.providerInstanceId,
+    model: modelOpt.slug,
+    effort,
+  };
+}
+
+export function reconcileSelectionForInstances(
+  instances: ProviderInstanceDto[],
+  selection: ThreadModelSelection,
+  fixedProviderInstanceId?: string,
+): ThreadModelSelection {
+  const targetId = fixedProviderInstanceId || selection.providerInstanceId;
+  const matched =
+    (targetId && instances.find((inst) => inst.providerInstanceId === targetId))
+    || instances.find((inst) => inst.provider === "codex")
+    || instances[0];
+
+  if (!matched) {
+    return defaultSelectionForInstances(instances, selection);
+  }
+
+  const candidates = modelsForInstance(matched);
+  const modelOpt = findModelOption(selection.model || matched.defaultModel, matched.provider, candidates);
+  const effortMatches = (raw: string) => {
+    const lowered = raw.trim().toLowerCase();
+    return lowered.length > 0 && modelOpt.efforts.some(
+      (e) => e.value.toLowerCase() === lowered || e.label.toLowerCase() === lowered,
+    );
+  };
+  const preferredEffort = effortMatches(selection.effort)
+    ? selection.effort
+    : (modelOpt.defaultEffort || matched.defaultEffort || "");
+  const effort = normalizeEffort(preferredEffort, modelOpt.efforts);
 
   return {
     providerInstanceId: matched.providerInstanceId,

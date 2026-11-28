@@ -143,6 +143,38 @@ message UsageSummaryResponse {
   repeated ProviderUsageEntry entries = 2;
 }
 
+message ProviderEffortOption {
+  string value = 1;
+  string description = 2;
+}
+
+message ProviderModelInfo {
+  string slug = 1;
+  string display_name = 2;
+  string description = 3;
+  bool is_default = 4;
+  string default_effort = 5;
+  repeated ProviderEffortOption supported_efforts = 6;
+}
+
+message ListProviderModelsRequest {
+  // Optional: resolve provider configuration from an existing profile provider instance.
+  string provider_instance_id = 1;
+  // Used when provider_instance_id is empty (e.g. onboarding or unsaved profile edits).
+  ProviderKind provider = 2;
+  string home_dir = 3;
+  string app_data_dir = 4;
+  bool shared_default_account = 5;
+  bool force_refresh = 6;
+}
+
+message ListProviderModelsResponse {
+  ProviderKind provider = 1;
+  repeated ProviderModelInfo models = 2;
+  bool live = 3;
+  string note = 4;
+}
+
 message InboxItem {
   string inbox_item_id = 1;
   string workspace_id = 2;
@@ -195,6 +227,7 @@ service ProfileService {
   rpc UpsertProfile(UpsertProfileRequest) returns (Profile);
   rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
   rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummaryResponse);
+  rpc ListProviderModels(ListProviderModelsRequest) returns (ListProviderModelsResponse);
 }
 
 service InboxService {

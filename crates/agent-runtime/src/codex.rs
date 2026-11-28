@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
@@ -18,14 +18,16 @@ use crate::process::{
     terminate_process_group, terminate_remaining_process_group,
 };
 use crate::{
-    DispatchTurnRequest, McpServerSpec, ProviderAdapter, ProviderDriver, ProviderEvent,
-    ProviderTurnHandle, RuntimeRequestKind, SandboxMode, ScrubbedEnv, canonical_or_normalized,
+    DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter, ProviderDriver,
+    ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle, RuntimeRequestKind,
+    SandboxMode, ScrubbedEnv, canonical_or_normalized,
 };
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(5);
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_STDERR_BYTES: usize = 8 * 1024;
+const MAX_MODEL_LIST_PAGES: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct CodexAdapter {
@@ -42,10 +44,7 @@ impl Default for CodexAdapter {
 
 impl CodexAdapter {
     pub fn new() -> Self {
-        let bin = std::env::var_os("DEVCROFT_NEXT_CODEX_BIN")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("codex"));
+        let bin = resolve_codex_binary();
         Self {
             codex_bin: bin,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
@@ -70,6 +69,292 @@ impl CodexAdapter {
     pub fn binary(&self) -> &Path {
         &self.codex_bin
     }
+
+    /// Queries `codex app-server --stdio` via `model/list` using the profile's scrubbed account
+    /// environment so each profile discovers the exact live models and reasoning efforts served
+    /// for its Codex account.
+    pub async fn list_models(
+        &self,
+        account: &ProfileAccountConfig,
+    ) -> Result<Vec<ProviderModelInfo>> {
+        let extra_env = BTreeMap::new();
+        let scrubbed_env = ScrubbedEnv::build(account, None, &extra_env);
+
+        let mut cmd = Command::new(&self.codex_bin);
+        cmd.arg("app-server").arg("--stdio");
+        if account.uses_isolated_codex_home() {
+            cmd.arg("-c").arg("cli_auth_credentials_store=\"file\"");
+        }
+        scrubbed_env.apply_to_tokio_command(&mut cmd);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    let _ = libc::setpgid(0, 0);
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "spawn Codex app-server '{}' for model/list",
+                self.codex_bin.display()
+            )
+        })?;
+        let pid = child.id().unwrap_or(0);
+        let stdin = child.stdin.take().context("take codex stdin")?;
+        let stdout = child.stdout.take().context("take codex stdout")?;
+        let stderr = child.stderr.take().context("take codex stderr")?;
+
+        let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stderr_handle = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_buf)));
+        let leader_reaped = AtomicBool::new(pid == 0);
+        let group_alive = AtomicBool::new(pid != 0);
+        let force_killed = AtomicBool::new(false);
+        let mut cancel_requested = false;
+        let (_control_tx, mut control_rx) = mpsc::unbounded_channel();
+        let mut rpc = CodexRpcIo::new(stdin, stdout);
+
+        let query_res = query_codex_models(
+            &mut rpc,
+            &mut control_rx,
+            &mut cancel_requested,
+            &force_killed,
+            self.startup_timeout,
+        )
+        .await;
+
+        let _ = shutdown_child(
+            rpc.take_stdin(),
+            &mut child,
+            pid,
+            &leader_reaped,
+            &group_alive,
+            false,
+        )
+        .await;
+        let stderr_tail = drain_stderr_bounded(stderr_handle, &stderr_buf).await;
+
+        query_res.map_err(|err| anyhow!(append_stderr_context(format!("{err:#}"), &stderr_tail)))
+    }
+}
+
+fn resolve_codex_binary() -> PathBuf {
+    resolve_codex_binary_in(
+        std::env::var_os("DEVCROFT_NEXT_CODEX_BIN"),
+        std::env::var_os("PATH"),
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    )
+}
+
+fn resolve_codex_binary_in(
+    explicit: Option<std::ffi::OsString>,
+    path_env: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(explicit) = explicit.filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    let mut dirs: Vec<PathBuf> = path_env
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(home) = home {
+        dirs.push(home.join(".local/share/mise/shims"));
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".bun/bin"));
+        dirs.push(home.join(".npm-global/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    for dir in dirs {
+        let candidate = dir.join("codex");
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("codex")
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+        match CString::new(path.as_os_str().as_bytes()) {
+            Ok(cpath) => unsafe { libc::access(cpath.as_ptr(), libc::X_OK) == 0 },
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+async fn query_codex_models(
+    rpc: &mut CodexRpcIo,
+    control_rx: &mut mpsc::UnboundedReceiver<CodexControl>,
+    cancel_requested: &mut bool,
+    force_killed: &AtomicBool,
+    timeout: Duration,
+) -> Result<Vec<ProviderModelInfo>> {
+    let init_id = rpc
+        .send_request(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": "devcroft-next-host",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                }
+            }),
+        )
+        .await?;
+    match rpc
+        .wait_response(init_id, timeout, control_rx, cancel_requested, force_killed)
+        .await?
+    {
+        Ok(_) => {}
+        Err(err) => bail!("Codex initialize failed: {err}"),
+    }
+    rpc.send_notification("initialized", json!({})).await?;
+
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_MODEL_LIST_PAGES {
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+        let req_id = rpc.send_request("model/list", params).await?;
+        let result = match rpc
+            .wait_response(req_id, timeout, control_rx, cancel_requested, force_killed)
+            .await?
+        {
+            Ok(v) => v,
+            Err(err) => bail!("Codex model/list failed: {err}"),
+        };
+        let (page_models, next_cursor) = parse_codex_model_list_page(&result);
+        for model in page_models {
+            if !models
+                .iter()
+                .any(|existing: &ProviderModelInfo| existing.slug == model.slug)
+            {
+                models.push(model);
+            }
+        }
+        match next_cursor {
+            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
+                cursor = Some(next);
+            }
+            _ => break,
+        }
+    }
+    Ok(models)
+}
+
+pub(crate) fn parse_codex_model_list_page(
+    result: &Value,
+) -> (Vec<ProviderModelInfo>, Option<String>) {
+    let mut out = Vec::new();
+    if let Some(items) = result.get("data").and_then(Value::as_array) {
+        for item in items {
+            if item.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let slug = item
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(slug) = slug else {
+                continue;
+            };
+            let display_name = item
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(slug)
+                .to_owned();
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            let is_default = item
+                .get("isDefault")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let default_effort = item
+                .get("defaultReasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            let supported_efforts = item
+                .get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|entry| {
+                            let val = entry
+                                .get("reasoningEffort")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            let desc = entry
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or("");
+                            Some(ProviderEffortOption {
+                                value: val.to_owned(),
+                                description: desc.to_owned(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            out.push(ProviderModelInfo {
+                slug: slug.to_owned(),
+                display_name,
+                description,
+                is_default,
+                default_effort,
+                supported_efforts,
+            });
+        }
+    }
+    let next_cursor = result
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (out, next_cursor)
 }
 
 enum CodexControl {
@@ -1628,5 +1913,135 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn parse_codex_model_list_filters_hidden_and_parses_efforts() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "gpt-6.2-sol",
+                    "model": "gpt-6.2-sol",
+                    "displayName": "GPT-6.2-Sol",
+                    "description": "Fast, go-to model.",
+                    "hidden": false,
+                    "isDefault": true,
+                    "defaultReasoningEffort": "low",
+                    "supportedReasoningEfforts": [
+                        { "reasoningEffort": "low", "description": "Fast responses" },
+                        { "reasoningEffort": "ultra", "description": "Maximum reasoning" }
+                    ]
+                },
+                {
+                    "id": "internal-hidden",
+                    "model": "internal-hidden",
+                    "displayName": "Hidden",
+                    "hidden": true
+                }
+            ],
+            "nextCursor": "page-2"
+        });
+        let (models, cursor) = parse_codex_model_list_page(&payload);
+        assert_eq!(cursor.as_deref(), Some("page-2"));
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].slug, "gpt-6.2-sol");
+        assert_eq!(models[0].display_name, "GPT-6.2-Sol");
+        assert!(models[0].is_default);
+        assert_eq!(models[0].default_effort, "low");
+        assert_eq!(models[0].supported_efforts.len(), 2);
+        assert_eq!(models[0].supported_efforts[1].value, "ultra");
+    }
+
+    #[tokio::test]
+    async fn list_models_queries_paginated_fake_codex_server_and_isolates_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fake_codex = temp.path().join("fake-codex");
+        let isolated_home = temp.path().join("codex-home");
+        std::fs::create_dir_all(&isolated_home).expect("codex home");
+        let env_dump = temp.path().join("env.json");
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+with open({env_dump:?}, "w") as f:
+    json.dump({{"argv": sys.argv[1:], "CODEX_HOME": os.environ.get("CODEX_HOME"), "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY")}}, f)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}), flush=True)
+    elif method == "model/list":
+        cursor = (msg.get("params") or {{}}).get("cursor")
+        if not cursor:
+            print(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{"data":[{{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"Fast","hidden":False,"isDefault":True,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{{"reasoningEffort":"low","description":"Fast"}},{{"reasoningEffort":"high","description":"Deep"}}]}},{{"id":"hidden-1","hidden":True}}],"nextCursor":"p2"}}}}), flush=True)
+        else:
+            print(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{"data":[{{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","description":"Capable","hidden":False,"isDefault":False,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{{"reasoningEffort":"medium","description":"Balanced"}},{{"reasoningEffort":"ultra","description":"Max"}}]}}],"nextCursor":None}}}}), flush=True)
+"#,
+            env_dump = env_dump.to_string_lossy()
+        );
+        std::fs::write(&fake_codex, script).expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).unwrap();
+
+        let adapter = CodexAdapter::with_binary(&fake_codex);
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.home_dir = Some(isolated_home.clone());
+
+        let models = adapter.list_models(&account).await.expect("list_models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].slug, "gpt-6.2-sol");
+        assert!(models[0].is_default);
+        assert_eq!(models[1].slug, "gpt-6.2-astra");
+        assert_eq!(models[1].supported_efforts[1].value, "ultra");
+
+        let dumped: Value =
+            serde_json::from_str(&std::fs::read_to_string(&env_dump).expect("read env dump"))
+                .expect("parse env dump");
+        assert_eq!(
+            dumped.get("CODEX_HOME").and_then(Value::as_str),
+            Some(isolated_home.to_string_lossy().as_ref())
+        );
+        assert!(dumped.get("OPENAI_API_KEY").unwrap().is_null());
+        let argv: Vec<&str> = dumped
+            .get("argv")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(argv.contains(&"app-server"));
+        assert!(argv.contains(&"cli_auth_credentials_store=\"file\""));
+    }
+
+    #[test]
+    fn resolve_codex_binary_skips_non_executable_files_in_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir0 = temp.path().join("dir0");
+        let dir1 = temp.path().join("dir1");
+        let dir2 = temp.path().join("dir2");
+        std::fs::create_dir_all(dir0.join("codex")).expect("dir0/codex subdir");
+        std::fs::create_dir_all(&dir1).expect("dir1");
+        std::fs::create_dir_all(&dir2).expect("dir2");
+
+        let non_exec = dir1.join("codex");
+        std::fs::write(&non_exec, "#!/bin/sh\n").expect("write non_exec");
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let real_exec = dir2.join("codex");
+        std::fs::write(&real_exec, "#!/bin/sh\n").expect("write real_exec");
+        std::fs::set_permissions(&real_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let joined_path = std::env::join_paths([&dir0, &dir1, &dir2]).expect("join PATH");
+        let resolved = resolve_codex_binary_in(None, Some(joined_path), None);
+        assert_eq!(resolved, real_exec);
     }
 }

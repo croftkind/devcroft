@@ -30,18 +30,18 @@ use devcroft_next_protocol::{
         ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
         ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
         ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
-        ListProfilesResponse, ListPullRequestsRequest, ListPullRequestsResponse,
-        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
-        MarkInboxReadRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
-        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
-        RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
-        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
-        StartReviewRequest, StartReviewResponse, SubmitPrReviewRequest, SubmitPrReviewResponse,
-        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
-        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
-        UpdateTaskStateRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
-        UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
+        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
+        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
+        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
+        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
+        RetryAttemptResponse, SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest,
+        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse,
+        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
+        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
+        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskStateRequest, UpsertArtifactRequest,
+        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -555,6 +555,17 @@ impl ProfileService for ProfileServiceImpl {
     ) -> Result<Response<UsageSummaryResponse>, Status> {
         self.manager
             .usage_summary(&request.into_inner().profile_id)
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn list_provider_models(
+        &self,
+        request: Request<ListProviderModelsRequest>,
+    ) -> Result<Response<ListProviderModelsResponse>, Status> {
+        self.manager
+            .list_provider_models(request.into_inner())
+            .await
             .map(Response::new)
             .map_err(Status::from)
     }

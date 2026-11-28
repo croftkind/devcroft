@@ -1,8 +1,18 @@
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
+use devcroft_next_agent_runtime::{
+    CodexAdapter, ProfileAccountConfig, ProviderDriver, ProviderModelInfo as RuntimeModelInfo,
+};
 use devcroft_next_protocol::v1::{
-    DeleteProfileRequest, DeleteProfileResponse, Profile, ProviderInstance, ProviderInstanceInput,
-    ProviderKind, UpsertProfileRequest, UsageSummaryResponse,
+    DeleteProfileRequest, DeleteProfileResponse, ListProviderModelsRequest,
+    ListProviderModelsResponse, Profile, ProviderEffortOption, ProviderInstance,
+    ProviderInstanceInput, ProviderKind, ProviderModelInfo, UpsertProfileRequest,
+    UsageSummaryResponse,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -17,10 +27,28 @@ use crate::{
     error::{HostError, hash_payload, now_ms, require_text},
 };
 
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ModelCacheKey {
+    provider: i32,
+    home_dir: String,
+    app_data_dir: String,
+    shared_default_account: bool,
+}
+
+#[derive(Default)]
+struct ModelCacheState {
+    next_gen: u64,
+    latest_started_gen: HashMap<ModelCacheKey, u64>,
+    entries: HashMap<ModelCacheKey, (Instant, Vec<ProviderModelInfo>)>,
+}
+
 pub struct ProfileManager {
     host_db: Arc<HostDb>,
     workspaces: Arc<WorkspaceRegistry>,
     events: Arc<EventBus>,
+    model_cache: Mutex<ModelCacheState>,
 }
 
 impl ProfileManager {
@@ -33,6 +61,7 @@ impl ProfileManager {
             host_db,
             workspaces,
             events,
+            model_cache: Mutex::new(ModelCacheState::default()),
         }
     }
 
@@ -390,6 +419,178 @@ impl ProfileManager {
             profile_id: profile.profile_id,
             entries: Vec::new(),
         })
+    }
+
+    pub async fn list_provider_models(
+        &self,
+        req: ListProviderModelsRequest,
+    ) -> Result<ListProviderModelsResponse, HostError> {
+        let (provider_kind, home_dir, app_data_dir, shared_default_account, config_json) =
+            if !req.provider_instance_id.trim().is_empty() {
+                let pi_id = req.provider_instance_id.trim().to_owned();
+                let found = self.host_db.with_conn(|conn| {
+                    conn.query_row(
+                    "SELECT provider, home_dir, app_data_dir, shared_default_account, config_json
+                         FROM provider_instances
+                         WHERE provider_instance_id = ?1",
+                    params![pi_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)? != 0,
+                            row.get::<_, String>(4)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(HostError::from)
+                })?;
+                let Some((provider_str, home_dir, app_data_dir, shared, config_json)) = found
+                else {
+                    return Err(HostError::NotFound(format!(
+                        "provider_instance '{}' was not found",
+                        req.provider_instance_id.trim()
+                    )));
+                };
+                let kind = match provider_str.as_str() {
+                    "codex" => ProviderKind::Codex,
+                    "claude" => ProviderKind::Claude,
+                    "antigravity" => ProviderKind::Antigravity,
+                    "scripted" => ProviderKind::Scripted,
+                    _ => ProviderKind::Unspecified,
+                };
+                (kind, home_dir, app_data_dir, shared, Some(config_json))
+            } else {
+                let kind =
+                    ProviderKind::try_from(req.provider).unwrap_or(ProviderKind::Unspecified);
+                if kind == ProviderKind::Unspecified {
+                    return Err(HostError::InvalidArgument(
+                        "provider or provider_instance_id is required".to_owned(),
+                    ));
+                }
+                (
+                    kind,
+                    req.home_dir.trim().to_owned(),
+                    req.app_data_dir.trim().to_owned(),
+                    req.shared_default_account,
+                    None,
+                )
+            };
+
+        match provider_kind {
+            ProviderKind::Codex => {
+                let cache_key = ModelCacheKey {
+                    provider: provider_kind as i32,
+                    home_dir: home_dir.clone(),
+                    app_data_dir: app_data_dir.clone(),
+                    shared_default_account,
+                };
+                let request_gen = {
+                    let mut guard = self.model_cache.lock().expect("model cache lock");
+                    if !req.force_refresh
+                        && let Some((fetched_at, cached)) = guard.entries.get(&cache_key)
+                        && fetched_at.elapsed() < MODEL_CACHE_TTL
+                    {
+                        return Ok(ListProviderModelsResponse {
+                            provider: provider_kind as i32,
+                            models: cached.clone(),
+                            live: true,
+                            note: String::new(),
+                        });
+                    }
+                    guard.next_gen = guard.next_gen.wrapping_add(1);
+                    let request_gen = guard.next_gen;
+                    guard
+                        .latest_started_gen
+                        .insert(cache_key.clone(), request_gen);
+                    request_gen
+                };
+
+                let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+                if !home_dir.is_empty() {
+                    account.home_dir = Some(PathBuf::from(&home_dir));
+                }
+                account.shared_default_account = shared_default_account;
+                account.config_json = config_json;
+
+                match CodexAdapter::new().list_models(&account).await {
+                    Ok(models) => {
+                        let proto_models: Vec<ProviderModelInfo> =
+                            models.into_iter().map(runtime_model_to_proto).collect();
+                        if !proto_models.is_empty() {
+                            let mut guard = self.model_cache.lock().expect("model cache lock");
+                            if guard.latest_started_gen.get(&cache_key).copied()
+                                == Some(request_gen)
+                            {
+                                guard
+                                    .entries
+                                    .insert(cache_key, (Instant::now(), proto_models.clone()));
+                            }
+                        }
+                        Ok(ListProviderModelsResponse {
+                            provider: provider_kind as i32,
+                            models: proto_models,
+                            live: true,
+                            note: String::new(),
+                        })
+                    }
+                    Err(err) => Ok(ListProviderModelsResponse {
+                        provider: provider_kind as i32,
+                        models: Vec::new(),
+                        live: false,
+                        note: format!("{err:#}"),
+                    }),
+                }
+            }
+            ProviderKind::Scripted => Ok(ListProviderModelsResponse {
+                provider: provider_kind as i32,
+                models: vec![ProviderModelInfo {
+                    slug: "scripted-v1".to_owned(),
+                    display_name: "Scripted v1".to_owned(),
+                    description: "Deterministic local test provider".to_owned(),
+                    is_default: true,
+                    default_effort: String::new(),
+                    supported_efforts: Vec::new(),
+                }],
+                live: true,
+                note: String::new(),
+            }),
+            ProviderKind::Claude => Ok(ListProviderModelsResponse {
+                provider: provider_kind as i32,
+                models: Vec::new(),
+                live: false,
+                note: "Live Claude model discovery is scheduled for Milestone 3.".to_owned(),
+            }),
+            ProviderKind::Antigravity => Ok(ListProviderModelsResponse {
+                provider: provider_kind as i32,
+                models: Vec::new(),
+                live: false,
+                note: "Live Antigravity model discovery is scheduled for Milestone 3.".to_owned(),
+            }),
+            ProviderKind::Unspecified => Err(HostError::InvalidArgument(
+                "provider is required".to_owned(),
+            )),
+        }
+    }
+}
+
+fn runtime_model_to_proto(model: RuntimeModelInfo) -> ProviderModelInfo {
+    ProviderModelInfo {
+        slug: model.slug,
+        display_name: model.display_name,
+        description: model.description,
+        is_default: model.is_default,
+        default_effort: model.default_effort,
+        supported_efforts: model
+            .supported_efforts
+            .into_iter()
+            .map(|e| ProviderEffortOption {
+                value: e.value,
+                description: e.description,
+            })
+            .collect(),
     }
 }
 

@@ -11,6 +11,11 @@ import {
 } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import {
+  ensureModelsLoadedForConfig,
+  findModelOption,
+  formatEffortLabel,
+  getCachedModelsForConfig,
+  modelsForConfig,
   modelsForProviderKind,
   providerKindIds,
   providerMeta,
@@ -57,6 +62,10 @@ type EditableInstance = {
 
 function makeInstance(kind: ProviderKindId): EditableInstance {
   const firstModel = modelsForProviderKind(kind)[0];
+  const defaultEffort = firstModel.defaultEffort
+    || firstModel.efforts.find((eff) => eff.value === "high")?.value
+    || firstModel.efforts[0]?.value
+    || "";
   return {
     providerInstanceId: "",
     provider: kind,
@@ -65,7 +74,7 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
     appDataDir: "",
     sharedDefaultAccount: kind === "antigravity",
     defaultModel: firstModel.slug,
-    defaultEffort: firstModel.efforts.includes("High") ? "high" : "",
+    defaultEffort,
   };
 }
 
@@ -214,6 +223,28 @@ export function SettingsView(props: {
   const updateInstance = (index: number, patch: Partial<EditableInstance>) => {
     instances.update((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   };
+
+  const browseProfileDir = async (title: string, current: string, onPicked: (dir: string) => void) => {
+    try {
+      const picked = await HostBridge.pickDirectory(title, current);
+      if (picked) onPicked(picked);
+    } catch (err) {
+      profileError.set(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  effect(() => {
+    if (props.section !== "Profiles & Providers") return;
+    for (const inst of instances()) {
+      if (inst.provider !== "codex") continue;
+      void ensureModelsLoadedForConfig({
+        provider: inst.provider,
+        homeDir: inst.homeDir,
+        appDataDir: inst.appDataDir,
+        sharedDefaultAccount: inst.sharedDefaultAccount,
+      });
+    }
+  });
 
   const saveProfile = async () => {
     if (profilePending() || !profileName().trim()) return;
@@ -599,7 +630,31 @@ export function SettingsView(props: {
                   </View>
                 </View>
 
-                {instances().map((inst, index) => (
+                {instances().map((inst, index) => {
+                  const modelCfg = {
+                    provider: inst.provider,
+                    homeDir: inst.homeDir,
+                    appDataDir: inst.appDataDir,
+                    sharedDefaultAccount: inst.sharedDefaultAccount,
+                  };
+                  const modelCacheEntry = getCachedModelsForConfig(modelCfg);
+                  const liveModels = modelCacheEntry?.models ?? [];
+                  const availableModels = modelsForConfig(modelCfg);
+                  const matchedModel = availableModels.find((m) => m.slug === inst.defaultModel);
+                  const activeModelForEfforts = findModelOption(inst.defaultModel, inst.provider, availableModels);
+                  const effortOptions = activeModelForEfforts.efforts;
+                  const normalizedEffortVal = inst.defaultEffort.trim().toLowerCase();
+                  const selectedEffort =
+                    effortOptions.find((e) => e.value === normalizedEffortVal)
+                    ?? effortOptions.find((e) => e.value === activeModelForEfforts.defaultEffort)
+                    ?? effortOptions[0];
+                  const homeDirLabel =
+                    inst.provider === "codex"
+                      ? "CODEX_HOME"
+                      : inst.provider === "claude"
+                        ? "CLAUDE_CONFIG_DIR"
+                        : "Isolated Home Dir";
+                  return (
                   <View class="gap-2.5 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
                     <View class="flex-row items-center gap-2">
                       <StatusDot color={providerMeta(inst.provider).color} />
@@ -614,6 +669,7 @@ export function SettingsView(props: {
                             provider: nextKind,
                             displayName: providers[nextKind].name,
                             defaultModel: firstModel.slug,
+                            defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
                             sharedDefaultAccount: nextKind === "antigravity",
                           });
                         }}
@@ -645,51 +701,149 @@ export function SettingsView(props: {
                       />
                     </View>
 
-                    <View class="flex-row gap-2">
+                    <View class="flex-row items-start gap-2">
                       <View class="min-w-0 flex-1 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">Default Model</Text>
-                        <Input
-                          accessibilityLabel={`Provider default model ${index + 1}`}
-                          value={inst.defaultModel}
-                          onChange={({ value }) => updateInstance(index, { defaultModel: value })}
-                          placeholder="e.g. gpt-5.4-codex"
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
-                        />
+                        <View class="h-5 flex-row items-center justify-between gap-2">
+                          <Text class="text-[10.5px] text-[#858594]">Default Model</Text>
+                          {inst.provider === "codex" && (
+                            <Button
+                              accessibilityLabel={`Refresh models for provider ${index + 1}`}
+                              disabled={modelCacheEntry?.status === "loading"}
+                              onPress={() => void ensureModelsLoadedForConfig(modelCfg, true)}
+                              class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#20202a] disabled:opacity-50"
+                            >
+                              <Icon name="refresh" size={9} color="#8ab4fb" />
+                              <Text class="font-mono text-[9.5px] text-[#8ab4fb]">
+                                {modelCacheEntry?.status === "loading"
+                                  ? "Loading…"
+                                  : liveModels.length > 0
+                                    ? `${liveModels.length} live`
+                                    : "Fetch live"}
+                              </Text>
+                            </Button>
+                          )}
+                        </View>
+                        <View class="flex-row items-center gap-1.5">
+                          {liveModels.length > 0 && (
+                            <Select
+                              accessibilityLabel={`Pick live model ${index + 1}`}
+                              items={[
+                                { value: "__default__", title: "Provider default" },
+                                ...liveModels.map((m) => ({
+                                  value: m.slug,
+                                  title: m.isDefault ? `${m.label} (default)` : m.label,
+                                })),
+                              ]}
+                              value={matchedModel?.slug || "__default__"}
+                              onChange={({ value }) => {
+                                if (!value) return;
+                                const nextSlug = value === "__default__" ? "" : value;
+                                const picked = liveModels.find((m) => m.slug === nextSlug);
+                                updateInstance(index, {
+                                  defaultModel: nextSlug,
+                                  defaultEffort:
+                                    picked && !picked.efforts.some((e) => e.value === inst.defaultEffort)
+                                      ? (picked.defaultEffort || picked.efforts[0]?.value || "")
+                                      : inst.defaultEffort,
+                                });
+                              }}
+                              cover={false}
+                              offset={4}
+                              popupClass={`${workspaceSurfaceClass} min-w-[210px] rounded-xl p-1.5 shadow-xl`}
+                              itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                              trigger={(
+                                <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                                  <Text class="text-[11px] font-medium text-[#e5e5ef]">
+                                    {matchedModel?.label ?? (inst.defaultModel ? "Custom" : "Provider default")}
+                                  </Text>
+                                  <Icon name="chevron" size={10} color="#7c7c8a" />
+                                </View>
+                              )}
+                            />
+                          )}
+                          <Input
+                            accessibilityLabel={`Provider default model ${index + 1}`}
+                            value={inst.defaultModel}
+                            onChange={({ value }) => updateInstance(index, { defaultModel: value })}
+                            placeholder="Leave blank for provider default"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                          />
+                        </View>
+                        {modelCacheEntry?.note && inst.provider === "codex" ? (
+                          <Text class="text-[10px] text-[#e8be6c]">{modelCacheEntry.note}</Text>
+                        ) : null}
                       </View>
-                      <View class="w-[120px] shrink-0 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">Default Effort</Text>
-                        <Input
-                          accessibilityLabel={`Provider default effort ${index + 1}`}
-                          value={inst.defaultEffort}
-                          onChange={({ value }) => updateInstance(index, { defaultEffort: value })}
-                          placeholder="high"
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
-                        />
+                      <View class="w-[136px] shrink-0 gap-1">
+                        <View class="h-5 flex-row items-center">
+                          <Text class="text-[10.5px] text-[#858594]">Default Effort</Text>
+                        </View>
+                        {effortOptions.length <= 1 ? (
+                          <View
+                            accessibilityLabel={`Provider default effort ${index + 1}`}
+                            class="h-8 flex-row items-center rounded-md border border-[#282832] bg-[#121217] px-2.5 opacity-60"
+                          >
+                            <Text class="text-[11px] text-[#858594]">{effortOptions[0]?.label ?? "Fixed"}</Text>
+                          </View>
+                        ) : (
+                          <Select
+                            accessibilityLabel={`Provider default effort ${index + 1}`}
+                            items={effortOptions.map((eff) => ({
+                              value: eff.value,
+                              title: eff.label,
+                            }))}
+                            value={selectedEffort?.value ?? effortOptions[0].value}
+                            onChange={({ value }) => {
+                              if (value != null) {
+                                updateInstance(index, { defaultEffort: value });
+                              }
+                            }}
+                            cover={false}
+                            offset={4}
+                            popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
+                            itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                            trigger={(
+                              <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                                <Text class="text-[11px] font-medium text-[#e5e5ef]">
+                                  {selectedEffort?.label ?? formatEffortLabel(inst.defaultEffort)}
+                                </Text>
+                                <Icon name="chevron" size={10} color="#7c7c8a" />
+                              </View>
+                            )}
+                          />
+                        )}
                       </View>
                     </View>
 
                     <View class="flex-row gap-2">
                       <View class="min-w-0 flex-1 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">
-                          {inst.provider === "codex"
-                            ? "CODEX_HOME"
-                            : inst.provider === "claude"
-                              ? "CLAUDE_CONFIG_DIR"
-                              : "Isolated Home Dir"}
-                        </Text>
-                        <Input
-                          accessibilityLabel={`Provider home dir ${index + 1}`}
-                          value={inst.homeDir}
-                          onChange={({ value }) => updateInstance(index, { homeDir: value })}
-                          placeholder="Optional absolute path"
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
-                        />
+                        <Text class="text-[10.5px] text-[#858594]">{homeDirLabel}</Text>
+                        <View class="flex-row items-center gap-1.5">
+                          <Input
+                            accessibilityLabel={`Provider home dir ${index + 1}`}
+                            value={inst.homeDir}
+                            onChange={({ value }) => updateInstance(index, { homeDir: value })}
+                            placeholder="Optional absolute path"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                          />
+                          <Button
+                            accessibilityLabel={`Browse ${homeDirLabel} ${index + 1}`}
+                            onPress={() =>
+                              void browseProfileDir(
+                                `Choose ${homeDirLabel}`,
+                                inst.homeDir,
+                                (dir) => updateInstance(index, { homeDir: dir }),
+                              )
+                            }
+                            class={secondaryBtnClass}
+                          >
+                            <Icon name="folder" size={12} color="#8ab4fb" />
+                            <Text class="text-[11.5px] font-medium text-[#e4e4ec]">Browse…</Text>
+                          </Button>
+                        </View>
                       </View>
                       {inst.provider === "antigravity" && (
                         <View class="min-w-0 flex-1 gap-1">
@@ -698,7 +852,7 @@ export function SettingsView(props: {
                             accessibilityLabel={`Provider app data dir ${index + 1}`}
                             value={inst.appDataDir}
                             onChange={({ value }) => updateInstance(index, { appDataDir: value })}
-                            placeholder="Optional absolute path"
+                            placeholder="Optional relative dir name"
                             autoCorrect={false}
                             autoCapitalize="none"
                             class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
@@ -713,7 +867,8 @@ export function SettingsView(props: {
                       </Text>
                     )}
                   </View>
-                ))}
+                  );
+                })}
               </View>
 
               {profileError() ? (

@@ -13,6 +13,7 @@ import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
   defaultSelectionForInstances,
   effortToWire,
+  reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
 import { Icon, IconButton, WorkspaceBadge, WorkspaceMark } from "./workspaceUI";
@@ -32,6 +33,9 @@ export function CreateTaskDialog(props: {
   const prompt = signal(props.initialPrompt ?? "");
   const selection = signal<ThreadModelSelection>(
     defaultSelectionForInstances(instances(), props.initialSelection),
+  );
+  const effectiveSelection = computed(() =>
+    reconcileSelectionForInstances(instances(), selection()),
   );
   const showBasePins = signal(false);
   const basePins = signal<Record<string, string>>({});
@@ -62,7 +66,7 @@ export function CreateTaskDialog(props: {
       .map(([workspaceRepoId, baseRef]) => ({ workspaceRepoId, baseRef: baseRef.trim() }))
       .filter((pin) => pin.baseRef.length > 0);
 
-    const willEnqueue = trimmedPrompt.length > 0 && !!selection().providerInstanceId;
+    const willEnqueue = trimmedPrompt.length > 0 && !!effectiveSelection().providerInstanceId;
     const seedPrompt = willEnqueue ? "" : trimmedPrompt;
     const key = JSON.stringify([
       props.workspace.summary.workspaceId,
@@ -96,7 +100,7 @@ export function CreateTaskDialog(props: {
       }
 
       if (willEnqueue && created.mainConversationId) {
-        const sel = selection();
+        const sel = effectiveSelection();
         const enqueueKey = JSON.stringify([
           created.mainConversationId,
           sel.providerInstanceId,
@@ -214,7 +218,7 @@ export function CreateTaskDialog(props: {
             <View class="flex-row items-center gap-1">
               <WorkspaceModelPicker
                 instances={instances()}
-                value={selection()}
+                value={effectiveSelection()}
                 onChange={(next) => selection.set(next)}
               />
             </View>

@@ -50,6 +50,8 @@ import { WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./
 import {
   defaultSelectionForInstances,
   effortToWire,
+  prefetchModelsForProfiles,
+  reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
@@ -292,11 +294,18 @@ export function WorkspaceLayout() {
 
   const currentSelectionForConversation = (snap: ConversationSnapshotDto): ThreadModelSelection => {
     const convId = snap.summary.conversationId;
+    const profileInstances = activeProfile()?.providerInstances ?? [];
     const saved = modelSelections()[convId];
-    if (saved) return saved;
+    if (saved) {
+      return reconcileSelectionForInstances(
+        profileInstances,
+        saved,
+        snap.summary.providerInstanceId || undefined,
+      );
+    }
     const wsRules = parseRoutingRules(activeWorkspace()?.routingRulesJson ?? "");
     const lastReq = snap.workRequests[snap.workRequests.length - 1];
-    return defaultSelectionForInstances(activeProfile()?.providerInstances ?? [], {
+    return defaultSelectionForInstances(profileInstances, {
       providerInstanceId: snap.summary.providerInstanceId || lastReq?.providerInstanceId || wsRules.defaultProviderInstanceId,
       model: lastReq?.model || wsRules.defaultModel,
       effort: (lastReq?.effort || wsRules.defaultEffort) as ThreadModelSelection["effort"] | undefined,
@@ -603,6 +612,7 @@ export function WorkspaceLayout() {
       profiles.set(profs);
       workspaces.set(wsList);
     });
+    prefetchModelsForProfiles(profs);
     const currentId = activeWorkspace()?.summary.workspaceId;
     if (currentId && wsList.some((w) => w.workspaceId === currentId)) {
       await refreshWorkspace(currentId);

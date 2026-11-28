@@ -4,6 +4,7 @@ import type {
   DataDirectoryInfoDto,
   EventEnvelopeDto,
   ProfileDto,
+  ProviderModelsResultDto,
   TaskDiffResultDto,
   TaskDto,
   TerminalInfoDto,
@@ -16,6 +17,11 @@ import {
   parseArtifactMessage,
 } from "./screens/artifactSandbox";
 import { parseUnifiedPatch } from "./screens/hostUtils";
+import {
+  ensureModelsLoadedForConfig,
+  getCachedModelsForConfig,
+  resetModelCatalogCache,
+} from "./screens/workspaceModels";
 
 type MockState = {
   dataDir: DataDirectoryInfoDto;
@@ -51,7 +57,7 @@ function createFixtureState(): MockState {
         homeDir: "/tmp/codex-work",
         appDataDir: "",
         sharedDefaultAccount: false,
-        defaultModel: "gpt-5.4-codex",
+        defaultModel: "gpt-6.2-sol",
         defaultEffort: "high",
         configJson: "{}",
         createdAtMs: now,
@@ -90,7 +96,7 @@ function createFixtureState(): MockState {
     },
     routingRulesJson: JSON.stringify({
       defaultProviderInstanceId: "pi-codex-1",
-      defaultModel: "gpt-5.4-codex",
+      defaultModel: "gpt-6.2-sol",
       defaultEffort: "High",
     }),
     repoIndexMd: "# cluster-platform\n- api\n- web\n",
@@ -261,7 +267,7 @@ function createFixtureState(): MockState {
         conversationId: "conv-task-1",
         sourceKind: "user",
         providerInstanceId: "pi-codex-1",
-        model: "gpt-5.4-codex",
+        model: "gpt-6.2-sol",
         effort: "high",
         optionsJson: "{}",
         targetRepos: [],
@@ -443,6 +449,7 @@ function createFixtureState(): MockState {
 }
 
 function buildNativeMocks(state: MockState) {
+  resetModelCatalogCache();
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
   const record = (name: string, args: unknown[]) => state.calls.push({ name, args });
   return {
@@ -542,6 +549,69 @@ function buildNativeMocks(state: MockState) {
       record("HostBridge.deleteProfile", args);
       throw new Error("profile is still referenced by workspace 'cluster-platform'");
     },
+    "HostBridge.listProviderModels": async (...args: unknown[]) => {
+      record("HostBridge.listProviderModels", args);
+      const [, provider] = args as [string, string];
+      if (provider === "scripted") {
+        return {
+          provider: "scripted",
+          live: true,
+          note: "",
+          models: [
+            {
+              slug: "scripted-v1",
+              displayName: "Scripted v1",
+              description: "Deterministic local test provider",
+              isDefault: true,
+              defaultEffort: "",
+              supportedEfforts: [],
+            },
+          ],
+        };
+      }
+      if (provider === "codex" || provider === "") {
+        return {
+          provider: "codex",
+          live: true,
+          note: "",
+          models: [
+            {
+              slug: "gpt-6.2-sol",
+              displayName: "GPT-6.2-Sol",
+              description: "Fast, go-to model for coding.",
+              isDefault: true,
+              defaultEffort: "low",
+              supportedEfforts: [
+                { value: "low", description: "Fast responses with lighter reasoning" },
+                { value: "medium", description: "Balanced speed and depth" },
+                { value: "high", description: "Greater reasoning depth" },
+                { value: "xhigh", description: "Extra high reasoning depth" },
+                { value: "max", description: "Maximum reasoning depth" },
+                { value: "ultra", description: "Maximum reasoning with automatic task delegation" },
+              ],
+            },
+            {
+              slug: "gpt-6.2-astra",
+              displayName: "GPT-6.2-Astra",
+              description: "Most capable model for complex coding.",
+              isDefault: false,
+              defaultEffort: "high",
+              supportedEfforts: [
+                { value: "low", description: "Fast responses" },
+                { value: "high", description: "Greater reasoning depth" },
+                { value: "ultra", description: "Maximum reasoning with automatic task delegation" },
+              ],
+            },
+          ],
+        };
+      }
+      return {
+        provider,
+        live: false,
+        note: `Live ${provider} model discovery is scheduled for Milestone 3.`,
+        models: [],
+      };
+    },
     "HostBridge.openExternalEditor": async (...args: unknown[]) => {
       record("HostBridge.openExternalEditor", args);
       return true;
@@ -550,6 +620,7 @@ function buildNativeMocks(state: MockState) {
       record("HostBridge.pickDirectory", args);
       const [title] = args as [string];
       if (title.includes("Repository")) return "/Users/dev/repos/solo-app";
+      if (title.includes("CODEX_HOME")) return "/Users/dev/.codex-work";
       return "/Users/dev/CustomDevcroftNext";
     },
     "HostBridge.detectEnvironment": async () => ({
@@ -1796,4 +1867,191 @@ test("sandboxed artifact bridge builds hardened srcdoc and parses selection mess
   if (parsed?.kind === "selection") {
     expect(parsed.elementSelector).toBe("#hero");
   }
+});
+
+test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Model");
+  await app.press("label:Model");
+  await app.waitFor("label:GPT-6.2-Astra");
+  await app.press("label:GPT-6.2-Astra");
+
+  await app.press("label:Reasoning effort: High");
+  await app.waitFor("label:Ultra");
+  await app.press("label:Ultra");
+
+  await app.type("label:Message", "Run with Astra ultra");
+  await app.press("label:Send message");
+
+  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
+  expect(enqueueCall).toBeDefined();
+  expect(enqueueCall?.args[5]).toBe("gpt-6.2-astra");
+  expect(enqueueCall?.args[6]).toBe("ultra");
+});
+
+test("SettingsView uses effort dropdown and folder picker for CODEX_HOME", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("Profiles & Providers");
+  await app.press("Profiles & Providers");
+  await app.waitFor("label:Provider default effort 1");
+
+  await app.press("label:Provider default effort 1");
+  await app.waitFor("Ultra");
+  await app.press("Ultra");
+
+  await app.press("label:Browse CODEX_HOME 1");
+  await app.press("label:Save Profile");
+
+  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile");
+  expect(upsertCall).toBeDefined();
+  const savedInstances = upsertCall?.args[9] as Array<{ homeDir: string; defaultEffort: string }>;
+  expect(savedInstances[0].defaultEffort).toBe("ultra");
+  expect(savedInstances[0].homeDir).toBe("/Users/dev/.codex-work");
+});
+
+test("reconciles CreateTaskDialog model and single-supported effort after delayed discovery", async () => {
+  const state = createFixtureState();
+  state.profiles[0].providerInstances[0].defaultModel = "";
+  state.profiles[0].providerInstances[0].defaultEffort = "";
+  state.workspaces[0].routingRulesJson = JSON.stringify({
+    defaultProviderInstanceId: "pi-codex-1",
+    defaultModel: "",
+    defaultEffort: "",
+  });
+
+  let callCount = 0;
+  const mocks = buildNativeMocks(state);
+  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
+    state.calls.push({ name: "HostBridge.listProviderModels", args });
+    callCount += 1;
+    // Initial prefetch returns empty so CreateTaskDialog opens with fallback model="" / effort="Low".
+    if (callCount === 1) {
+      return {
+        provider: "codex",
+        live: false,
+        note: "",
+        models: [],
+      };
+    }
+    // Subsequent refresh discovers a default model whose ONLY supported effort is `high`.
+    return {
+      provider: "codex",
+      live: true,
+      note: "",
+      models: [
+        {
+          slug: "gpt-6.2-high-only",
+          displayName: "GPT-6.2-High-Only",
+          description: "High-only reasoning model.",
+          isDefault: true,
+          defaultEffort: "high",
+          supportedEfforts: [{ value: "high", description: "High reasoning only" }],
+        },
+      ],
+    };
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  // Open New Task dialog while catalog is empty (snapshot captures fallback model="" / effort="Low").
+  await app.press("label:New conversation");
+  await app.press("label:New Task");
+  await app.waitFor("label:Task Name");
+  expect(app.shows("Codex default")).toBe(true);
+
+  // Trigger live discovery from the picker without manually changing model or effort.
+  await app.press("label:New Task >> label:Model");
+  await app.waitFor("label:Refresh Codex Work models");
+  await app.press("label:Refresh Codex Work models");
+
+  // Reconciled model + single-supported effort ("High", not "Low" or "Fixed") should appear and submit.
+  await app.waitFor("GPT-6.2-High-Only");
+  await app.waitFor("label:New Task >> label:Reasoning effort: High");
+
+  await app.type("label:Task Name", "Delayed discovery task");
+  await app.type("label:Initial Prompt", "Run with discovered high-only model");
+  await app.press("label:New Task >> label:Create Task");
+
+  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
+  expect(enqueueCall).toBeDefined();
+  expect(enqueueCall?.args[5]).toBe("gpt-6.2-high-only");
+  expect(enqueueCall?.args[6]).toBe("high");
+});
+
+test("ignores stale out-of-order model discovery response after forced refresh", async () => {
+  resetModelCatalogCache();
+  const resolvers: Array<(value: ProviderModelsResultDto) => void> = [];
+  const deferredFetcher = async () =>
+    new Promise<ProviderModelsResultDto>((resolve) => {
+      resolvers.push(resolve);
+    });
+
+  const cfg = { provider: "codex" as const, homeDir: "/tmp/ooo-test", sharedDefaultAccount: false };
+  const initialPromise = ensureModelsLoadedForConfig(cfg, false, deferredFetcher);
+  const refreshPromise = ensureModelsLoadedForConfig(cfg, true, deferredFetcher);
+
+  expect(resolvers.length).toBe(2);
+  const [initialResolve, refreshResolve] = resolvers;
+
+  // Resolve the newer forced refresh FIRST, then the older initial request SECOND.
+  refreshResolve({
+    provider: "codex",
+    live: true,
+    note: "",
+    models: [
+      {
+        slug: "new-model",
+        displayName: "New Model",
+        description: "Fresh",
+        isDefault: true,
+        defaultEffort: "high",
+        supportedEfforts: [{ value: "high", description: "High" }],
+      },
+    ],
+  });
+  await refreshPromise;
+
+  initialResolve({
+    provider: "codex",
+    live: true,
+    note: "",
+    models: [
+      {
+        slug: "old-model",
+        displayName: "Old Model",
+        description: "Stale",
+        isDefault: true,
+        defaultEffort: "low",
+        supportedEfforts: [{ value: "low", description: "Low" }],
+      },
+    ],
+  });
+  await initialPromise;
+
+  const cached = getCachedModelsForConfig(cfg);
+  expect(cached?.status).toBe("ready");
+  expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
 });

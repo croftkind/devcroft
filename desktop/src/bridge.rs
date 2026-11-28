@@ -14,12 +14,14 @@ use devcroft_next_protocol::{
         CreateConversationRequest, DataDirectoryInfo, DelegationRecord, DelegationStatus,
         DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry, FileScope,
         GetConversationRequest, GetDataDirectoryRequest, ListConversationsRequest,
-        ListFilesRequest, ListProfilesRequest, ListTerminalsRequest, OpenTerminalRequest, Profile,
-        ProviderInstance, ProviderInstanceInput, ProviderKind, ReadFileRequest,
-        ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
-        RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SetDataDirectoryRequest,
-        SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem, UpsertProfileRequest,
-        WorkRequestRecord, WorkRequestSource, WorkRequestStatus, WorkspaceFileRef,
+        ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
+        ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
+        ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
+        ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
+        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest,
+        SetDataDirectoryRequest, SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem,
+        UpsertProfileRequest, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+        WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
@@ -120,6 +122,30 @@ pub struct ProviderInstanceInputDto {
     pub default_model: String,
     pub default_effort: String,
     pub config_json: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderEffortOptionDto {
+    pub value: String,
+    pub description: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderModelInfoDto {
+    pub slug: String,
+    pub display_name: String,
+    pub description: String,
+    pub is_default: bool,
+    pub default_effort: String,
+    pub supported_efforts: Vec<ProviderEffortOptionDto>,
+}
+
+#[derive(JsObject)]
+pub struct ProviderModelsResultDto {
+    pub provider: String,
+    pub models: Vec<ProviderModelInfoDto>,
+    pub live: bool,
+    pub note: String,
 }
 
 #[derive(JsObject)]
@@ -502,6 +528,35 @@ impl HostBridge {
         })
         .await?;
         Ok(resp.deleted)
+    }
+
+    /// Queries the live models served for a configured provider instance or inline provider account.
+    pub async fn list_provider_models(
+        provider_instance_id: String,
+        provider: String,
+        home_dir: String,
+        app_data_dir: String,
+        shared_default_account: bool,
+        force_refresh: bool,
+    ) -> Result<ProviderModelsResultDto, String> {
+        let provider_val = parse_provider_kind(&provider);
+        let resp = call_host(move |client| async move {
+            client
+                .profile_service()
+                .list_provider_models(ListProviderModelsRequest {
+                    provider_instance_id,
+                    provider: provider_val,
+                    home_dir,
+                    app_data_dir,
+                    shared_default_account,
+                    force_refresh,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(provider_models_to_dto(resp))
     }
 
     /// Opens a workspace or task directory in an allowlisted external editor.
@@ -1275,6 +1330,37 @@ fn provider_instance_to_dto(inst: ProviderInstance) -> ProviderInstanceDto {
         config_json: inst.config_json,
         created_at_ms: inst.created_at_ms,
         updated_at_ms: inst.updated_at_ms,
+    }
+}
+
+fn provider_effort_to_dto(opt: ProviderEffortOption) -> ProviderEffortOptionDto {
+    ProviderEffortOptionDto {
+        value: opt.value,
+        description: opt.description,
+    }
+}
+
+fn provider_model_to_dto(model: ProviderModelInfo) -> ProviderModelInfoDto {
+    ProviderModelInfoDto {
+        slug: model.slug,
+        display_name: model.display_name,
+        description: model.description,
+        is_default: model.is_default,
+        default_effort: model.default_effort,
+        supported_efforts: model
+            .supported_efforts
+            .into_iter()
+            .map(provider_effort_to_dto)
+            .collect(),
+    }
+}
+
+fn provider_models_to_dto(resp: ListProviderModelsResponse) -> ProviderModelsResultDto {
+    ProviderModelsResultDto {
+        provider: provider_kind_str(resp.provider),
+        models: resp.models.into_iter().map(provider_model_to_dto).collect(),
+        live: resp.live,
+        note: resp.note,
     }
 }
 

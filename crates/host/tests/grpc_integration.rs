@@ -15,10 +15,10 @@ use devcroft_next_protocol::{
         FileScope, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
         GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
         GetWorkspaceRequest, HealthRequest, ListConversationsRequest, ListFilesRequest,
-        ListInboxRequest, ListProfilesRequest, ListTerminalsRequest, ListWorkspacesRequest,
-        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
-        ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
-        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+        ListInboxRequest, ListProfilesRequest, ListProviderModelsRequest, ListTerminalsRequest,
+        ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput,
+        ProviderKind, ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
         SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode,
         TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpdateTaskStateRequest,
         UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
@@ -4730,6 +4730,273 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
     assert!(!patch.contains("diff --git c/README.md"));
     assert!(patch.contains("+++ b/README.md"));
     assert!(patch.contains("caf"));
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_list_provider_models_queries_codex_and_caches_results() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let fake_codex = fixture.root.join("fake-codex-models");
+    let count_file = fixture.root.join("codex-model-calls.txt");
+    fs::create_dir_all(&fixture.root).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+with open({count_file:?}, "a") as f:
+    f.write("call\n")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{}}}}), flush=True)
+    elif m == "model/list":
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"data":[
+            {{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"Fast coding model","hidden":False,"isDefault":True,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{{"reasoningEffort":"low","description":"Fast"}},{{"reasoningEffort":"ultra","description":"Deepest"}}]}},
+            {{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","description":"Most capable","hidden":False,"isDefault":False,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}
+        ],"nextCursor":None}}}}), flush=True)
+"#,
+        count_file = count_file.to_string_lossy()
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())])
+        .await;
+    let _child = ChildGuard(Some(child));
+
+    let codex_home = fixture.root.join("codex-home-models");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (_profile_id, scripted_pi, codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    // 1. Query by persisted provider_instance_id
+    let first = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: codex_pi.clone(),
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(first.live);
+    assert_eq!(first.provider, ProviderKind::Codex as i32);
+    assert_eq!(first.models.len(), 2);
+    assert_eq!(first.models[0].slug, "gpt-6.2-sol");
+    assert!(first.models[0].is_default);
+    assert_eq!(first.models[0].supported_efforts.len(), 2);
+    assert_eq!(first.models[0].supported_efforts[1].value, "ultra");
+
+    // 2. Second call uses cache (still only 1 subprocess spawn)
+    let second = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: codex_pi.clone(),
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(second.models.len(), 2);
+    assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 1);
+
+    // 3. force_refresh bypasses cache and re-queries Codex
+    let refreshed = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: codex_pi,
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(refreshed.live);
+    assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
+
+    // 4. Inline query (onboarding / unsaved profile) works without provider_instance_id
+    let inline = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: String::new(),
+            provider: ProviderKind::Codex as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: true,
+            force_refresh: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(inline.live);
+    assert_eq!(inline.models[0].slug, "gpt-6.2-sol");
+
+    // 5. Scripted provider returns its built-in test model
+    let scripted = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: scripted_pi,
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(scripted.live);
+    assert_eq!(scripted.models.len(), 1);
+    assert_eq!(scripted.models[0].slug, "scripted-v1");
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_list_provider_models_prevents_older_request_from_overwriting_forced_refresh() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    fs::create_dir_all(&fixture.root).unwrap();
+    let fake_codex = fixture.root.join("fake-codex-ooo");
+    let seq_file = fixture.root.join("ooo-seq.txt");
+    let call1_started = fixture.root.join("call1.started");
+    let release_call1 = fixture.root.join("call1.release");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import fcntl, json, os, sys, time
+with open({seq_file:?}, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    count = len(f.readlines()) + 1
+    f.write(f"{{count}}\n")
+    f.flush()
+    fcntl.flock(f, fcntl.LOCK_UN)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{}}}}), flush=True)
+    elif m == "model/list":
+        if count == 1:
+            with open({call1_started:?}, "w") as sf:
+                sf.write("started")
+            deadline = time.time() + 10
+            while not os.path.exists({release_call1:?}) and time.time() < deadline:
+                time.sleep(0.02)
+            model_id = "old-model"
+        else:
+            model_id = "new-model"
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"data":[
+            {{"id":model_id,"model":model_id,"displayName":model_id,"description":"test","hidden":False,"isDefault":True,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}
+        ],"nextCursor":None}}}}), flush=True)
+"#,
+        seq_file = seq_file.to_string_lossy(),
+        call1_started = call1_started.to_string_lossy(),
+        release_call1 = release_call1.to_string_lossy(),
+    );
+    fs::write(&fake_codex, script).unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())])
+        .await;
+    let _child = ChildGuard(Some(child));
+
+    let codex_home = fixture.root.join("codex-home-ooo");
+    fs::create_dir_all(&codex_home).unwrap();
+    let (_profile_id, _scripted_pi, codex_pi) =
+        create_scripted_and_codex_profile(&client, &codex_home).await;
+
+    // 1. Start slow initial request (call 1 -> will return old-model after release).
+    let client_slow = client.clone();
+    let pi_slow = codex_pi.clone();
+    let slow_task = tokio::spawn(async move {
+        client_slow
+            .profile_service()
+            .list_provider_models(ListProviderModelsRequest {
+                provider_instance_id: pi_slow,
+                provider: ProviderKind::Unspecified as i32,
+                home_dir: String::new(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                force_refresh: false,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+    });
+
+    // Wait until call 1 is actively inside model/list.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !call1_started.exists() {
+        assert!(Instant::now() < deadline, "call 1 did not start in time");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 2. Run forced refresh (call 2 -> returns new-model immediately and populates cache).
+    let forced = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: codex_pi.clone(),
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(forced.models[0].slug, "new-model");
+
+    // 3. Release call 1 so it finishes AFTER call 2.
+    fs::write(&release_call1, "go").unwrap();
+    let slow_resp = slow_task.await.unwrap();
+    assert_eq!(slow_resp.models[0].slug, "old-model");
+
+    // 4. Subsequent cached lookup MUST still serve new-model, never overwritten by old-model.
+    let cached = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: codex_pi,
+            provider: ProviderKind::Unspecified as i32,
+            home_dir: String::new(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            force_refresh: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(cached.models[0].slug, "new-model");
 
     stop_async(&fixture.paths()).await.unwrap();
 }

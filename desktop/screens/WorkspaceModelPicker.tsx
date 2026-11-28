@@ -1,13 +1,15 @@
-import { Text, View, signal, windowSize } from "nsh";
+import { Text, View, effect, signal, windowSize } from "nsh";
 import { Button, Input, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { Icon, StatusDot } from "./workspaceUI";
 import {
-  effortDescriptions,
+  ensureModelsLoadedForInstance,
   findModelOption,
-  modelsForProviderKind,
+  getCachedModelsForInstance,
+  modelsForInstance,
   normalizeEffort,
   providerMeta,
+  reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
 
@@ -26,12 +28,31 @@ export function WorkspaceModelPicker(props: {
   const search = signal("");
 
   const isLockedProvider = () => !!props.fixedProviderInstanceId;
+  const effectiveValue = () =>
+    reconcileSelectionForInstances(props.instances, props.value, props.fixedProviderInstanceId);
   const activeInstance = () =>
-    props.instances.find((inst) => inst.providerInstanceId === (props.fixedProviderInstanceId || props.value.providerInstanceId))
+    props.instances.find((inst) => inst.providerInstanceId === effectiveValue().providerInstanceId)
     ?? props.instances[0];
 
+  effect(() => {
+    const fixed = props.fixedProviderInstanceId;
+    const base = fixed
+      ? props.instances.filter((inst) => inst.providerInstanceId === fixed)
+      : props.instances;
+    for (const inst of base) {
+      if (inst.provider === "codex" || open()) {
+        void ensureModelsLoadedForInstance(inst);
+      }
+    }
+  });
+
   const activeProvider = () => providerMeta(activeInstance()?.provider ?? "codex");
-  const activeModel = () => findModelOption(props.value.model, activeInstance()?.provider);
+  const activeCandidates = () => {
+    const inst = activeInstance();
+    return inst ? modelsForInstance(inst) : undefined;
+  };
+  const activeModel = () => findModelOption(effectiveValue().model, activeInstance()?.provider, activeCandidates());
+  const activeEffortLabel = () => effectiveValue().effort;
   const query = () => search().trim().toLowerCase();
 
   const visibleInstances = () => {
@@ -42,22 +63,24 @@ export function WorkspaceModelPicker(props: {
     const q = query();
     return base.map((inst) => {
       const meta = providerMeta(inst.provider);
-      const candidates = modelsForProviderKind(inst.provider);
+      const cacheEntry = getCachedModelsForInstance(inst);
+      const candidates = modelsForInstance(inst);
       const customDefault =
         inst.defaultModel && !candidates.some((c) => c.slug === inst.defaultModel)
-          ? [findModelOption(inst.defaultModel, inst.provider), ...candidates]
+          ? [findModelOption(inst.defaultModel, inst.provider, candidates), ...candidates]
           : candidates;
       const filtered = q
         ? customDefault.filter(
             (m) =>
               m.label.toLowerCase().includes(q)
               || m.slug.toLowerCase().includes(q)
+              || (m.description?.toLowerCase().includes(q) ?? false)
               || inst.displayName.toLowerCase().includes(q)
               || meta.label.toLowerCase().includes(q),
           )
         : customDefault;
-      return { inst, meta, models: filtered };
-    }).filter((group) => group.models.length > 0);
+      return { inst, meta, cacheEntry, models: filtered };
+    }).filter((group) => group.models.length > 0 || group.cacheEntry?.status === "loading" || !!group.cacheEntry?.note);
   };
 
   if (props.instances.length === 0) {
@@ -90,7 +113,7 @@ export function WorkspaceModelPicker(props: {
         align="end"
         offset={6}
         popupClass={popupClass}
-        popupStyle={{ width: Math.min(324, windowSize().width - 20) }}
+        popupStyle={{ width: Math.min(340, windowSize().width - 20) }}
         trigger={
           <Button
             accessibilityLabel="Model"
@@ -124,13 +147,25 @@ export function WorkspaceModelPicker(props: {
             </View>
           </View>
           <View class="gap-1 p-1.5">
-            {() => visibleInstances().length > 0 ? visibleInstances().map(({ inst, meta, models }) => (
+            {() => visibleInstances().length > 0 ? visibleInstances().map(({ inst, meta, cacheEntry, models }) => (
               <View class="gap-0.5">
                 <View class="flex-row items-center gap-1 px-2 py-1">
                   <StatusDot color={meta.color} />
                   <Text class="flex-1 text-[10px] uppercase text-[#9696a3]">
                     {inst.displayName || meta.label}
                   </Text>
+                  {cacheEntry?.status === "loading" ? (
+                    <Text class="font-mono text-[9px] text-[#8ab4fb]">Loading…</Text>
+                  ) : inst.provider === "codex" ? (
+                    <Button
+                      accessibilityLabel={`Refresh ${inst.displayName || meta.label} models`}
+                      onPress={() => void ensureModelsLoadedForInstance(inst, true)}
+                      class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#22222c]"
+                    >
+                      <Icon name="refresh" size={9} color="#858591" />
+                      <Text class="font-mono text-[9px] text-[#858591]">Refresh</Text>
+                    </Button>
+                  ) : null}
                   {isLockedProvider() && (
                     <>
                       <Icon name="lock" size={9} />
@@ -138,9 +173,14 @@ export function WorkspaceModelPicker(props: {
                     </>
                   )}
                 </View>
+                {cacheEntry?.note ? (
+                  <Text class="px-2 pb-1 text-[10.5px] leading-[15px] text-[#d9b26f]">
+                    {cacheEntry.note}
+                  </Text>
+                ) : null}
                 {models.map((candidate) => {
                   const efforts = candidate.efforts;
-                  const range = efforts.length === 1 ? "fixed" : `${efforts[0]}–${efforts[efforts.length - 1]}`;
+                  const range = efforts.length <= 1 ? (efforts[0]?.label.toLowerCase() ?? "fixed") : `${efforts[0].label}–${efforts[efforts.length - 1].label}`;
                   const selected = () =>
                     inst.providerInstanceId === activeInstance()?.providerInstanceId
                     && candidate.slug === activeModel().slug;
@@ -155,13 +195,19 @@ export function WorkspaceModelPicker(props: {
                         props.onChange({
                           providerInstanceId: inst.providerInstanceId,
                           model: candidate.slug,
-                          effort: normalizeEffort(props.value.effort, candidate.efforts),
+                          effort: normalizeEffort(
+                            effectiveValue().effort || candidate.defaultEffort || "",
+                            candidate.efforts,
+                          ),
                         });
                       }}
                     >
-                      <Text class={`flex-1 text-[12px] ${selected() ? "text-[#ededf1]" : "text-[#b0b0bc]"}`}>
+                      <Text class={`flex-1 line-clamp-1 text-[12px] ${selected() ? "text-[#ededf1]" : "text-[#b0b0bc]"}`}>
                         {candidate.label}
                       </Text>
+                      {candidate.isDefault && candidate.slug ? (
+                        <Text class="rounded bg-[#1a2b22] px-1 py-0.5 font-mono text-[9px] text-[#6cd09d]">default</Text>
+                      ) : null}
                       <Text class="font-mono text-[10px] text-[#858591]">{range}</Text>
                       {selected() && <Icon name="check" size={11} color="#60c497" />}
                     </Button>
@@ -173,9 +219,13 @@ export function WorkspaceModelPicker(props: {
         </View>
       </Popover>
 
-      {activeModel().efforts.length === 1 ? (
-        <Button disabled accessibilityLabel="Reasoning effort: Fixed" class={`${triggerClass} shrink-0`}>
-          <Text class="text-[11px] text-[#858591]">Fixed</Text>
+      {activeModel().efforts.length <= 1 ? (
+        <Button
+          disabled
+          accessibilityLabel={`Reasoning effort: ${activeModel().efforts[0]?.label ?? "Fixed"}`}
+          class={`${triggerClass} shrink-0`}
+        >
+          <Text class="text-[11px] text-[#858591]">{activeModel().efforts[0]?.label ?? "Fixed"}</Text>
         </Button>
       ) : (
         <Menu
@@ -183,10 +233,10 @@ export function WorkspaceModelPicker(props: {
           align="end"
           offset={6}
           popupClass={popupClass}
-          popupStyle={{ width: Math.min(236, windowSize().width - 20) }}
+          popupStyle={{ width: Math.min(260, windowSize().width - 20) }}
           trigger={
-            <View role="button" accessibilityLabel={`Reasoning effort: ${props.value.effort}`} class={`${triggerClass} shrink-0`}>
-              <Text class="text-[11px] text-[#b0b0bc]">{props.value.effort}</Text>
+            <View role="button" accessibilityLabel={`Reasoning effort: ${activeEffortLabel()}`} class={`${triggerClass} shrink-0`}>
+              <Text class="text-[11px] text-[#b0b0bc]">{activeEffortLabel()}</Text>
               <Icon name="chevron" size={11} />
             </View>
           }
@@ -197,22 +247,24 @@ export function WorkspaceModelPicker(props: {
           </View>
           {activeModel().efforts.map((effort) => (
             <MenuItem
-              accessibilityLabel={effort}
-              accessibilityDescription={effortDescriptions[effort]}
+              accessibilityLabel={effort.label}
+              accessibilityDescription={effort.description}
               role="menuitemradio"
-              checked={effort === props.value.effort}
+              checked={effort.label === activeEffortLabel()}
               class={`${rowClass} mx-1.5 my-0.5 gap-0 py-1.5 pr-6 checked:border-[#39393f] checked:bg-[#242428] focus:bg-[#202026]`}
               indicatorClass="absolute right-2"
-              indicator={<View>{effort === props.value.effort && <Icon name="check" size={11} color="#60c497" />}</View>}
+              indicator={<View>{effort.label === activeEffortLabel() && <Icon name="check" size={11} color="#60c497" />}</View>}
               onSelect={() => props.onChange({
-                providerInstanceId: activeInstance()?.providerInstanceId ?? props.value.providerInstanceId,
+                providerInstanceId: activeInstance()?.providerInstanceId ?? effectiveValue().providerInstanceId,
                 model: activeModel().slug,
-                effort,
+                effort: effort.label,
               })}
             >
               <View class="flex-1 gap-0.5">
-                <Text class="text-[12px] text-[#d8d8e0]">{effort}</Text>
-                <Text class="text-[10px] text-[#9696a3]">{effortDescriptions[effort]}</Text>
+                <Text class="text-[12px] text-[#d8d8e0]">{effort.label}</Text>
+                {effort.description ? (
+                  <Text class="text-[10px] text-[#9696a3]">{effort.description}</Text>
+                ) : null}
               </View>
             </MenuItem>
           ))}
