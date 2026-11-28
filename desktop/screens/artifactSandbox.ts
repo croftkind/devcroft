@@ -62,6 +62,7 @@ export function buildArtifactHostHtml(artifactInnerHtml: string): string {
     }, "*");
   });
   document.addEventListener("click", function (ev) {
+    if (window.getSelection && String(window.getSelection()).trim()) return;
     var target = ev.target;
     if (!target || !target.tagName) return;
     var text = (target.innerText || target.textContent || "").trim().slice(0, 120);
