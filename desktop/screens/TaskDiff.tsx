@@ -121,13 +121,15 @@ export function TaskDiff(props: {
   task: TaskDto;
   attempts: AttemptDto[];
   initialRepoId?: string;
+  initialMode?: DiffModeOption["id"];
+  initialAttemptId?: string;
   refreshToken: number;
   onReferenceInChat: (token: string) => void;
   onOpenEditor: (workspaceRepoId?: string) => void;
   onBack: () => void;
 }) {
-  const mode = signal<DiffModeOption["id"]>("against_base");
-  const selectedAttemptId = signal<string>("");
+  const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
+  const selectedAttemptId = signal<string>(props.initialAttemptId ?? "");
   const repoDiffs = signal<RepoDiffDto[]>([]);
   const loading = signal(false);
   const error = signal("");
@@ -137,7 +139,40 @@ export function TaskDiff(props: {
   const externalEditor = signal<(typeof externalEditors)[number]>("VS Code");
   const editorStatus = signal("");
 
-  const orderedAttempts = computed(() => [...props.attempts].reverse());
+  const orderedAttempts = computed(() => {
+    const list = [...props.attempts].reverse();
+    const initialId = props.initialAttemptId;
+    if (initialId && !list.some((att) => att.attemptId === initialId)) {
+      list.unshift({
+        attemptId: initialId,
+        requestId: "",
+        attemptNo: 1,
+        status: "completed",
+        cwd: "",
+        tempDir: "",
+        lockedRepos: [],
+        processPid: 0,
+        processStartMs: 0,
+        nativeConversationId: "",
+        nativeTurnId: "",
+        summary: "Child checkpoint",
+        errorMessage: "",
+        createdAtMs: 0,
+        acknowledgedAtMs: 0,
+        completedAtMs: 0,
+      });
+    }
+    return list;
+  });
+
+  effect(() => {
+    if (props.initialMode) {
+      mode.set(props.initialMode);
+    }
+    if (props.initialAttemptId) {
+      selectedAttemptId.set(props.initialAttemptId);
+    }
+  });
 
   effect(() => {
     const list = orderedAttempts();

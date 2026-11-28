@@ -833,20 +833,29 @@ function buildNativeMocks(state: MockState) {
       return state.chatDrift[convId] ?? { conversationId: convId, attemptId: "", repos: [] };
     },
 
-    "ThreadHost.listConversations": async () => [],
+    "ThreadHost.listConversations": async (_wsId: string, _profId: string, taskId: string, kind: string) =>
+      clone(
+        Object.values(state.conversations)
+          .map((c) => c.summary)
+          .filter(
+            (s) =>
+              (!taskId || s.taskId === taskId)
+              && (!kind || s.kind === kind),
+          ),
+      ),
     "ThreadHost.getConversation": async (_wsId: string, _profId: string, convId: string) =>
       clone(state.conversations[convId]),
     "ThreadHost.createConversation": async (...args: unknown[]) => {
       record("ThreadHost.createConversation", args);
-      const [, wsId, , , , kind, title, providerInstanceId] = args as string[];
+      const [, wsId, , taskId, parentConversationId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
       const snap: ConversationSnapshotDto = {
         summary: {
           conversationId: convId,
           workspaceId: wsId,
           profileId: "",
-          taskId: "",
-          parentConversationId: "",
+          taskId: taskId || "",
+          parentConversationId: parentConversationId || "",
           pullRequestId: "",
           kind,
           title,
@@ -868,11 +877,25 @@ function buildNativeMocks(state: MockState) {
         delegations: [],
       };
       state.conversations[convId] = snap;
-      return snap;
+      if (kind === "task_child" && taskId && state.tasks[taskId]) {
+        state.tasks[taskId].childConversations = [...state.tasks[taskId].childConversations, snap.summary];
+      }
+      return clone(snap);
     },
     "ThreadHost.enqueueWork": async (...args: unknown[]) => {
       record("ThreadHost.enqueueWork", args);
-      const [, , , convId, providerInstanceId, model, effort, , prompt] = args as string[];
+      const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos] = args as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string[],
+      ];
       const conv = state.conversations[convId];
       if (conv) {
         conv.summary.providerInstanceId = providerInstanceId;
@@ -902,7 +925,7 @@ function buildNativeMocks(state: MockState) {
             model,
             effort,
             optionsJson: "{}",
-            targetRepos: [],
+            targetRepos: targetRepos ?? [],
             anchorsJson: "[]",
             prompt,
             wakeDepth: 0,
@@ -913,6 +936,249 @@ function buildNativeMocks(state: MockState) {
         ];
       }
       return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
+    },
+    "ThreadHost.delegateChild": async (...args: unknown[]) => {
+      record("ThreadHost.delegateChild", args);
+      const [, wsId, taskId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string[],
+      ];
+      const task = state.tasks[taskId];
+      const convId = `conv-child-${Object.keys(state.conversations).length + 1}`;
+      const reqId = `req-${convId}`;
+      const delId = `del-${convId}`;
+      const now = Date.now();
+      const childSnap: ConversationSnapshotDto = {
+        summary: {
+          conversationId: convId,
+          workspaceId: wsId,
+          profileId: "",
+          taskId,
+          parentConversationId: task?.mainConversationId ?? "",
+          pullRequestId: "",
+          kind: "task_child",
+          title,
+          providerInstanceId,
+          pinnedRefsJson: "{}",
+          activeAttemptStatus: "running",
+          queuedCount: 0,
+          pendingRequestCount: 0,
+          blocked: false,
+          revision: 1,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        highWaterSeq: 1,
+        items: [
+          {
+            itemId: `item-${convId}-1`,
+            conversationId: convId,
+            itemSeq: 1,
+            role: "user",
+            kind: "message",
+            content: prompt,
+            anchorsJson: "[]",
+            attemptId: `att-${convId}`,
+            metadataJson: "{}",
+            createdAtMs: now,
+          },
+        ],
+        workRequests: [
+          {
+            requestId: reqId,
+            commandId: "cmd-del-req",
+            conversationId: convId,
+            sourceKind: "parent_delegation",
+            providerInstanceId,
+            model,
+            effort,
+            optionsJson: optionsJson || "{}",
+            targetRepos: targetRepos ?? [],
+            anchorsJson: "[]",
+            prompt,
+            wakeDepth: 0,
+            status: "running",
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+        ],
+        attempts: [
+          {
+            attemptId: `att-${convId}`,
+            requestId: reqId,
+            attemptNo: 1,
+            status: "running",
+            cwd: `/tmp/ws/tasks/${taskId}/repos`,
+            tempDir: "/tmp/scratch-child",
+            lockedRepos: targetRepos ?? [],
+            processPid: 3210,
+            processStartMs: now,
+            nativeConversationId: "nat-child",
+            nativeTurnId: "turn-child",
+            summary: "",
+            errorMessage: "",
+            createdAtMs: now,
+            acknowledgedAtMs: now,
+            completedAtMs: 0,
+          },
+        ],
+        pendingRequests: [],
+        delegations: [
+          {
+            delegationId: delId,
+            taskId,
+            parentConversationId: task?.mainConversationId ?? "",
+            parentAttemptId: "",
+            childConversationId: convId,
+            childRequestId: reqId,
+            batchId: `ui-${delId}`,
+            wakeParent: false,
+            status: "active",
+            resultSummary: "",
+            createdAtMs: now,
+            settledAtMs: 0,
+          },
+        ],
+      };
+      state.conversations[convId] = childSnap;
+      if (task) {
+        task.childConversations = [...task.childConversations, childSnap.summary];
+      }
+      return {
+        conversation: clone(childSnap),
+        workRequest: clone(childSnap.workRequests[0]),
+        delegation: clone(childSnap.delegations[0]),
+        deduplicated: false,
+      };
+    },
+    "ThreadHost.startReview": async (...args: unknown[]) => {
+      record("ThreadHost.startReview", args);
+      const [, wsId, taskId, prompt, providerInstanceId, model, effort, targetRepos] = args as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string[],
+      ];
+      const task = state.tasks[taskId];
+      const convId = `conv-review-${Object.keys(state.conversations).length + 1}`;
+      const manifest: Record<string, unknown> = {};
+      for (const repo of task?.repos ?? []) {
+        const targeted =
+          targetRepos && targetRepos.length > 0
+            ? targetRepos.includes(repo.repoName)
+            : repo.modified;
+        manifest[repo.workspaceRepoId] = {
+          repo_name: repo.repoName,
+          canonical_rel_path: repo.canonicalRelPath,
+          base_oid: repo.baseOid,
+          pinned_oid: repo.latestCheckpointOid || repo.baseOid,
+          baseline_checkpoint_oid: repo.latestCheckpointOid || "",
+          modified: repo.modified,
+          targeted,
+          dirty: false,
+          locked_at_pin: !!repo.writeLockAttemptId,
+          pin_source: repo.latestCheckpointOid ? "checkpoint" : "head",
+        };
+      }
+      const now = Date.now();
+      const reviewSnap: ConversationSnapshotDto = {
+        summary: {
+          conversationId: convId,
+          workspaceId: wsId,
+          profileId: "",
+          taskId,
+          parentConversationId: task?.mainConversationId ?? "",
+          pullRequestId: "",
+          kind: "task_review",
+          title: `Review (${targetRepos?.length ? targetRepos.join(", ") : "modified"})`,
+          providerInstanceId,
+          pinnedRefsJson: JSON.stringify(manifest),
+          activeAttemptStatus: "running",
+          queuedCount: 0,
+          pendingRequestCount: 0,
+          blocked: false,
+          revision: 1,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        highWaterSeq: 1,
+        items: [
+          {
+            itemId: `item-${convId}-1`,
+            conversationId: convId,
+            itemSeq: 1,
+            role: "user",
+            kind: "message",
+            content: prompt,
+            anchorsJson: "[]",
+            attemptId: `att-${convId}`,
+            metadataJson: "{}",
+            createdAtMs: now,
+          },
+        ],
+        workRequests: [
+          {
+            requestId: `req-${convId}`,
+            commandId: "cmd-review",
+            conversationId: convId,
+            sourceKind: "user",
+            providerInstanceId,
+            model,
+            effort,
+            optionsJson: "{}",
+            targetRepos: targetRepos ?? [],
+            anchorsJson: "[]",
+            prompt,
+            wakeDepth: 0,
+            status: "running",
+            createdAtMs: now,
+            updatedAtMs: now,
+          },
+        ],
+        attempts: [
+          {
+            attemptId: `att-${convId}`,
+            requestId: `req-${convId}`,
+            attemptNo: 1,
+            status: "running",
+            cwd: `/tmp/ws/tasks/${taskId}/reviews/${convId}/repos`,
+            tempDir: "/tmp/scratch-rev",
+            lockedRepos: [],
+            processPid: 4321,
+            processStartMs: now,
+            nativeConversationId: "nat-rev-1",
+            nativeTurnId: "turn-rev-1",
+            summary: "",
+            errorMessage: "",
+            createdAtMs: now,
+            acknowledgedAtMs: now,
+            completedAtMs: 0,
+          },
+        ],
+        pendingRequests: [],
+        delegations: [],
+      };
+      state.conversations[convId] = reviewSnap;
+      if (task) {
+        task.reviewConversations = [...task.reviewConversations, reviewSnap.summary];
+      }
+      return {
+        conversation: clone(reviewSnap),
+        workRequest: clone(reviewSnap.workRequests[0]),
+        deduplicated: false,
+      };
     },
     "ThreadHost.cancelAttempt": async (...args: unknown[]) => {
       record("ThreadHost.cancelAttempt", args);
@@ -2054,4 +2320,831 @@ test("ignores stale out-of-order model discovery response after forced refresh",
   const cached = getCachedModelsForConfig(cfg);
   expect(cached?.status).toBe("ready");
   expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
+});
+
+test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination cards, pinned headers, and Right Inspector", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+
+  // Add a second task to verify flat sidebar badge priority (blocker > approval > running, never nested child rows).
+  state.workspaces[0].tasks[0].blockerCount = 1;
+  state.workspaces[0].tasks[0].pendingApprovalCount = 1;
+  state.workspaces[0].tasks[0].runningThreadCount = 2;
+
+  const childApiSummary = {
+    conversationId: "conv-child-api",
+    workspaceId: "ws-1",
+    profileId: "",
+    taskId: "task-1",
+    parentConversationId: "conv-task-1",
+    pullRequestId: "",
+    kind: "task_child",
+    title: "api limiter",
+    providerInstanceId: "pi-codex-1",
+    pinnedRefsJson: "{}",
+    activeAttemptStatus: "running",
+    queuedCount: 1,
+    pendingRequestCount: 0,
+    blocked: false,
+    revision: 2,
+    createdAtMs: now - 4000,
+    updatedAtMs: now - 1000,
+  };
+  const reviewSummary = {
+    conversationId: "conv-review-1",
+    workspaceId: "ws-1",
+    profileId: "",
+    taskId: "task-1",
+    parentConversationId: "conv-task-1",
+    pullRequestId: "",
+    kind: "task_review",
+    title: "Security Review",
+    providerInstanceId: "pi-scripted-1",
+    // Pinned to a1b2c3d while canonical api repo has advanced to cccc3333 -> must show Reviewed @ ... · Latest @ ...
+    pinnedRefsJson: JSON.stringify({
+      "repo-api": {
+        repo_name: "api",
+        canonical_rel_path: "tasks/task-1/repos/api",
+        base_oid: "aaaa1111",
+        pinned_oid: "a1b2c3d4e5f6",
+        modified: true,
+        targeted: true,
+        dirty: false,
+        locked_at_pin: false,
+        pin_source: "checkpoint",
+      },
+    }),
+    activeAttemptStatus: "completed",
+    queuedCount: 0,
+    pendingRequestCount: 0,
+    blocked: false,
+    revision: 2,
+    createdAtMs: now - 3000,
+    updatedAtMs: now - 500,
+  };
+
+  state.tasks["task-1"].childConversations = [childApiSummary];
+  state.tasks["task-1"].reviewConversations = [reviewSummary];
+
+  // Add inline coordination cards on task_main
+  state.conversations["conv-task-1"].items.push(
+    {
+      itemId: "item-card-delegated",
+      conversationId: "conv-task-1",
+      itemSeq: 3,
+      role: "system",
+      kind: "delegation_created",
+      content: "Delegated token bucket implementation to api child thread.",
+      anchorsJson: "[]",
+      attemptId: "att-1",
+      metadataJson: JSON.stringify({
+        delegation_id: "del-1",
+        child_conversation_id: "conv-child-api",
+        title: "api limiter",
+        target_repos: ["api"],
+        provider_instance_id: "pi-codex-1",
+        model: "gpt-6.2-sol",
+        effort: "high",
+        wake_parent: true,
+      }),
+      createdAtMs: now - 3800,
+    },
+    {
+      itemId: "item-card-blocker",
+      conversationId: "conv-task-1",
+      itemSeq: 4,
+      role: "system",
+      kind: "child_blocker",
+      content: "Child thread 'api limiter' reported a blocker: Need Redis key TTL policy.",
+      anchorsJson: "[]",
+      attemptId: "",
+      metadataJson: JSON.stringify({
+        delegation_id: "del-1",
+        child_conversation_id: "conv-child-api",
+        child_title: "api limiter",
+        reason: "Need Redis key TTL policy.",
+        suggested_options: ["60s sliding window", "300s fixed window"],
+      }),
+      createdAtMs: now - 3200,
+    },
+    {
+      itemId: "item-card-completed",
+      conversationId: "conv-task-1",
+      itemSeq: 5,
+      role: "system",
+      kind: "child_completed",
+      content: "Child thread 'api limiter' completed.",
+      anchorsJson: "[]",
+      attemptId: "",
+      metadataJson: JSON.stringify({
+        delegation_id: "del-1",
+        child_conversation_id: "conv-child-api",
+        child_attempt_id: "att-child-1",
+        child_title: "api limiter",
+        summary: "Added token bucket middleware and unit tests.",
+        checkpoints: [{ repo_name: "api" }],
+        total_lines_added: 142,
+        total_lines_deleted: 18,
+      }),
+      createdAtMs: now - 2500,
+    },
+    {
+      itemId: "item-card-review",
+      conversationId: "conv-task-1",
+      itemSeq: 6,
+      role: "system",
+      kind: "review_completed",
+      content: "Review completed with 1 medium finding.",
+      anchorsJson: "[]",
+      attemptId: "",
+      metadataJson: JSON.stringify({
+        review_conversation_id: "conv-review-1",
+        title: "Security Review",
+        summary: "Handle burst overflow when clock skew occurs.",
+        pinned_refs: JSON.parse(reviewSummary.pinnedRefsJson),
+      }),
+      createdAtMs: now - 1500,
+    },
+  );
+
+  // Add checkpoint diff for child attempt
+  state.diffs["attempt_checkpoint:att-child-1"] = state.diffs["attempt_checkpoint:att-1"];
+
+  state.conversations["conv-child-api"] = {
+    summary: childApiSummary,
+    highWaterSeq: 2,
+    items: [
+      {
+        itemId: "child-item-1",
+        conversationId: "conv-child-api",
+        itemSeq: 1,
+        role: "assistant",
+        kind: "message",
+        content: "Implementing limiter middleware in api.",
+        anchorsJson: "[]",
+        attemptId: "att-child-1",
+        metadataJson: "{}",
+        createdAtMs: now - 2000,
+      },
+    ],
+    workRequests: [
+      {
+        requestId: "req-child-1",
+        commandId: "cmd-child-1",
+        conversationId: "conv-child-api",
+        sourceKind: "parent_delegation",
+        providerInstanceId: "pi-codex-1",
+        model: "gpt-6.2-sol",
+        effort: "high",
+        optionsJson: "{}",
+        targetRepos: ["api"],
+        anchorsJson: "[]",
+        prompt: "Implement token bucket in api.",
+        wakeDepth: 0,
+        status: "running",
+        createdAtMs: now - 3500,
+        updatedAtMs: now - 1000,
+      },
+      {
+        requestId: "req-child-2",
+        commandId: "cmd-child-2",
+        conversationId: "conv-child-api",
+        sourceKind: "user",
+        providerInstanceId: "pi-codex-1",
+        model: "gpt-6.2-sol",
+        effort: "high",
+        optionsJson: "{}",
+        targetRepos: ["web"],
+        anchorsJson: "[]",
+        prompt: "Update web client error handling.",
+        wakeDepth: 0,
+        status: "queued",
+        createdAtMs: now - 800,
+        updatedAtMs: now - 800,
+      },
+    ],
+    attempts: [
+      {
+        attemptId: "att-child-1",
+        requestId: "req-child-1",
+        attemptNo: 1,
+        status: "running",
+        cwd: "/tmp/ws/tasks/task-1/repos/api",
+        tempDir: "/tmp/scratch-child",
+        lockedRepos: ["api"],
+        processPid: 2345,
+        processStartMs: now - 3000,
+        nativeConversationId: "nat-child-1",
+        nativeTurnId: "turn-child-1",
+        summary: "",
+        errorMessage: "",
+        createdAtMs: now - 3000,
+        acknowledgedAtMs: now - 2900,
+        completedAtMs: 0,
+      },
+    ],
+    pendingRequests: [],
+    delegations: [],
+  };
+
+  state.conversations["conv-review-1"] = {
+    summary: reviewSummary,
+    highWaterSeq: 2,
+    items: [
+      {
+        itemId: "rev-item-1",
+        conversationId: "conv-review-1",
+        itemSeq: 1,
+        role: "assistant",
+        kind: "message",
+        content: "Finding 1: Handle burst overflow when clock skew occurs.",
+        anchorsJson: "[]",
+        attemptId: "att-rev-1",
+        metadataJson: "{}",
+        createdAtMs: now - 1600,
+      },
+    ],
+    workRequests: [],
+    attempts: [
+      {
+        attemptId: "att-rev-1",
+        requestId: "req-rev-1",
+        attemptNo: 1,
+        status: "completed",
+        cwd: "/tmp/ws/tasks/task-1/reviews/conv-review-1/repos",
+        tempDir: "/tmp/scratch-rev",
+        lockedRepos: [],
+        processPid: 0,
+        processStartMs: 0,
+        nativeConversationId: "nat-rev-1",
+        nativeTurnId: "turn-rev-1",
+        summary: "Handle burst overflow when clock skew occurs.",
+        errorMessage: "",
+        createdAtMs: now - 2000,
+        acknowledgedAtMs: now - 1900,
+        completedAtMs: now - 1500,
+      },
+    ],
+    pendingRequests: [],
+    delegations: [],
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // 1. Flat sidebar shows highest-priority amber badge ("1 blocker") and never nests child rows.
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("1 blocker");
+
+  // 2. Adaptive Thread Strip appears with Main, Child (with queued badge), and Review pills.
+  await app.waitFor("label:Task thread strip");
+  expect(app.shows("label:Thread pill: Main")).toBe(true);
+  expect(app.shows("label:Thread pill: api limiter")).toBe(true);
+  expect(app.shows("label:Thread pill: Security Review")).toBe(true);
+  expect(app.shows("1 queued")).toBe(true);
+
+  // 3. Inline coordination cards render in task_main with expected actions.
+  expect(app.shows("label:Delegated child card: api limiter")).toBe(true);
+  expect(app.shows("label:Child blocker card: api limiter")).toBe(true);
+  expect(app.shows("label:Child completion card: api limiter")).toBe(true);
+  expect(app.shows("label:Review card: Security Review")).toBe(true);
+  expect(app.shows("+142")).toBe(true);
+  expect(app.shows("-18")).toBe(true);
+
+  // 4. Right Inspector shows Modified Repositories (with Review + IDE actions) and Threads & Reviews.
+  expect(app.shows("label:Modified Repositories")).toBe(true);
+  expect(app.shows("label:Threads & Reviews")).toBe(true);
+  expect(app.shows("label:Review: api")).toBe(true);
+  expect(app.shows("label:Open in external IDE: api")).toBe(true);
+  expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
+  expect(app.shows("label:Inspector review: Security Review")).toBe(true);
+
+  // 5. Clicking Jump to child thread opens pinned task_child header with Write lock + Queued pills.
+  await app.press("label:Jump to child thread: api limiter");
+  await app.waitFor("label:Pinned child thread header");
+  expect(app.shows("Write lock: api")).toBe(true);
+  expect(app.shows("Queued for web")).toBe(true);
+
+  // Live workspace event must keep us on the selected child thread instead of bouncing back to Main.
+  state.eventHandler?.({
+    seq: 42,
+    scope: "workspace:ws-1",
+    kind: "task_repo_locks_changed",
+    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Pinned child thread header");
+
+  // 6. Clicking Review in Thread Strip opens pinned task_review header showing Reviewed @ ... · Latest @ ...
+  await app.press("label:Thread pill: Security Review");
+  await app.waitFor("label:Pinned review thread header");
+  await app.waitFor("Independent Review (no impl history)");
+  await app.waitFor("api · Reviewed @ a1b2c3d · Latest @ cccc333");
+
+  // 7. Clicking "Address findings in Main" switches back to task_main and prefills composer draft.
+  await app.press("label:Address findings in Main");
+  await app.waitFor("label:Child completion card: api limiter");
+  await app.press("label:Send message");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "ThreadHost.enqueueWork"
+        && c.args[3] === "conv-task-1"
+        && typeof c.args[8] === "string"
+        && (c.args[8] as string).includes("Security Review")
+        && (c.args[8] as string).includes("api @ a1b2c3d"),
+    ),
+  ).toBe(true);
+
+  // 8. Clicking child checkpoint diff (+142 -18) jumps directly to TaskDiff in checkpoint mode.
+  await app.press("label:View checkpoint diff: api limiter");
+  await app.waitFor("label:Task diff");
+  expect(
+    state.calls.some(
+      (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-child-1",
+    ),
+  ).toBe(true);
+});
+
+test("Slice 2: launches new cross-provider child thread and independent review via StartReviewDialog", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  // Single-thread task hides the Thread Strip until a child or review exists.
+  expect(app.shows("label:Task thread strip")).toBe(false);
+
+  // Launch a new child thread targeting 'web' via the header button.
+  await app.press("label:New Child Thread");
+  await app.waitFor("label:New Child Thread >> label:Child thread title");
+  await app.type("label:Child thread title", "web retry banner");
+  await app.type("label:Child thread prompt", "Display retry-after countdown in web.");
+  await app.press("label:Target repo: web");
+  await app.press("label:Create Child Thread");
+
+  await app.waitFor("label:Pinned child thread header");
+  await app.waitFor("label:Task thread strip");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "ThreadHost.delegateChild"
+        && c.args[1] === "ws-1"
+        && c.args[2] === "task-1"
+        && c.args[3] === "web retry banner"
+        && c.args[4] === "Display retry-after countdown in web."
+        && Array.isArray(c.args[9])
+        && (c.args[9] as string[]).includes("web"),
+    ),
+  ).toBe(true);
+  expect(state.calls.some((c) => c.name === "ThreadHost.createConversation")).toBe(false);
+
+  // Launch an independent review via StartReviewDialog (pre-scoped from the child header's Review button).
+  await app.press("label:Start review from child");
+  await app.waitFor("label:Start Independent Review");
+  await app.press("label:Start Independent Review >> label:Start Review");
+
+  await app.waitFor("label:Pinned review thread header");
+  expect(
+    state.calls.some(
+      (c) => c.name === "ThreadHost.startReview" && c.args[1] === "ws-1" && c.args[2] === "task-1",
+    ),
+  ).toBe(true);
+});
+
+test("Slice 2: preserves per-task Editor state isolation across task switches", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  // Unlock repo-api on task-1 and add a second task (task-2) with its own independent files.
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"].readOnly = false;
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"].lockedByAttemptId = "";
+
+  const task2Summary = {
+    ...state.workspaces[0].tasks[0],
+    taskId: "task-2",
+    title: "Refactor auth middleware",
+    runningThreadCount: 0,
+    pendingApprovalCount: 0,
+    updatedAtMs: now - 5000,
+  };
+  state.workspaces[0].tasks.push(task2Summary);
+  state.tasks["task-2"] = {
+    summary: task2Summary,
+    taskRelPath: "tasks/task-2",
+    mainConversationId: "conv-task-2",
+    childConversations: [],
+    reviewConversations: [],
+    repos: state.tasks["task-1"].repos.map((r) => ({
+      ...r,
+      canonicalRelPath: r.canonicalRelPath.replace("task-1", "task-2"),
+      branchName: "devcroft-next/task-2",
+      writeLockAttemptId: "",
+      modified: false,
+      linesAdded: 0,
+      linesDeleted: 0,
+    })),
+    artifacts: [],
+    pullRequests: [],
+    driftDisclosures: [],
+  };
+  state.conversations["conv-task-2"] = {
+    summary: {
+      ...state.conversations["conv-task-1"].summary,
+      conversationId: "conv-task-2",
+      taskId: "task-2",
+      title: "Refactor auth middleware",
+      activeAttemptStatus: "completed",
+      pendingRequestCount: 0,
+    },
+    highWaterSeq: 1,
+    items: [],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    delegations: [],
+  };
+  state.files["task_repo:task-2:repo-api:src/auth.rs"] = {
+    content: "pub fn verify_token() -> bool { true }\n",
+    sha: "sha-task2-auth-v1",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // Open limiter.rs in Task 1's editor.
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Task editor");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("label:Tab limiter.rs");
+
+  // Switch to Task 2 and open auth.rs — Task 1's tab must not bleed into Task 2.
+  await app.press("label:Show sidebar");
+  await app.waitFor("label:Refactor auth middleware");
+  await app.press("label:Refactor auth middleware");
+  await app.waitFor("Refactor auth middleware");
+  await app.press("label:Editor");
+  await app.waitFor("label:Open file auth.rs");
+  expect(app.shows("label:Tab limiter.rs")).toBe(false);
+  await app.press("label:Open file auth.rs");
+  await app.waitFor("label:Tab auth.rs");
+
+  // Switch back to Task 1 and reopen Editor — Task 1's limiter.rs tab is preserved instantaneously.
+  await app.press("label:Show sidebar");
+  await app.press("label:Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Tab limiter.rs");
+  expect(app.shows("label:Tab auth.rs")).toBe(false);
+});
+
+test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after switching to a child thread", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  const childSummary = {
+    conversationId: "conv-child-stay",
+    workspaceId: "ws-1",
+    profileId: "",
+    taskId: "task-1",
+    parentConversationId: "conv-task-1",
+    pullRequestId: "",
+    kind: "task_child",
+    title: "stay on child",
+    providerInstanceId: "pi-codex-1",
+    pinnedRefsJson: "{}",
+    activeAttemptStatus: "completed",
+    queuedCount: 0,
+    pendingRequestCount: 0,
+    blocked: false,
+    revision: 1,
+    createdAtMs: now - 2000,
+    updatedAtMs: now - 1000,
+  };
+  state.tasks["task-1"].childConversations = [childSummary];
+  state.conversations["conv-child-stay"] = {
+    summary: childSummary,
+    highWaterSeq: 1,
+    items: [
+      {
+        itemId: "child-stay-1",
+        conversationId: "conv-child-stay",
+        itemSeq: 1,
+        role: "assistant",
+        kind: "message",
+        content: "Child ready for follow-up.",
+        anchorsJson: "[]",
+        attemptId: "",
+        metadataJson: "{}",
+        createdAtMs: now - 1000,
+      },
+    ],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    delegations: [],
+  };
+
+  const mocks = buildNativeMocks(state);
+  const baseEnqueue = mocks["ThreadHost.enqueueWork"];
+  let resolveDelayedEnqueue: (() => void) | undefined;
+  let delayedFirst = true;
+  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+    if (delayedFirst) {
+      delayedFirst = false;
+      await new Promise<void>((resolve) => {
+        resolveDelayedEnqueue = resolve;
+      });
+    }
+    return baseEnqueue(...args);
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("label:Task thread strip");
+  await app.type("label:Message", "Slow prompt in Main");
+  const sendPress = app.press("label:Send message");
+  await app.waitUntil(() => !!resolveDelayedEnqueue);
+
+  // While Main's enqueueWork is still pending, switch to the child thread via the Thread Strip.
+  await app.press("label:Thread pill: stay on child");
+  await app.waitFor("label:Pinned child thread header");
+  await app.waitFor("Child ready for follow-up.");
+
+  // Now let Main's enqueueWork resolve — the center pane MUST stay on the child thread!
+  resolveDelayedEnqueue?.();
+  await sendPress;
+  await new Promise((r) => setTimeout(r, 30));
+
+  expect(app.shows("label:Pinned child thread header")).toBe(true);
+  expect(app.shows("Child ready for follow-up.")).toBe(true);
+
+  // Sending a follow-up message now must target `conv-child-stay`, NOT `conv-task-1`.
+  await app.type("label:Message", "Follow up on child only");
+  await app.press("label:Send message");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "ThreadHost.enqueueWork"
+        && c.args[3] === "conv-child-stay"
+        && c.args[8] === "Follow up on child only",
+    ),
+  ).toBe(true);
+});
+
+test("Slice 2 review fixes: Address findings preserves unsent Main draft and passes complete findings beyond 240 and 600 chars", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  const longFindingOne = `Finding 1: ${"Detailed explanation of token bucket burst handling. ".repeat(14)}`;
+  const longFindingTwo = "Finding 2 (post-600): Reject negative refill intervals in shared/config.rs.";
+  const fullReviewText = `${longFindingOne}\n\n${longFindingTwo}`;
+  expect(fullReviewText.length).toBeGreaterThan(750);
+
+  const reviewSummary = {
+    conversationId: "conv-review-full",
+    workspaceId: "ws-1",
+    profileId: "",
+    taskId: "task-1",
+    parentConversationId: "conv-task-1",
+    pullRequestId: "",
+    kind: "task_review",
+    title: "Deep Audit",
+    providerInstanceId: "pi-scripted-1",
+    pinnedRefsJson: JSON.stringify({
+      "repo-api": {
+        repo_name: "api",
+        canonical_rel_path: "tasks/task-1/repos/api",
+        base_oid: "aaaa1111",
+        pinned_oid: "cccc3333",
+        baseline_checkpoint_oid: "cccc3333",
+        modified: true,
+        targeted: true,
+        dirty: false,
+        locked_at_pin: false,
+        pin_source: "checkpoint",
+      },
+    }),
+    activeAttemptStatus: "completed",
+    queuedCount: 0,
+    pendingRequestCount: 0,
+    blocked: false,
+    revision: 2,
+    createdAtMs: now - 2000,
+    updatedAtMs: now - 1000,
+  };
+  state.tasks["task-1"].reviewConversations = [reviewSummary];
+  state.conversations["conv-review-full"] = {
+    summary: reviewSummary,
+    highWaterSeq: 2,
+    items: [
+      {
+        itemId: "rev-full-1",
+        conversationId: "conv-review-full",
+        itemSeq: 1,
+        role: "assistant",
+        kind: "message",
+        content: fullReviewText,
+        anchorsJson: "[]",
+        attemptId: "att-rev-full-1",
+        metadataJson: "{}",
+        createdAtMs: now - 1200,
+      },
+    ],
+    workRequests: [],
+    attempts: [
+      {
+        attemptId: "att-rev-full-1",
+        requestId: "req-rev-full-1",
+        attemptNo: 1,
+        status: "completed",
+        cwd: "/tmp/ws/tasks/task-1/reviews/conv-review-full/repos",
+        tempDir: "/tmp/scratch-rev",
+        lockedRepos: [],
+        processPid: 0,
+        processStartMs: 0,
+        nativeConversationId: "nat-rev-full",
+        nativeTurnId: "turn-rev-full",
+        summary: fullReviewText.slice(0, 240),
+        errorMessage: "",
+        createdAtMs: now - 1500,
+        acknowledgedAtMs: now - 1400,
+        completedAtMs: now - 1000,
+      },
+    ],
+    pendingRequests: [],
+    delegations: [],
+  };
+  state.conversations["conv-task-1"].items.push({
+    itemId: "item-rev-card-truncated",
+    conversationId: "conv-task-1",
+    itemSeq: 10,
+    role: "system",
+    kind: "review_completed",
+    content: "Deep Audit completed.",
+    anchorsJson: "[]",
+    attemptId: "",
+    metadataJson: JSON.stringify({
+      review_conversation_id: "conv-review-full",
+      review_attempt_id: "att-rev-full-1",
+      title: "Deep Audit",
+      summary: fullReviewText.slice(0, 240),
+      pinned_refs: JSON.parse(reviewSummary.pinnedRefsJson),
+    }),
+    createdAtMs: now - 900,
+  });
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // 1. Seed an unsent draft in Main, open the review thread, and click Header "Address findings in Main".
+  await app.waitFor("label:Task thread strip");
+  await app.type("label:Message", "Keep my existing Main note:");
+  await app.press("label:Thread pill: Deep Audit");
+  await app.waitFor("label:Pinned review thread header");
+  await app.press("label:Address findings in Main");
+  await app.waitFor("label:Review card: Deep Audit");
+  await app.press("label:Send message");
+
+  const headerEnqueue = state.calls.find(
+    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-task-1",
+  );
+  expect(headerEnqueue).toBeDefined();
+  const headerSentText = String(headerEnqueue?.args[8] ?? "");
+  expect(headerSentText.includes("Keep my existing Main note:")).toBe(true);
+  expect(headerSentText.includes(longFindingTwo)).toBe(true);
+
+  // 2. Seed another unsent draft in Main, and click "Address findings in Main" on the review_completed card
+  //    (whose card.summary is truncated at 240 chars) -> must fetch full attempt findings and preserve draft!
+  await app.type("label:Message", "Preserve card draft:");
+  await app.press("label:Address findings in Main: Deep Audit");
+  await new Promise((r) => setTimeout(r, 30));
+  await app.press("label:Send message");
+
+  const enqueueCalls = state.calls.filter(
+    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-task-1",
+  );
+  expect(enqueueCalls.length).toBe(2);
+  const cardSentText = String(enqueueCalls[1].args[8] ?? "");
+  expect(cardSentText.includes("Preserve card draft:")).toBe(true);
+  expect(cardSentText.includes(longFindingTwo)).toBe(true);
+});
+
+test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until a subsequent canonical checkpoint", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  // Both repos already have canonical checkpoints prior to manual edits.
+  state.tasks["task-1"].repos[0].latestCheckpointOid = "cccc3333";
+  state.tasks["task-1"].repos[1].latestCheckpointOid = "bbbb2222";
+  state.tasks["task-1"].repos[1].modified = true;
+
+  const reviewSummary = {
+    conversationId: "conv-review-manual-pins",
+    workspaceId: "ws-1",
+    profileId: "",
+    taskId: "task-1",
+    parentConversationId: "conv-task-1",
+    pullRequestId: "",
+    kind: "task_review",
+    title: "Manual Pin Review",
+    providerInstanceId: "pi-scripted-1",
+    // api: dirty synthetic commit dddd1111 after baseline checkpoint cccc3333
+    // web: clean manual commit eeee2222 after baseline checkpoint bbbb2222
+    pinnedRefsJson: JSON.stringify({
+      "repo-api": {
+        repo_name: "api",
+        canonical_rel_path: "tasks/task-1/repos/api",
+        base_oid: "aaaa1111",
+        pinned_oid: "dddd1111",
+        baseline_checkpoint_oid: "cccc3333",
+        modified: true,
+        targeted: true,
+        dirty: true,
+        locked_at_pin: false,
+        pin_source: "dirty_tree",
+      },
+      "repo-web": {
+        repo_name: "web",
+        canonical_rel_path: "tasks/task-1/repos/web",
+        base_oid: "bbbb0000",
+        pinned_oid: "eeee2222",
+        baseline_checkpoint_oid: "bbbb2222",
+        modified: true,
+        targeted: true,
+        dirty: false,
+        locked_at_pin: false,
+        pin_source: "head",
+      },
+    }),
+    activeAttemptStatus: "completed",
+    queuedCount: 0,
+    pendingRequestCount: 0,
+    blocked: false,
+    revision: 1,
+    createdAtMs: now - 1000,
+    updatedAtMs: now - 500,
+  };
+  state.tasks["task-1"].reviewConversations = [reviewSummary];
+  state.conversations["conv-review-manual-pins"] = {
+    summary: reviewSummary,
+    highWaterSeq: 1,
+    items: [],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    delegations: [],
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("label:Thread pill: Manual Pin Review");
+  await app.press("label:Thread pill: Manual Pin Review");
+  await app.waitFor("label:Pinned review thread header");
+
+  // Neither dirty synthetic pin nor clean manual commit should be falsely flagged stale!
+  await app.waitFor("api @ dddd111 (dirty)");
+  await app.waitFor("web @ eeee222");
+  expect(app.shows("api · Reviewed @ dddd111 (dirty) · Latest @ cccc333")).toBe(false);
+  expect(app.shows("web · Reviewed @ eeee222 · Latest @ bbbb222")).toBe(false);
+
+  // Now simulate a subsequent canonical agent checkpoint on `api` (`ffff9999`) -> `api` becomes stale!
+  state.tasks["task-1"].repos[0].latestCheckpointOid = "ffff9999";
+  await app.host.send("devcroft:event", {
+    seq: 99,
+    scope: "workspace:ws-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("api · Reviewed @ dddd111 (dirty) · Latest @ ffff999");
+  expect(app.shows("web @ eeee222")).toBe(true);
 });

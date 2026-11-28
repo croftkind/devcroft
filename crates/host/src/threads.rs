@@ -3,12 +3,13 @@ use std::sync::Arc;
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
-    ConversationSummary, CreateConversationRequest, DelegationRecord, DelegationStatus,
-    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
-    ListConversationsRequest, ListConversationsResponse, ResolveUncertainAttemptRequest,
-    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
-    RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
-    SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    ConversationSummary, CreateConversationRequest, DelegateChildRequest, DelegateChildResponse,
+    DelegationRecord, DelegationStatus, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
+    GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
+    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
+    RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus,
+    StartReviewRequest, StartReviewResponse, SubscribeEventsRequest, TimelineItem,
+    WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -97,6 +98,13 @@ impl ThreadManager {
         req: AnswerRequestRequest,
     ) -> Result<AnswerRequestResponse, HostError> {
         self.orchestrator.answer_request(req).await
+    }
+
+    pub async fn delegate_child(
+        &self,
+        req: DelegateChildRequest,
+    ) -> Result<DelegateChildResponse, HostError> {
+        self.orchestrator.delegate_child(req).await
     }
 
     pub async fn start_review(
@@ -793,6 +801,40 @@ pub(crate) fn load_workspace_conversation_snapshot(
         pending_requests,
         delegations,
     })
+}
+
+pub fn load_delegation_record(
+    conn: &Connection,
+    delegation_id: &str,
+) -> Result<DelegationRecord, HostError> {
+    let row = conn
+        .query_row(
+            "SELECT delegation_id, task_id, parent_conversation_id, COALESCE(parent_attempt_id, ''),
+                    child_conversation_id, child_request_id, batch_id, wake_parent, status,
+                    result_summary, created_at_ms, COALESCE(settled_at_ms, 0)
+             FROM delegations
+             WHERE delegation_id = ?1",
+            params![delegation_id],
+            |row| {
+                let status_str: String = row.get(8)?;
+                Ok(DelegationRecord {
+                    delegation_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    parent_conversation_id: row.get(2)?,
+                    parent_attempt_id: row.get(3)?,
+                    child_conversation_id: row.get(4)?,
+                    child_request_id: row.get(5)?,
+                    batch_id: row.get(6)?,
+                    wake_parent: row.get::<_, i64>(7)? != 0,
+                    status: delegation_status_from_db(&status_str) as i32,
+                    result_summary: row.get(9)?,
+                    created_at_ms: row.get(10)?,
+                    settled_at_ms: row.get(11)?,
+                })
+            },
+        )
+        .optional()?;
+    row.ok_or_else(|| HostError::NotFound(format!("delegation '{delegation_id}' was not found")))
 }
 
 fn load_general_conversation_snapshot(

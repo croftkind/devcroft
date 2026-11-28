@@ -11,17 +11,17 @@ use devcroft_next_protocol::{
     v1::{
         AnswerRequestRequest, AttemptRecord, AttemptStatus, CancelAttemptRequest,
         CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
-        CreateConversationRequest, DataDirectoryInfo, DelegationRecord, DelegationStatus,
-        DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry, FileScope,
-        GetConversationRequest, GetDataDirectoryRequest, ListConversationsRequest,
+        CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
+        DelegationStatus, DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry,
+        FileScope, GetConversationRequest, GetDataDirectoryRequest, ListConversationsRequest,
         ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
         ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
         ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
         ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
         RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest,
-        SetDataDirectoryRequest, SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem,
-        UpsertProfileRequest, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
-        WorkspaceFileRef,
+        SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
+        TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
+        WorkRequestStatus, WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
@@ -307,6 +307,21 @@ pub struct RetryAttemptResultDto {
 pub struct ResolveUncertainResultDto {
     pub attempt: Option<AttemptDto>,
     pub released_repos: Vec<String>,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct DelegateChildResultDto {
+    pub conversation: Option<ConversationSnapshotDto>,
+    pub work_request: Option<WorkRequestDto>,
+    pub delegation: Option<DelegationDto>,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct StartReviewResultDto {
+    pub conversation: Option<ConversationSnapshotDto>,
+    pub work_request: Option<WorkRequestDto>,
     pub deduplicated: bool,
 }
 
@@ -1001,6 +1016,94 @@ impl ThreadHost {
         Ok(ResolveUncertainResultDto {
             attempt: resp.attempt.map(attempt_to_dto),
             released_repos: resp.released_repos,
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Atomically creates a developer-initiated child thread, records a delegation with
+    /// `wake_parent = false`, posts its coordination card to Main, and admits the initial request.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn delegate_child(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        title: String,
+        prompt: String,
+        provider_instance_id: String,
+        model: String,
+        effort: String,
+        options_json: String,
+        target_repos: Vec<String>,
+    ) -> Result<DelegateChildResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .delegate_child(DelegateChildRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    title,
+                    prompt,
+                    provider_instance_id,
+                    model,
+                    effort,
+                    options_json,
+                    target_repos,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        let conversation = resp
+            .conversation
+            .map(conversation_snapshot_to_dto)
+            .transpose()?;
+        Ok(DelegateChildResultDto {
+            conversation,
+            work_request: resp.work_request.map(work_request_to_dto),
+            delegation: resp.delegation.map(delegation_to_dto),
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Starts an independent fresh-context code review in a disposable snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_review(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        prompt: String,
+        provider_instance_id: String,
+        model: String,
+        effort: String,
+        target_repos: Vec<String>,
+    ) -> Result<StartReviewResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .start_review(StartReviewRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    prompt,
+                    provider_instance_id,
+                    model,
+                    effort,
+                    target_repos,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        let conversation = resp
+            .conversation
+            .map(conversation_snapshot_to_dto)
+            .transpose()?;
+        Ok(StartReviewResultDto {
+            conversation,
+            work_request: resp.work_request.map(work_request_to_dto),
             deduplicated: resp.deduplicated,
         })
     }

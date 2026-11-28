@@ -20,10 +20,11 @@ use devcroft_next_agent_runtime::{
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
-    CancelAttemptResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, Profile,
-    ProviderInstance, ProviderKind, ResolveUncertainAttemptRequest,
-    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-    RuntimeRequestRecord, StartReviewRequest, StartReviewResponse, TimelineItem, WorkRequestRecord,
+    CancelAttemptResponse, DelegateChildRequest, DelegateChildResponse, EnqueueWorkRequest,
+    EnqueueWorkResponse, EventEnvelope, Profile, ProviderInstance, ProviderKind,
+    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
+    RetryAttemptResponse, RuntimeRequestRecord, StartReviewRequest, StartReviewResponse,
+    TimelineItem, WorkRequestRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -48,8 +49,8 @@ use crate::{
     mcp::{DEFAULT_MCP_DRAIN_TIMEOUT, McpAttemptContext, McpServer},
     profiles::ProfileManager,
     threads::{
-        load_attempt_record, load_runtime_request_record, load_timeline_item_record,
-        load_work_request_record, load_workspace_conversation_snapshot,
+        load_attempt_record, load_delegation_record, load_runtime_request_record,
+        load_timeline_item_record, load_work_request_record, load_workspace_conversation_snapshot,
     },
     workspaces::WorkspaceManager,
 };
@@ -97,6 +98,12 @@ pub struct PinnedReviewRepo {
     pub canonical_rel_path: String,
     pub base_oid: String,
     pub pinned_oid: String,
+    /// Canonical `attempt_checkpoints.after_oid` at the moment the review was pinned
+    /// (empty string if no canonical agent checkpoint existed yet). Used by clients to
+    /// distinguish genuine later canonical checkpoints from manual/dirty pins created after
+    /// an earlier checkpoint.
+    #[serde(default)]
+    pub baseline_checkpoint_oid: String,
     pub modified: bool,
     #[serde(default)]
     pub targeted: bool,
@@ -5779,6 +5786,425 @@ impl Orchestrator {
         })
     }
 
+    /// Atomically creates a developer-initiated `task_child` conversation, enqueues its initial
+    /// `work_request`, persists a `delegations` row with `wake_parent = false` and
+    /// `parent_attempt_id = NULL`, posts the `delegation_created` card to `task_main`, and admits
+    /// the child request immediately (or leaves it queued if target repo write locks are busy).
+    pub async fn delegate_child(
+        self: &Arc<Self>,
+        req: DelegateChildRequest,
+    ) -> Result<DelegateChildResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let task_id = require_text(&req.task_id, "task_id is required")?.to_owned();
+        let prompt = require_text(&req.prompt, "prompt is required")?.to_owned();
+        let raw_title = non_empty(&req.title).map(str::to_owned);
+        let raw_pi = req.provider_instance_id.trim().to_owned();
+        let raw_model = req.model.trim().to_owned();
+        let raw_effort = req.effort.trim().to_owned();
+        let raw_options = req.options_json.trim().to_owned();
+        let effective_options_json = if raw_options.is_empty() {
+            "{}".to_owned()
+        } else {
+            serde_json::from_str::<Value>(&raw_options).map_err(|err| {
+                HostError::InvalidArgument(format!("options_json must be valid JSON: {err}"))
+            })?;
+            raw_options
+        };
+        let target_repos = req.target_repos;
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "task_id": task_id,
+            "title": raw_title,
+            "prompt": prompt,
+            "provider_instance_id": raw_pi,
+            "model": raw_model,
+            "effort": raw_effort,
+            "options_json": effective_options_json,
+            "target_repos": target_repos,
+        }));
+
+        let orchestrator = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            let ws_db = orchestrator.workspaces.open(&ws_id)?;
+            let profile_id = ws_db.profile_id()?.ok_or_else(|| {
+                HostError::FailedPrecondition(format!("workspace '{ws_id}' has no profile_id"))
+            })?;
+            let profile = orchestrator.profiles.get(&profile_id)?;
+            let routing_rules_json: String = ws_db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT routing_rules_json FROM workspace_meta LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map(|v| v.unwrap_or_else(|| "{}".to_owned()))
+                .map_err(HostError::from)
+            })?;
+            let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
+
+            let ((child_conv_id, child_request_id, delegation_id, deduplicated), _) = ws_db
+                .with_tx_post_commit(
+                    |tx| {
+                        if let Some(receipt) =
+                            lookup_receipt(tx, &command_id, "delegate_child", &payload_hash)?
+                        {
+                            let parsed: Value = serde_json::from_str(&receipt)?;
+                            let c_id = parsed["child_conversation_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            let r_id = parsed["child_request_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            let d_id = parsed["delegation_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            return Ok(((c_id, r_id, d_id, true), Vec::new()));
+                        }
+
+                        let phase: Option<String> = tx
+                            .query_row(
+                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                params![task_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        match phase.as_deref() {
+                            Some("active") => {}
+                            Some(other) => {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "cannot delegate child while task '{task_id}' cleanup_phase is '{other}'"
+                                )));
+                            }
+                            None => {
+                                return Err(HostError::NotFound(format!(
+                                    "task '{task_id}' was not found"
+                                )));
+                            }
+                        }
+
+                        let parent_conv_id: String = tx
+                            .query_row(
+                                "SELECT conversation_id FROM conversations
+                                 WHERE task_id = ?1 AND kind = 'task_main'
+                                 LIMIT 1",
+                                params![task_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?
+                            .ok_or_else(|| {
+                                HostError::FailedPrecondition(format!(
+                                    "task '{task_id}' has no main conversation"
+                                ))
+                            })?;
+
+                        let task_repos = load_task_repos_conn(tx, &task_id)?;
+                        if task_repos.is_empty() {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task '{task_id}' has no repositories"
+                            )));
+                        }
+                        let normalized_target_repos =
+                            resolve_target_repos(&task_repos, &target_repos)?;
+                        for target_name in &normalized_target_repos {
+                            if let Some(repo) =
+                                task_repos.iter().find(|r| &r.repo_name == target_name)
+                                && repo.checkout_phase == "failed"
+                            {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task repository '{}' checkout failed; retry checkouts before delegating",
+                                    repo.repo_name
+                                )));
+                            }
+                        }
+
+                        let first_repo = normalized_target_repos.first().map(String::as_str);
+                        let routing_ov = routing_defaults
+                            .resolve_for(Some(ConversationKindContext::TaskChild), first_repo);
+                        let resolved_instance =
+                            resolve_child_provider_instance(&profile, &raw_pi, "", &routing_ov)?;
+                        let driver = provider_kind_to_driver(resolved_instance.provider)?;
+                        if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                            return Err(HostError::Unimplemented(format!(
+                                "provider '{}' execution is scheduled for Milestone 3",
+                                driver.as_str()
+                            )));
+                        }
+
+                        let resolved_model = if !raw_model.is_empty() {
+                            raw_model.clone()
+                        } else if let Some(m) = routing_ov
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            m.to_owned()
+                        } else {
+                            resolved_instance.default_model.trim().to_owned()
+                        };
+                        let resolved_effort = if !raw_effort.is_empty() {
+                            raw_effort.clone()
+                        } else if let Some(e) = routing_ov
+                            .effort
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            e.to_owned()
+                        } else {
+                            resolved_instance.default_effort.trim().to_owned()
+                        };
+
+                        let child_title = raw_title.clone().unwrap_or_else(|| {
+                            default_child_title(&normalized_target_repos, &prompt)
+                        });
+                        let now = now_ms();
+                        let child_conv_id = format!("conv-{}", Uuid::new_v4());
+                        let child_request_id = format!("req-{}", Uuid::new_v4());
+                        let child_user_item_id = format!("item-{}", Uuid::new_v4());
+                        let delegation_id = format!("del-{}", Uuid::new_v4());
+                        let batch_id = format!("ui-{}", Uuid::new_v4());
+                        let target_repos_json = serde_json::to_string(&normalized_target_repos)?;
+
+                        tx.execute(
+                            "INSERT INTO conversations (
+                                 conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
+                                 title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
+                                 revision, created_at_ms, updated_at_ms
+                             ) VALUES (?1, 'task_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
+                            params![
+                                child_conv_id,
+                                task_id,
+                                parent_conv_id,
+                                child_title,
+                                resolved_instance.provider_instance_id,
+                                now
+                            ],
+                        )?;
+
+                        let child_req_command_id = format!("{command_id}:req");
+                        tx.execute(
+                            "INSERT INTO work_requests (
+                                 request_id, command_id, conversation_id, source_kind,
+                                 provider_instance_id, model, effort, options_json,
+                                 target_repos_json, anchors_json, prompt, wake_depth,
+                                 status, created_at_ms, updated_at_ms
+                             ) VALUES (?1, ?2, ?3, 'parent_delegation', ?4, ?5, ?6, ?7, ?8, '[]', ?9, 0, 'queued', ?10, ?10)",
+                            params![
+                                child_request_id,
+                                child_req_command_id,
+                                child_conv_id,
+                                resolved_instance.provider_instance_id,
+                                resolved_model,
+                                resolved_effort,
+                                effective_options_json,
+                                target_repos_json,
+                                prompt,
+                                now
+                            ],
+                        )?;
+
+                        tx.execute(
+                            "INSERT INTO timeline_items (
+                                 item_id, conversation_id, item_seq, role, kind, content,
+                                 anchors_json, attempt_id, metadata_json, created_at_ms
+                             ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
+                            params![
+                                child_user_item_id,
+                                child_conv_id,
+                                prompt,
+                                json!({
+                                    "request_id": child_request_id,
+                                    "source_kind": "parent_delegation",
+                                    "delegation_id": delegation_id,
+                                    "parent_conversation_id": parent_conv_id,
+                                })
+                                .to_string(),
+                                now
+                            ],
+                        )?;
+
+                        tx.execute(
+                            "INSERT INTO delegations (
+                                 delegation_id, command_id, task_id, parent_conversation_id,
+                                 parent_attempt_id, child_conversation_id, child_request_id,
+                                 batch_id, wake_parent, status, result_summary,
+                                 created_at_ms, settled_at_ms
+                             ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, 0, 'active', '', ?8, NULL)",
+                            params![
+                                delegation_id,
+                                command_id,
+                                task_id,
+                                parent_conv_id,
+                                child_conv_id,
+                                child_request_id,
+                                batch_id,
+                                now
+                            ],
+                        )?;
+
+                        let repo_summary = if normalized_target_repos.is_empty() {
+                            "read-only".to_owned()
+                        } else {
+                            normalized_target_repos.join(", ")
+                        };
+                        let card_content = format!(
+                            "Delegated child thread '{child_title}' ({repo_summary}): {}",
+                            truncate_summary(&prompt)
+                        );
+
+                        let mut evts = Vec::new();
+                        evts.push(append_system_timeline_item_in_tx(
+                            tx,
+                            &parent_conv_id,
+                            "delegation_created",
+                            &card_content,
+                            None,
+                            &json!({
+                                "delegation_id": delegation_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": child_conv_id,
+                                "child_request_id": child_request_id,
+                                "title": child_title,
+                                "target_repos": normalized_target_repos,
+                                "provider_instance_id": resolved_instance.provider_instance_id,
+                                "model": resolved_model,
+                                "effort": resolved_effort,
+                                "wake_parent": false,
+                            }),
+                            now,
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{child_conv_id}"),
+                            "conversation_created",
+                            &json!({
+                                "workspace_id": ws_id,
+                                "conversation_id": child_conv_id,
+                                "kind": "task_child",
+                                "task_id": task_id,
+                                "parent_conversation_id": parent_conv_id,
+                            }),
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{child_conv_id}"),
+                            "timeline_item_added",
+                            &json!({
+                                "conversation_id": child_conv_id,
+                                "item_id": child_user_item_id,
+                                "item_seq": 1,
+                                "role": "user",
+                                "kind": "message",
+                            }),
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{child_conv_id}"),
+                            "work_enqueued",
+                            &json!({
+                                "conversation_id": child_conv_id,
+                                "request_id": child_request_id,
+                                "source_kind": "parent_delegation",
+                                "status": "queued",
+                                "target_repos": normalized_target_repos,
+                                "revision": 1,
+                            }),
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{parent_conv_id}"),
+                            "delegation_created",
+                            &json!({
+                                "delegation_id": delegation_id,
+                                "batch_id": batch_id,
+                                "task_id": task_id,
+                                "child_conversation_id": child_conv_id,
+                                "child_request_id": child_request_id,
+                                "target_repos": normalized_target_repos,
+                                "wake_parent": false,
+                            }),
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("workspace:{ws_id}"),
+                            "delegation_created",
+                            &json!({
+                                "delegation_id": delegation_id,
+                                "batch_id": batch_id,
+                                "task_id": task_id,
+                                "child_conversation_id": child_conv_id,
+                                "child_request_id": child_request_id,
+                                "target_repos": normalized_target_repos,
+                                "wake_parent": false,
+                            }),
+                        )?);
+
+                        let receipt = json!({
+                            "delegation_id": delegation_id,
+                            "child_conversation_id": child_conv_id,
+                            "child_request_id": child_request_id,
+                        });
+                        insert_receipt(
+                            tx,
+                            &command_id,
+                            "delegate_child",
+                            &payload_hash,
+                            &receipt.to_string(),
+                        )?;
+                        Ok(((child_conv_id, child_request_id, delegation_id, false), evts))
+                    },
+                    |(_, evts)| {
+                        for evt in evts {
+                            orchestrator.events.publish_workspace(&ws_id, evt.clone());
+                        }
+                        Ok(())
+                    },
+                )?;
+
+            // Ensure admission runs immediately (including on deduplicated retries if still queued).
+            let is_queued = ws_db.with_conn(|conn| {
+                let status: Option<String> = conn
+                    .query_row(
+                        "SELECT status FROM work_requests WHERE request_id = ?1",
+                        params![child_request_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(status.as_deref() == Some("queued"))
+            })?;
+            if is_queued {
+                let _ = orchestrator
+                    .try_admit_conversation(&ws_id, &child_conv_id)
+                    .await?;
+            }
+
+            let (conversation, work_request, delegation) = ws_db.with_conn(|conn| {
+                let conv =
+                    load_workspace_conversation_snapshot(conn, &ws_id, &child_conv_id, 100, 0)?;
+                let wr = load_work_request_record(conn, &child_request_id)?;
+                let del = load_delegation_record(conn, &delegation_id)?;
+                Ok((conv, wr, del))
+            })?;
+
+            Ok::<_, HostError>(DelegateChildResponse {
+                conversation: Some(conversation),
+                work_request: Some(work_request),
+                delegation: Some(delegation),
+                deduplicated,
+            })
+        });
+
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("delegate_child task panicked: {err}"))
+        })?
+    }
+
     /// Creates a fresh `task_review` conversation pinned to every repository in `task_id`
     /// (docs/threading-model.md §5.2), enqueues its initial review prompt, and immediately admits
     /// it to materialize a full-layout disposable CoW snapshot under
@@ -6394,20 +6820,24 @@ impl Orchestrator {
 
                         for repo in &repos_to_pin {
                             let repo_path = ws_dir.join(&repo.canonical_rel_path);
-                            if repo.write_lock_attempt_id.is_some() {
-                                // Locked repo: NEVER inspect live working tree! Pin strictly to
-                                // the latest completed canonical `attempt_checkpoints.after_oid`
-                                // (or `base_oid` if no attempt has completed yet).
-                                let latest_after = ws_db.with_conn(|conn| {
+                            let baseline_checkpoint_oid = ws_db
+                                .with_conn(|conn| {
                                     latest_completed_checkpoint_oid(
                                         conn,
                                         task_id,
                                         &repo.workspace_repo_id,
                                     )
-                                })?;
-                                let (pinned_oid, pin_source) = match latest_after {
-                                    Some(after) => (after, "checkpoint"),
-                                    None => (repo.base_oid.clone(), "base"),
+                                })?
+                                .unwrap_or_default();
+                            if repo.write_lock_attempt_id.is_some() {
+                                // Locked repo: NEVER inspect live working tree! Pin strictly to
+                                // the latest completed canonical `attempt_checkpoints.after_oid`
+                                // (or `base_oid` if no attempt has completed yet).
+                                let (pinned_oid, pin_source) = if baseline_checkpoint_oid.is_empty()
+                                {
+                                    (repo.base_oid.clone(), "base")
+                                } else {
+                                    (baseline_checkpoint_oid.clone(), "checkpoint")
                                 };
                                 let modified =
                                     !repo.base_oid.is_empty() && pinned_oid != repo.base_oid;
@@ -6418,6 +6848,7 @@ impl Orchestrator {
                                         canonical_rel_path: repo.canonical_rel_path.clone(),
                                         base_oid: repo.base_oid.clone(),
                                         pinned_oid,
+                                        baseline_checkpoint_oid,
                                         modified,
                                         targeted: false,
                                         dirty: false,
@@ -6459,6 +6890,7 @@ impl Orchestrator {
                                                 canonical_rel_path: repo.canonical_rel_path.clone(),
                                                 base_oid: repo.base_oid.clone(),
                                                 pinned_oid: pin.pinned_oid,
+                                                baseline_checkpoint_oid,
                                                 modified: pin.modified,
                                                 targeted: false,
                                                 dirty: pin.dirty,

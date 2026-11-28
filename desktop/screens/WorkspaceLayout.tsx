@@ -20,6 +20,7 @@ import {
   type WorkspaceRepoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
+import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { OnboardingView } from "./OnboardingView";
@@ -42,10 +43,17 @@ import {
   workspaceSettingsSectionMeta,
   type SettingsSectionId,
 } from "./SettingsView";
+import { StartReviewDialog } from "./StartReviewDialog";
 import { TaskCleanupDialog } from "./TaskCleanupDialog";
-import { TaskDiff } from "./TaskDiff";
+import { TaskDiff, type DiffModeOption } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
-import { WorkspaceConversation } from "./WorkspaceConversation";
+import { TaskThreadStrip } from "./TaskThreadStrip";
+import {
+  buildAddressReviewPrompt,
+  extractFullReviewFindings,
+  primaryReviewShortSha,
+} from "./threadUiHelpers";
+import { WorkspaceConversation, type AddressReviewRequest } from "./WorkspaceConversation";
 import { WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./WorkspaceInspector";
 import {
   defaultSelectionForInstances,
@@ -95,8 +103,8 @@ function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean;
     }
     const t = props.entry.task;
     if (t.uncertainCount > 0) return { label: "uncertain", tone: "amber" };
-    if (t.pendingApprovalCount > 0) return { label: `${t.pendingApprovalCount} approval`, tone: "amber" };
     if (t.blockerCount > 0) return { label: `${t.blockerCount} blocker`, tone: "amber" };
+    if (t.pendingApprovalCount > 0) return { label: `${t.pendingApprovalCount} approval`, tone: "amber" };
     if (t.checkoutFailedCount > 0) return { label: "checkout failed", tone: "amber" };
     if (t.runningThreadCount > 0) return { label: `${t.runningThreadCount} running`, tone: "blue" };
     return null;
@@ -160,11 +168,15 @@ export function WorkspaceLayout() {
   const selectedEntryId = signal<string>("");
   const selectedRepoId = signal<string>("");
   const activeTask = signal<TaskDto | null>(null);
+  const activeTaskThreadId = signal<string>("");
+  const taskMainSummary = signal<ConversationSummaryDto | null>(null);
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
   const chatDrift = signal<WorkspaceChatDriftResultDto | null>(null);
   const taskDriftById = signal<Record<string, RepoDriftDisclosureDto[]>>({});
   const tool = signal<Exclude<TaskTool, "terminal"> | undefined>();
   const toolInitialRepoId = signal<string | undefined>();
+  const diffInitialMode = signal<DiffModeOption["id"] | undefined>();
+  const diffInitialAttemptId = signal<string | undefined>();
   const diffRefreshToken = signal(0);
 
   // --- Conversation interaction state ---
@@ -181,6 +193,8 @@ export function WorkspaceLayout() {
   const headerDialog = signal<HeaderDialog | undefined>();
   const createWorkspaceOpen = signal(false);
   const createTaskContext = signal<{ sourceChatId?: string; sourceAttemptId?: string } | null>(null);
+  const createChildDialog = signal<{ preferAlternateProviderId?: string } | null>(null);
+  const startReviewDialog = signal<{ targetRepos?: string[] } | null>(null);
   const cleanupDialog = signal<{ mode: "archive" | "delete"; task: TaskSummaryDto } | null>(null);
   const newMenuOpen = signal(false);
   const taskTerminalOpen = signal(false);
@@ -323,6 +337,9 @@ export function WorkspaceLayout() {
         return;
       }
       activeSnapshot.set(snap);
+      if (snap.summary.kind === "task_main") {
+        taskMainSummary.set(snap.summary);
+      }
       if (snap.summary.kind === "workspace_chat") {
         const myDriftGen = ++driftGen;
         void WorkspaceHost.getWorkspaceChatDrift(wsId, conversationId, "")
@@ -350,12 +367,24 @@ export function WorkspaceLayout() {
     }
   };
 
-  const loadTask = async (wsId: string, taskId: string) => {
+  const taskContainsConversation = (t: TaskDto, convId: string): boolean => {
+    if (!convId) return false;
+    return (
+      t.mainConversationId === convId
+      || t.childConversations.some((c) => c.conversationId === convId)
+      || t.reviewConversations.some((r) => r.conversationId === convId)
+    );
+  };
+
+  const loadTask = async (wsId: string, taskId: string, preferredThreadId?: string) => {
     if (!wsId || !taskId) return;
     const myWsGen = workspaceGen;
     const myTaskGen = ++taskGen;
     try {
-      const t = await WorkspaceHost.getTask(wsId, taskId);
+      const [t, mainList] = await Promise.all([
+        WorkspaceHost.getTask(wsId, taskId),
+        ThreadHost.listConversations(wsId, "", taskId, "task_main").catch(() => [] as ConversationSummaryDto[]),
+      ]);
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId || myTaskGen !== taskGen) {
         return;
       }
@@ -363,9 +392,22 @@ export function WorkspaceLayout() {
       if (currentEntry && currentEntry.id !== `task:${taskId}`) {
         return;
       }
-      activeTask.set(t);
-      if (t.mainConversationId) {
-        await loadConversationSnapshot(wsId, t.mainConversationId);
+      const mainFromList = mainList.find((c) => c.conversationId === t.mainConversationId) ?? mainList[0] ?? null;
+      const desiredConvId =
+        (preferredThreadId && taskContainsConversation(t, preferredThreadId) && preferredThreadId)
+        || (taskContainsConversation(t, activeTaskThreadId()) && activeTaskThreadId())
+        || t.mainConversationId;
+      batch(() => {
+        activeTask.set(t);
+        if (mainFromList) {
+          taskMainSummary.set(mainFromList);
+        } else if (taskMainSummary()?.taskId !== t.summary.taskId) {
+          taskMainSummary.set(null);
+        }
+        activeTaskThreadId.set(desiredConvId);
+      });
+      if (desiredConvId) {
+        await loadConversationSnapshot(wsId, desiredConvId);
       }
     } catch (err) {
       if (!disposed && myWsGen === workspaceGen && activeWorkspaceIdRef === wsId && myTaskGen === taskGen) {
@@ -556,12 +598,16 @@ export function WorkspaceLayout() {
       workspaces.update((list) => [ws.summary, ...list.filter((w) => w.workspaceId !== ws.summary.workspaceId)]);
       activeWorkspace.set(ws);
       activeTask.set(null);
+      activeTaskThreadId.set("");
+      taskMainSummary.set(null);
       activeSnapshot.set(null);
       chatDrift.set(null);
       selectedEntryId.set("");
       selectedRepoId.set("");
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
+      diffInitialMode.set(undefined);
+      diffInitialAttemptId.set(undefined);
       actionError.set("");
       page.set("threads");
     });
@@ -583,7 +629,11 @@ export function WorkspaceLayout() {
     batch(() => {
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
+      diffInitialMode.set(undefined);
+      diffInitialAttemptId.set(undefined);
       activeTask.set(null);
+      activeTaskThreadId.set("");
+      taskMainSummary.set(null);
       activeSnapshot.set(null);
       chatDrift.set(null);
       selectedEntryId.set("");
@@ -696,11 +746,100 @@ export function WorkspaceLayout() {
     driftGen += 1;
     batch(() => {
       selectedEntryId.set(entry.id);
+      activeTaskThreadId.set("");
+      taskMainSummary.set(null);
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
+      diffInitialMode.set(undefined);
+      diffInitialAttemptId.set(undefined);
       page.set("threads");
       if (!sidebarDocked()) sidebarOverride.set(undefined);
     });
+  };
+
+  const selectTaskConversation = (conversationId: string) => {
+    const ws = activeWorkspace();
+    const t = activeTask();
+    if (!ws || !t || !conversationId) return;
+    batch(() => {
+      activeTaskThreadId.set(conversationId);
+      tool.set(undefined);
+      toolInitialRepoId.set(undefined);
+      diffInitialMode.set(undefined);
+      diffInitialAttemptId.set(undefined);
+      actionError.set("");
+    });
+    void loadConversationSnapshot(ws.summary.workspaceId, conversationId);
+  };
+
+  const openCheckpointDiff = (attemptId: string, repoName?: string) => {
+    const t = activeTask();
+    const matchedRepo = repoName
+      ? t?.repos.find((repo) => repo.repoName === repoName || repo.workspaceRepoId === repoName)
+      : undefined;
+    batch(() => {
+      diffInitialMode.set("attempt_checkpoint");
+      diffInitialAttemptId.set(attemptId);
+      toolInitialRepoId.set(matchedRepo?.workspaceRepoId);
+      tool.set("diff");
+      sidebarOverride.set(undefined);
+    });
+  };
+
+  const isConversationStillSelected = (wsId: string, convId: string): boolean => {
+    if (disposed || activeWorkspaceIdRef !== wsId || !convId) return false;
+    const t = activeTask();
+    if (t) {
+      return (activeTaskThreadId() || t.mainConversationId) === convId;
+    }
+    const entry = selectedEntry();
+    return entry?.kind === "chat" && entry.chat.conversationId === convId;
+  };
+
+  const addressReviewInMain = async (req: AddressReviewRequest) => {
+    const ws = activeWorkspace();
+    const t = activeTask();
+    if (!ws || !t || !t.mainConversationId) return;
+    const wsId = ws.summary.workspaceId;
+    const taskId = t.summary.taskId;
+    const mainId = t.mainConversationId;
+
+    let findings = req.fullFindings;
+    if (findings === undefined) {
+      if (req.reviewConversationId) {
+        try {
+          const reviewSnap = await ThreadHost.getConversation(wsId, "", req.reviewConversationId, 200, 0);
+          findings = extractFullReviewFindings(reviewSnap, req.reviewAttemptId);
+        } catch {
+          findings = "";
+        }
+      }
+      if (!findings) {
+        findings = req.fallbackSummary ?? "";
+      }
+    }
+
+    if (disposed || activeWorkspaceIdRef !== wsId || activeTask()?.summary.taskId !== taskId) {
+      return;
+    }
+
+    const promptText = buildAddressReviewPrompt(req.reviewTitle, req.pills, findings);
+    const alreadyViewingMain = activeSnapshot()?.summary.conversationId === mainId && !tool();
+    batch(() => {
+      drafts.update((prev) => {
+        const existing = (prev[mainId] ?? "").trimEnd();
+        const next = existing ? `${existing}\n\n${promptText}` : promptText;
+        return { ...prev, [mainId]: next };
+      });
+      activeTaskThreadId.set(mainId);
+      tool.set(undefined);
+      toolInitialRepoId.set(undefined);
+      diffInitialMode.set(undefined);
+      diffInitialAttemptId.set(undefined);
+    });
+    if (!alreadyViewingMain) {
+      void loadConversationSnapshot(wsId, mainId);
+    }
   };
 
   const navigate = (next: Page) => batch(() => {
@@ -763,6 +902,8 @@ export function WorkspaceLayout() {
     const ws = activeWorkspace();
     const snap = activeSnapshot();
     if (!ws || !snap || actionBusy()) return;
+    const wsId = ws.summary.workspaceId;
+    const convId = snap.summary.conversationId;
     const sel = currentSelectionForConversation(snap);
     if (!sel.providerInstanceId) {
       actionError.set("Configure a provider instance on this workspace's profile first.");
@@ -773,9 +914,9 @@ export function WorkspaceLayout() {
     try {
       await ThreadHost.enqueueWork(
         nextCommandId("enqueue"),
-        ws.summary.workspaceId,
+        wsId,
         "",
-        snap.summary.conversationId,
+        convId,
         snap.summary.providerInstanceId || sel.providerInstanceId,
         sel.model,
         effortToWire(sel.effort),
@@ -785,94 +926,116 @@ export function WorkspaceLayout() {
         "[]",
         0,
       );
-      drafts.update((prev) => ({ ...prev, [snap.summary.conversationId]: "" }));
-      await loadConversationSnapshot(ws.summary.workspaceId, snap.summary.conversationId);
-      void refreshWorkspace(ws.summary.workspaceId);
+      if (disposed) return;
+      drafts.update((prev) => ({ ...prev, [convId]: "" }));
+      if (isConversationStillSelected(wsId, convId)) {
+        await loadConversationSnapshot(wsId, convId);
+      }
+      if (activeWorkspaceIdRef === wsId) {
+        void refreshWorkspace(wsId);
+      }
     } catch (err) {
-      actionError.set(String(err));
+      if (!disposed && activeWorkspaceIdRef === wsId) {
+        actionError.set(String(err));
+      }
     } finally {
-      actionBusy.set(false);
+      if (!disposed) actionBusy.set(false);
     }
   };
 
   const cancelAttempt = async (attemptId: string) => {
     const ws = activeWorkspace();
     if (!ws || actionBusy()) return;
+    const wsId = ws.summary.workspaceId;
+    const convId = activeConversationId();
     actionBusy.set(true);
     actionError.set("");
     try {
-      await ThreadHost.cancelAttempt(nextCommandId("cancel"), ws.summary.workspaceId, "", attemptId);
-      if (activeConversationId()) await loadConversationSnapshot(ws.summary.workspaceId, activeConversationId());
+      await ThreadHost.cancelAttempt(nextCommandId("cancel"), wsId, "", attemptId);
+      if (isConversationStillSelected(wsId, convId)) {
+        await loadConversationSnapshot(wsId, convId);
+      }
     } catch (err) {
-      actionError.set(String(err));
+      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
     } finally {
-      actionBusy.set(false);
+      if (!disposed) actionBusy.set(false);
     }
   };
 
   const retryRequest = async (requestId: string) => {
     const ws = activeWorkspace();
     if (!ws || actionBusy()) return;
+    const wsId = ws.summary.workspaceId;
+    const convId = activeConversationId();
     actionBusy.set(true);
     actionError.set("");
     try {
-      await ThreadHost.retryAttempt(nextCommandId("retry"), ws.summary.workspaceId, "", requestId);
-      if (activeConversationId()) await loadConversationSnapshot(ws.summary.workspaceId, activeConversationId());
+      await ThreadHost.retryAttempt(nextCommandId("retry"), wsId, "", requestId);
+      if (isConversationStillSelected(wsId, convId)) {
+        await loadConversationSnapshot(wsId, convId);
+      }
     } catch (err) {
-      actionError.set(String(err));
+      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
     } finally {
-      actionBusy.set(false);
+      if (!disposed) actionBusy.set(false);
     }
   };
 
   const resolveUncertain = async (attemptId: string, resolution: string) => {
     const ws = activeWorkspace();
     if (!ws || actionBusy()) return;
+    const wsId = ws.summary.workspaceId;
+    const taskId = activeTask()?.summary.taskId ?? "";
+    const convId = activeConversationId();
     actionBusy.set(true);
     actionError.set("");
     try {
       await ThreadHost.resolveUncertainAttempt(
         nextCommandId("resolve-uncertain"),
-        ws.summary.workspaceId,
+        wsId,
         "",
         attemptId,
         resolution,
         "Resolved from desktop UI",
       );
-      const t = activeTask();
-      if (t) {
-        await loadTask(ws.summary.workspaceId, t.summary.taskId);
-        void editorStore.refreshOpenBuffersForTask(ws.summary.workspaceId, t.summary.taskId);
-      } else if (activeConversationId()) {
-        await loadConversationSnapshot(ws.summary.workspaceId, activeConversationId());
+      if (disposed || activeWorkspaceIdRef !== wsId) return;
+      if (taskId && activeTask()?.summary.taskId === taskId) {
+        await loadTask(wsId, taskId);
+        void editorStore.refreshOpenBuffersForTask(wsId, taskId);
+      } else if (isConversationStillSelected(wsId, convId)) {
+        await loadConversationSnapshot(wsId, convId);
       }
-      void refreshWorkspace(ws.summary.workspaceId);
+      void refreshWorkspace(wsId);
     } catch (err) {
-      actionError.set(String(err));
+      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
     } finally {
-      actionBusy.set(false);
+      if (!disposed) actionBusy.set(false);
     }
   };
 
   const answerRequest = async (runtimeRequestId: string, decision: string, answerJson: string) => {
     const ws = activeWorkspace();
     if (!ws || actionBusy()) return;
+    const wsId = ws.summary.workspaceId;
+    const convId = activeConversationId();
     actionBusy.set(true);
     actionError.set("");
     try {
       await ThreadHost.answerRequest(
         nextCommandId("answer"),
-        ws.summary.workspaceId,
+        wsId,
         "",
         runtimeRequestId,
         decision,
         answerJson,
       );
-      if (activeConversationId()) await loadConversationSnapshot(ws.summary.workspaceId, activeConversationId());
+      if (isConversationStillSelected(wsId, convId)) {
+        await loadConversationSnapshot(wsId, convId);
+      }
     } catch (err) {
-      actionError.set(String(err));
+      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
     } finally {
-      actionBusy.set(false);
+      if (!disposed) actionBusy.set(false);
     }
   };
 
@@ -915,11 +1078,18 @@ export function WorkspaceLayout() {
     const closingSame = tool() === id && !repoId;
     tool.set(closingSame ? undefined : id);
     toolInitialRepoId.set(closingSame ? undefined : repoId);
+    diffInitialMode.set(undefined);
+    diffInitialAttemptId.set(undefined);
     if (!closingSame) sidebarOverride.set(undefined);
   });
 
   // --- Shortcuts ---
-  const modalOpen = () => createWorkspaceOpen() || !!createTaskContext() || !!cleanupDialog();
+  const modalOpen = () =>
+    createWorkspaceOpen()
+    || !!createTaskContext()
+    || !!createChildDialog()
+    || !!startReviewDialog()
+    || !!cleanupDialog();
   const toggleHeaderDialog = (next: HeaderDialog) => {
     if (!modalOpen()) headerDialog.set(headerDialog() === next ? undefined : next);
   };
@@ -954,8 +1124,11 @@ export function WorkspaceLayout() {
 
   const switcherGroups = (): SwitcherGroup[] => {
     const surfaces: SwitcherGroup["entries"] = [];
-    if (isTaskSelected()) {
+    const currentTask = activeTask();
+    if (isTaskSelected() && currentTask) {
       surfaces.push(
+        { id: "new-child", title: "New Child Thread", detail: "Spawn interactive scoped child thread", icon: "chip", open: () => createChildDialog.set({}) },
+        { id: "start-review", title: "Start Independent Review", detail: "Fresh-context disposable snapshot review", icon: "shield", open: () => startReviewDialog.set({}) },
         { id: "diff", title: "Open Task Diff View", detail: "Against base · Uncommitted · Checkpoints", icon: "code", open: () => selectTool("diff") },
         { id: "editor", title: "Open Lock-Aware Task Editor", detail: "Edit task checkout files", icon: "file", open: () => selectTool("editor") },
         { id: "task-terminal", title: "Toggle Task Terminal", detail: "Scoped to task checkouts", icon: "terminal", open: () => taskTerminalOpen.update((v) => !v) },
@@ -966,19 +1139,47 @@ export function WorkspaceLayout() {
       { id: "repos", title: "Open Workspace Repositories", detail: "Workspace-root editor", icon: "folder", open: () => navigate("repositories") },
       { id: "settings", title: "Open Settings", detail: "Data directory, Profiles & Workspace repos", icon: "settings", open: () => navigate("settings") },
     );
-    return [
-      { title: "Surfaces", entries: surfaces },
-      {
-        title: "Workspace Conversations",
-        entries: sidebarEntries().map((entry) => ({
-          id: entry.id,
-          title: entry.title,
-          detail: entry.kind === "task" ? `Task · ${taskStateToLabel(entry.task.userState)}` : "Workspace Chat",
-          icon: entry.kind === "task" ? "chip" : "chat",
-          open: () => chooseEntry(entry),
+    const groups: SwitcherGroup[] = [{ title: "Surfaces", entries: surfaces }];
+    if (isTaskSelected() && currentTask) {
+      const threadEntries: SwitcherGroup["entries"] = [
+        {
+          id: `thread:${currentTask.mainConversationId}`,
+          title: "Main Thread",
+          detail: currentTask.summary.title,
+          icon: "bubble",
+          open: () => selectTaskConversation(currentTask.mainConversationId),
+        },
+        ...currentTask.childConversations.map((child) => ({
+          id: `thread:${child.conversationId}`,
+          title: `Child: ${child.title || "Untitled"}`,
+          detail: child.activeAttemptStatus !== "unspecified" ? child.activeAttemptStatus : "idle",
+          icon: "chip" as const,
+          open: () => selectTaskConversation(child.conversationId),
         })),
-      },
-    ];
+        ...currentTask.reviewConversations.map((review) => {
+          const sha = primaryReviewShortSha(review.pinnedRefsJson, currentTask.repos);
+          return {
+            id: `thread:${review.conversationId}`,
+            title: review.title || "Independent Review",
+            detail: sha ? `Review · ${sha}` : "Independent Review",
+            icon: "shield" as const,
+            open: () => selectTaskConversation(review.conversationId),
+          };
+        }),
+      ];
+      groups.push({ title: "Task Threads & Reviews", entries: threadEntries });
+    }
+    groups.push({
+      title: "Workspace Conversations",
+      entries: sidebarEntries().map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        detail: entry.kind === "task" ? `Task · ${taskStateToLabel(entry.task.userState)}` : "Workspace Chat",
+        icon: entry.kind === "task" ? "chip" : "chat",
+        open: () => chooseEntry(entry),
+      })),
+    });
+    return groups;
   };
 
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
@@ -1314,22 +1515,33 @@ export function WorkspaceLayout() {
                       </Text>
                     )}
                     {isTaskSelected() && currentTask && (
-                      <MenuButton
-                        accessibilityLabel="Task status"
-                        class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
-                        items={(["To Do", "In Progress", "Done"] as const).map((status) => ({
-                          id: status,
-                          label: status,
-                          checked: status === taskStateToLabel(currentTask.summary.userState),
-                        }))}
-                        onSelect={({ id }) => void updateTaskStatus(id as TaskStatusLabel)}
-                      >
-                        <StatusDot color={statusColors[taskStateToLabel(currentTask.summary.userState)]} />
-                        {windowSize().width >= 675 && (
-                          <Text class="text-[10px] text-[#d6d6de]">{taskStateToLabel(currentTask.summary.userState)}</Text>
-                        )}
-                        <Icon name="chevron" size={10} />
-                      </MenuButton>
+                      <>
+                        <MenuButton
+                          accessibilityLabel="Task status"
+                          class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
+                          items={(["To Do", "In Progress", "Done"] as const).map((status) => ({
+                            id: status,
+                            label: status,
+                            checked: status === taskStateToLabel(currentTask.summary.userState),
+                          }))}
+                          onSelect={({ id }) => void updateTaskStatus(id as TaskStatusLabel)}
+                        >
+                          <StatusDot color={statusColors[taskStateToLabel(currentTask.summary.userState)]} />
+                          {windowSize().width >= 675 && (
+                            <Text class="text-[10px] text-[#d6d6de]">{taskStateToLabel(currentTask.summary.userState)}</Text>
+                          )}
+                          <Icon name="chevron" size={10} />
+                        </MenuButton>
+                        {windowSize().width >= 900 && currentTask.repos.filter((repo) => !!repo.writeLockAttemptId).map((repo) => (
+                          <View
+                            accessibilityLabel={`Active repo write lock: ${repo.repoName}`}
+                            class="h-5 shrink-0 flex-row items-center gap-1 rounded-full border border-[#5e461d] bg-[#241b0d] px-2"
+                          >
+                            <Icon name="lock" size={9} color="#eba736" />
+                            <Text class="font-mono text-[10px] text-[#f3ca78]">{repo.repoName}</Text>
+                          </View>
+                        ))}
+                      </>
                     )}
                   </View>
                 );
@@ -1340,13 +1552,34 @@ export function WorkspaceLayout() {
                   {taskSurfaceOpen() && (
                     <Button
                       accessibilityLabel="Back to thread"
-                      onPress={() => batch(() => { tool.set(undefined); toolInitialRepoId.set(undefined); })}
+                      onPress={() => batch(() => {
+                        tool.set(undefined);
+                        toolInitialRepoId.set(undefined);
+                        diffInitialMode.set(undefined);
+                        diffInitialAttemptId.set(undefined);
+                      })}
                       class={toolbarButtonClass}
                     >
                       <Icon name="arrowLeft" size={12} />
                       {windowSize().width >= 1000 && <Text class="text-[11px] text-[#c6c6d0]">Thread</Text>}
                     </Button>
                   )}
+                  <Button
+                    accessibilityLabel="New Child Thread"
+                    onPress={() => createChildDialog.set({})}
+                    class={toolbarButtonClass}
+                  >
+                    <Icon name="plus" size={11} color="#7ea9f4" />
+                    {windowSize().width >= 960 && <Text class="text-[11px] font-medium text-[#c6d6f6]">Child thread</Text>}
+                  </Button>
+                  <Button
+                    accessibilityLabel="Start Review"
+                    onPress={() => startReviewDialog.set({})}
+                    class={toolbarButtonClass}
+                  >
+                    <Icon name="shield" size={11} color="#a78bfa" />
+                    {windowSize().width >= 960 && <Text class="text-[11px] font-medium text-[#d4c6fa]">Review</Text>}
+                  </Button>
                   {taskTools.map(({ id, title, icon }) => {
                     const selected = id === "terminal" ? taskTerminalOpen() : tool() === id;
                     return (
@@ -1447,16 +1680,28 @@ export function WorkspaceLayout() {
                         task={activeTask()!}
                         attempts={activeSnapshot()?.attempts ?? []}
                         initialRepoId={toolInitialRepoId()}
+                        initialMode={diffInitialMode()}
+                        initialAttemptId={diffInitialAttemptId()}
                         refreshToken={diffRefreshToken()}
                         onReferenceInChat={(token) => {
                           const convId = activeConversationId();
                           if (convId) {
                             drafts.update((prev) => ({ ...prev, [convId]: `${prev[convId] ?? ""}${token}` }));
                           }
-                          batch(() => { tool.set(undefined); toolInitialRepoId.set(undefined); });
+                          batch(() => {
+                            tool.set(undefined);
+                            toolInitialRepoId.set(undefined);
+                            diffInitialMode.set(undefined);
+                            diffInitialAttemptId.set(undefined);
+                          });
                         }}
                         onOpenEditor={(repoId) => selectTool("editor", repoId)}
-                        onBack={() => batch(() => { tool.set(undefined); toolInitialRepoId.set(undefined); })}
+                        onBack={() => batch(() => {
+                          tool.set(undefined);
+                          toolInitialRepoId.set(undefined);
+                          diffInitialMode.set(undefined);
+                          diffInitialAttemptId.set(undefined);
+                        })}
                       />
                     );
                   }
@@ -1492,13 +1737,37 @@ export function WorkspaceLayout() {
 
                   const convId = snap.summary.conversationId;
                   const currentTask = activeTask();
+                  const profileInstances = activeProfile()?.providerInstances ?? [];
+                  const effectiveMainSummary =
+                    snap.summary.kind === "task_main"
+                      ? snap.summary
+                      : taskMainSummary()?.taskId === currentTask?.summary.taskId
+                        ? taskMainSummary()
+                        : null;
 
                   return (
                     <>
                       <View class="min-h-0 min-w-0 flex-1">
+                        {isTaskSelected() && currentTask && (
+                          <TaskThreadStrip
+                            task={currentTask}
+                            mainSummary={effectiveMainSummary}
+                            activeConversationId={convId}
+                            instances={profileInstances}
+                            hasAlternateProvider={profileInstances.length > 1}
+                            onSelectConversation={(targetId) => selectTaskConversation(targetId)}
+                            onNewChild={() => createChildDialog.set({})}
+                            onNewChildAlternateProvider={() =>
+                              createChildDialog.set({
+                                preferAlternateProviderId: snap.summary.providerInstanceId || undefined,
+                              })
+                            }
+                            onStartReview={() => startReviewDialog.set({})}
+                          />
+                        )}
                         <WorkspaceConversation
                           snapshot={snap}
-                          instances={activeProfile()?.providerInstances ?? []}
+                          instances={profileInstances}
                           selection={currentSelectionForConversation(snap)}
                           draft={drafts()[convId] ?? ""}
                           compact={compact()}
@@ -1508,6 +1777,8 @@ export function WorkspaceLayout() {
                           actionError={actionError()}
                           chatDrift={snap.summary.kind === "workspace_chat" ? chatDrift() : null}
                           taskRepos={currentTask?.repos}
+                          childConversations={currentTask?.childConversations}
+                          reviewConversations={currentTask?.reviewConversations}
                           driftDisclosures={currentTask ? taskDriftById()[currentTask.summary.taskId] : undefined}
                           onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId]: value }))}
                           onSubmit={(text) => void sendMessage(text)}
@@ -1526,13 +1797,37 @@ export function WorkspaceLayout() {
                               : undefined
                           }
                           onRetryCheckouts={currentTask ? () => void retryTaskCheckouts() : undefined}
+                          onBackToMain={
+                            currentTask && snap.summary.kind !== "task_main"
+                              ? () => selectTaskConversation(currentTask.mainConversationId)
+                              : undefined
+                          }
+                          onOpenThread={currentTask ? (targetId) => selectTaskConversation(targetId) : undefined}
+                          onOpenCheckpointDiff={currentTask ? openCheckpointDiff : undefined}
+                          onStartReview={
+                            currentTask
+                              ? (targetRepos) => startReviewDialog.set({ targetRepos })
+                              : undefined
+                          }
+                          onAddressReviewInMain={currentTask ? (req) => void addressReviewInMain(req) : undefined}
+                          onNewChildWithOtherProvider={
+                            currentTask && profileInstances.length > 1
+                              ? () =>
+                                  createChildDialog.set({
+                                    preferAlternateProviderId: snap.summary.providerInstanceId || undefined,
+                                  })
+                              : undefined
+                          }
                         />
                       </View>
 
                       {isTaskSelected() && currentTask && inspectorOpen() && (
                         <WorkspaceInspector
+                          workspaceId={ws.summary.workspaceId}
                           task={currentTask}
-                          mainSummary={snap.summary}
+                          mainSummary={effectiveMainSummary}
+                          activeConversationId={convId}
+                          instances={profileInstances}
                           collapsed={collapsedInspectorSections()}
                           overlay={!inspectorDocked()}
                           onToggleSection={(section) =>
@@ -1542,8 +1837,12 @@ export function WorkspaceLayout() {
                               return next;
                             })
                           }
+                          onSelectConversation={(targetId) => selectTaskConversation(targetId)}
                           onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
                           onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
+                          onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}
+                          onNewChild={() => createChildDialog.set({})}
+                          onStartReview={() => startReviewDialog.set({})}
                           onArchiveTask={() => cleanupDialog.set({ mode: "archive", task: currentTask.summary })}
                           onDeleteTask={() => cleanupDialog.set({ mode: "delete", task: currentTask.summary })}
                           onClose={() => inspectorOverride.set(false)}
@@ -1622,14 +1921,84 @@ export function WorkspaceLayout() {
                 }));
               }
               activeTask.set(created);
+              activeTaskThreadId.set(created.mainConversationId);
+              taskMainSummary.set(null);
               selectedEntryId.set(`task:${created.summary.taskId}`);
               page.set("threads");
               tool.set(undefined);
+              toolInitialRepoId.set(undefined);
+              diffInitialMode.set(undefined);
+              diffInitialAttemptId.set(undefined);
             });
             void refreshWorkspace(wsId);
             if (created.mainConversationId) {
               void loadConversationSnapshot(wsId, created.mainConversationId);
             }
+          }}
+        />
+      )}
+
+      {() => createChildDialog() && activeWorkspace() && activeTask() && (
+        <CreateChildThreadDialog
+          workspaceId={activeWorkspace()!.summary.workspaceId}
+          task={activeTask()!}
+          profile={activeProfile()}
+          preferAlternateProviderId={createChildDialog()!.preferAlternateProviderId}
+          initialSelection={defaultSelectionForInstances(
+            activeProfile()?.providerInstances ?? [],
+            {
+              providerInstanceId: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultProviderInstanceId,
+              model: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultModel,
+              effort: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
+            },
+          )}
+          onClose={() => createChildDialog.set(null)}
+          onCreated={(createdSnap) => {
+            const wsId = activeWorkspace()!.summary.workspaceId;
+            const taskId = activeTask()!.summary.taskId;
+            batch(() => {
+              createChildDialog.set(null);
+              activeTaskThreadId.set(createdSnap.summary.conversationId);
+              activeSnapshot.set(createdSnap);
+              tool.set(undefined);
+              toolInitialRepoId.set(undefined);
+            });
+            void loadTask(wsId, taskId, createdSnap.summary.conversationId);
+            void refreshWorkspace(wsId);
+          }}
+        />
+      )}
+
+      {() => startReviewDialog() && activeWorkspace() && activeTask() && (
+        <StartReviewDialog
+          workspaceId={activeWorkspace()!.summary.workspaceId}
+          task={activeTask()!}
+          profile={activeProfile()}
+          initialTargetRepos={startReviewDialog()!.targetRepos}
+          initialSelection={defaultSelectionForInstances(
+            activeProfile()?.providerInstances ?? [],
+            {
+              providerInstanceId: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultProviderInstanceId,
+              model: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultModel,
+              effort: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
+            },
+          )}
+          onClose={() => startReviewDialog.set(null)}
+          onStarted={(result) => {
+            const wsId = activeWorkspace()!.summary.workspaceId;
+            const taskId = activeTask()!.summary.taskId;
+            const reviewConv = result.conversation;
+            batch(() => {
+              startReviewDialog.set(null);
+              tool.set(undefined);
+              toolInitialRepoId.set(undefined);
+              if (reviewConv) {
+                activeTaskThreadId.set(reviewConv.summary.conversationId);
+                activeSnapshot.set(reviewConv);
+              }
+            });
+            void loadTask(wsId, taskId, reviewConv?.summary.conversationId);
+            void refreshWorkspace(wsId);
           }}
         />
       )}
@@ -1645,8 +2014,13 @@ export function WorkspaceLayout() {
             batch(() => {
               cleanupDialog.set(null);
               activeTask.set(null);
+              activeTaskThreadId.set("");
+              taskMainSummary.set(null);
               activeSnapshot.set(null);
               tool.set(undefined);
+              toolInitialRepoId.set(undefined);
+              diffInitialMode.set(undefined);
+              diffInitialAttemptId.set(undefined);
               selectedEntryId.set("");
             });
             void refreshWorkspace(wsId);

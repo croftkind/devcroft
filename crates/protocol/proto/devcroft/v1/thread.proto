@@ -273,6 +273,26 @@ message ResolveUncertainAttemptResponse {
   bool deduplicated = 3;
 }
 
+message DelegateChildRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string title = 4;
+  string prompt = 5;
+  string provider_instance_id = 6;
+  string model = 7;
+  string effort = 8;
+  string options_json = 9;
+  repeated string target_repos = 10;
+}
+
+message DelegateChildResponse {
+  ConversationSnapshot conversation = 1;
+  WorkRequestRecord work_request = 2;
+  DelegationRecord delegation = 3;
+  bool deduplicated = 4;
+}
+
 message StartReviewRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -319,6 +339,7 @@ service ThreadService {
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);
+  rpc DelegateChild(DelegateChildRequest) returns (DelegateChildResponse);
   rpc StartReview(StartReviewRequest) returns (StartReviewResponse);
   rpc AnswerRequest(AnswerRequestRequest) returns (AnswerRequestResponse);
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream EventEnvelope);

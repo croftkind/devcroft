@@ -20,28 +20,29 @@ use devcroft_next_protocol::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse, CancelAttemptRequest,
         CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
         CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
-        CreateWorkspaceRequest, DataDirectoryInfo, DeleteProfileRequest, DeleteProfileResponse,
-        DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse,
-        EventEnvelope, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
-        GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
-        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
-        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
-        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactsRequest,
-        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
-        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
-        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
-        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
-        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
-        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
-        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
-        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-        ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-        RetryAttemptResponse, SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest,
-        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse,
-        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
-        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
-        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskStateRequest, UpsertArtifactRequest,
-        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
+        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceRequest,
+        DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
+        GetArtifactRequest, GetArtifactResponse, GetConversationRequest, GetDataDirectoryRequest,
+        GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
+        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
+        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
+        LinkTaskArtifactResponse, ListArtifactsRequest, ListArtifactsResponse,
+        ListConversationsRequest, ListConversationsResponse, ListFilesRequest, ListFilesResponse,
+        ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
+        ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
+        ListProviderModelsRequest, ListProviderModelsResponse, ListPullRequestsRequest,
+        ListPullRequestsResponse, ListTerminalsRequest, ListTerminalsResponse,
+        ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest, OpenTerminalRequest,
+        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
+        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
+        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
+        StartReviewRequest, StartReviewResponse, SubmitPrReviewRequest, SubmitPrReviewResponse,
+        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
+        UpdateTaskStateRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
+        UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -848,6 +849,17 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<ResolveUncertainAttemptResponse>, Status> {
         self.manager
             .resolve_uncertain_attempt(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn delegate_child(
+        &self,
+        request: Request<DelegateChildRequest>,
+    ) -> Result<Response<DelegateChildResponse>, Status> {
+        self.manager
+            .delegate_child(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)

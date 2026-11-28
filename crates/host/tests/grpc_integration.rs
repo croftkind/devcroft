@@ -5838,3 +5838,1580 @@ for line in sys.stdin:
 
     stop_async(&fixture.paths()).await.unwrap();
 }
+
+#[tokio::test]
+async fn grpc_m2_10_three_repo_end_to_end_acceptance_matrix() {
+    use devcroft_next_protocol::v1::{
+        AddWorkspaceRepoRequest, AnswerRequestRequest, FileScope, ReadFileRequest,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
+        TaskDiffMode, WorkspaceFileRef,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
+    let (extra_paths, _) = fixture.seed_git_repos(&["extra"]);
+    let extra_clone_url = extra_paths[0].clone();
+
+    let codex_home = fixture.root.join("codex-home-m210");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
+
+    let log_file = fixture.root.join("fake-codex-m210-log.jsonl");
+    let token_file = fixture.root.join("fake-codex-m210-mcp.json");
+    let barrier_dir = fixture.root.join("fake-codex-m210-barrier");
+    fs::create_dir_all(&barrier_dir).unwrap();
+    let fake_codex = fixture.root.join("fake-codex-m210");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, time, urllib.request, urllib.error
+
+LOG_PATH = {log_path:?}
+TOKEN_PATH = {token_path:?}
+BARRIER_DIR = {barrier_dir:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_entry(entry):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def mcp_call(url, auth_header, payload):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {{"Content-Type": "application/json"}}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        return e.code, (json.loads(raw) if raw else None)
+
+mcp_url = ""
+mcp_auth = ""
+cwd = ""
+dev_instructions = ""
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-m210"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        cwd = params.get("cwd", "")
+        dev_instructions = params.get("developerInstructions") or ""
+        cfg = params.get("config") or {{}}
+        devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
+        mcp_url = devcroft.get("url", "")
+        mcp_auth = (devcroft.get("http_headers") or {{}}).get("Authorization", "")
+        tid = params.get("threadId") or f"thread-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
+    elif method == "turn/start":
+        prompt_text = params["input"][0]["text"]
+        turn_id = f"turn-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+        task_root = os.environ.get("DEVCROFT_TASK_ROOT", "")
+
+        if prompt_text == "M210_DIRECT_MULTI_REPO":
+            # Save live MCP credentials so host test can fire a delayed call after settlement.
+            with open(TOKEN_PATH, "w") as f:
+                json.dump({{"url": mcp_url, "auth": mcp_auth}}, f)
+            s_ok, _ = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {{}}}})
+            with open(os.path.join(cwd, "shared", "dep_val.py"), "w") as f:
+                f.write("VALUE = 'from-shared-v1'\n")
+            with open(os.path.join(cwd, "api", "check_dep.py"), "w") as f:
+                f.write(
+                    "import os, sys\n"
+                    "sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'shared')))\n"
+                    "import dep_val\n"
+                    "print('OK:' + dep_val.VALUE)\n"
+                )
+            log_entry({{"step": "direct_multi", "live_mcp_status": s_ok}})
+            final_text = "Edited api and shared directly."
+
+        elif prompt_text == "M210_DELEGATE_PARALLEL":
+            # Fire a delayed MCP call using Attempt 1's settled token -> MUST be rejected (HTTP 403 / -32001)!
+            with open(TOKEN_PATH) as f:
+                stale = json.load(f)
+            s_stale, b_stale = mcp_call(stale["url"], stale["auth"], {{"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Should Fail", "prompt": "noop", "target_repos": ["api"], "tool_call_id": "stale-del"}}}}}})
+            s1, b1 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "API Child 1", "prompt": "M210_CHILD_API_1", "target_repos": ["api"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d1"}}}}}})
+            s2, b2 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Web Child 1", "prompt": "M210_CHILD_WEB_1", "target_repos": ["web"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d2"}}}}}})
+            s3, b3 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "API Child 2", "prompt": "M210_CHILD_API_2", "target_repos": ["api"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d3"}}}}}})
+            log_entry({{
+                "step": "delegate",
+                "stale_status": s_stale,
+                "stale_code": (b_stale or {{}}).get("error", {{}}).get("code"),
+                "d1_ok": s1 == 200 and not b1["result"]["isError"],
+                "d2_ok": s2 == 200 and not b2["result"]["isError"],
+                "d3_ok": s3 == 200 and not b3["result"]["isError"],
+            }})
+            final_text = "Delegated 3 child threads."
+
+        elif prompt_text in ("M210_CHILD_API_1", "M210_CHILD_WEB_1"):
+            me = "api1" if prompt_text == "M210_CHILD_API_1" else "web1"
+            peer = "web1" if me == "api1" else "api1"
+            with open(os.path.join(BARRIER_DIR, f"{{me}}.ready"), "w") as f:
+                f.write("ready")
+            deadline = time.time() + 5.0
+            saw_peer = False
+            while time.time() < deadline:
+                if os.path.exists(os.path.join(BARRIER_DIR, f"{{peer}}.ready")):
+                    saw_peer = True
+                    break
+                time.sleep(0.02)
+            with open(os.path.join(cwd, f"{{me}}_output.txt"), "w") as f:
+                f.write(f"hello from {{me}}\n")
+            if me == "api1":
+                with open(os.path.join(BARRIER_DIR, "api1.done"), "w") as f:
+                    f.write(str(int(time.time() * 1000)))
+            log_entry({{"step": me, "saw_peer": saw_peer, "cwd": cwd}})
+            final_text = f"{{me}} finished."
+
+        elif prompt_text == "M210_CHILD_API_2":
+            saw_api1_done = os.path.exists(os.path.join(BARRIER_DIR, "api1.done"))
+            with open(os.path.join(cwd, "api2_output.txt"), "w") as f:
+                f.write("hello from api2\n")
+            log_entry({{"step": "api2", "saw_api1_done": saw_api1_done, "cwd": cwd}})
+            final_text = "api2 finished after api1."
+
+        elif prompt_text == "M210_ADVANCE_API":
+            with open(os.path.join(cwd, "api", "post_review.txt"), "w") as f:
+                f.write("newer checkpoint after review\n")
+            final_text = "Advanced api past review pin."
+
+        elif prompt_text == "M210_REVIEW_PASS":
+            proc = subprocess.run(
+                [sys.executable, os.path.join(cwd, "api", "check_dep.py")],
+                cwd=os.path.join(cwd, "api"),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            log_entry({{
+                "step": "review",
+                "cwd": cwd,
+                "stdout": proc.stdout.strip(),
+                "has_manifest": "Pinned Repository Manifest" in dev_instructions,
+            }})
+            final_text = f"Snapshot review OK: {{proc.stdout.strip()}}"
+
+        else:
+            final_text = "ok"
+
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": final_text}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+        break
+"#,
+        log_path = log_file.to_string_lossy().as_ref(),
+        token_path = token_file.to_string_lossy().as_ref(),
+        barrier_dir = barrier_dir.to_string_lossy().as_ref(),
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_codex_str = fake_codex.to_string_lossy().into_owned();
+    let (mut child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .await;
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-m210-prof".to_owned(),
+            profile_id: String::new(),
+            name: "M2.10 Acceptance Profile".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Dev".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex M2.10".to_owned(),
+                    home_dir: codex_home.to_string_lossy().into_owned(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "gpt-5.4".to_owned(),
+                    default_effort: "high".to_owned(),
+                    config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                },
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted M2.10".to_owned(),
+                    home_dir: String::new(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "scripted-v1".to_owned(),
+                    default_effort: String::new(),
+                    config_json: "{}".to_owned(),
+                },
+            ],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let codex_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Codex as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    let scripted_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Scripted as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+
+    // Create 3-repo workspace (`api`, `web`, `shared`).
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m210-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "M2.10 3-Repo Acceptance".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    // Create primary acceptance task (`task_1`) + parallel task (`task_2`) for Editor isolation.
+    let task1 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m210-t1".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Three-repo delivery".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task1_id = task1.summary.unwrap().task_id;
+    let task1_main = task1.main_conversation_id.clone();
+    let api_repo_id = task1
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task2 = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m210-t2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Parallel editor isolation".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task2_id = task2.summary.unwrap().task_id;
+    let task2_main = task2.main_conversation_id.clone();
+
+    // -------------------------------------------------------------------------
+    // 1. Direct multi-repo edits in `task_main` (`api` + `shared`)
+    // -------------------------------------------------------------------------
+    let enq_direct = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-direct".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task1_main.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "M210_DIRECT_MULTI_REPO".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_direct = enq_direct.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task1_main,
+        &att_direct,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let diff_base = client
+        .workspace_service()
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            mode: TaskDiffMode::AgainstBase as i32,
+            attempt_id: String::new(),
+            workspace_repo_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let modified_diff_names: Vec<&str> = diff_base
+        .repos
+        .iter()
+        .map(|r| r.repo_name.as_str())
+        .collect();
+    assert!(modified_diff_names.contains(&"api"));
+    assert!(modified_diff_names.contains(&"shared"));
+    assert!(!modified_diff_names.contains(&"web"));
+
+    // -------------------------------------------------------------------------
+    // 2 & 3. Delayed MCP call rejection across attempts + parallel `task_child` writers
+    //        (`api` + `web`) + same-repo serialization (`api` #2)
+    // -------------------------------------------------------------------------
+    let enq_del = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-delegate".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task1_main.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "M210_DELEGATE_PARALLEL".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task1_main,
+        &enq_del.attempt.unwrap().attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Wait for all 3 delegated child threads to complete.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let t = client
+            .workspace_service()
+            .get_task(GetTaskRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task1_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if t.child_conversations.len() == 3
+            && t.child_conversations
+                .iter()
+                .all(|c| c.active_attempt_status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 3 children"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let main_snap_after_del = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task1_main.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        main_snap_after_del
+            .items
+            .iter()
+            .filter(|i| i.kind == "delegation_created")
+            .count(),
+        3
+    );
+    assert_eq!(
+        main_snap_after_del
+            .items
+            .iter()
+            .filter(|i| i.kind == "child_completed")
+            .count(),
+        3
+    );
+
+    // -------------------------------------------------------------------------
+    // 4. Full-layout (`../shared`) disposable snapshot review + canonical advance staleness
+    // -------------------------------------------------------------------------
+    let rev_resp = client
+        .thread_service()
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m210-review".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+            prompt: "M210_REVIEW_PASS".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rev_snap = rev_resp.conversation.unwrap();
+    let rev_conv_id = rev_snap.summary.unwrap().conversation_id;
+    let rev_att = rev_snap.attempts[0].attempt_id.clone();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Advance canonical `api` via a new checkpoint so `latest_checkpoint_oid` moves ahead of review's `pinned_oid`.
+    let enq_adv = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-advance".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task1_main.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "M210_ADVANCE_API".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task1_main,
+        &enq_adv.attempt.unwrap().attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let task1_after_rev = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task1_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task1_after_rev.review_conversations.len(), 1);
+    let rev_manifest: serde_json::Value =
+        serde_json::from_str(&task1_after_rev.review_conversations[0].pinned_refs_json).unwrap();
+    let pinned_api_oid = rev_manifest[&api_repo_id]["pinned_oid"].as_str().unwrap();
+    let latest_api_oid = &task1_after_rev
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .latest_checkpoint_oid;
+    assert_ne!(
+        pinned_api_oid, latest_api_oid,
+        "canonical api checkpoint must advance beyond review pinned_oid for Reviewed @ ... · Latest @ ... pill"
+    );
+
+    // -------------------------------------------------------------------------
+    // 5. `AddWorkspaceRepo` deferral + `SaveFile` lock rejection + per-task Editor isolation + Retry
+    //    (Runs on `task2_main` pinned to `scripted_pi` while `task1` stays isolated on `codex_pi`!)
+    // -------------------------------------------------------------------------
+    let hold_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "requests": [{
+            "native_request_id": "m210-hold-req",
+            "kind": "permission",
+            "title": "Pause root-writable turn",
+            "detail": "Holding write lock on task2 while testing AddWorkspaceRepo deferral & SaveFile",
+            "options": ["allow", "deny"]
+        }],
+        "post_request_chunks": [{"text": "Released hold.", "delay_ms": 5}]
+    });
+    let enq_hold = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-hold".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task2_main.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: hold_spec.to_string(),
+            prompt: "Hold root write locks".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_hold = enq_hold.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task2_main,
+        &att_hold,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+
+    // Add 4th repo `extra` while task2 is root-writable -> must defer as `pending` on task2!
+    client
+        .workspace_service()
+        .add_workspace_repo(AddWorkspaceRepoRequest {
+            command_id: "cmd-m210-add-extra".to_owned(),
+            workspace_id: ws_id.clone(),
+            clone_url: extra_clone_url,
+        })
+        .await
+        .unwrap();
+    let task2_during_hold = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task2_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let extra_during_hold = task2_during_hold
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "extra")
+        .expect("extra repo row registered on task2");
+    assert_eq!(extra_during_hold.checkout_phase, "pending");
+
+    // `SaveFile` on task2's locked `api` MUST be rejected with FailedPrecondition, while task1's
+    // isolated `api` checkout saves cleanly without interfering!
+    let t2_read = client
+        .content_service()
+        .read_file(ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task2_id.clone(),
+                workspace_repo_id: api_repo_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(t2_read.read_only);
+    let locked_save = client
+        .content_service()
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m210-save-locked".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task2_id.clone(),
+                workspace_repo_id: api_repo_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+            content: b"should-fail".to_vec(),
+            expected_content_sha256: t2_read.content_sha256.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(locked_save.code(), tonic::Code::FailedPrecondition);
+
+    let t1_read = client
+        .content_service()
+        .read_file(ReadFileRequest {
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task1_id.clone(),
+                workspace_repo_id: api_repo_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!t1_read.read_only);
+    client
+        .content_service()
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m210-save-t1".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task1_id.clone(),
+                workspace_repo_id: api_repo_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+            content: b"task1-isolated-edit\n".to_vec(),
+            expected_content_sha256: t1_read.content_sha256,
+        })
+        .await
+        .unwrap();
+
+    // Approve the held turn -> `extra` automatically materializes to `ready`!
+    let hold_snap = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task2_main.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rr_id = hold_snap.pending_requests[0].runtime_request_id.clone();
+    client
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m210-answer-hold".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task2_main,
+        &att_hold,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let mat_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let t = client
+            .workspace_service()
+            .get_task(GetTaskRequest {
+                workspace_id: ws_id.clone(),
+                task_id: task2_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if t.repos
+            .iter()
+            .any(|r| r.repo_name == "extra" && r.checkout_phase == "ready")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < mat_deadline,
+            "deferred extra repo never materialized"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Dirty-start crash checkpoint recovery + Retry + 7. Interrupted archive vs. delete recovery
+    // -------------------------------------------------------------------------
+    let task2_api_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task2_id)
+        .join("repos")
+        .join("api");
+    fs::write(task2_api_dir.join("dirty_before_crash.txt"), "dirty-v0\n").unwrap();
+
+    let crash_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "write_files_before_requests": [
+            {"rel_path": "api/dirty_before_crash.txt", "content": "dirty-v0\nagent-crash-v1\n"}
+        ],
+        "requests": [{
+            "native_request_id": "m210-crash-pause",
+            "kind": "permission",
+            "title": "Pause before SIGKILL",
+            "detail": "Will kill daemon while holding write lock",
+            "options": ["allow"]
+        }],
+        "post_request_chunks": [{"text": "Recovered and completed on retry.", "delay_ms": 5}]
+    });
+    let enq_crash = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-crash".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task2_main.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: crash_spec.to_string(),
+            prompt: "Modify dirty api and crash".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req_crash_id = enq_crash.work_request.unwrap().request_id;
+    let att_crash = enq_crash.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &task2_main,
+        &att_crash,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+
+    // Create two clean tasks to test interrupted archive vs. delete cleanup recovery across restart.
+    let t_arch = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m210-arch".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Interrupted Archive Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: "Keep this archive record".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let t_arch_id = t_arch.summary.unwrap().task_id;
+    let t_del = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m210-del".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Interrupted Delete Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let t_del_id = t_del.summary.unwrap().task_id;
+
+    // Hard-kill host daemon while `att_crash` holds `api`, and simulate interrupted cleanup phases.
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(client);
+
+    {
+        let ws_db_path = fixture
+            .root
+            .join("workspaces")
+            .join(&ws_id)
+            .join("workspace.db");
+        let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
+        conn.execute(
+            "UPDATE tasks SET cleanup_op = 'archive', cleanup_phase = 'deleting_files' WHERE task_id = ?1",
+            rusqlite::params![t_arch_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET cleanup_op = 'delete', cleanup_phase = 'deleting_files' WHERE task_id = ?1",
+            rusqlite::params![t_del_id],
+        )
+        .unwrap();
+    }
+
+    // Restart daemon -> startup reconciliation must:
+    //  - mark `att_crash` as `uncertain` & retain `api` write lock + dirty-start checkpoint
+    //  - finish `t_arch_id` to `cleanup_phase = 'archived'` preserving its conversation
+    //  - finish `t_del_id` to full deletion (`NotFound`)
+    let (child2, client2) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .await;
+    let _guard2 = ChildGuard(Some(child2));
+
+    let t2_recovered = client2
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task2_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(t2_recovered.summary.unwrap().uncertain_count, 1);
+    assert_eq!(
+        t2_recovered
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "api")
+            .unwrap()
+            .write_lock_attempt_id,
+        att_crash
+    );
+
+    // Dirty-start crash checkpoint diff must capture the agent's delta on `dirty_before_crash.txt`!
+    let crash_diff = client2
+        .workspace_service()
+        .get_task_diff(GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task2_id.clone(),
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: att_crash.clone(),
+            workspace_repo_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        crash_diff
+            .repos
+            .iter()
+            .any(|r| r.repo_name == "api" && r.unified_patch.contains("agent-crash-v1")),
+        "dirty-start crash checkpoint must preserve agent's post-dirty delta"
+    );
+
+    // Resolve uncertain attempt -> releases `api` write lock, then RetryAttempt succeeds as attempt #2!
+    let resolved = client2
+        .thread_service()
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-m210-resolve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: att_crash,
+            resolution: "interrupted".to_owned(),
+            note: "Confirmed safe after acceptance crash test".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resolved.released_repos, vec!["api".to_owned()]);
+
+    let retried = client2
+        .thread_service()
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m210-retry-after-resolve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: req_crash_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let att_retry2 = retried.attempt.unwrap();
+    assert_eq!(att_retry2.attempt_no, 2);
+    wait_grpc_attempt_status(
+        &client2,
+        &ws_id,
+        &task2_main,
+        &att_retry2.attempt_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let retry_snap = client2
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task2_main.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let retry_rr = retry_snap.pending_requests[0].runtime_request_id.clone();
+    client2
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m210-answer-retry".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: retry_rr,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client2,
+        &ws_id,
+        &task2_main,
+        &att_retry2.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Interrupted archive resumed to `archived` (keeping conversation readable); interrupted delete deleted!
+    let arch_after = client2
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: t_arch_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(arch_after.summary.unwrap().cleanup_phase, "archived");
+    assert!(
+        !fixture
+            .root
+            .join("workspaces")
+            .join(&ws_id)
+            .join("tasks")
+            .join(&t_arch_id)
+            .exists()
+    );
+    let del_err = client2
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: t_del_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(del_err.code(), tonic::Code::NotFound);
+
+    // Inspect fake Codex logs to confirm parallel disjoint execution, same-repo serialization,
+    // and full-layout (`../shared`) disposable review!
+    let log_entries: Vec<serde_json::Value> = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let find_step = |name: &str| {
+        log_entries
+            .iter()
+            .find(|e| e["step"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing log step {name} in {log_entries:?}"))
+    };
+    assert_eq!(find_step("direct_multi")["live_mcp_status"], 200);
+    assert_eq!(find_step("delegate")["stale_status"], 403);
+    assert_eq!(find_step("delegate")["stale_code"], -32001);
+    assert_eq!(find_step("delegate")["d1_ok"], true);
+    assert_eq!(find_step("delegate")["d2_ok"], true);
+    assert_eq!(find_step("delegate")["d3_ok"], true);
+    assert_eq!(find_step("api1")["saw_peer"], true);
+    assert_eq!(find_step("web1")["saw_peer"], true);
+    assert_eq!(find_step("api2")["saw_api1_done"], true);
+    assert_eq!(find_step("review")["stdout"], "OK:from-shared-v1");
+    assert_eq!(find_step("review")["has_manifest"], true);
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_m2_10_review_fixes_ui_delegate_child_and_review_baseline_staleness() {
+    use devcroft_next_protocol::v1::{
+        AnswerRequestRequest, DelegateChildRequest, DelegationStatus, StartReviewRequest,
+        WorkRequestSource,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web"]);
+
+    let codex_home = fixture.root.join("codex-home-m210-fix");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
+
+    let fake_codex = fixture.root.join("fake-codex-m210-fix");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys, urllib.request, urllib.error
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def mcp_call(url, auth_header, payload):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        raw = resp.read().decode("utf-8")
+        return resp.status, (json.loads(raw) if raw else None)
+
+mcp_url = ""
+mcp_auth = ""
+cwd = ""
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"serverInfo": {"name": "fake-codex-m210-fix"}}})
+    elif method == "skills/extraRoots/set":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method in ("thread/start", "thread/resume"):
+        cwd = params.get("cwd", "")
+        cfg = params.get("config") or {}
+        devcroft = (cfg.get("mcp_servers") or {}).get("devcroft") or {}
+        mcp_url = devcroft.get("url", "")
+        mcp_auth = (devcroft.get("http_headers") or {}).get("Authorization", "")
+        tid = params.get("threadId") or f"thread-{os.getpid()}"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": tid}}})
+    elif method == "turn/start":
+        prompt_text = params["input"][0]["text"]
+        turn_id = f"turn-{os.getpid()}"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": turn_id}}})
+        if prompt_text == "UI_CHILD_BLOCKER":
+            mcp_call(mcp_url, mcp_auth, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "report_blocker", "arguments": {"reason": "Need DB migration approval", "suggested_options": ["Run migration", "Defer"], "tool_call_id": "blk-ui-1"}}})
+            final_text = "Blocked awaiting migration approval."
+        elif prompt_text == "ADVANCE_API_C2":
+            with open(os.path.join(cwd, "api", "c2.txt"), "w") as f:
+                f.write("checkpoint-c2\n")
+            final_text = "Created checkpoint C2."
+        else:
+            final_text = "Review complete."
+        send({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"delta": final_text}})
+        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": turn_id, "status": "completed"}}})
+        break
+"#;
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_codex_str = fake_codex.to_string_lossy().into_owned();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-m210-fix-prof".to_owned(),
+            profile_id: String::new(),
+            name: "M2.10 Fix Profile".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Dev".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex Fix".to_owned(),
+                    home_dir: codex_home.to_string_lossy().into_owned(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "gpt-5.4".to_owned(),
+                    default_effort: "high".to_owned(),
+                    config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                },
+                ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted Fix".to_owned(),
+                    home_dir: String::new(),
+                    app_data_dir: String::new(),
+                    shared_default_account: false,
+                    default_model: "scripted-v1".to_owned(),
+                    default_effort: String::new(),
+                    config_json: "{}".to_owned(),
+                },
+            ],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let codex_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Codex as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    let scripted_pi = profile
+        .provider_instances
+        .iter()
+        .find(|p| p.provider == ProviderKind::Scripted as i32)
+        .unwrap()
+        .provider_instance_id
+        .clone();
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m210-fix-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "M2.10 Fix WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m210-fix-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "UI delegation & review baseline".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+    let api_repo_id = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    // -------------------------------------------------------------------------
+    // Finding 1: Developer-initiated `DelegateChild` persists `delegations` with
+    // `wake_parent = false` and propagates approval, completion (+checkpoint stats),
+    // and blocker cards back to `task_main` without auto-waking `task_main`.
+    // -------------------------------------------------------------------------
+    let child1_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "write_files_before_requests": [
+            {"rel_path": "api/ui_child.txt", "content": "line 1\nline 2\n"}
+        ],
+        "requests": [{
+            "native_request_id": "ui-child-perm-1",
+            "kind": "permission",
+            "title": "Run api unit tests",
+            "detail": "UI child requests permission",
+            "options": ["allow", "deny"]
+        }],
+        "post_request_chunks": [{"text": "UI child finished api changes.", "delay_ms": 5}]
+    });
+    let del1 = client
+        .thread_service()
+        .delegate_child(DelegateChildRequest {
+            command_id: "cmd-m210-ui-del1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            title: "UI API Child".to_owned(),
+            prompt: "Add ui_child.txt in api".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: child1_spec.to_string(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!del1.deduplicated);
+    let del1_rec = del1.delegation.unwrap();
+    assert!(!del1_rec.wake_parent);
+    assert!(del1_rec.parent_attempt_id.is_empty());
+    let child1_conv = del1.conversation.unwrap().summary.unwrap().conversation_id;
+
+    // Idempotent retry returns same delegation without duplicating.
+    let del1_dup = client
+        .thread_service()
+        .delegate_child(DelegateChildRequest {
+            command_id: "cmd-m210-ui-del1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            title: "UI API Child".to_owned(),
+            prompt: "Add ui_child.txt in api".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: child1_spec.to_string(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(del1_dup.deduplicated);
+    assert_eq!(
+        del1_dup.delegation.unwrap().delegation_id,
+        del1_rec.delegation_id
+    );
+
+    // Wait for Child #1 to hit WaitingForInput -> Main must receive `child_approval_needed`!
+    let child1_snap = loop {
+        let s = client
+            .thread_service()
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: child1_conv.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if !s.pending_requests.is_empty() {
+            break s;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    let main_during_approval = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        main_during_approval
+            .items
+            .iter()
+            .any(|i| i.kind == "delegation_created")
+    );
+    assert!(
+        main_during_approval
+            .items
+            .iter()
+            .any(|i| i.kind == "child_approval_needed")
+    );
+
+    // Approve Child #1 -> completes and posts `child_completed` card to Main with checkpoint diff stats!
+    let rr_id = child1_snap.pending_requests[0].runtime_request_id.clone();
+    let child1_att = child1_snap.attempts[0].attempt_id.clone();
+    client
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m210-ui-ans1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &child1_conv,
+        &child1_att,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Launch Child #2 via `DelegateChild` that reports a blocker -> Main receives `child_blocker`!
+    let del2 = client
+        .thread_service()
+        .delegate_child(DelegateChildRequest {
+            command_id: "cmd-m210-ui-del2".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            title: "UI Blocker Child".to_owned(),
+            prompt: "UI_CHILD_BLOCKER".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            target_repos: vec!["web".to_owned()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let child2_snap = del2.conversation.unwrap();
+    let child2_conv = child2_snap.summary.unwrap().conversation_id;
+    let child2_att = child2_snap.attempts[0].attempt_id.clone();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &child2_conv,
+        &child2_att,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let main_after_children = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let completed_card = main_after_children
+        .items
+        .iter()
+        .find(|i| i.kind == "child_completed")
+        .expect("UI child must post child_completed card to Main");
+    let completed_meta: serde_json::Value =
+        serde_json::from_str(&completed_card.metadata_json).unwrap();
+    assert_eq!(completed_meta["child_attempt_id"], child1_att);
+    assert!(completed_meta["total_lines_added"].as_i64().unwrap() >= 2);
+    assert!(
+        main_after_children
+            .items
+            .iter()
+            .any(|i| i.kind == "child_blocker"),
+        "UI child blocker must propagate to Main"
+    );
+    assert!(
+        !main_after_children
+            .work_requests
+            .iter()
+            .any(|r| r.source_kind == WorkRequestSource::ChildCompletionWake as i32),
+        "developer UI child delegation must NOT auto-wake Main (wake_parent=false)"
+    );
+    assert!(
+        main_after_children
+            .delegations
+            .iter()
+            .any(|d| d.delegation_id == del1_rec.delegation_id
+                && d.status == DelegationStatus::Completed as i32)
+    );
+    assert!(
+        main_after_children
+            .delegations
+            .iter()
+            .any(|d| d.child_conversation_id == child2_conv
+                && d.status == DelegationStatus::Blocked as i32)
+    );
+
+    // -------------------------------------------------------------------------
+    // Finding 5: Review `baseline_checkpoint_oid` tracks canonical checkpoint at pin time
+    // across dirty synthetic pins, clean manual commits, and subsequent agent checkpoints.
+    // -------------------------------------------------------------------------
+    let task_after_c1 = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task_after_c1.summary.unwrap().blocker_count, 1);
+    let c1_oid = task_after_c1
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .latest_checkpoint_oid
+        .clone();
+    assert!(!c1_oid.is_empty());
+
+    let api_dir = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .join("api");
+
+    // 1. Dirty manual edit on idle `api` -> synthetic pin differs from C1, baseline stays C1!
+    fs::write(api_dir.join("manual_dirty.txt"), "dirty edit\n").unwrap();
+    let rev_dirty = client
+        .thread_service()
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m210-rev-dirty".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Review dirty manual edit".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rev_dirty_conv = rev_dirty.conversation.unwrap();
+    let rev_dirty_summary = rev_dirty_conv.summary.unwrap();
+    let rev_dirty_manifest: serde_json::Value =
+        serde_json::from_str(&rev_dirty_summary.pinned_refs_json).unwrap();
+    assert_eq!(rev_dirty_manifest[&api_repo_id]["dirty"], true);
+    assert_ne!(rev_dirty_manifest[&api_repo_id]["pinned_oid"], c1_oid);
+    assert_eq!(
+        rev_dirty_manifest[&api_repo_id]["baseline_checkpoint_oid"],
+        c1_oid
+    );
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &rev_dirty_summary.conversation_id,
+        &rev_dirty_conv.attempts[0].attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // 2. Clean manual commit M1 on idle `api` -> pinned_oid == M1 (!= C1), baseline stays C1!
+    git(&api_dir, &["add", "-A"]);
+    git(&api_dir, &["commit", "-m", "clean manual commit M1"]);
+    let rev_clean = client
+        .thread_service()
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m210-rev-clean".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Review clean manual commit".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rev_clean_conv = rev_clean.conversation.unwrap();
+    let rev_clean_summary = rev_clean_conv.summary.unwrap();
+    let rev_clean_manifest: serde_json::Value =
+        serde_json::from_str(&rev_clean_summary.pinned_refs_json).unwrap();
+    assert_eq!(rev_clean_manifest[&api_repo_id]["dirty"], false);
+    assert_ne!(rev_clean_manifest[&api_repo_id]["pinned_oid"], c1_oid);
+    assert_eq!(
+        rev_clean_manifest[&api_repo_id]["baseline_checkpoint_oid"],
+        c1_oid
+    );
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &rev_clean_summary.conversation_id,
+        &rev_clean_conv.attempts[0].attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // 3. Subsequent agent checkpoint C2 advances `latest_checkpoint_oid` beyond baseline C1!
+    let enq_c2 = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m210-c2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi,
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "ADVANCE_API_C2".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &enq_c2.attempt.unwrap().attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    let task_after_c2 = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id,
+            task_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let c2_oid = &task_after_c2
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .latest_checkpoint_oid;
+    assert_ne!(c2_oid, &c1_oid);
+    assert_ne!(
+        c2_oid.as_str(),
+        rev_dirty_manifest[&api_repo_id]["pinned_oid"]
+            .as_str()
+            .unwrap()
+    );
+    assert_ne!(
+        c2_oid.as_str(),
+        rev_clean_manifest[&api_repo_id]["pinned_oid"]
+            .as_str()
+            .unwrap()
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}
