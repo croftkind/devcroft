@@ -5,10 +5,10 @@ use std::{
 };
 
 use devcroft_next_protocol::v1::{
-    ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionRecord, ArtifactRevisionSummary,
-    GetArtifactRequest, GetArtifactResponse, ListArtifactRevisionsRequest,
-    ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
-    UpsertArtifactRequest,
+    ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionAuthor, ArtifactRevisionRecord,
+    ArtifactRevisionSummary, GetArtifactRequest, GetArtifactResponse, LinkTaskArtifactRequest,
+    LinkTaskArtifactResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
+    ListArtifactsRequest, ListArtifactsResponse, UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ use crate::{
     error::{HostError, hash_payload, now_ms, require_text},
 };
 
+mod assets;
+use assets::{UploadedAsset, load_manifest};
+pub(crate) use assets::{prepare_artifact_assets, receive_artifact_upload};
+
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4096;
 const STAGING_PREFIX: &str = ".stage-";
@@ -34,6 +38,21 @@ const ARTIFACT_COLUMNS: &str = "artifact_id, title, mime_type, latest_rev,
 struct PublicationReceipt {
     artifact_id: String,
     rev: i32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TaskArtifactRelation {
+    Produced,
+    Consumed,
+}
+
+impl TaskArtifactRelation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Produced => "produced",
+            Self::Consumed => "consumed",
+        }
+    }
 }
 
 impl ContentManager {
@@ -64,6 +83,14 @@ impl ContentManager {
     }
 
     pub fn get_artifact(&self, req: &GetArtifactRequest) -> Result<GetArtifactResponse, HostError> {
+        self.get_scoped_artifact(req, None)
+    }
+
+    pub(crate) fn get_scoped_artifact(
+        &self,
+        req: &GetArtifactRequest,
+        task_id: Option<&str>,
+    ) -> Result<GetArtifactResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
         if req.rev < 0 {
@@ -72,7 +99,12 @@ impl ContentManager {
             ));
         }
         let ws = self.registry.open(workspace_id)?;
-        ws.with_conn(|conn| read_artifact(&ws, conn, artifact_id, req.rev))
+        ws.with_conn(|conn| {
+            if let Some(task_id) = task_id {
+                require_task_artifact(conn, task_id, artifact_id, None)?;
+            }
+            read_artifact(&ws, conn, artifact_id, req.rev)
+        })
     }
 
     pub fn list_artifact_revisions(
@@ -85,7 +117,8 @@ impl ContentManager {
         ws.with_conn(|conn| {
             load_artifact(conn, workspace_id, artifact_id)?;
             let mut statement = conn.prepare(
-                "SELECT rev, summary, created_at_ms FROM artifact_revisions
+                "SELECT rev, summary, created_at_ms, author_kind, author_conversation_id,
+                        author_attempt_id FROM artifact_revisions
                  WHERE artifact_id = ?1 ORDER BY rev DESC",
             )?;
             let revisions = statement
@@ -94,6 +127,7 @@ impl ContentManager {
                         rev: row.get(0)?,
                         summary: row.get(1)?,
                         created_at_ms: row.get(2)?,
+                        author: Some(map_author(row, 3)?),
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -104,6 +138,57 @@ impl ContentManager {
     pub fn upsert_artifact(
         &self,
         req: UpsertArtifactRequest,
+    ) -> Result<GetArtifactResponse, HostError> {
+        self.upsert_artifact_with_assets(req, Vec::new())
+    }
+
+    pub(crate) fn upsert_artifact_with_assets(
+        &self,
+        req: UpsertArtifactRequest,
+        assets: Vec<UploadedAsset>,
+    ) -> Result<GetArtifactResponse, HostError> {
+        self.publish_artifact(
+            req,
+            assets,
+            ArtifactRevisionAuthor {
+                kind: "user".to_owned(),
+                ..Default::default()
+            },
+            None,
+        )
+    }
+
+    pub(crate) fn upsert_agent_artifact(
+        &self,
+        mut req: UpsertArtifactRequest,
+        assets: Vec<UploadedAsset>,
+        conversation_id: &str,
+        attempt_id: &str,
+        task_id: Option<&str>,
+    ) -> Result<GetArtifactResponse, HostError> {
+        req.created_by_conversation_id = if req.artifact_id.trim().is_empty() {
+            conversation_id.to_owned()
+        } else {
+            String::new()
+        };
+        self.publish_artifact(
+            req,
+            assets,
+            ArtifactRevisionAuthor {
+                kind: "agent".to_owned(),
+                conversation_id: conversation_id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+            },
+            task_id,
+        )
+    }
+
+    fn publish_artifact(
+        &self,
+        req: UpsertArtifactRequest,
+        assets: Vec<UploadedAsset>,
+        author: ArtifactRevisionAuthor,
+        task_id: Option<&str>,
     ) -> Result<GetArtifactResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
@@ -133,7 +218,7 @@ impl ContentManager {
                     .to_owned(),
             ));
         }
-        let payload_hash = hash_payload(&json!({
+        let mut payload = json!({
             "artifact_id": artifact_id,
             "expected_rev": req.expected_rev,
             "title": title,
@@ -141,9 +226,25 @@ impl ContentManager {
             "summary": req.summary,
             "content_sha256": sha256_hex(&req.content),
             "created_by_conversation_id": producer_id,
-        }));
+        });
+        if !assets.is_empty() {
+            payload["assets"] = json!(
+                assets
+                    .iter()
+                    .map(UploadedAsset::receipt_payload)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if author.kind == "agent" {
+            payload["author"] = json!({
+                "conversation_id": author.conversation_id,
+                "attempt_id": author.attempt_id,
+                "task_id": task_id,
+            });
+        }
+        let payload_hash = hash_payload(&payload);
         let ws = self.registry.open(workspace_id)?;
-        let (response, _) = ws.with_tx_post_commit(
+        let (response, _) = self.workspaces.with_command_lock(workspace_id, command_id, || ws.with_tx_post_commit(
             |tx| {
                 if let Some(receipt) = lookup_receipt(tx, command_id, "upsert_artifact", &payload_hash)? {
                     let receipt: PublicationReceipt = serde_json::from_str(&receipt)?;
@@ -177,6 +278,9 @@ impl ContentManager {
                         ..Default::default()
                     }
                 } else {
+                    if let Some(task_id) = task_id {
+                        require_task_artifact(tx, task_id, artifact_id, Some(TaskArtifactRelation::Produced))?;
+                    }
                     let existing = load_artifact(tx, workspace_id, artifact_id)?;
                     if existing.latest_rev != req.expected_rev {
                         return Err(HostError::FailedPrecondition(format!(
@@ -200,7 +304,7 @@ impl ContentManager {
                     HostError::FailedPrecondition("artifact revision limit reached".to_owned())
                 })?;
                 let storage_rel_path =
-                    publish_body(&ws, &artifact.artifact_id, creating, &req.content)?;
+                    publish_revision(&ws, &artifact.artifact_id, creating, &req.content, &assets)?;
                 artifact.latest_rev = rev;
                 artifact.title = title.to_owned();
                 artifact.updated_at_ms = now;
@@ -227,10 +331,18 @@ impl ContentManager {
                     )?;
                 }
                 tx.execute(
-                    "INSERT INTO artifact_revisions (artifact_id, rev, storage_rel_path, summary, created_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![artifact.artifact_id, rev, storage_rel_path, req.summary, now],
+                    "INSERT INTO artifact_revisions (artifact_id, rev, storage_rel_path, summary,
+                         created_at_ms, author_kind, author_conversation_id, author_attempt_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![artifact.artifact_id, rev, storage_rel_path, req.summary, now,
+                        author.kind, author.conversation_id, author.attempt_id],
                 )?;
+                for (slot, asset) in assets.iter().enumerate() {
+                    asset.insert_manifest_entry(tx, &artifact.artifact_id, rev, slot as u32)?;
+                }
+                if let Some(task_id) = task_id {
+                    link_task_artifact_in_tx(tx, task_id, &artifact.artifact_id, TaskArtifactRelation::Produced, now)?;
+                }
                 let receipt = PublicationReceipt {
                     artifact_id: artifact.artifact_id.clone(),
                     rev,
@@ -246,7 +358,7 @@ impl ContentManager {
                     tx,
                     &format!("workspace:{workspace_id}"),
                     "artifact_published",
-                    &json!({"workspace_id": workspace_id, "artifact_id": artifact.artifact_id, "rev": rev}),
+                    &json!({"workspace_id": workspace_id, "artifact_id": artifact.artifact_id, "rev": rev, "task_id": task_id}),
                 )?;
                 let revision = ArtifactRevisionRecord {
                     artifact_id: artifact.artifact_id.clone(),
@@ -255,6 +367,8 @@ impl ContentManager {
                     summary: req.summary,
                     content: req.content,
                     created_at_ms: now,
+                    author: Some(author),
+                    assets: assets.into_iter().map(|asset| asset.metadata).collect(),
                 };
                 Ok((
                     GetArtifactResponse {
@@ -270,8 +384,59 @@ impl ContentManager {
                 }
                 Ok(())
             },
-        )?;
+        ))?;
         Ok(response)
+    }
+
+    pub fn link_task_artifact(
+        &self,
+        req: LinkTaskArtifactRequest,
+    ) -> Result<LinkTaskArtifactResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
+        let relation = match req.relation.as_str() {
+            "produced" => TaskArtifactRelation::Produced,
+            "consumed" => TaskArtifactRelation::Consumed,
+            _ => {
+                return Err(HostError::InvalidArgument(
+                    "relation must be produced or consumed".to_owned(),
+                ));
+            }
+        };
+        let payload =
+            json!({"task_id": task_id, "artifact_id": artifact_id, "relation": relation.as_str()});
+        let payload_hash = hash_payload(&payload);
+        let ws = self.registry.open(workspace_id)?;
+        ws.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, "link_task_artifact", &payload_hash)?.is_some() {
+                    return Ok(None);
+                }
+                let inserted =
+                    link_task_artifact_in_tx(tx, task_id, artifact_id, relation, now_ms())?;
+                insert_receipt(tx, command_id, "link_task_artifact", &payload_hash, "{}")?;
+                if inserted {
+                    let event = append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "artifact_linked",
+                        &payload,
+                    )?;
+                    Ok(Some(event))
+                } else {
+                    Ok(None)
+                }
+            },
+            |event| {
+                if let Some(event) = event {
+                    self.events.publish_workspace(workspace_id, event.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(LinkTaskArtifactResponse { linked: true })
     }
 
     pub fn archive_artifact(
@@ -340,6 +505,68 @@ impl ContentManager {
     }
 }
 
+pub(crate) fn link_task_artifact_in_tx(
+    tx: &Connection,
+    task_id: &str,
+    artifact_id: &str,
+    relation: TaskArtifactRelation,
+    created_at_ms: i64,
+) -> Result<bool, HostError> {
+    let (task_exists, artifact_exists): (bool, bool) = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1),
+                EXISTS (SELECT 1 FROM artifacts WHERE artifact_id = ?2)",
+        params![task_id, artifact_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !task_exists {
+        return Err(HostError::NotFound(format!(
+            "task '{task_id}' was not found in the workspace"
+        )));
+    }
+    if !artifact_exists {
+        return Err(HostError::NotFound(format!(
+            "artifact '{artifact_id}' was not found in the workspace"
+        )));
+    }
+    Ok(tx.execute(
+        "INSERT INTO task_artifacts (task_id, artifact_id, relation, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (task_id, artifact_id, relation) DO NOTHING",
+        params![task_id, artifact_id, relation.as_str(), created_at_ms],
+    )? > 0)
+}
+
+fn require_task_artifact(
+    conn: &Connection,
+    task_id: &str,
+    artifact_id: &str,
+    relation: Option<TaskArtifactRelation>,
+) -> Result<(), HostError> {
+    let linked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_artifacts WHERE task_id = ?1 AND artifact_id = ?2
+                        AND (?3 IS NULL OR relation = ?3))",
+        params![
+            task_id,
+            artifact_id,
+            relation.map(TaskArtifactRelation::as_str)
+        ],
+        |row| row.get(0),
+    )?;
+    if !linked {
+        return Err(HostError::NotFound(format!(
+            "artifact '{artifact_id}' was not found in this task's scope"
+        )));
+    }
+    Ok(())
+}
+
+fn map_author(row: &Row<'_>, start: usize) -> rusqlite::Result<ArtifactRevisionAuthor> {
+    Ok(ArtifactRevisionAuthor {
+        kind: row.get(start)?,
+        conversation_id: row.get(start + 1)?,
+        attempt_id: row.get(start + 2)?,
+    })
+}
+
 fn map_artifact(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<ArtifactRecord> {
     Ok(ArtifactRecord {
         artifact_id: row.get(0)?,
@@ -376,12 +603,13 @@ fn read_artifact(
 ) -> Result<GetArtifactResponse, HostError> {
     let artifact = load_artifact(conn, ws.workspace_id(), artifact_id)?;
     let rev = if rev == 0 { artifact.latest_rev } else { rev };
-    let (storage_rel_path, summary, created_at_ms): (String, String, i64) = conn
+    let (storage_rel_path, summary, created_at_ms, author): (String, String, i64, _) = conn
         .query_row(
-            "SELECT storage_rel_path, summary, created_at_ms FROM artifact_revisions
+            "SELECT storage_rel_path, summary, created_at_ms, author_kind, author_conversation_id,
+                    author_attempt_id FROM artifact_revisions
              WHERE artifact_id = ?1 AND rev = ?2",
             params![artifact_id, rev],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, map_author(row, 3)?)),
         )
         .optional()?
         .ok_or_else(|| {
@@ -389,15 +617,7 @@ fn read_artifact(
                 "revision {rev} of artifact '{artifact_id}' was not found"
             ))
         })?;
-    let components = parse_safe_rel_path(&storage_rel_path)?;
-    if !matches!(components.as_slice(), [root, id, version, body]
-        if root == "artifacts" && id == artifact_id && is_generated_name(id, "art-")
-            && is_generated_name(version, "rev-") && body == "body")
-    {
-        return Err(HostError::FailedPrecondition(
-            "artifact revision has an invalid storage path".to_owned(),
-        ));
-    }
+    let components = revision_path_components(&storage_rel_path, artifact_id)?;
     let path = resolve_existing_file_path(ws, ws.workspace_dir(), &components)?;
     let mut content = Vec::new();
     open_regular_file_nofollow(&path)?
@@ -417,15 +637,34 @@ fn read_artifact(
             summary,
             content,
             created_at_ms,
+            author: Some(author),
+            assets: load_manifest(conn, artifact_id, rev)?,
         }),
     })
 }
 
-fn publish_body(
+fn revision_path_components(
+    storage_rel_path: &str,
+    artifact_id: &str,
+) -> Result<Vec<String>, HostError> {
+    let components = parse_safe_rel_path(storage_rel_path)?;
+    if !matches!(components.as_slice(), [root, id, version, body]
+        if root == "artifacts" && id == artifact_id && is_generated_name(id, "art-")
+            && is_generated_name(version, "rev-") && body == "body")
+    {
+        return Err(HostError::FailedPrecondition(
+            "artifact revision has an invalid storage path".to_owned(),
+        ));
+    }
+    Ok(components)
+}
+
+fn publish_revision(
     ws: &WorkspaceDb,
     artifact_id: &str,
     creating: bool,
     content: &[u8],
+    assets: &[UploadedAsset],
 ) -> Result<String, HostError> {
     let root = ws.workspace_dir().join("artifacts");
     ensure_root_dir_safe(ws, &root)?;
@@ -446,6 +685,11 @@ fn publish_body(
     let mut body = fs::File::create_new(staging.path().join("body"))?;
     body.write_all(content)?;
     body.sync_all()?;
+    for (slot, asset) in assets.iter().enumerate() {
+        let mut file = fs::File::create_new(staging.path().join(format!("asset-{slot}")))?;
+        file.write_all(&asset.content)?;
+        file.sync_all()?;
+    }
     fs::File::open(staging.path())?.sync_all()?;
     let revision_dir = format!("rev-{}", Uuid::new_v4().simple());
     fs::rename(staging.path(), parent.join(&revision_dir))?;

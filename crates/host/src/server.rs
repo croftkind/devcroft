@@ -18,12 +18,13 @@ use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
     v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
-        ArchiveArtifactRequest, ArtifactRecord, CancelAttemptRequest, CancelAttemptResponse,
-        CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest, CloseTerminalResponse,
-        ConversationSnapshot, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
-        DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse, DeleteProfileRequest,
-        DeleteProfileResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest,
-        EnqueueWorkResponse, EventEnvelope, GetArtifactRequest, GetArtifactResponse,
+        ArchiveArtifactRequest, ArtifactRecord, ArtifactUploadPart, CancelAttemptRequest,
+        CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
+        CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
+        CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
+        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceRequest,
+        DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
+        GetArtifactAssetRequest, GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse,
         GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest,
         GetTaskDiffResponse, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
         GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
@@ -69,7 +70,7 @@ use uuid::Uuid;
 
 use crate::{
     checkouts::{CheckoutIoLocks, DEFAULT_CHECKOUT_STRATEGY_ID},
-    content::ContentManager,
+    content::{ContentManager, receive_artifact_upload},
     db::{EventBus, HostDb, WorkspaceRegistry},
     error::HostError,
     inbox::InboxManager,
@@ -149,7 +150,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&event_bus),
         Arc::clone(&checkout_io_locks),
     );
-    let mcp_server = McpServer::new(Arc::clone(&workspace_manager));
+    let mcp_server = McpServer::new(Arc::clone(&workspace_manager), Arc::clone(&content_manager));
     let orchestrator = Orchestrator::new(
         host_id.clone(),
         Arc::clone(&registry),
@@ -1149,6 +1150,24 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
             .await
     }
 
+    async fn upsert_artifact_with_assets(
+        &self,
+        request: Request<tonic::Streaming<ArtifactUploadPart>>,
+    ) -> Result<Response<GetArtifactResponse>, Status> {
+        let (req, assets) = receive_artifact_upload(request.into_inner()).await?;
+        self.execute(move |manager| manager.upsert_artifact_with_assets(req, assets))
+            .await
+    }
+
+    async fn get_artifact_asset(
+        &self,
+        request: Request<GetArtifactAssetRequest>,
+    ) -> Result<Response<GetArtifactAssetResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_artifact_asset(&req))
+            .await
+    }
+
     async fn archive_artifact(
         &self,
         request: Request<ArchiveArtifactRequest>,
@@ -1160,11 +1179,11 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
 
     async fn link_task_artifact(
         &self,
-        _request: Request<LinkTaskArtifactRequest>,
+        request: Request<LinkTaskArtifactRequest>,
     ) -> Result<Response<LinkTaskArtifactResponse>, Status> {
-        Err(Status::unimplemented(
-            "Artifacts are scheduled for Milestone 3",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.link_task_artifact(req))
+            .await
     }
 
     async fn list_pull_requests(

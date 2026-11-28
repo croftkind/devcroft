@@ -9,22 +9,24 @@ use devcroft_next_client::{HostClient, Paths, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AddWorkspaceRepoRequest, AnswerRequestRequest, ArchiveArtifactRequest,
-        ArtifactRevisionSummary, AttemptStatus, CleanupTaskRequest, CloseTerminalRequest,
-        ConversationKind, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
-        DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest, FileScope,
+        AddWorkspaceRepoRequest, AnswerRequestRequest, ArchiveArtifactRequest, ArtifactAsset,
+        ArtifactRevisionAuthor, ArtifactRevisionSummary, ArtifactUploadHeader, ArtifactUploadPart,
+        AttemptStatus, CleanupTaskRequest, CloseTerminalRequest, ConversationKind,
+        CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest, DeleteProfileRequest,
+        DeleteWorkspaceRequest, EnqueueWorkRequest, FileScope, GetArtifactAssetRequest,
         GetArtifactRequest, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
         GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
-        GetWorkspaceRequest, HealthRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
-        ListConversationsRequest, ListFilesRequest, ListInboxRequest, ListProfilesRequest,
-        ListProviderModelsRequest, ListTerminalsRequest, ListWorkspacesRequest,
-        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
-        ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
-        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+        GetWorkspaceRequest, HealthRequest, LinkTaskArtifactRequest, ListArtifactRevisionsRequest,
+        ListArtifactsRequest, ListConversationsRequest, ListFilesRequest, ListInboxRequest,
+        ListProfilesRequest, ListProviderModelsRequest, ListTerminalsRequest,
+        ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput,
+        ProviderKind, ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
         SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode,
         TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpdateTaskStateRequest,
         UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
-        terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
+        artifact_upload_part::Part as UploadPart, terminal_input::Payload as InputPayload,
+        terminal_output::Payload as OutputPayload,
     },
 };
 use tokio_stream::StreamExt;
@@ -3669,7 +3671,7 @@ for line in sys.stdin:
     assert_eq!(logs[0]["sandbox"], "read-only");
     assert_eq!(logs[0]["init_status"], 200);
     assert_eq!(logs[0]["notif_status"], 202);
-    assert_eq!(logs[0]["tool_count"], 6);
+    assert_eq!(logs[0]["tool_count"], 10);
     assert_eq!(logs[0]["refresh_stale"], false);
     assert_eq!(logs[0]["checkout_oid"], feature_mcp_oid);
     assert_eq!(logs[0]["task_id"], logs[0]["task_dup_id"]);
@@ -3980,8 +3982,12 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
         .unwrap()
         .execute_batch(
             "BEGIN;
+             DROP TABLE artifact_revision_assets;
+             ALTER TABLE artifact_revisions DROP COLUMN author_kind;
+             ALTER TABLE artifact_revisions DROP COLUMN author_conversation_id;
+             ALTER TABLE artifact_revisions DROP COLUMN author_attempt_id;
              ALTER TABLE artifacts DROP COLUMN archived_at_ms;
-             DELETE FROM schema_migrations WHERE version = 2;
+             DELETE FROM schema_migrations WHERE version IN (2, 3);
              COMMIT;",
         )
         .unwrap();
@@ -4005,12 +4011,17 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
         workspace_id: workspace_id.clone(),
         artifact_id: first.artifact_id.clone(),
     };
+    let legacy_author = ArtifactRevisionAuthor {
+        kind: "unknown".to_owned(),
+        ..Default::default()
+    };
     let expected_history: Vec<_> = [&second, &first]
         .into_iter()
         .map(|revision| ArtifactRevisionSummary {
             rev: revision.rev,
             summary: revision.summary.clone(),
             created_at_ms: revision.created_at_ms,
+            author: Some(legacy_author.clone()),
         })
         .collect();
     assert_eq!(
@@ -4108,7 +4119,8 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
             .revisions,
         expected_history
     );
-    for revision in [first, second] {
+    for mut revision in [first, second] {
+        revision.author = Some(legacy_author.clone());
         let reopened = content
             .get_artifact(GetArtifactRequest {
                 workspace_id: workspace_id.clone(),
@@ -4121,6 +4133,394 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
         assert_eq!(reopened.artifact.unwrap(), archived);
         assert_eq!(reopened.revision.unwrap(), revision);
     }
+}
+
+#[tokio::test]
+async fn grpc_artifact_asset_transfer_is_bounded_and_revision_scoped() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let guard = ChildGuard(Some(child));
+    let profile_id = create_default_profile(&client, "Asset Profile").await;
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let workspace_id = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "create-asset-workspace".to_owned(),
+            profile_id,
+            name: "Asset Workspace".to_owned(),
+            clone_urls,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut content = client.content_service();
+    let publish = UpsertArtifactRequest {
+        command_id: "publish-assets".to_owned(),
+        workspace_id: workspace_id.clone(),
+        title: "Status".to_owned(),
+        mime_type: "text/html".to_owned(),
+        content: b"<img src='images/status.png'>".to_vec(),
+        ..Default::default()
+    };
+    let large = vec![b'x'; 2 * 1024 * 1024];
+    let asset = ArtifactAsset {
+        logical_path: "images/status.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        size_bytes: large.len() as u32,
+    };
+    let other = ArtifactAsset {
+        logical_path: "images/detail.png".to_owned(),
+        ..asset.clone()
+    };
+    let css = ArtifactAsset {
+        logical_path: "main.css".to_owned(),
+        mime_type: "text/css".to_owned(),
+        size_bytes: 1,
+    };
+    let upload = |request, assets| ArtifactUploadPart {
+        part: Some(UploadPart::Header(ArtifactUploadHeader {
+            artifact: Some(request),
+            assets,
+        })),
+    };
+    let chunk = |bytes: &[u8]| ArtifactUploadPart {
+        part: Some(UploadPart::Chunk(bytes.to_vec())),
+    };
+    let manifest = vec![asset.clone(), other.clone(), css.clone()];
+    let mut parts = vec![upload(publish.clone(), manifest)];
+    parts.extend(large.chunks(256 * 1024).map(chunk));
+    parts.extend(large.chunks(256 * 1024).map(chunk));
+    parts.push(chunk(b" "));
+    let first = content
+        .upsert_artifact_with_assets(tokio_stream::iter(parts.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(first.assets, vec![other, asset.clone(), css]);
+    assert_eq!(first.author.as_ref().unwrap().kind, "user");
+    assert_eq!(
+        content
+            .upsert_artifact_with_assets(tokio_stream::iter(parts))
+            .await
+            .unwrap()
+            .into_inner()
+            .revision
+            .unwrap(),
+        first
+    );
+
+    let update = UpsertArtifactRequest {
+        command_id: "update-assets".to_owned(),
+        artifact_id: first.artifact_id.clone(),
+        expected_rev: first.rev,
+        content: b"<p>Next revision</p>".to_vec(),
+        ..publish
+    };
+    let latest = GetArtifactRequest {
+        workspace_id: workspace_id.clone(),
+        artifact_id: first.artifact_id.clone(),
+        rev: 0,
+    };
+    for invalid_manifest in [
+        vec![ArtifactAsset {
+            logical_path: "images/../main.png".to_owned(),
+            ..asset.clone()
+        }],
+        vec![ArtifactAsset {
+            mime_type: "text/html".to_owned(),
+            ..asset.clone()
+        }],
+        vec![ArtifactAsset {
+            size_bytes: asset.size_bytes + 1,
+            ..asset.clone()
+        }],
+        vec![
+            asset.clone(),
+            ArtifactAsset {
+                logical_path: "IMAGES/STATUS.PNG".to_owned(),
+                ..asset.clone()
+            },
+        ],
+        vec![asset.clone()],
+    ] {
+        let partial = vec![
+            upload(update.clone(), invalid_manifest),
+            chunk(b"incomplete"),
+        ];
+        assert_eq!(
+            content
+                .upsert_artifact_with_assets(tokio_stream::iter(partial))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+    }
+    assert_eq!(
+        content
+            .get_artifact(latest.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .revision
+            .unwrap(),
+        first
+    );
+    let read = GetArtifactAssetRequest {
+        workspace_id,
+        artifact_id: first.artifact_id.clone(),
+        rev: first.rev,
+        logical_path: asset.logical_path.clone(),
+    };
+    assert_eq!(
+        content
+            .get_artifact_asset(GetArtifactAssetRequest {
+                rev: 0,
+                ..read.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+    let second = content
+        .upsert_artifact(update)
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(second.rev, first.rev + 1);
+    assert!(second.assets.is_empty());
+    drop(guard);
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let mut content = client.content_service();
+    let stored = content
+        .get_artifact_asset(read.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stored.asset.unwrap(), asset);
+    assert_eq!(stored.content, large);
+    assert_eq!(
+        content
+            .get_artifact_asset(GetArtifactAssetRequest {
+                rev: second.rev,
+                ..read.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+    let body = fixture
+        .root
+        .join("workspaces")
+        .join(&read.workspace_id)
+        .join(&first.storage_rel_path);
+    fs::write(body.with_file_name("unlisted.css"), b"private").unwrap();
+    assert_eq!(
+        content
+            .get_artifact_asset(GetArtifactAssetRequest {
+                logical_path: "unlisted.css".to_owned(),
+                ..read.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+    let stored_asset = body.with_file_name("asset-1");
+    fs::remove_file(&stored_asset).unwrap();
+    std::os::unix::fs::symlink(body.with_file_name("unlisted.css"), &stored_asset).unwrap();
+    assert_eq!(
+        content.get_artifact_asset(read).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+}
+
+#[tokio::test]
+async fn grpc_artifact_task_links_use_the_same_rules_as_promotion() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let profile_id = create_default_profile(&client, "Link Profile").await;
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let mut workspaces = client.workspace_service();
+    let mut content = client.content_service();
+    let workspace = |name: &str| CreateWorkspaceRequest {
+        command_id: format!("create-{name}"),
+        profile_id: profile_id.clone(),
+        name: name.to_owned(),
+        clone_urls: clone_urls.clone(),
+        ..Default::default()
+    };
+    let workspace_id = workspaces
+        .create_workspace(workspace("Artifact Link Workspace"))
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let other_workspace = workspaces
+        .create_workspace(workspace("Foreign Artifact Workspace"))
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let publish = |workspace_id: &str| UpsertArtifactRequest {
+        command_id: "publish".to_owned(),
+        workspace_id: workspace_id.to_owned(),
+        title: "Plan".to_owned(),
+        mime_type: "text/markdown".to_owned(),
+        content: b"# Plan".to_vec(),
+        ..Default::default()
+    };
+    let artifact_id = content
+        .upsert_artifact(publish(&workspace_id))
+        .await
+        .unwrap()
+        .into_inner()
+        .artifact
+        .unwrap()
+        .artifact_id;
+    let foreign_id = content
+        .upsert_artifact(publish(&other_workspace))
+        .await
+        .unwrap()
+        .into_inner()
+        .artifact
+        .unwrap()
+        .artifact_id;
+    let promote = CreateTaskRequest {
+        command_id: "promote-artifact".to_owned(),
+        workspace_id: workspace_id.clone(),
+        title: "Implement plan".to_owned(),
+        artifact_ids: vec![artifact_id.clone(), artifact_id.clone()],
+        ..Default::default()
+    };
+    let task = workspaces
+        .create_task(promote.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task.artifacts.len(), 1);
+    assert_eq!(task.artifacts[0].relation, "consumed");
+    let task_id = task.summary.unwrap().task_id;
+    let link = LinkTaskArtifactRequest {
+        command_id: "link-output".to_owned(),
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+        artifact_id: artifact_id.clone(),
+        relation: "produced".to_owned(),
+    };
+    for command_id in ["link-output", "link-output", "link-output-again"] {
+        assert!(
+            content
+                .link_task_artifact(LinkTaskArtifactRequest {
+                    command_id: command_id.to_owned(),
+                    ..link.clone()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .linked
+        );
+    }
+    let task = workspaces
+        .get_task(GetTaskRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut relations: Vec<_> = task
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.relation.as_str())
+        .collect();
+    relations.sort_unstable();
+    assert_eq!(relations, ["consumed", "produced"]);
+    let list = content
+        .list_artifacts(ListArtifactsRequest {
+            workspace_id: workspace_id.clone(),
+            task_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(list.artifacts.len(), 1);
+    assert_eq!(list.artifacts[0].artifact_id, artifact_id);
+
+    for foreign_link in [
+        LinkTaskArtifactRequest {
+            artifact_id: foreign_id.clone(),
+            ..link.clone()
+        },
+        LinkTaskArtifactRequest {
+            workspace_id: other_workspace,
+            artifact_id: foreign_id.clone(),
+            ..link.clone()
+        },
+    ] {
+        assert_eq!(
+            content
+                .link_task_artifact(LinkTaskArtifactRequest {
+                    command_id: "foreign-link".to_owned(),
+                    ..foreign_link
+                })
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::NotFound
+        );
+    }
+    assert_eq!(
+        content
+            .link_task_artifact(LinkTaskArtifactRequest {
+                relation: "mentioned".to_owned(),
+                ..link
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(
+        workspaces
+            .create_task(CreateTaskRequest {
+                command_id: "foreign-promotion".to_owned(),
+                artifact_ids: vec![foreign_id],
+                ..promote
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+    assert_eq!(
+        workspaces
+            .get_workspace(GetWorkspaceRequest { workspace_id })
+            .await
+            .unwrap()
+            .into_inner()
+            .tasks
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -6202,7 +6602,15 @@ for line in sys.stdin:
         );
         assert_eq!(e["leaked_secret"], false);
         assert_eq!(e["has_manifest_header"], true);
-        assert_eq!(e["tool_names"], serde_json::json!(["read_task_diff"]));
+        assert_eq!(
+            e["tool_names"],
+            serde_json::json!([
+                "read_task_diff",
+                "list_artifacts",
+                "read_artifact",
+                "read_artifact_asset"
+            ])
+        );
         assert_eq!(e["diff_ok"], true);
         assert_eq!(
             e["diff_repo_names"],

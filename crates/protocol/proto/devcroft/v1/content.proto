@@ -84,6 +84,21 @@ message ArtifactRevisionRecord {
   string summary = 4;
   bytes content = 5;
   int64 created_at_ms = 6;
+  ArtifactRevisionAuthor author = 7;
+  repeated ArtifactAsset assets = 8;
+}
+
+message ArtifactRevisionAuthor {
+  // `user`, `agent`, or `unknown` for revisions stored before authorship was recorded.
+  string kind = 1;
+  string conversation_id = 2;
+  string attempt_id = 3;
+}
+
+message ArtifactAsset {
+  string logical_path = 1;
+  string mime_type = 2;
+  uint32 size_bytes = 3;
 }
 
 message ListArtifactsRequest {
@@ -117,6 +132,7 @@ message ArtifactRevisionSummary {
   int32 rev = 1;
   string summary = 2;
   int64 created_at_ms = 3;
+  ArtifactRevisionAuthor author = 4;
 }
 
 message ListArtifactRevisionsResponse {
@@ -137,6 +153,33 @@ message UpsertArtifactRequest {
   int32 expected_rev = 9;
 }
 
+message ArtifactUploadHeader {
+  UpsertArtifactRequest artifact = 1;
+  // Send each asset's bytes in manifest order. A revision owns its entire manifest.
+  repeated ArtifactAsset assets = 2;
+}
+
+message ArtifactUploadPart {
+  // Send one header, then chunks of up to 256 KiB without crossing asset boundaries.
+  oneof part {
+    ArtifactUploadHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message GetArtifactAssetRequest {
+  string workspace_id = 1;
+  string artifact_id = 2;
+  // Assets always require an exact, positive revision.
+  int32 rev = 3;
+  string logical_path = 4;
+}
+
+message GetArtifactAssetResponse {
+  ArtifactAsset asset = 1;
+  bytes content = 2;
+}
+
 message ArchiveArtifactRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -152,6 +195,7 @@ message LinkTaskArtifactRequest {
 }
 
 message LinkTaskArtifactResponse {
+  // True when the requested relation exists after the call, including on replay.
   bool linked = 1;
 }
 
@@ -257,6 +301,8 @@ service WorkspaceContentService {
   rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
   rpc ListArtifactRevisions(ListArtifactRevisionsRequest) returns (ListArtifactRevisionsResponse);
   rpc UpsertArtifact(UpsertArtifactRequest) returns (GetArtifactResponse);
+  rpc UpsertArtifactWithAssets(stream ArtifactUploadPart) returns (GetArtifactResponse);
+  rpc GetArtifactAsset(GetArtifactAssetRequest) returns (GetArtifactAssetResponse);
   rpc ArchiveArtifact(ArchiveArtifactRequest) returns (ArtifactRecord);
   rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
   rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);

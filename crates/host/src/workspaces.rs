@@ -31,6 +31,7 @@ use crate::{
         inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
         strategy_by_id, sync_discovery_repo,
     },
+    content::{TaskArtifactRelation, link_task_artifact_in_tx},
     db::{
         EventBus, HostDb, WORKSPACE_CREATION_MARKER, WORKSPACE_DB_FILE, WorkspaceDb,
         WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
@@ -375,7 +376,7 @@ impl WorkspaceManager {
     /// `mcp:<attempt_id>:<tool_call_id>` namespace across repositories, so repo locks alone would
     /// let two conflicting calls both mutate Git before one loses the receipt insert. Always taken
     /// before (outside) `workspace_repo_locks`.
-    fn with_command_lock<R>(
+    pub(crate) fn with_command_lock<R>(
         &self,
         workspace_id: &str,
         command_id: &str,
@@ -2485,15 +2486,8 @@ impl WorkspaceManager {
                         }
 
                         for artifact_id in &req.artifact_ids {
-                            let artifact_id = artifact_id.trim();
-                            if artifact_id.is_empty() {
-                                continue;
-                            }
-                            tx.execute(
-                                "INSERT OR IGNORE INTO task_artifacts (task_id, artifact_id, relation, created_at_ms)
-                                 VALUES (?1, ?2, 'consumed', ?3)",
-                                params![task_id, artifact_id, now],
-                            )?;
+                            let artifact_id = require_text(artifact_id, "artifact_id is required")?;
+                            link_task_artifact_in_tx(tx, &task_id, artifact_id, TaskArtifactRelation::Consumed, now)?;
                         }
 
                         let evt = append_stream_event(

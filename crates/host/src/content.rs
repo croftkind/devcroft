@@ -28,6 +28,10 @@ use crate::{
 };
 
 mod artifacts;
+pub(crate) use artifacts::{
+    TaskArtifactRelation, link_task_artifact_in_tx, prepare_artifact_assets,
+    receive_artifact_upload,
+};
 
 /// Optional test hooks allowing deterministic concurrency and crash-recovery tests of `SaveFile`.
 #[doc(hidden)]

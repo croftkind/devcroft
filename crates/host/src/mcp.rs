@@ -20,10 +20,13 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    content::ContentManager,
     error::HostError,
     orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
     workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
+
+mod artifacts;
 
 pub const DEVCROFT_MCP_SERVER_NAME: &str = "devcroft";
 pub const DEFAULT_MCP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -163,6 +166,7 @@ struct InFlightCallGuard {
     server: Arc<McpServer>,
     conversation_id: String,
     context: McpAttemptContext,
+    attempt_scoped: bool,
 }
 
 impl Drop for InFlightCallGuard {
@@ -177,6 +181,7 @@ impl Drop for InFlightCallGuard {
 
 pub struct McpServer {
     workspaces: Arc<WorkspaceManager>,
+    content: Arc<ContentManager>,
     orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
@@ -185,9 +190,10 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    pub fn new(workspaces: Arc<WorkspaceManager>) -> Arc<Self> {
+    pub fn new(workspaces: Arc<WorkspaceManager>, content: Arc<ContentManager>) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
+            content,
             orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
@@ -556,6 +562,7 @@ impl McpServer {
                     server: Arc::clone(self),
                     conversation_id: ctx.conversation_id.clone(),
                     context: ctx,
+                    attempt_scoped: true,
                 })
             }
             TokenScope::Session {
@@ -589,6 +596,7 @@ impl McpServer {
                         task_id,
                         attempt_id: active_attempt_id,
                     },
+                    attempt_scoped: false,
                 })
             }
         }
@@ -729,7 +737,10 @@ impl McpServer {
                 }),
             ),
             "tools/list" => {
-                let tools = tools_for_conversation_kind(&guard.context.conversation_kind);
+                let tools = tools_for_conversation_kind(
+                    &guard.context.conversation_kind,
+                    guard.attempt_scoped,
+                );
                 jsonrpc_http_response(
                     200,
                     "OK",
@@ -777,6 +788,16 @@ impl McpServer {
                         }),
                     );
                 }
+                if tool_name == "publish_artifact" && !guard.attempt_scoped {
+                    return jsonrpc_http_response(
+                        200,
+                        "OK",
+                        Some(token.to_owned()),
+                        json!({"jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32601, "message": "publish_artifact requires an attempt-scoped lease"
+                        }}),
+                    );
+                }
 
                 let arguments = params
                     .get("arguments")
@@ -800,6 +821,7 @@ impl McpServer {
 
                 let tool_call_id = extract_tool_call_id(&params, &arguments, &id);
                 let workspaces = Arc::clone(&self.workspaces);
+                let content = Arc::clone(&self.content);
                 let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
                 let tool_name_owned = tool_name.to_owned();
@@ -836,6 +858,7 @@ impl McpServer {
                         }
                         execute_mcp_tool(
                             &workspaces,
+                            &content,
                             orchestrator.as_deref(),
                             &ctx,
                             &tool_name_owned,
@@ -968,6 +991,10 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "sync_repo",
             "checkout_ref",
             "create_task",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
         ],
         "task_main" => &[
             "query_repo_index",
@@ -976,14 +1003,27 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "start_review",
             "list_child_threads",
             "read_child_result",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
         ],
         "task_child" => &[
             "query_repo_index",
             "acquire_repo_write_lock",
             "report_progress",
             "report_blocker",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
         ],
-        "task_review" => &["read_task_diff"],
+        "task_review" => &[
+            "read_task_diff",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+        ],
         _ => &[],
     }
 }
@@ -992,15 +1032,19 @@ fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool {
     allowed_tool_names(conversation_kind).contains(&tool_name)
 }
 
-fn tools_for_conversation_kind(conversation_kind: &str) -> Vec<Value> {
+fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) -> Vec<Value> {
     allowed_tool_names(conversation_kind)
         .iter()
+        .filter(|&&name| attempt_scoped || name != "publish_artifact")
         .map(|name| tool_schema(name))
         .collect()
 }
 
 fn tool_schema(name: &str) -> Value {
     match name {
+        "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
+            artifacts::tool_schema(name)
+        }
         "query_repo_index" => json!({
             "name": "query_repo_index",
             "description": "Read the workspace Repository Index markdown, staleness status, and live branch/commit head for each active workspace repository.",
@@ -1455,6 +1499,7 @@ fn tool_schema(name: &str) -> Value {
 
 fn execute_mcp_tool(
     workspaces: &WorkspaceManager,
+    content: &ContentManager,
     orchestrator: Option<&Orchestrator>,
     ctx: &McpAttemptContext,
     tool_name: &str,
@@ -1465,6 +1510,9 @@ fn execute_mcp_tool(
     // same call ID for a different tool or different arguments produces `command_conflict`.
     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
     match tool_name {
+        "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
+            artifacts::execute(content, ctx, tool_name, args, shared_command_id)
+        }
         "query_repo_index" => {
             let result = workspaces.query_repo_index(&ctx.workspace_id)?;
             serde_json::to_value(result).map_err(|err| HostError::Internal(err.into()))

@@ -192,6 +192,7 @@ name = "devcroft-next-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "devcroft-next-agent-runtime",
  "devcroft-next-client",

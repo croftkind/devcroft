@@ -16,6 +16,7 @@ use crate::{
 
 const WORKSPACE_SCHEMA_V1: &str = include_str!("../../migrations/workspace_0001.sql");
 const WORKSPACE_SCHEMA_V2: &str = include_str!("../../migrations/workspace_0002.sql");
+const WORKSPACE_SCHEMA_V3: &str = include_str!("../../migrations/workspace_0003.sql");
 
 #[derive(Debug, Clone)]
 pub struct AttemptCheckpointRow {
@@ -62,6 +63,7 @@ impl WorkspaceDb {
         let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
         apply_migration(&migration, 2, WORKSPACE_SCHEMA_V2)?;
+        apply_migration(&migration, 3, WORKSPACE_SCHEMA_V3)?;
         migration.commit()?;
         Ok(Self {
             workspace_id: workspace_id.into(),

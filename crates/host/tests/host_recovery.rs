@@ -31,12 +31,12 @@ use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
     CleanupTaskRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
     CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
-    FileScope, GetConversationRequest, GetTaskDiffRequest, GetTaskRequest, ListInboxRequest,
-    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    FileScope, GetConversationRequest, GetTaskDiffRequest, GetTaskRequest, ListArtifactsRequest,
+    ListInboxRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
     ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
     SubscribeEventsRequest, TaskDiffMode, TerminalScope, UpdateTaskStateRequest,
-    UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+    UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -99,7 +99,7 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         );
-        let mcp = McpServer::new(Arc::clone(&workspaces));
+        let mcp = McpServer::new(Arc::clone(&workspaces), Arc::clone(&content));
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
             Arc::clone(&registry),
@@ -5293,6 +5293,277 @@ async fn mcp_post_json(
     (status, body)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
+    use tokio::io::AsyncWriteExt;
+
+    let harness = HostHarness::new();
+    let addr = harness.mcp.start().await.unwrap();
+    let (profile_id, _) = create_scripted_profile(&harness);
+    let workspace_id = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "create-mcp-artifact-workspace".to_owned(),
+            profile_id,
+            name: "MCP Artifacts".to_owned(),
+            clone_urls: harness.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "create-mcp-artifact-task".to_owned(),
+            workspace_id: workspace_id.clone(),
+            title: "Produce a report".to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let conversation_id = task.main_conversation_id;
+    let context = McpAttemptContext {
+        workspace_id: workspace_id.clone(),
+        conversation_id: conversation_id.clone(),
+        conversation_kind: "task_main".to_owned(),
+        task_id: Some(task_id.clone()),
+        attempt_id: "artifact-attempt-a".to_owned(),
+    };
+    let lease_a = harness.mcp.register_attempt(context.clone()).unwrap();
+    let list = ListArtifactsRequest {
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+        include_archived: false,
+    };
+    let create = json!({
+        "tool_call_id": "publish-report", "title": "Task report", "mime_type": "text/html", "content": "<p>Report</p>",
+        "assets": [{"logical_path": "report.css", "mime_type": "text/css", "content_base64": "cHt9"}]
+    });
+    let call = |id, name, arguments| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}
+        })
+    };
+    let ws = harness.registry.open(&workspace_id).unwrap();
+    ws.with_conn(|conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER fail_produced_link BEFORE INSERT ON task_artifacts
+            BEGIN SELECT RAISE(ABORT, 'test link failure'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let (_, failed) = mcp_post_json(
+        addr,
+        &lease_a.token,
+        call(1, "publish_artifact", create.clone()),
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert!(
+        harness
+            .content
+            .list_artifacts(&ListArtifactsRequest {
+                task_id: String::new(),
+                ..list.clone()
+            })
+            .unwrap()
+            .artifacts
+            .is_empty()
+    );
+    ws.with_conn(|conn| {
+        conn.execute_batch("DROP TRIGGER fail_produced_link")?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Send the call and close the client before reading the result.
+    let body = serde_json::to_vec(&call(2, "publish_artifact", create.clone())).unwrap();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(format!("POST /mcp/{} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", lease_a.token, lease_a.token, body.len()).as_bytes()).await.unwrap();
+    stream.write_all(&body).await.unwrap();
+    stream.shutdown().await.unwrap();
+    drop(stream);
+    let artifact_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(artifact) = harness
+                .content
+                .list_artifacts(&list)
+                .unwrap()
+                .artifacts
+                .into_iter()
+                .next()
+            {
+                break artifact.artifact_id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (_, replayed) =
+        mcp_post_json(addr, &lease_a.token, call(3, "publish_artifact", create)).await;
+    let publication = &replayed["result"]["structuredContent"];
+    assert_eq!(replayed["result"]["isError"], false);
+    assert_eq!(publication["artifact"]["artifact_id"], artifact_id);
+    assert_eq!(
+        publication["artifact"]["created_by_conversation_id"],
+        conversation_id
+    );
+    assert_eq!(publication["revision"]["rev"], 1);
+    assert_eq!(
+        publication["revision"]["author"],
+        json!({
+            "kind": "agent", "conversation_id": conversation_id, "attempt_id": lease_a.attempt_id
+        })
+    );
+    let published_event_count = ws
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM stream_events WHERE kind = 'artifact_published'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(published_event_count, 1);
+    let task = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(task.artifacts.len(), 1);
+    assert_eq!(task.artifacts[0].relation, "produced");
+
+    harness
+        .mcp
+        .fence_attempt_immediate(&conversation_id, &lease_a.attempt_id, true);
+    let lease_b = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            attempt_id: "artifact-attempt-b".to_owned(),
+            ..context.clone()
+        })
+        .unwrap();
+    let revise = json!({
+        "tool_call_id": "publish-report", "artifact_id": artifact_id, "expected_rev": 1,
+        "title": "Task report", "mime_type": "text/html", "content": "<p>Revised</p>"
+    });
+    let (status, fenced) = mcp_post_json(
+        addr,
+        &lease_a.token,
+        call(4, "publish_artifact", revise.clone()),
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(fenced["error"]["code"], -32001);
+    assert_eq!(
+        harness.content.list_artifacts(&list).unwrap().artifacts[0].latest_rev,
+        1
+    );
+    let session = harness.mcp.register_session(
+        &workspace_id,
+        &conversation_id,
+        "task_main",
+        Some(task_id.clone()),
+    );
+    let (_, denied) = mcp_post_json(
+        addr,
+        &session.token,
+        call(5, "publish_artifact", revise.clone()),
+    )
+    .await;
+    assert_eq!(denied["error"]["code"], -32601);
+    let (_, revised) = mcp_post_json(
+        addr,
+        &lease_b.token,
+        call(6, "publish_artifact", revise.clone()),
+    )
+    .await;
+    assert_eq!(revised["result"]["structuredContent"]["revision"]["rev"], 2);
+    assert_eq!(
+        revised["result"]["structuredContent"]["revision"]["author"]["attempt_id"],
+        lease_b.attempt_id
+    );
+
+    let unlinked_id = harness
+        .content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "unrelated-artifact".to_owned(),
+            workspace_id: workspace_id.clone(),
+            title: "Other report".to_owned(),
+            mime_type: "text/html".to_owned(),
+            content: b"<p>Other</p>".to_vec(),
+            ..Default::default()
+        })
+        .unwrap()
+        .artifact
+        .unwrap()
+        .artifact_id;
+    let review = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            conversation_id: "report-review".to_owned(),
+            conversation_kind: "task_review".to_owned(),
+            attempt_id: "report-review-attempt".to_owned(),
+            ..context
+        })
+        .unwrap();
+    let (_, listed) =
+        mcp_post_json(addr, &review.token, call(7, "list_artifacts", json!({}))).await;
+    let entries = listed["result"]["structuredContent"]["artifacts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["artifact_id"], artifact_id);
+    let (_, read) = mcp_post_json(
+        addr,
+        &review.token,
+        call(
+            8,
+            "read_artifact",
+            json!({"artifact_id": artifact_id, "rev": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        read["result"]["structuredContent"]["revision"]["content"],
+        "<p>Report</p>"
+    );
+    let (_, asset) = mcp_post_json(
+        addr,
+        &review.token,
+        call(
+            9,
+            "read_artifact_asset",
+            json!({"artifact_id": artifact_id, "rev": 1, "logical_path": "report.css"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        asset["result"]["structuredContent"]["content_base64"],
+        "cHt9"
+    );
+    let (_, out_of_scope) = mcp_post_json(
+        addr,
+        &review.token,
+        call(10, "read_artifact", json!({"artifact_id": unlinked_id})),
+    )
+    .await;
+    assert_eq!(
+        out_of_scope["result"]["structuredContent"]["error"]["code"],
+        "not_found"
+    );
+    let (_, denied) =
+        mcp_post_json(addr, &review.token, call(11, "publish_artifact", revise)).await;
+    assert_eq!(denied["error"]["code"], -32601);
+}
+
 fn git_in(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -5572,6 +5843,10 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             "sync_repo",
             "checkout_ref",
             "create_task",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
         ]
     );
 
@@ -5607,6 +5882,10 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             "start_review",
             "list_child_threads",
             "read_child_result",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
         ]
     );
     let (_, tm_denied) = mcp_post_json(
@@ -5793,6 +6072,11 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             903,
             "create_task",
             json!({ "title": "Cross-tool reuse must fail", "tool_call_id": "tc-sync-1" }),
+        ),
+        (
+            904,
+            "publish_artifact",
+            json!({ "title": "Cross-tool reuse must fail", "mime_type": "text/markdown", "content": "# Conflict", "tool_call_id": "tc-sync-1" }),
         ),
     ] {
         let (_, cross_conflict) = mcp_post_json(
@@ -13797,7 +14081,15 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(rev_tool_names, vec!["read_task_diff"]);
+    assert_eq!(
+        rev_tool_names,
+        vec![
+            "read_task_diff",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset"
+        ]
+    );
 
     let (diff_status, diff_body) = mcp_post_json(
         mcp_addr,
