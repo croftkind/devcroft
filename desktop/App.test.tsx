@@ -1315,6 +1315,7 @@ test("connects to host, renders task main with fixed provider pill, approval car
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("Run cargo test in api");
+  await app.waitFor("Waiting for your approval or answer…");
   expect(app.shows("label:Fixed thread provider: Codex Work")).toBe(true);
 
   await app.press("label:Allow request");
@@ -1469,7 +1470,17 @@ test("streams live text_delta events and supports retrying a failed request", as
   await app.press("label:Retry last request");
   expect(state.calls.some((c) => c.name === "ThreadHost.retryAttempt")).toBe(true);
 
-  // Emit a live streaming delta over the workspace event channel.
+  state.conversations["conv-task-1"].attempts[0].status = "running";
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "workspace:ws-1",
+    kind: "attempt_started",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Working…");
+  await app.waitFor("label:Cancel active run");
+
   await app.host.send("devcroft:event", {
     seq: 0,
     scope: "conversation:conv-task-1",
@@ -1478,6 +1489,7 @@ test("streams live text_delta events and supports retrying a failed request", as
     resnapshotRequired: false,
   });
   await app.waitFor("Streaming live output");
+  await app.waitFor("Responding…");
 });
 
 test("auto-reloads clean TaskEditor buffer on lock release and shows conflict banner for dirty draft", async () => {

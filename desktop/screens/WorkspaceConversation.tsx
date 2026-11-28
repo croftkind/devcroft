@@ -1,4 +1,4 @@
-import { Scroll, Text, View, computed, effect, signal, type InputRef, type ScrollRef } from "nsh";
+import { Scroll, Text, View, computed, effect, signal, untracked, type InputRef, type ScrollRef } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type {
   AttemptDto,
@@ -473,7 +473,7 @@ function TimelineEntry(props: {
 
   return (
     <View class={`gap-2 border-b border-[#242428] last:border-transparent ${props.compact ? "py-2.5" : "py-4"}`}>
-      <View class="flex-row items-center gap-2">
+      <View class={`${isUser ? "flex-row-reverse" : "flex-row"} items-center gap-2`}>
         <View
           class={`h-6 w-6 shrink-0 items-center justify-center border ${
             isUser
@@ -491,7 +491,7 @@ function TimelineEntry(props: {
             <Icon name="spark" size={13} color="#da875f" />
           )}
         </View>
-        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
+        <View class={`min-w-0 flex-1 ${isUser ? "flex-row-reverse" : "flex-row"} flex-wrap items-center gap-x-2 gap-y-0.5`}>
           <Text class="text-[13.5px] font-semibold text-[#ebebef]">
             {isUser ? "You" : isSystem ? "System" : props.providerName || "Devcroft"}
           </Text>
@@ -500,20 +500,22 @@ function TimelineEntry(props: {
             {props.item.kind && props.item.kind !== "message" ? ` · ${props.item.kind}` : ""}
           </Text>
         </View>
-        {props.request?.model ? (
+        {!isUser && props.request?.model ? (
           <Text class="shrink-0 rounded-md border border-[#27272c] bg-[#151518] px-1.5 py-0.5 font-mono text-[10px] text-[#9696a1]">
             {props.request.model}{props.request.effort ? ` · ${props.request.effort}` : ""}
           </Text>
         ) : null}
       </View>
 
-      <View class="gap-2 pl-8">
+      <View class={isUser ? "max-w-[85%] self-end gap-2 pr-8" : "gap-2 pl-8"}>
         {props.item.content ? (
           <TextView
             markdown={props.item.content}
             options={{ html: false, math: false }}
             selectable
-            class="text-[13px] text-[#d5d5dd]"
+            class={isUser
+              ? "rounded-xl border border-[#30313e] bg-[#191b24] px-3 py-2 text-[13px] text-[#d5d5dd]"
+              : "text-[13px] text-[#d5d5dd]"}
             classes={{
               root: "gap-2",
               paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
@@ -588,12 +590,14 @@ export function WorkspaceConversation(props: {
 }) {
   let input: InputRef | undefined;
   let timeline: ScrollRef | undefined;
+  let followingLatest = true;
   const conversationId = computed(() => props.snapshot.summary.conversationId);
 
   effect(() => {
     conversationId();
-    timeline?.scrollTo({ y: 0, animated: false });
-    if (props.snapshot.items.length === 0) input?.focus();
+    followingLatest = true;
+    timeline?.scrollToEnd({ animated: false });
+    if (untracked(() => props.snapshot.items.length === 0)) input?.focus();
   });
 
   const kind = () => props.snapshot.summary.kind;
@@ -605,6 +609,15 @@ export function WorkspaceConversation(props: {
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
+  const showLiveResponse = computed(() => !!activeAttempt() || !!props.streamingText);
+  const activeRunStatus = () => {
+    switch (activeAttempt()?.status) {
+      case "dispatching": return "Starting…";
+      case "waiting_for_input": return "Waiting for your approval or answer…";
+      case "cancelling": return "Stopping active run…";
+      default: return props.toolActivity || (props.streamingText ? "Responding…" : "Working…");
+    }
+  };
   const uncertainAttempts = computed(() =>
     props.snapshot.attempts.filter((att) => att.status === "uncertain"),
   );
@@ -661,12 +674,18 @@ export function WorkspaceConversation(props: {
     if (!inst) return undefined;
     return inst.displayName || providerMeta(inst.provider).name;
   };
+  const activeProviderName = () => {
+    const attempt = activeAttempt();
+    const request = attempt && requestById().get(attempt.requestId);
+    return providerDisplayName(request?.providerInstanceId || props.snapshot.summary.providerInstanceId) || "Devcroft";
+  };
   const threadProviderBadge = computed(() =>
     providerBadgeLabel(props.snapshot.summary.providerInstanceId, props.instances),
   );
 
   const submit = (text: string) => {
     if (!text.trim() || props.actionBusy) return;
+    followingLatest = true;
     props.onSubmit(text.trim());
     timeline?.scrollToEnd({ animated: false });
   };
@@ -901,34 +920,20 @@ export function WorkspaceConversation(props: {
         </View>
       ))}
 
-      {activeAttempt() && (
+      <Scroll
+        ref={(node) => { timeline = node; }}
+        class="min-h-0 flex-1"
+        scrollbar={false}
+        onScroll={({ offset, contentSize, size }) => {
+          followingLatest = contentSize.height - offset.y - size.height <= 32;
+        }}
+      >
         <View
-          accessibilityLabel="Active run banner"
-          class="shrink-0 flex-row items-center gap-2 border-b border-[#24324e] bg-[#111827] px-4 py-2"
+          class="w-full max-w-[752px] self-center gap-2 px-5 pb-4 pt-1"
+          onLayout={() => {
+            if (followingLatest) timeline?.scrollToEnd({ animated: false });
+          }}
         >
-          <StatusDot color={activeAttempt()!.status === "waiting_for_input" ? "#f0b649" : "#62a0ff"} />
-          <Text class="min-w-0 flex-1 text-[11.5px] text-[#c7dcff]">
-            {activeAttempt()!.status === "cancelling"
-              ? "Stopping active run…"
-              : activeAttempt()!.status === "waiting_for_input"
-                ? "Waiting for your approval or answer…"
-                : props.toolActivity || `Running (${activeAttempt()!.status})…`}
-            {props.snapshot.summary.queuedCount > 0 ? ` · ${props.snapshot.summary.queuedCount} queued` : ""}
-          </Text>
-          <Button
-            accessibilityLabel="Cancel active run"
-            disabled={props.actionBusy || activeAttempt()!.status === "cancelling"}
-            onPress={() => props.onCancelAttempt(activeAttempt()!.attemptId)}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#612d31] bg-[#2a1518] px-2 hover:bg-[#3a1c20] disabled:opacity-45"
-          >
-            <Icon name="stop" size={10} color="#f2a8ac" />
-            <Text class="text-[11px] font-medium text-[#f2a8ac]">Cancel</Text>
-          </Button>
-        </View>
-      )}
-
-      <Scroll ref={(node) => { timeline = node; }} class="min-h-0 flex-1" scrollbar={false}>
-        <View class="w-full max-w-[752px] self-center gap-2 px-5 pb-4 pt-1">
           {() => props.snapshot.items.length > 0 ? (
             props.snapshot.items.map((item) => {
               const att = item.attemptId ? attemptById().get(item.attemptId) : undefined;
@@ -963,32 +968,54 @@ export function WorkspaceConversation(props: {
             </Text>
           )}
 
-          {props.streamingText ? (
-            <View class="gap-2 border-b border-[#242428] py-4">
+          {showLiveResponse() && (
+            <View class={`gap-2 border-b border-[#242428] ${props.compact ? "py-2.5" : "py-4"}`}>
               <View class="flex-row items-center gap-2">
                 <View class="h-6 w-6 shrink-0 items-center justify-center rounded-[7px] border border-[#683e2e] bg-[#36231c]">
                   <Icon name="spark" size={13} color="#da875f" />
                 </View>
-                <Text class="text-[13.5px] font-semibold text-[#ebebef]">
-                  {providerDisplayName(props.snapshot.summary.providerInstanceId) || "Devcroft"}
+                <Text class="min-w-0 flex-1 text-[13.5px] font-semibold text-[#ebebef]">
+                  {activeProviderName()}
                 </Text>
-                <Text class="font-mono text-[10.5px] text-[#7aa2f7]">streaming…</Text>
+                {activeAttempt() && (
+                  <Button
+                    accessibilityLabel="Cancel active run"
+                    tooltip="Stop active run"
+                    disabled={props.actionBusy || activeAttempt()?.status === "cancelling"}
+                    onPress={() => {
+                      const attempt = activeAttempt();
+                      if (attempt) props.onCancelAttempt(attempt.attemptId);
+                    }}
+                    class="h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#612d31] bg-[#2a1518] hover:bg-[#3a1c20] focus-visible:border-[#f2a8ac] disabled:opacity-45"
+                  >
+                    <Icon name="stop" size={14} color="#f2a8ac" />
+                  </Button>
+                )}
               </View>
-              <View class="pl-8">
-                <TextView
-                  markdown={props.streamingText}
-                  options={{ html: false, math: false }}
-                  selectable
-                  class="text-[13px] text-[#d5d5dd]"
-                  classes={{
-                    root: "gap-2",
-                    paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
-                    code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
-                  }}
-                />
+              <View class="gap-2 pl-8">
+                <View class="flex-row items-center gap-2">
+                  <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? "#f0b649" : "#62a0ff"} />
+                  <Text class="min-w-0 flex-1 text-[11.5px] text-[#a6bde3]">
+                    {activeRunStatus()}
+                    {props.snapshot.summary.queuedCount > 0 ? ` · ${props.snapshot.summary.queuedCount} queued` : ""}
+                  </Text>
+                </View>
+                {props.streamingText && (
+                  <TextView
+                    markdown={props.streamingText}
+                    options={{ html: false, math: false }}
+                    selectable
+                    class="text-[13px] text-[#d5d5dd]"
+                    classes={{
+                      root: "gap-2",
+                      paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
+                      code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
+                    }}
+                  />
+                )}
               </View>
             </View>
-          ) : null}
+          )}
 
           {!activeAttempt() && retryableRequests().length > 0 && (
             <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#3c2d2e] bg-[#1a1416] px-3 py-2">
