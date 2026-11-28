@@ -33,7 +33,8 @@ use uuid::Uuid;
 use crate::{
     checkouts::{
         BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
-        delete_checkpoint_ref, finalize_checkpoint_on_disk, inspect_repo_head,
+        compute_repo_diff_commits, delete_checkpoint_ref, finalize_checkpoint_on_disk,
+        inspect_repo_head,
     },
     db::{
         AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
@@ -52,9 +53,25 @@ use crate::{
 
 const MAX_HANDOFF_ITEMS: usize = 20;
 const MAX_HANDOFF_CHARS: usize = 8 * 1024;
+const MAX_AUTO_WAKE_DEPTH: i32 = 3;
+const WAKE_LIMIT_NOTICE: &str = "Children finished — automatic wake limit reached; review in Main";
 const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
 const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
+
+#[derive(Debug, Clone)]
+pub struct DelegateChildInput {
+    pub prompt: String,
+    pub title: Option<String>,
+    pub target_repos: Vec<String>,
+    pub provider_instance_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub options_json: Option<String>,
+    pub batch_id: Option<String>,
+    pub wake_parent: bool,
+}
 
 struct ActiveAttemptRuntime {
     workspace_id: String,
@@ -261,6 +278,7 @@ pub struct Orchestrator {
     scripted: ScriptedProvider,
     codex: CodexAdapter,
     active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
+    command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
 }
 
@@ -276,7 +294,7 @@ impl Orchestrator {
         checkout_io_locks: Arc<CheckoutIoLocks>,
         mcp: Arc<McpServer>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let orch = Arc::new(Self {
             host_id,
             workspaces,
             profiles,
@@ -284,12 +302,41 @@ impl Orchestrator {
             inbox,
             events,
             checkout_io_locks,
-            mcp,
+            mcp: Arc::clone(&mcp),
             scripted: ScriptedProvider,
             codex: CodexAdapter::new(),
             active_attempts: Mutex::new(HashMap::new()),
+            command_locks: Mutex::new(HashMap::new()),
             test_hooks: Mutex::new(None),
-        })
+        });
+        mcp.attach_orchestrator(Arc::downgrade(&orch));
+        orch
+    }
+
+    fn with_command_lock<R>(&self, key: &str, f: impl FnOnce() -> R) -> R {
+        let lock = {
+            let mut map = self
+                .command_locks
+                .lock()
+                .expect("orchestrator command_locks");
+            map.entry(key.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().expect("orchestrator command lock");
+        let result = f();
+        drop(_guard);
+        let mut map = self
+            .command_locks
+            .lock()
+            .expect("orchestrator command_locks");
+        if map
+            .get(key)
+            .is_some_and(|existing| Arc::strong_count(existing) == 1)
+        {
+            map.remove(key);
+        }
+        result
     }
 
     pub fn mcp_server(&self) -> &Arc<McpServer> {
@@ -814,6 +861,14 @@ impl Orchestrator {
             return load_enqueue_receipt_response(&ws_db, &receipt_json);
         }
 
+        // A direct user prompt in a conversation resolves any prior `wake_limit_reached` Inbox
+        // notices for that conversation (matching startup Inbox reconciliation).
+        let _ = self.inbox.resolve_conversation_source_kind(
+            &ws_id,
+            &conversation_id,
+            "wake_limit_reached",
+        );
+
         // Immediately attempt admission for this conversation (progressing older queued work if
         // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
         let _ = task_id;
@@ -1007,133 +1062,201 @@ impl Orchestrator {
             return load_retry_receipt_response(&ws_db, &receipt_json);
         }
 
-        let ((conversation_id, prior_max_attempt_no, deduplicated), _) = ws_db.with_tx_post_commit(
-            |tx| {
-                if let Some(receipt_json) =
-                    lookup_receipt(tx, &command_id, "retry_attempt", &payload_hash)?
-                {
-                    let parsed: Value = serde_json::from_str(&receipt_json)?;
-                    let prior = parsed
-                        .get("prior_max_attempt_no")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    return Ok(((String::new(), prior, true), None));
-                }
-
-                let row: Option<(String, String, Option<String>)> = tx
-                    .query_row(
-                        "SELECT wr.conversation_id, wr.status, c.task_id
-                         FROM work_requests wr
-                         JOIN conversations c ON c.conversation_id = wr.conversation_id
-                         WHERE wr.request_id = ?1",
-                        params![request_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((conversation_id, status, task_id)) = row else {
-                    return Err(HostError::NotFound(format!(
-                        "work request '{request_id}' was not found"
-                    )));
-                };
-
-                match status.as_str() {
-                    "failed" | "cancelled" | "interrupted" => {}
-                    "uncertain" => {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "work request '{request_id}' is uncertain; call ResolveUncertainAttempt before retrying"
-                        )));
+        let ((conversation_id, prior_max_attempt_no, retried_delegation_id, deduplicated), _) =
+            ws_db.with_tx_post_commit(
+                |tx| {
+                    if let Some(receipt_json) =
+                        lookup_receipt(tx, &command_id, "retry_attempt", &payload_hash)?
+                    {
+                        let parsed: Value = serde_json::from_str(&receipt_json)?;
+                        let prior = parsed
+                            .get("prior_max_attempt_no")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        return Ok(((String::new(), prior, None, true), Vec::new()));
                     }
-                    other => {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "work request '{request_id}' in status '{other}' cannot be retried"
-                        )));
-                    }
-                }
 
-                if let Some(tid) = task_id.as_deref() {
-                    let phase: Option<String> = tx
+                    let row: Option<(String, String, Option<String>)> = tx
                         .query_row(
-                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                            params![tid],
+                            "SELECT wr.conversation_id, wr.status, c.task_id
+                             FROM work_requests wr
+                             JOIN conversations c ON c.conversation_id = wr.conversation_id
+                             WHERE wr.request_id = ?1",
+                            params![request_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    let Some((conversation_id, status, task_id)) = row else {
+                        return Err(HostError::NotFound(format!(
+                            "work request '{request_id}' was not found"
+                        )));
+                    };
+
+                    match status.as_str() {
+                        "failed" | "cancelled" | "interrupted" => {}
+                        "completed" => {
+                            // A delegated child that called `report_blocker` and then ended its
+                            // turn normally leaves `work_requests.status = 'completed'` while
+                            // `delegations.status = 'blocked'`. Allow retrying that exact request
+                            // so the developer can reactivate the delegation and clear its blocker.
+                            let has_blocked_delegation: Option<i64> = tx
+                                .query_row(
+                                    "SELECT 1 FROM delegations
+                                     WHERE child_request_id = ?1 AND status = 'blocked'
+                                     LIMIT 1",
+                                    params![request_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            if has_blocked_delegation.is_none() {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "work request '{request_id}' in status 'completed' cannot be retried"
+                                )));
+                            }
+                        }
+                        "uncertain" => {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "work request '{request_id}' is uncertain; call ResolveUncertainAttempt before retrying"
+                            )));
+                        }
+                        other => {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "work request '{request_id}' in status '{other}' cannot be retried"
+                            )));
+                        }
+                    }
+
+                    if let Some(tid) = task_id.as_deref() {
+                        let phase: Option<String> = tx
+                            .query_row(
+                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                params![tid],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if phase.as_deref() != Some("active") {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "cannot retry work request while task '{tid}' cleanup_phase is '{}'",
+                                phase.as_deref().unwrap_or("missing")
+                            )));
+                        }
+                    }
+
+                    let active_attempt: Option<String> = tx
+                        .query_row(
+                            "SELECT attempt_id FROM attempts
+                             WHERE request_id = ?1
+                               AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                             LIMIT 1",
+                            params![request_id],
                             |r| r.get(0),
                         )
                         .optional()?;
-                    if phase.as_deref() != Some("active") {
+                    if let Some(att_id) = active_attempt {
                         return Err(HostError::FailedPrecondition(format!(
-                            "cannot retry work request while task '{tid}' cleanup_phase is '{}'",
-                            phase.as_deref().unwrap_or("missing")
+                            "work request '{request_id}' still has active or uncertain attempt '{att_id}'"
                         )));
                     }
-                }
 
-                let active_attempt: Option<String> = tx
-                    .query_row(
-                        "SELECT attempt_id FROM attempts
-                         WHERE request_id = ?1
-                           AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
-                         LIMIT 1",
+                    let prior_max_attempt_no: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(attempt_no), 0) FROM attempts WHERE request_id = ?1",
                         params![request_id],
                         |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(att_id) = active_attempt {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "work request '{request_id}' still has active or uncertain attempt '{att_id}'"
-                    )));
-                }
+                    )?;
 
-                let prior_max_attempt_no: i64 = tx.query_row(
-                    "SELECT COALESCE(MAX(attempt_no), 0) FROM attempts WHERE request_id = ?1",
-                    params![request_id],
-                    |r| r.get(0),
-                )?;
+                    let now = now_ms();
+                    tx.execute(
+                        "UPDATE work_requests
+                         SET status = 'queued', updated_at_ms = ?1
+                         WHERE request_id = ?2",
+                        params![now, request_id],
+                    )?;
 
-                let now = now_ms();
-                tx.execute(
-                    "UPDATE work_requests
-                     SET status = 'queued', updated_at_ms = ?1
-                     WHERE request_id = ?2",
-                    params![now, request_id],
-                )?;
-                tx.execute(
-                    "UPDATE delegations
-                     SET status = 'active', settled_at_ms = NULL
-                     WHERE child_request_id = ?1
-                       AND status IN ('failed', 'cancelled', 'blocked')",
-                    params![request_id],
-                )?;
+                    // Look up any linked delegation before updating so manual retries suppress
+                    // stale batch auto-wakes (docs/threading-model.md §4.2) and resolve old
+                    // blocker/failure Inbox notices.
+                    let linked_del: Option<(String, String, String, String)> = tx
+                        .query_row(
+                            "SELECT delegation_id, task_id, parent_conversation_id, batch_id
+                             FROM delegations
+                             WHERE child_request_id = ?1
+                               AND status IN ('failed', 'cancelled', 'blocked')
+                             LIMIT 1",
+                            params![request_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?;
 
-                let evt = append_stream_event(
-                    tx,
-                    &format!("conversation:{conversation_id}"),
-                    "work_request_retried",
-                    &json!({
-                        "conversation_id": conversation_id,
-                        "request_id": request_id,
-                        "prior_max_attempt_no": prior_max_attempt_no,
-                    }),
-                )?;
-                insert_receipt(
-                    tx,
-                    &command_id,
-                    "retry_attempt",
-                    &payload_hash,
-                    &json!({
-                        "request_id": request_id,
-                        "prior_max_attempt_no": prior_max_attempt_no,
-                    })
-                    .to_string(),
-                )?;
+                    let mut evts = Vec::new();
+                    let retried_delegation_id = if let Some((del_id, del_task_id, parent_conv_id, batch_id)) = linked_del {
+                        tx.execute(
+                            "UPDATE delegations
+                             SET status = 'active', settled_at_ms = NULL, wake_parent = 0
+                             WHERE delegation_id = ?1",
+                            params![del_id],
+                        )?;
+                        tx.execute(
+                            "UPDATE delegations
+                             SET wake_parent = 0
+                             WHERE task_id = ?1 AND batch_id = ?2",
+                            params![del_task_id, batch_id],
+                        )?;
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{parent_conv_id}"),
+                            "delegation_retried",
+                            &json!({
+                                "delegation_id": del_id,
+                                "task_id": del_task_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": conversation_id,
+                                "child_request_id": request_id,
+                            }),
+                        )?);
+                        Some(del_id)
+                    } else {
+                        None
+                    };
 
-                Ok(((conversation_id, prior_max_attempt_no, false), Some(evt)))
-            },
-            |(_, evt)| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(&ws_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{conversation_id}"),
+                        "work_request_retried",
+                        &json!({
+                            "conversation_id": conversation_id,
+                            "request_id": request_id,
+                            "prior_max_attempt_no": prior_max_attempt_no,
+                        }),
+                    )?);
+                    insert_receipt(
+                        tx,
+                        &command_id,
+                        "retry_attempt",
+                        &payload_hash,
+                        &json!({
+                            "request_id": request_id,
+                            "prior_max_attempt_no": prior_max_attempt_no,
+                        })
+                        .to_string(),
+                    )?;
+
+                    Ok((
+                        (
+                            conversation_id,
+                            prior_max_attempt_no,
+                            retried_delegation_id,
+                            false,
+                        ),
+                        evts,
+                    ))
+                },
+                |(_, evts)| {
+                    for evt in evts {
+                        self.events.publish_workspace(&ws_id, evt.clone());
+                    }
+                    Ok(())
+                },
+            )?;
 
         if deduplicated {
             let receipt_json = json!({
@@ -1142,6 +1265,15 @@ impl Orchestrator {
             })
             .to_string();
             return load_retry_receipt_response(&ws_db, &receipt_json);
+        }
+
+        if let Some(del_id) = retried_delegation_id {
+            let _ = self
+                .inbox
+                .resolve_live_source(&ws_id, "delegation_blocker", &del_id);
+            let _ = self
+                .inbox
+                .resolve_live_source(&ws_id, "delegation_failed", &del_id);
         }
 
         let admitted = self
@@ -1478,6 +1610,68 @@ impl Orchestrator {
                                     )?;
 
                                     let mut evts = Vec::new();
+                                    let resolved_outcome = match target_status {
+                                        "completed" => SettlementOutcome::Completed {
+                                            final_text: summary.clone(),
+                                        },
+                                        "cancelled" => SettlementOutcome::Cancelled {
+                                            partial_text: String::new(),
+                                        },
+                                        "failed" => SettlementOutcome::Failed {
+                                            message: summary.clone(),
+                                            partial_text: String::new(),
+                                        },
+                                        _ => SettlementOutcome::Interrupted {
+                                            message: summary.clone(),
+                                        },
+                                    };
+                                    let resolved_checkpoints: Vec<CheckpointStatSummary> =
+                                        checkpoint_results
+                                            .iter()
+                                            .filter_map(|(cp, outcome)| match outcome {
+                                                Some(FinalizedCheckpoint::Changed {
+                                                    after_oid,
+                                                    head_oid,
+                                                    ..
+                                                }) => {
+                                                    let repo_path =
+                                                        ws_dir.join(&cp.canonical_rel_path);
+                                                    let (added, deleted) =
+                                                        compute_repo_diff_commits(
+                                                            &repo_path,
+                                                            &cp.before_oid,
+                                                            after_oid,
+                                                            Some(head_oid),
+                                                        )
+                                                        .map(|d| (d.lines_added, d.lines_deleted))
+                                                        .unwrap_or((0, 0));
+                                                    Some(CheckpointStatSummary {
+                                                        workspace_repo_id: cp
+                                                            .workspace_repo_id
+                                                            .clone(),
+                                                        before_oid: cp.before_oid.clone(),
+                                                        after_oid: after_oid.clone(),
+                                                        head_oid: head_oid.clone(),
+                                                        lines_added: added,
+                                                        lines_deleted: deleted,
+                                                    })
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                    let _ = settle_delegation_in_tx(
+                                        tx,
+                                        &ws_id_bg,
+                                        task_id_opt.as_deref(),
+                                        &conversation_id,
+                                        &request_id,
+                                        &attempt_id_bg,
+                                        &resolved_outcome,
+                                        &resolved_checkpoints,
+                                        now,
+                                        false,
+                                        &mut evts,
+                                    )?;
                                     evts.push(append_stream_event(
                                         tx,
                                         &format!("conversation:{conversation_id}"),
@@ -2759,6 +2953,75 @@ impl Orchestrator {
                             "options": options,
                         }),
                     )?);
+
+                    // If this is a delegated `task_child` request, surface the pending approval /
+                    // question immediately in `task_main` (never auto-waking `task_main`).
+                    let parent_del: Option<(String, String, String, String)> = tx
+                        .query_row(
+                            "SELECT d.delegation_id, d.batch_id, d.parent_conversation_id, c.title
+                             FROM delegations d
+                             JOIN conversations c ON c.conversation_id = d.child_conversation_id
+                             WHERE d.child_request_id = ?1
+                             LIMIT 1",
+                            params![dispatch.request_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?;
+                    if let Some((del_id, batch_id, parent_conv_id, child_title)) = parent_del {
+                        let parent_label = if child_title.trim().is_empty() {
+                            dispatch.conversation_id.as_str()
+                        } else {
+                            child_title.as_str()
+                        };
+                        let card_title = if title.trim().is_empty() {
+                            format!("Pending {kind_str} request")
+                        } else {
+                            title.to_owned()
+                        };
+                        let card_content = if detail.trim().is_empty() {
+                            format!("Child thread '{parent_label}' needs {kind_str}: {card_title}")
+                        } else {
+                            format!(
+                                "Child thread '{parent_label}' needs {kind_str}: {card_title}\n{}",
+                                detail.trim()
+                            )
+                        };
+                        let parent_item = append_system_timeline_item_in_tx(
+                            tx,
+                            &parent_conv_id,
+                            "child_approval_needed",
+                            &card_content,
+                            None,
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": dispatch.conversation_id,
+                                "child_request_id": dispatch.request_id,
+                                "child_attempt_id": dispatch.attempt_id,
+                                "child_title": child_title,
+                                "runtime_request_id": rr_id,
+                                "request_kind": kind_str,
+                                "title": card_title,
+                                "detail": detail,
+                                "options": options,
+                            }),
+                            now,
+                        )?;
+                        evts.push(parent_item);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{parent_conv_id}"),
+                            "delegation_approval_needed",
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": dispatch.conversation_id,
+                                "runtime_request_id": rr_id,
+                                "kind": kind_str,
+                                "title": card_title,
+                            }),
+                        )?);
+                    }
                     Ok((Some(rr_id), evts))
                 },
                 |(_, evts)| {
@@ -2875,6 +3138,18 @@ impl Orchestrator {
                         &rr_id,
                     );
                 }
+                for notice in settled.inbox_upserts {
+                    let _ = self.inbox.upsert_live_item(
+                        &notice.workspace_id,
+                        &notice.task_id,
+                        &notice.conversation_id,
+                        &notice.source_kind,
+                        &notice.source_id,
+                        &notice.severity,
+                        &notice.title,
+                        &notice.body,
+                    );
+                }
                 // Materialize any deferred AddWorkspaceRepo checkouts now that locks are released.
                 if let Some(tid) = dispatch.task_id.clone() {
                     let _ = self
@@ -2965,6 +3240,18 @@ impl Orchestrator {
                     .inbox
                     .resolve_live_source(ws_id, "runtime_request", &rr_id);
             }
+            for notice in settled.inbox_upserts {
+                let _ = self.inbox.upsert_live_item(
+                    &notice.workspace_id,
+                    &notice.task_id,
+                    &notice.conversation_id,
+                    &notice.source_kind,
+                    &notice.source_id,
+                    &notice.severity,
+                    &notice.title,
+                    &notice.body,
+                );
+            }
             return Ok(RecoveredState::Interrupted);
         }
 
@@ -3022,6 +3309,18 @@ impl Orchestrator {
                         let _ = self
                             .inbox
                             .resolve_live_source(ws_id, "runtime_request", &rr_id);
+                    }
+                    for notice in settled.inbox_upserts {
+                        let _ = self.inbox.upsert_live_item(
+                            &notice.workspace_id,
+                            &notice.task_id,
+                            &notice.conversation_id,
+                            &notice.source_kind,
+                            &notice.source_id,
+                            &notice.severity,
+                            &notice.title,
+                            &notice.body,
+                        );
                     }
                     return Ok(if was_cancelling {
                         RecoveredState::Cancelled
@@ -3107,7 +3406,8 @@ impl Orchestrator {
                 if !provider_instance_id.is_empty() && !cwd.is_empty() {
                     clear_native_session_in_tx(tx, conversation_id, provider_instance_id, cwd)?;
                 }
-                let evt = append_stream_event(
+                let mut evts = Vec::new();
+                evts.push(append_stream_event(
                     tx,
                     &format!("conversation:{conversation_id}"),
                     "attempt_uncertain",
@@ -3117,11 +3417,64 @@ impl Orchestrator {
                         "attempt_id": attempt_id,
                         "error_message": reason,
                     }),
-                )?;
-                Ok((expired, evt))
+                )?);
+
+                // If this uncertain attempt belongs to a delegated `task_child`, surface it
+                // immediately in `task_main` (retaining `delegations.status = 'active'` so the
+                // batch never auto-wakes while uncertain).
+                let parent_del: Option<(String, String, String, String)> = tx
+                    .query_row(
+                        "SELECT d.delegation_id, d.batch_id, d.parent_conversation_id, c.title
+                         FROM delegations d
+                         JOIN conversations c ON c.conversation_id = d.child_conversation_id
+                         WHERE d.child_request_id = ?1
+                         LIMIT 1",
+                        params![request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                if let Some((del_id, batch_id, parent_conv_id, child_title)) = parent_del {
+                    let label = if child_title.trim().is_empty() {
+                        conversation_id
+                    } else {
+                        child_title.as_str()
+                    };
+                    evts.push(append_system_timeline_item_in_tx(
+                        tx,
+                        &parent_conv_id,
+                        "child_uncertain",
+                        &format!("Child thread '{label}' stopped in uncertain state: {reason}"),
+                        None,
+                        &json!({
+                            "delegation_id": del_id,
+                            "batch_id": batch_id,
+                            "child_conversation_id": conversation_id,
+                            "child_request_id": request_id,
+                            "child_attempt_id": attempt_id,
+                            "child_title": child_title,
+                            "error_message": reason,
+                        }),
+                        now,
+                    )?);
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{parent_conv_id}"),
+                        "delegation_uncertain",
+                        &json!({
+                            "delegation_id": del_id,
+                            "batch_id": batch_id,
+                            "child_conversation_id": conversation_id,
+                            "attempt_id": attempt_id,
+                            "error_message": reason,
+                        }),
+                    )?);
+                }
+                Ok((expired, evts))
             },
-            |(_, evt)| {
-                self.events.publish_workspace(ws_id, evt.clone());
+            |(_, evts)| {
+                for evt in evts {
+                    self.events.publish_workspace(ws_id, evt.clone());
+                }
                 Ok(())
             },
         )?;
@@ -3143,6 +3496,2158 @@ impl Orchestrator {
         );
         Ok(())
     }
+
+    // -----------------------------------------------------------------------
+    // Embedded MCP tools for task_main / task_child coordination & repo locks
+    // -----------------------------------------------------------------------
+
+    /// Creates a `task_child` conversation, enqueues its initial `parent_delegation` work request,
+    /// and persists a `delegations` row atomically in ONE SQLite transaction.
+    ///
+    /// Delegated children stay `queued` until `ctx.attempt_id` (`task_main`) confirms stop and
+    /// releases its locks — never handing off locks mid-turn.
+    pub fn mcp_delegate_child(
+        &self,
+        ctx: &McpAttemptContext,
+        input: DelegateChildInput,
+        command_id: &str,
+    ) -> Result<Value, HostError> {
+        if ctx.conversation_kind != "task_main" {
+            return Err(HostError::FailedPrecondition(
+                "delegate_child is only available inside task_main conversations".to_owned(),
+            ));
+        }
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition("delegate_child requires a task context".to_owned())
+            })?
+            .to_owned();
+        let prompt = require_text(&input.prompt, "prompt is required")?.to_owned();
+        let raw_title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let raw_pi = input
+            .provider_instance_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_provider = input
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_effort = input
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let explicit_options_json = match input.options_json.as_deref() {
+            Some(raw) => Some(validate_json_object(raw, "options_json")?),
+            None => None,
+        };
+        let batch_id = input
+            .batch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("batch-{}", ctx.attempt_id));
+        let wake_parent = input.wake_parent;
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ctx.workspace_id,
+            "task_id": task_id,
+            "parent_conversation_id": ctx.conversation_id,
+            "parent_attempt_id": ctx.attempt_id,
+            "prompt": prompt,
+            "title": raw_title,
+            "target_repos": input.target_repos,
+            "provider_instance_id": raw_pi,
+            "provider": raw_provider,
+            "model": raw_model,
+            "effort": raw_effort,
+            "options_json": explicit_options_json,
+            "batch_id": batch_id,
+            "wake_parent": wake_parent,
+        }));
+
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+
+        // Fast-path idempotent receipt check.
+        if let Some(receipt_json) = ws_db.with_conn(|conn| {
+            lookup_receipt(conn, command_id, "mcp_delegate_child", &payload_hash)
+        })? {
+            return parse_deduplicated_json(&receipt_json);
+        }
+
+        // Load profile & routing rules before opening the workspace write tx (lock order: host.db
+        // before workspace.db).
+        let (profile_id, routing_rules_json, parent_options_json) = ws_db.with_conn(|conn| {
+            let (profile_id, routing_rules_json): (String, String) = conn
+                .query_row(
+                    "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    HostError::NotFound(format!(
+                        "workspace '{}' metadata missing",
+                        ctx.workspace_id
+                    ))
+                })?;
+            let parent_opts: String = conn
+                .query_row(
+                    "SELECT wr.options_json
+                     FROM attempts a
+                     JOIN work_requests wr ON wr.request_id = a.request_id
+                     WHERE a.attempt_id = ?1",
+                    params![ctx.attempt_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| "{}".to_owned());
+            Ok((profile_id, routing_rules_json, parent_opts))
+        })?;
+        let profile = self.profiles.get(&profile_id)?;
+        let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
+
+        let effective_options_json = match explicit_options_json {
+            Some(opts) => opts,
+            None => inherit_child_policy_options(&parent_options_json),
+        };
+
+        let (response, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if let Some(receipt_json) =
+                    lookup_receipt(tx, command_id, "mcp_delegate_child", &payload_hash)?
+                {
+                    return Ok((parse_deduplicated_json(&receipt_json)?, Vec::new()));
+                }
+
+                let phase: Option<String> = tx
+                    .query_row(
+                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match phase.as_deref() {
+                    Some("active") => {}
+                    Some(other) => {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot delegate child while task '{task_id}' cleanup_phase is '{other}'"
+                        )));
+                    }
+                    None => {
+                        return Err(HostError::NotFound(format!(
+                            "task '{task_id}' was not found"
+                        )));
+                    }
+                }
+
+                let parent_attempt_row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT a.status, wr.conversation_id
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((parent_att_status, parent_att_conv)) = parent_attempt_row else {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "parent attempt '{}' was not found",
+                        ctx.attempt_id
+                    )));
+                };
+                if parent_att_conv != ctx.conversation_id {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "parent attempt '{}' does not belong to conversation '{}'",
+                        ctx.attempt_id, ctx.conversation_id
+                    )));
+                }
+                if !matches!(
+                    parent_att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "parent attempt '{}' in status '{}' cannot delegate new children",
+                        ctx.attempt_id, parent_att_status
+                    )));
+                }
+
+                let task_repos = load_task_repos_conn(tx, &task_id)?;
+                if task_repos.is_empty() {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "task '{task_id}' has no repositories"
+                    )));
+                }
+                let normalized_target_repos =
+                    resolve_target_repos(&task_repos, &input.target_repos)?;
+                for target_name in &normalized_target_repos {
+                    if let Some(repo) = task_repos.iter().find(|r| &r.repo_name == target_name)
+                        && repo.checkout_phase == "failed"
+                    {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task repository '{}' checkout failed; retry checkouts before delegating",
+                            repo.repo_name
+                        )));
+                    }
+                }
+
+                let first_repo = normalized_target_repos.first().map(String::as_str);
+                let routing_ov = routing_defaults
+                    .resolve_for(Some(ConversationKindContext::TaskChild), first_repo);
+                let resolved_instance = resolve_child_provider_instance(
+                    &profile,
+                    &raw_pi,
+                    &raw_provider,
+                    &routing_ov,
+                )?;
+                let driver = provider_kind_to_driver(resolved_instance.provider)?;
+                if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                    return Err(HostError::Unimplemented(format!(
+                        "provider '{}' execution is scheduled for Milestone 3",
+                        driver.as_str()
+                    )));
+                }
+
+                let resolved_model = if !raw_model.is_empty() {
+                    raw_model.clone()
+                } else if let Some(m) = routing_ov
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    m.to_owned()
+                } else {
+                    resolved_instance.default_model.trim().to_owned()
+                };
+                let resolved_effort = if !raw_effort.is_empty() {
+                    raw_effort.clone()
+                } else if let Some(e) = routing_ov
+                    .effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    e.to_owned()
+                } else {
+                    resolved_instance.default_effort.trim().to_owned()
+                };
+
+                let child_title = raw_title.clone().unwrap_or_else(|| {
+                    default_child_title(&normalized_target_repos, &prompt)
+                });
+                let now = now_ms();
+                let child_conv_id = format!("conv-{}", Uuid::new_v4());
+                let child_request_id = format!("req-{}", Uuid::new_v4());
+                let child_user_item_id = format!("item-{}", Uuid::new_v4());
+                let delegation_id = format!("del-{}", Uuid::new_v4());
+                let target_repos_json = serde_json::to_string(&normalized_target_repos)?;
+
+                tx.execute(
+                    "INSERT INTO conversations (
+                         conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
+                         title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
+                         revision, created_at_ms, updated_at_ms
+                     ) VALUES (?1, 'task_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
+                    params![
+                        child_conv_id,
+                        task_id,
+                        ctx.conversation_id,
+                        child_title,
+                        resolved_instance.provider_instance_id,
+                        now
+                    ],
+                )?;
+
+                let child_req_command_id = format!("{command_id}:req");
+                tx.execute(
+                    "INSERT INTO work_requests (
+                         request_id, command_id, conversation_id, source_kind,
+                         provider_instance_id, model, effort, options_json,
+                         target_repos_json, anchors_json, prompt, wake_depth,
+                         status, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, 'parent_delegation', ?4, ?5, ?6, ?7, ?8, '[]', ?9, 0, 'queued', ?10, ?10)",
+                    params![
+                        child_request_id,
+                        child_req_command_id,
+                        child_conv_id,
+                        resolved_instance.provider_instance_id,
+                        resolved_model,
+                        resolved_effort,
+                        effective_options_json,
+                        target_repos_json,
+                        prompt,
+                        now
+                    ],
+                )?;
+
+                tx.execute(
+                    "INSERT INTO timeline_items (
+                         item_id, conversation_id, item_seq, role, kind, content,
+                         anchors_json, attempt_id, metadata_json, created_at_ms
+                     ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
+                    params![
+                        child_user_item_id,
+                        child_conv_id,
+                        prompt,
+                        json!({
+                            "request_id": child_request_id,
+                            "source_kind": "parent_delegation",
+                            "delegation_id": delegation_id,
+                            "parent_conversation_id": ctx.conversation_id,
+                            "parent_attempt_id": ctx.attempt_id,
+                        })
+                        .to_string(),
+                        now
+                    ],
+                )?;
+
+                tx.execute(
+                    "INSERT INTO delegations (
+                         delegation_id, command_id, task_id, parent_conversation_id,
+                         parent_attempt_id, child_conversation_id, child_request_id,
+                         batch_id, wake_parent, status, result_summary,
+                         created_at_ms, settled_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', '', ?10, NULL)",
+                    params![
+                        delegation_id,
+                        command_id,
+                        task_id,
+                        ctx.conversation_id,
+                        ctx.attempt_id,
+                        child_conv_id,
+                        child_request_id,
+                        batch_id,
+                        i64::from(wake_parent),
+                        now
+                    ],
+                )?;
+
+                let repo_summary = if normalized_target_repos.is_empty() {
+                    "read-only".to_owned()
+                } else {
+                    normalized_target_repos.join(", ")
+                };
+                let card_content = format!(
+                    "Delegated child thread '{child_title}' ({repo_summary}): {}",
+                    truncate_summary(&prompt)
+                );
+
+                let mut evts = Vec::new();
+                evts.push(append_system_timeline_item_in_tx(
+                    tx,
+                    &ctx.conversation_id,
+                    "delegation_created",
+                    &card_content,
+                    Some(&ctx.attempt_id),
+                    &json!({
+                        "delegation_id": delegation_id,
+                        "batch_id": batch_id,
+                        "child_conversation_id": child_conv_id,
+                        "child_request_id": child_request_id,
+                        "title": child_title,
+                        "target_repos": normalized_target_repos,
+                        "provider_instance_id": resolved_instance.provider_instance_id,
+                        "model": resolved_model,
+                        "effort": resolved_effort,
+                        "wake_parent": wake_parent,
+                    }),
+                    now,
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{child_conv_id}"),
+                    "conversation_created",
+                    &json!({
+                        "workspace_id": ctx.workspace_id,
+                        "conversation_id": child_conv_id,
+                        "kind": "task_child",
+                        "task_id": task_id,
+                        "parent_conversation_id": ctx.conversation_id,
+                    }),
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{child_conv_id}"),
+                    "timeline_item_added",
+                    &json!({
+                        "conversation_id": child_conv_id,
+                        "item_id": child_user_item_id,
+                        "item_seq": 1,
+                        "role": "user",
+                        "kind": "message",
+                    }),
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{child_conv_id}"),
+                    "work_enqueued",
+                    &json!({
+                        "conversation_id": child_conv_id,
+                        "request_id": child_request_id,
+                        "source_kind": "parent_delegation",
+                        "status": "queued",
+                        "target_repos": normalized_target_repos,
+                        "revision": 1,
+                    }),
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{}", ctx.conversation_id),
+                    "delegation_created",
+                    &json!({
+                        "delegation_id": delegation_id,
+                        "batch_id": batch_id,
+                        "task_id": task_id,
+                        "child_conversation_id": child_conv_id,
+                        "child_request_id": child_request_id,
+                        "target_repos": normalized_target_repos,
+                        "wake_parent": wake_parent,
+                    }),
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("workspace:{}", ctx.workspace_id),
+                    "delegation_created",
+                    &json!({
+                        "delegation_id": delegation_id,
+                        "batch_id": batch_id,
+                        "task_id": task_id,
+                        "child_conversation_id": child_conv_id,
+                        "child_request_id": child_request_id,
+                        "target_repos": normalized_target_repos,
+                        "wake_parent": wake_parent,
+                    }),
+                )?);
+
+                let resp = json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": task_id,
+                    "parent_conversation_id": ctx.conversation_id,
+                    "parent_attempt_id": ctx.attempt_id,
+                    "child_conversation_id": child_conv_id,
+                    "child_request_id": child_request_id,
+                    "title": child_title,
+                    "target_repos": normalized_target_repos,
+                    "provider_instance_id": resolved_instance.provider_instance_id,
+                    "model": resolved_model,
+                    "effort": resolved_effort,
+                    "wake_parent": wake_parent,
+                    "status": "queued",
+                    "deduplicated": false,
+                });
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "mcp_delegate_child",
+                    &payload_hash,
+                    &resp.to_string(),
+                )?;
+                Ok((resp, evts))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events.publish_workspace(&ctx.workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(response)
+    }
+
+    pub fn mcp_list_child_threads(
+        &self,
+        ctx: &McpAttemptContext,
+        include_settled: bool,
+        batch_id_filter: Option<&str>,
+    ) -> Result<Value, HostError> {
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "list_child_threads requires a task context".to_owned(),
+                )
+            })?;
+        let batch_filter = batch_id_filter.map(str::trim).filter(|s| !s.is_empty());
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+
+        let children = ws_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT c.conversation_id, c.title, c.provider_instance_id,
+                        c.created_at_ms, c.updated_at_ms,
+                        d.delegation_id, d.batch_id, d.wake_parent, d.status, d.result_summary,
+                        d.child_request_id,
+                        (SELECT wr.request_id FROM work_requests wr
+                         WHERE wr.conversation_id = c.conversation_id
+                         ORDER BY wr.created_at_ms DESC, wr.rowid DESC LIMIT 1),
+                        (SELECT wr.status FROM work_requests wr
+                         WHERE wr.conversation_id = c.conversation_id
+                         ORDER BY wr.created_at_ms DESC, wr.rowid DESC LIMIT 1),
+                        (SELECT wr.target_repos_json FROM work_requests wr
+                         WHERE wr.conversation_id = c.conversation_id
+                         ORDER BY wr.created_at_ms DESC, wr.rowid DESC LIMIT 1),
+                        (SELECT a.attempt_id FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE wr.conversation_id = c.conversation_id
+                         ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1),
+                        (SELECT a.status FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE wr.conversation_id = c.conversation_id
+                         ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1),
+                        (SELECT COUNT(*) FROM work_requests wr
+                         WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
+                        (SELECT COUNT(*) FROM runtime_requests rr
+                         WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending')
+                 FROM conversations c
+                 LEFT JOIN delegations d
+                   ON d.delegation_id = (
+                       SELECT d2.delegation_id FROM delegations d2
+                       WHERE d2.child_conversation_id = c.conversation_id
+                       ORDER BY d2.created_at_ms DESC, d2.rowid DESC LIMIT 1
+                   )
+                 WHERE c.task_id = ?1 AND c.kind = 'task_child'
+                 ORDER BY c.created_at_ms ASC, c.rowid ASC",
+            )?;
+
+            let mut rows = stmt.query(params![task_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let conv_id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let provider_instance_id: String = row.get(2)?;
+                let created_at_ms: i64 = row.get(3)?;
+                let updated_at_ms: i64 = row.get(4)?;
+                let delegation_id: Option<String> = row.get(5)?;
+                let batch_id: Option<String> = row.get(6)?;
+                let wake_parent: Option<i64> = row.get(7)?;
+                let delegation_status: Option<String> = row.get(8)?;
+                let result_summary: Option<String> = row.get(9)?;
+                let delegated_request_id: Option<String> = row.get(10)?;
+                let latest_request_id: Option<String> = row.get(11)?;
+                let latest_request_status: Option<String> = row.get(12)?;
+                let target_repos_json: Option<String> = row.get(13)?;
+                let latest_attempt_id: Option<String> = row.get(14)?;
+                let latest_attempt_status: Option<String> = row.get(15)?;
+                let queued_count: i64 = row.get(16)?;
+                let pending_request_count: i64 = row.get(17)?;
+
+                if let Some(filter) = batch_filter
+                    && batch_id.as_deref() != Some(filter)
+                {
+                    continue;
+                }
+
+                let is_settled = matches!(
+                    delegation_status.as_deref(),
+                    Some("completed" | "failed" | "cancelled")
+                ) && !matches!(
+                    latest_request_status.as_deref(),
+                    Some("queued" | "running" | "uncertain")
+                );
+                if !include_settled && is_settled {
+                    continue;
+                }
+
+                let mut lock_stmt = conn.prepare(
+                    "SELECT wr.repo_name
+                     FROM task_repos tr
+                     JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
+                     JOIN work_requests req ON req.request_id = a.request_id
+                     WHERE tr.task_id = ?1 AND req.conversation_id = ?2
+                     ORDER BY wr.repo_name ASC",
+                )?;
+                let locked_repos: Vec<String> = lock_stmt
+                    .query_map(params![task_id, conv_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(lock_stmt);
+
+                let target_repos: Vec<String> = target_repos_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default();
+
+                out.push(json!({
+                    "conversation_id": conv_id,
+                    "title": title,
+                    "provider_instance_id": provider_instance_id,
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "delegation_status": delegation_status,
+                    "wake_parent": wake_parent.map(|v| v != 0),
+                    "delegated_request_id": delegated_request_id,
+                    "latest_request_id": latest_request_id,
+                    "latest_request_status": latest_request_status,
+                    "latest_attempt_id": latest_attempt_id,
+                    "latest_attempt_status": latest_attempt_status,
+                    "target_repos": target_repos,
+                    "locked_repos": locked_repos,
+                    "queued_count": queued_count,
+                    "pending_request_count": pending_request_count,
+                    "blocked": delegation_status.as_deref() == Some("blocked"),
+                    "result_summary": result_summary.unwrap_or_default(),
+                    "created_at_ms": created_at_ms,
+                    "updated_at_ms": updated_at_ms,
+                }));
+            }
+            Ok(out)
+        })?;
+
+        Ok(json!({
+            "task_id": task_id,
+            "children": children,
+        }))
+    }
+
+    pub fn mcp_read_child_result(
+        &self,
+        ctx: &McpAttemptContext,
+        child_conversation_id: Option<&str>,
+        delegation_id: Option<&str>,
+    ) -> Result<Value, HostError> {
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "read_child_result requires a task context".to_owned(),
+                )
+            })?;
+        let conv_selector = child_conversation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let del_selector = delegation_id.map(str::trim).filter(|s| !s.is_empty());
+        if conv_selector.is_none() && del_selector.is_none() {
+            return Err(HostError::InvalidArgument(
+                "either child_conversation_id or delegation_id is required".to_owned(),
+            ));
+        }
+
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+        let ws_dir = ws_db.workspace_dir().to_path_buf();
+
+        let (
+            resolved_conv_id,
+            title,
+            provider_instance_id,
+            delegation_val,
+            latest_request_val,
+            latest_attempt_val,
+            latest_assistant_message,
+            progress_updates,
+            blockers,
+            pending_requests,
+            checkpoint_rows,
+        ) = ws_db.with_conn(|conn| {
+            let resolved_conv_id = if let Some(del_id) = del_selector {
+                let row: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT child_conversation_id, task_id FROM delegations WHERE delegation_id = ?1",
+                        params![del_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((cid, del_task_id)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "delegation '{del_id}' was not found"
+                    )));
+                };
+                if del_task_id != task_id {
+                    return Err(HostError::InvalidArgument(format!(
+                        "delegation '{del_id}' does not belong to task '{task_id}'"
+                    )));
+                }
+                if let Some(explicit_cid) = conv_selector
+                    && explicit_cid != cid
+                {
+                    return Err(HostError::InvalidArgument(format!(
+                        "delegation '{del_id}' belongs to conversation '{cid}', not '{explicit_cid}'"
+                    )));
+                }
+                cid
+            } else {
+                conv_selector.unwrap().to_owned()
+            };
+
+            let conv_row: Option<(String, Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT kind, task_id, title, provider_instance_id
+                     FROM conversations WHERE conversation_id = ?1",
+                    params![resolved_conv_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((kind, conv_task_id, title, provider_instance_id)) = conv_row else {
+                return Err(HostError::NotFound(format!(
+                    "child conversation '{resolved_conv_id}' was not found"
+                )));
+            };
+            if kind != "task_child" || conv_task_id.as_deref() != Some(task_id) {
+                return Err(HostError::InvalidArgument(format!(
+                    "conversation '{resolved_conv_id}' is not a child thread of task '{task_id}'"
+                )));
+            }
+
+            let delegation_row: Option<(
+                String,
+                String,
+                String,
+                bool,
+                String,
+                String,
+                i64,
+                Option<i64>,
+            )> = if let Some(del_id) = del_selector {
+                conn.query_row(
+                    "SELECT delegation_id, batch_id, child_request_id, wake_parent, status,
+                            result_summary, created_at_ms, settled_at_ms
+                     FROM delegations WHERE delegation_id = ?1",
+                    params![del_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get::<_, i64>(3)? != 0,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .optional()?
+            } else {
+                conn.query_row(
+                    "SELECT delegation_id, batch_id, child_request_id, wake_parent, status,
+                            result_summary, created_at_ms, settled_at_ms
+                     FROM delegations
+                     WHERE child_conversation_id = ?1
+                     ORDER BY created_at_ms DESC, rowid DESC LIMIT 1",
+                    params![resolved_conv_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get::<_, i64>(3)? != 0,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .optional()?
+            };
+
+            let target_request_id = delegation_row.as_ref().map(|d| d.2.clone());
+            let delegation_val = delegation_row.map(
+                |(del_id, batch_id, child_req_id, wake, status, summary, created, settled)| {
+                    json!({
+                        "delegation_id": del_id,
+                        "batch_id": batch_id,
+                        "child_request_id": child_req_id,
+                        "wake_parent": wake,
+                        "status": status,
+                        "result_summary": summary,
+                        "created_at_ms": created,
+                        "settled_at_ms": settled,
+                    })
+                },
+            );
+
+            let latest_request_row: Option<(String, String, String, String, String, String)> =
+                if let Some(req_id) = target_request_id.as_deref() {
+                    conn.query_row(
+                        "SELECT request_id, source_kind, status, model, effort, target_repos_json
+                         FROM work_requests WHERE request_id = ?1",
+                        params![req_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                } else {
+                    conn.query_row(
+                        "SELECT request_id, source_kind, status, model, effort, target_repos_json
+                         FROM work_requests
+                         WHERE conversation_id = ?1
+                         ORDER BY created_at_ms DESC, rowid DESC LIMIT 1",
+                        params![resolved_conv_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                };
+
+            let effective_req_id = latest_request_row.as_ref().map(|r| r.0.clone());
+            let latest_request_val = latest_request_row.map(
+                |(req_id, source_kind, status, model, effort, target_json)| {
+                    let target_repos: Vec<String> =
+                        serde_json::from_str(&target_json).unwrap_or_default();
+                    json!({
+                        "request_id": req_id,
+                        "source_kind": source_kind,
+                        "status": status,
+                        "model": model,
+                        "effort": effort,
+                        "target_repos": target_repos,
+                    })
+                },
+            );
+
+            let latest_attempt_row: Option<(
+                String,
+                i32,
+                String,
+                String,
+                String,
+                String,
+                String,
+                Option<i64>,
+            )> = if let Some(req_id) = effective_req_id.as_deref() {
+                conn.query_row(
+                    "SELECT attempt_id, attempt_no, status, cwd, locked_repos_json,
+                            summary, error_message, completed_at_ms
+                     FROM attempts
+                     WHERE request_id = ?1
+                     ORDER BY attempt_no DESC LIMIT 1",
+                    params![req_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let latest_attempt_id = latest_attempt_row.as_ref().map(|a| a.0.clone());
+            let latest_attempt_val = latest_attempt_row.map(
+                |(att_id, att_no, status, cwd, locked_json, summary, err, completed_at)| {
+                    let locked_repos: Vec<String> =
+                        serde_json::from_str(&locked_json).unwrap_or_default();
+                    json!({
+                        "attempt_id": att_id,
+                        "attempt_no": att_no,
+                        "status": status,
+                        "cwd": cwd,
+                        "locked_repos": locked_repos,
+                        "summary": summary,
+                        "error_message": err,
+                        "completed_at_ms": completed_at,
+                    })
+                },
+            );
+
+            let (latest_assistant_message, progress_updates, blockers, pending_requests) =
+                if let Some(req_id) = effective_req_id.as_deref() {
+                    let latest_msg: Option<String> = conn
+                        .query_row(
+                            "SELECT content FROM timeline_items
+                             WHERE conversation_id = ?1
+                               AND role = 'assistant'
+                               AND kind = 'message'
+                               AND (
+                                   json_extract(metadata_json, '$.request_id') = ?2
+                                   OR attempt_id IN (
+                                       SELECT attempt_id FROM attempts WHERE request_id = ?2
+                                   )
+                               )
+                             ORDER BY item_seq DESC LIMIT 1",
+                            params![resolved_conv_id, req_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+
+                    let mut prog_stmt = conn.prepare(
+                        "SELECT content, metadata_json, created_at_ms
+                         FROM timeline_items
+                         WHERE conversation_id = ?1
+                           AND kind = 'progress'
+                           AND (
+                               json_extract(metadata_json, '$.request_id') = ?2
+                               OR attempt_id IN (
+                                   SELECT attempt_id FROM attempts WHERE request_id = ?2
+                               )
+                           )
+                         ORDER BY item_seq ASC",
+                    )?;
+                    let progress: Vec<Value> = prog_stmt
+                        .query_map(params![resolved_conv_id, req_id], |r| {
+                            let content: String = r.get(0)?;
+                            let meta_str: String = r.get(1)?;
+                            let created_at_ms: i64 = r.get(2)?;
+                            let meta: Value =
+                                serde_json::from_str(&meta_str).unwrap_or_else(|_| json!({}));
+                            Ok(json!({
+                                "summary": content,
+                                "detail": meta.get("detail").cloned().unwrap_or(Value::Null),
+                                "percent": meta.get("percent").cloned().unwrap_or(Value::Null),
+                                "created_at_ms": created_at_ms,
+                            }))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(prog_stmt);
+
+                    let mut blk_stmt = conn.prepare(
+                        "SELECT content, metadata_json, created_at_ms
+                         FROM timeline_items
+                         WHERE conversation_id = ?1
+                           AND kind = 'blocker'
+                           AND (
+                               json_extract(metadata_json, '$.request_id') = ?2
+                               OR attempt_id IN (
+                                   SELECT attempt_id FROM attempts WHERE request_id = ?2
+                               )
+                           )
+                         ORDER BY item_seq ASC",
+                    )?;
+                    let blks: Vec<Value> = blk_stmt
+                        .query_map(params![resolved_conv_id, req_id], |r| {
+                            let content: String = r.get(0)?;
+                            let meta_str: String = r.get(1)?;
+                            let created_at_ms: i64 = r.get(2)?;
+                            let meta: Value =
+                                serde_json::from_str(&meta_str).unwrap_or_else(|_| json!({}));
+                            Ok(json!({
+                                "reason": content,
+                                "suggested_options": meta.get("suggested_options").cloned().unwrap_or_else(|| json!([])),
+                                "created_at_ms": created_at_ms,
+                            }))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(blk_stmt);
+
+                    let mut rr_stmt = conn.prepare(
+                        "SELECT rr.runtime_request_id, rr.kind, rr.title, rr.detail,
+                                rr.options_json, rr.created_at_ms
+                         FROM runtime_requests rr
+                         JOIN attempts a ON a.attempt_id = rr.attempt_id
+                         WHERE rr.conversation_id = ?1
+                           AND rr.status = 'pending'
+                           AND a.request_id = ?2
+                         ORDER BY rr.created_at_ms ASC",
+                    )?;
+                    let pending: Vec<Value> = rr_stmt
+                        .query_map(params![resolved_conv_id, req_id], |r| {
+                            let opts_str: String = r.get(4)?;
+                            let opts: Vec<String> =
+                                serde_json::from_str(&opts_str).unwrap_or_default();
+                            Ok(json!({
+                                "runtime_request_id": r.get::<_, String>(0)?,
+                                "kind": r.get::<_, String>(1)?,
+                                "title": r.get::<_, String>(2)?,
+                                "detail": r.get::<_, String>(3)?,
+                                "options": opts,
+                                "created_at_ms": r.get::<_, i64>(5)?,
+                            }))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(rr_stmt);
+
+                    (latest_msg, progress, blks, pending)
+                } else {
+                    (None, Vec::new(), Vec::new(), Vec::new())
+                };
+
+            let checkpoint_rows: Vec<(String, String, String, String, Option<String>, Option<String>)> =
+                if let Some(att_id) = latest_attempt_id.as_deref() {
+                    let mut cp_stmt = conn.prepare(
+                        "SELECT ac.workspace_repo_id, wr.repo_name, ac.canonical_rel_path,
+                                ac.before_oid, ac.after_oid, ac.head_oid
+                         FROM attempt_checkpoints ac
+                         JOIN workspace_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
+                         WHERE ac.attempt_id = ?1
+                         ORDER BY wr.repo_name ASC",
+                    )?;
+                    let rows = cp_stmt
+                        .query_map(params![att_id], |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    rows
+                } else {
+                    Vec::new()
+                };
+
+            Ok((
+                resolved_conv_id,
+                title,
+                provider_instance_id,
+                delegation_val,
+                latest_request_val,
+                latest_attempt_val,
+                latest_assistant_message,
+                progress_updates,
+                blockers,
+                pending_requests,
+                checkpoint_rows,
+            ))
+        })?;
+
+        let mut checkpoints = Vec::with_capacity(checkpoint_rows.len());
+        let mut total_added = 0_i32;
+        let mut total_deleted = 0_i32;
+        for (repo_id, repo_name, canonical_rel_path, before_oid, after_oid, head_oid) in
+            checkpoint_rows
+        {
+            let (lines_added, lines_deleted) = if let Some(after) = after_oid.as_deref() {
+                let repo_path = ws_dir.join(&canonical_rel_path);
+                self.checkout_io_locks.with_repo_io_locks(
+                    &ctx.workspace_id,
+                    task_id,
+                    std::slice::from_ref(&repo_id),
+                    || {
+                        compute_repo_diff_commits(
+                            &repo_path,
+                            &before_oid,
+                            after,
+                            head_oid.as_deref(),
+                        )
+                        .map(|d| (d.lines_added, d.lines_deleted))
+                        .unwrap_or((0, 0))
+                    },
+                )
+            } else {
+                (0, 0)
+            };
+            total_added = total_added.saturating_add(lines_added);
+            total_deleted = total_deleted.saturating_add(lines_deleted);
+            checkpoints.push(json!({
+                "workspace_repo_id": repo_id,
+                "repo_name": repo_name,
+                "before_oid": before_oid,
+                "after_oid": after_oid,
+                "head_oid": head_oid,
+                "lines_added": lines_added,
+                "lines_deleted": lines_deleted,
+            }));
+        }
+
+        Ok(json!({
+            "task_id": task_id,
+            "child_conversation_id": resolved_conv_id,
+            "title": title,
+            "provider_instance_id": provider_instance_id,
+            "delegation": delegation_val,
+            "work_request": latest_request_val,
+            "attempt": latest_attempt_val,
+            "latest_assistant_message": latest_assistant_message,
+            "progress_updates": progress_updates,
+            "blockers": blockers,
+            "pending_requests": pending_requests,
+            "checkpoints": checkpoints,
+            "total_lines_added": total_added,
+            "total_lines_deleted": total_deleted,
+        }))
+    }
+
+    /// Records a progress update for a running `task_child` attempt.
+    /// Invariant: progress reports NEVER end an attempt or settle a delegation.
+    pub fn mcp_report_progress(
+        &self,
+        ctx: &McpAttemptContext,
+        summary: &str,
+        detail: Option<&str>,
+        percent: Option<i64>,
+        command_id: &str,
+    ) -> Result<Value, HostError> {
+        if ctx.conversation_kind != "task_child" {
+            return Err(HostError::FailedPrecondition(
+                "report_progress is only available inside task_child conversations".to_owned(),
+            ));
+        }
+        let summary = require_text(summary, "summary is required")?.to_owned();
+        let detail_opt = detail
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(pct) = percent
+            && !(0..=100).contains(&pct)
+        {
+            return Err(HostError::InvalidArgument(
+                "percent must be between 0 and 100".to_owned(),
+            ));
+        }
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ctx.workspace_id,
+            "conversation_id": ctx.conversation_id,
+            "attempt_id": ctx.attempt_id,
+            "summary": summary,
+            "detail": detail_opt,
+            "percent": percent,
+        }));
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+
+        if let Some(receipt_json) = ws_db.with_conn(|conn| {
+            lookup_receipt(conn, command_id, "mcp_report_progress", &payload_hash)
+        })? {
+            return parse_deduplicated_json(&receipt_json);
+        }
+
+        let (resp, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if let Some(receipt_json) =
+                    lookup_receipt(tx, command_id, "mcp_report_progress", &payload_hash)?
+                {
+                    return Ok((parse_deduplicated_json(&receipt_json)?, Vec::new()));
+                }
+
+                let att_row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT a.status, a.request_id FROM attempts a WHERE a.attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((att_status, req_id)) = att_row else {
+                    return Err(HostError::NotFound(format!(
+                        "attempt '{}' was not found",
+                        ctx.attempt_id
+                    )));
+                };
+                if !matches!(
+                    att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot report progress for attempt '{}' in status '{att_status}'",
+                        ctx.attempt_id
+                    )));
+                }
+
+                let now = now_ms();
+                let next_seq: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(item_seq), 0) + 1
+                     FROM timeline_items WHERE conversation_id = ?1",
+                    params![ctx.conversation_id],
+                    |r| r.get(0),
+                )?;
+                let item_id = format!("item-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO timeline_items (
+                         item_id, conversation_id, item_seq, role, kind, content,
+                         anchors_json, attempt_id, metadata_json, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'assistant', 'progress', ?4, '[]', ?5, ?6, ?7)",
+                    params![
+                        item_id,
+                        ctx.conversation_id,
+                        next_seq,
+                        summary,
+                        ctx.attempt_id,
+                        json!({
+                            "request_id": req_id,
+                            "detail": detail_opt,
+                            "percent": percent,
+                        })
+                        .to_string(),
+                        now
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE conversations
+                     SET revision = revision + 1, updated_at_ms = ?1
+                     WHERE conversation_id = ?2",
+                    params![now, ctx.conversation_id],
+                )?;
+
+                let mut evts = Vec::new();
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{}", ctx.conversation_id),
+                    "timeline_item_added",
+                    &json!({
+                        "conversation_id": ctx.conversation_id,
+                        "item_id": item_id,
+                        "item_seq": next_seq,
+                        "role": "assistant",
+                        "kind": "progress",
+                        "attempt_id": ctx.attempt_id,
+                    }),
+                )?);
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{}", ctx.conversation_id),
+                    "child_progress_reported",
+                    &json!({
+                        "conversation_id": ctx.conversation_id,
+                        "attempt_id": ctx.attempt_id,
+                        "summary": summary,
+                        "detail": detail_opt,
+                        "percent": percent,
+                    }),
+                )?);
+
+                // If this request is a delegated child request, mirror a lightweight progress
+                // stream event to the parent conversation without altering attempt/delegation state.
+                let parent_del: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT delegation_id, parent_conversation_id
+                         FROM delegations
+                         WHERE child_request_id = ?1
+                         LIMIT 1",
+                        params![req_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((del_id, parent_conv_id)) = parent_del {
+                    evts.push(append_stream_event(
+                        tx,
+                        &format!("conversation:{parent_conv_id}"),
+                        "child_progress_reported",
+                        &json!({
+                            "delegation_id": del_id,
+                            "child_conversation_id": ctx.conversation_id,
+                            "attempt_id": ctx.attempt_id,
+                            "summary": summary,
+                            "detail": detail_opt,
+                            "percent": percent,
+                        }),
+                    )?);
+                }
+
+                let resp = json!({
+                    "recorded": true,
+                    "conversation_id": ctx.conversation_id,
+                    "attempt_id": ctx.attempt_id,
+                    "item_id": item_id,
+                    "summary": summary,
+                    "detail": detail_opt,
+                    "percent": percent,
+                    "attempt_status": att_status,
+                    "deduplicated": false,
+                });
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "mcp_report_progress",
+                    &payload_hash,
+                    &resp.to_string(),
+                )?;
+                Ok((resp, evts))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events
+                        .publish_workspace(&ctx.workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(resp)
+    }
+
+    /// Records an explicit blocker for a `task_child` attempt, surfacing it immediately in
+    /// `task_main` (when linked to a delegation) and the developer's Inbox while suppressing
+    /// automatic `wake_parent`. Direct user follow-ups stay isolated from delegation settlement.
+    pub fn mcp_report_blocker(
+        &self,
+        ctx: &McpAttemptContext,
+        reason: &str,
+        suggested_options: &[String],
+        command_id: &str,
+    ) -> Result<Value, HostError> {
+        if ctx.conversation_kind != "task_child" {
+            return Err(HostError::FailedPrecondition(
+                "report_blocker is only available inside task_child conversations".to_owned(),
+            ));
+        }
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition("report_blocker requires a task context".to_owned())
+            })?
+            .to_owned();
+        let reason = require_text(reason, "reason is required")?.to_owned();
+        let normalized_options: Vec<String> = suggested_options
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ctx.workspace_id,
+            "task_id": task_id,
+            "conversation_id": ctx.conversation_id,
+            "attempt_id": ctx.attempt_id,
+            "reason": reason,
+            "suggested_options": normalized_options,
+        }));
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+
+        if let Some(receipt_json) = ws_db.with_conn(|conn| {
+            lookup_receipt(conn, command_id, "mcp_report_blocker", &payload_hash)
+        })? {
+            return parse_deduplicated_json(&receipt_json);
+        }
+
+        let ((resp, inbox_notice), _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if let Some(receipt_json) =
+                    lookup_receipt(tx, command_id, "mcp_report_blocker", &payload_hash)?
+                {
+                    return Ok(((parse_deduplicated_json(&receipt_json)?, None), Vec::new()));
+                }
+
+                let att_row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT a.status, a.request_id FROM attempts a WHERE a.attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((att_status, req_id)) = att_row else {
+                    return Err(HostError::NotFound(format!(
+                        "attempt '{}' was not found",
+                        ctx.attempt_id
+                    )));
+                };
+                if !matches!(
+                    att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot report blocker for attempt '{}' in status '{att_status}'",
+                        ctx.attempt_id
+                    )));
+                }
+
+                let child_title: String = tx
+                    .query_row(
+                        "SELECT title FROM conversations WHERE conversation_id = ?1",
+                        params![ctx.conversation_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+
+                let now = now_ms();
+                let next_seq: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(item_seq), 0) + 1
+                     FROM timeline_items WHERE conversation_id = ?1",
+                    params![ctx.conversation_id],
+                    |r| r.get(0),
+                )?;
+                let item_id = format!("item-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO timeline_items (
+                         item_id, conversation_id, item_seq, role, kind, content,
+                         anchors_json, attempt_id, metadata_json, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'assistant', 'blocker', ?4, '[]', ?5, ?6, ?7)",
+                    params![
+                        item_id,
+                        ctx.conversation_id,
+                        next_seq,
+                        reason,
+                        ctx.attempt_id,
+                        json!({
+                            "request_id": req_id,
+                            "reason": reason,
+                            "suggested_options": normalized_options,
+                        })
+                        .to_string(),
+                        now
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE conversations
+                     SET revision = revision + 1, updated_at_ms = ?1
+                     WHERE conversation_id = ?2",
+                    params![now, ctx.conversation_id],
+                )?;
+
+                let mut evts = Vec::new();
+                evts.push(append_stream_event(
+                    tx,
+                    &format!("conversation:{}", ctx.conversation_id),
+                    "timeline_item_added",
+                    &json!({
+                        "conversation_id": ctx.conversation_id,
+                        "item_id": item_id,
+                        "item_seq": next_seq,
+                        "role": "assistant",
+                        "kind": "blocker",
+                        "attempt_id": ctx.attempt_id,
+                    }),
+                )?);
+
+                // Match strictly on `child_request_id = req_id` so direct user follow-ups inside a
+                // `task_child` never re-settle or overwrite an earlier delegation.
+                let del_row: Option<(String, String, String)> = tx
+                    .query_row(
+                        "SELECT delegation_id, batch_id, parent_conversation_id
+                         FROM delegations
+                         WHERE child_request_id = ?1
+                         LIMIT 1",
+                        params![req_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+
+                let (delegation_id_opt, inbox_notice) =
+                    if let Some((del_id, batch_id, parent_conv_id)) = del_row {
+                        tx.execute(
+                            "UPDATE delegations
+                             SET status = 'blocked', result_summary = ?1, settled_at_ms = ?2
+                             WHERE delegation_id = ?3",
+                            params![reason, now, del_id],
+                        )?;
+                        let label = if child_title.trim().is_empty() {
+                            ctx.conversation_id.as_str()
+                        } else {
+                            child_title.as_str()
+                        };
+                        evts.push(append_system_timeline_item_in_tx(
+                            tx,
+                            &parent_conv_id,
+                            "child_blocker",
+                            &format!("Child thread '{label}' reported a blocker: {reason}"),
+                            None,
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": ctx.conversation_id,
+                                "child_request_id": req_id,
+                                "child_attempt_id": ctx.attempt_id,
+                                "child_title": child_title,
+                                "reason": reason,
+                                "suggested_options": normalized_options,
+                            }),
+                            now,
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{parent_conv_id}"),
+                            "delegation_blocked",
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "task_id": task_id,
+                                "child_conversation_id": ctx.conversation_id,
+                                "reason": reason,
+                            }),
+                        )?);
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("workspace:{}", ctx.workspace_id),
+                            "delegation_blocked",
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "task_id": task_id,
+                                "child_conversation_id": ctx.conversation_id,
+                                "reason": reason,
+                            }),
+                        )?);
+                        let notice = PendingInboxUpsert {
+                            workspace_id: ctx.workspace_id.clone(),
+                            task_id: task_id.clone(),
+                            conversation_id: ctx.conversation_id.clone(),
+                            source_kind: "delegation_blocker",
+                            source_id: del_id.clone(),
+                            severity: "attention",
+                            title: "Child thread blocked".to_owned(),
+                            body: reason.clone(),
+                        };
+                        (Some(del_id), Some(notice))
+                    } else {
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{}", ctx.conversation_id),
+                            "child_blocker_reported",
+                            &json!({
+                                "conversation_id": ctx.conversation_id,
+                                "attempt_id": ctx.attempt_id,
+                                "reason": reason,
+                            }),
+                        )?);
+                        let notice = PendingInboxUpsert {
+                            workspace_id: ctx.workspace_id.clone(),
+                            task_id: task_id.clone(),
+                            conversation_id: ctx.conversation_id.clone(),
+                            source_kind: "child_blocker",
+                            source_id: ctx.attempt_id.clone(),
+                            severity: "attention",
+                            title: "Child thread blocked".to_owned(),
+                            body: reason.clone(),
+                        };
+                        (None, Some(notice))
+                    };
+
+                let resp = json!({
+                    "recorded": true,
+                    "delegation_id": delegation_id_opt,
+                    "conversation_id": ctx.conversation_id,
+                    "attempt_id": ctx.attempt_id,
+                    "item_id": item_id,
+                    "status": "blocked",
+                    "reason": reason,
+                    "suggested_options": normalized_options,
+                    "deduplicated": false,
+                });
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "mcp_report_blocker",
+                    &payload_hash,
+                    &resp.to_string(),
+                )?;
+                Ok(((resp, inbox_notice), evts))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events
+                        .publish_workspace(&ctx.workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+
+        if let Some(notice) = inbox_notice {
+            let _ = self.inbox.upsert_live_item(
+                &notice.workspace_id,
+                &notice.task_id,
+                &notice.conversation_id,
+                notice.source_kind,
+                &notice.source_id,
+                notice.severity,
+                &notice.title,
+                &notice.body,
+            );
+        }
+
+        Ok(resp)
+    }
+
+    /// Strictly non-blocking per-repo dynamic write-lock acquisition under `checkout_io_locks`.
+    ///
+    /// - If already held by `ctx.attempt_id`: returns `status = "acquired"` (`already_held = true`).
+    /// - If held by another attempt: immediately returns `status = "locked_by"` naming the holding
+    ///   thread (eliminating AB-BA deadlocks).
+    /// - If unlocked: captures the baseline `before` checkpoint on disk and atomically claims the
+    ///   write lock + `attempt_checkpoints` row + `attempts.locked_repos_json` in ONE SQLite tx.
+    ///   (On Codex, where Seatbelt writable roots are immutable after turn start, rejects new
+    ///   mid-turn acquisition with `FailedPrecondition`.)
+    pub fn mcp_acquire_repo_write_lock(
+        &self,
+        ctx: &McpAttemptContext,
+        repo_selector: &str,
+        command_id: &str,
+    ) -> Result<Value, HostError> {
+        if !matches!(ctx.conversation_kind.as_str(), "task_main" | "task_child") {
+            return Err(HostError::FailedPrecondition(
+                "acquire_repo_write_lock is only available inside task_main or task_child conversations"
+                    .to_owned(),
+            ));
+        }
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "acquire_repo_write_lock requires a task context".to_owned(),
+                )
+            })?
+            .to_owned();
+        let selector = require_text(repo_selector, "repo is required")?.to_owned();
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ctx.workspace_id,
+            "task_id": task_id,
+            "conversation_id": ctx.conversation_id,
+            "attempt_id": ctx.attempt_id,
+            "repo": selector,
+        }));
+
+        self.with_command_lock(command_id, || {
+            let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+            if let Some(receipt_json) = ws_db.with_conn(|conn| {
+                lookup_receipt(
+                    conn,
+                    command_id,
+                    "mcp_acquire_repo_write_lock",
+                    &payload_hash,
+                )
+            })? {
+                return parse_deduplicated_json(&receipt_json);
+            }
+
+            // Resolve profile driver & target task repo before entering `checkout_io_locks`
+            // (preserving global lock order: host.db -> checkout_io_locks -> workspace.db).
+            let (profile_id, provider_instance_id, target_repo) = ws_db.with_conn(|conn| {
+                let profile_id: String = conn
+                    .query_row("SELECT profile_id FROM workspace_meta LIMIT 1", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!(
+                            "workspace '{}' metadata missing",
+                            ctx.workspace_id
+                        ))
+                    })?;
+                let pi_id: String = conn
+                    .query_row(
+                        "SELECT wr.provider_instance_id
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!("attempt '{}' was not found", ctx.attempt_id))
+                    })?;
+                let task_repos = load_task_repos_conn(conn, &task_id)?;
+                let matched = task_repos
+                    .into_iter()
+                    .find(|r| r.repo_name == selector || r.workspace_repo_id == selector)
+                    .ok_or_else(|| {
+                        HostError::InvalidArgument(format!(
+                            "repository '{selector}' is not part of task '{task_id}'"
+                        ))
+                    })?;
+                Ok((profile_id, pi_id, matched))
+            })?;
+            let profile = self.profiles.get(&profile_id)?;
+            let driver = profile
+                .provider_instances
+                .iter()
+                .find(|pi| pi.provider_instance_id == provider_instance_id)
+                .and_then(|pi| provider_kind_to_driver(pi.provider).ok());
+
+            let ws_dir = ws_db.workspace_dir().to_path_buf();
+            let repo_id = target_repo.workspace_repo_id.clone();
+            let repo_name = target_repo.repo_name.clone();
+            let repo_rel_path = target_repo.canonical_rel_path.clone();
+
+            enum LockInspection {
+                AlreadyHeld {
+                    before_ref: Option<String>,
+                    before_oid: Option<String>,
+                    locked_repos: Vec<String>,
+                },
+                LockedBy {
+                    holder_attempt_id: String,
+                    holder_conversation_id: String,
+                    holder_conversation_kind: String,
+                    holder_conversation_title: String,
+                },
+                Free,
+            }
+
+            let inspect_lock_state = |conn: &Connection| -> Result<LockInspection, HostError> {
+                let phase: Option<String> = conn
+                    .query_row(
+                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if phase.as_deref() != Some("active") {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot acquire repo write lock while task '{task_id}' cleanup_phase is '{}'",
+                        phase.as_deref().unwrap_or("missing")
+                    )));
+                }
+
+                let att_row: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT status, locked_repos_json FROM attempts WHERE attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((att_status, locked_json)) = att_row else {
+                    return Err(HostError::NotFound(format!(
+                        "attempt '{}' was not found",
+                        ctx.attempt_id
+                    )));
+                };
+                if !matches!(
+                    att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "attempt '{}' in status '{att_status}' cannot acquire write locks",
+                        ctx.attempt_id
+                    )));
+                }
+
+                let repo_state: Option<(String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT checkout_phase, write_lock_attempt_id
+                         FROM task_repos
+                         WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                        params![task_id, repo_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((checkout_phase, lock_holder)) = repo_state else {
+                    return Err(HostError::NotFound(format!(
+                        "repository '{repo_name}' is not in task '{task_id}'"
+                    )));
+                };
+                if checkout_phase != "ready" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository '{repo_name}' checkout_phase is '{checkout_phase}', not 'ready'"
+                    )));
+                }
+
+                match lock_holder {
+                    Some(holder) if holder == ctx.attempt_id => {
+                        let cp: Option<(String, String)> = conn
+                            .query_row(
+                                "SELECT before_ref, before_oid FROM attempt_checkpoints
+                                 WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                                params![ctx.attempt_id, repo_id],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()?;
+                        let locked_repos: Vec<String> =
+                            serde_json::from_str(&locked_json).unwrap_or_default();
+                        Ok(LockInspection::AlreadyHeld {
+                            before_ref: cp.as_ref().map(|c| c.0.clone()),
+                            before_oid: cp.as_ref().map(|c| c.1.clone()),
+                            locked_repos,
+                        })
+                    }
+                    Some(holder) => {
+                        let holder_meta: Option<(String, String, String)> = conn
+                            .query_row(
+                                "SELECT c.conversation_id, c.kind, c.title
+                                 FROM attempts a
+                                 JOIN work_requests wr ON wr.request_id = a.request_id
+                                 JOIN conversations c ON c.conversation_id = wr.conversation_id
+                                 WHERE a.attempt_id = ?1",
+                                params![holder],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            )
+                            .optional()?;
+                        let (h_conv, h_kind, h_title) = holder_meta.unwrap_or_default();
+                        Ok(LockInspection::LockedBy {
+                            holder_attempt_id: holder,
+                            holder_conversation_id: h_conv,
+                            holder_conversation_kind: h_kind,
+                            holder_conversation_title: h_title,
+                        })
+                    }
+                    None => Ok(LockInspection::Free),
+                }
+            };
+
+            // Strictly non-blocking checkout I/O acquisition: if another operation (such as
+            // checkpoint finalization during settlement, admission, or `SaveFile`) currently holds
+            // the repository's checkout I/O mutex, inspect current lock ownership immediately and
+            // return `locked_by` (or `busy` if no DB lock holder is recorded yet) without waiting.
+            if let Some(result) = self.checkout_io_locks.try_with_repo_io_lock(
+                &ctx.workspace_id,
+                &task_id,
+                &repo_id,
+                || {
+                    if let Some(receipt_json) = ws_db.with_conn(|conn| {
+                        lookup_receipt(
+                            conn,
+                            command_id,
+                            "mcp_acquire_repo_write_lock",
+                            &payload_hash,
+                        )
+                    })? {
+                        return parse_deduplicated_json(&receipt_json);
+                    }
+
+                    let inspection = ws_db.with_conn(inspect_lock_state)?;
+
+                    match inspection {
+                        LockInspection::AlreadyHeld {
+                            before_ref,
+                            before_oid,
+                            locked_repos,
+                        } => {
+                            let resp = json!({
+                                "status": "acquired",
+                                "already_held": true,
+                                "workspace_repo_id": repo_id,
+                                "repo_name": repo_name,
+                                "before_ref": before_ref,
+                                "before_oid": before_oid,
+                                "locked_repos": locked_repos,
+                                "deduplicated": false,
+                            });
+                            ws_db.with_tx(|tx| {
+                                insert_receipt(
+                                    tx,
+                                    command_id,
+                                    "mcp_acquire_repo_write_lock",
+                                    &payload_hash,
+                                    &resp.to_string(),
+                                )
+                            })?;
+                            return Ok(resp);
+                        }
+                        LockInspection::LockedBy {
+                            holder_attempt_id,
+                            holder_conversation_id,
+                            holder_conversation_kind,
+                            holder_conversation_title,
+                        } => {
+                            let resp = json!({
+                                "status": "locked_by",
+                                "workspace_repo_id": repo_id,
+                                "repo_name": repo_name,
+                                "locked_by": {
+                                    "attempt_id": holder_attempt_id,
+                                    "conversation_id": holder_conversation_id,
+                                    "conversation_kind": holder_conversation_kind,
+                                    "conversation_title": holder_conversation_title,
+                                },
+                                "deduplicated": false,
+                            });
+                            ws_db.with_tx(|tx| {
+                                insert_receipt(
+                                    tx,
+                                    command_id,
+                                    "mcp_acquire_repo_write_lock",
+                                    &payload_hash,
+                                    &resp.to_string(),
+                                )
+                            })?;
+                            return Ok(resp);
+                        }
+                        LockInspection::Free => {}
+                    }
+
+                    if driver == Some(ProviderDriver::Codex) {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "Codex enforces immutable per-turn Seatbelt writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
+                        )));
+                    }
+
+                    // Repo is unlocked: capture baseline `before` checkpoint on disk while holding
+                    // `checkout_io_lock`, then commit lock + checkpoint atomically.
+                    let repo_path = ws_dir.join(&repo_rel_path);
+                    let baseline = capture_baseline_checkpoint(&repo_path, &ctx.attempt_id)
+                        .map_err(HostError::Internal)?;
+
+                    let tx_res = ws_db.with_tx_post_commit(
+                        |tx| {
+                            if let Some(receipt_json) = lookup_receipt(
+                                tx,
+                                command_id,
+                                "mcp_acquire_repo_write_lock",
+                                &payload_hash,
+                            )? {
+                                return Ok((
+                                    parse_deduplicated_json(&receipt_json)?,
+                                    false,
+                                    Vec::new(),
+                                ));
+                            }
+
+                            let phase: Option<String> = tx
+                                .query_row(
+                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                    params![task_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            if phase.as_deref() != Some("active") {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "cannot acquire repo write lock while task '{task_id}' cleanup_phase is '{}'",
+                                    phase.as_deref().unwrap_or("missing")
+                                )));
+                            }
+
+                            let att_row: Option<(String, String)> = tx
+                                .query_row(
+                                    "SELECT status, locked_repos_json FROM attempts WHERE attempt_id = ?1",
+                                    params![ctx.attempt_id],
+                                    |r| Ok((r.get(0)?, r.get(1)?)),
+                                )
+                                .optional()?;
+                            let Some((att_status, locked_json)) = att_row else {
+                                return Err(HostError::NotFound(format!(
+                                    "attempt '{}' was not found",
+                                    ctx.attempt_id
+                                )));
+                            };
+                            if !matches!(
+                                att_status.as_str(),
+                                "dispatching" | "running" | "waiting_for_input"
+                            ) {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "attempt '{}' in status '{att_status}' cannot acquire write locks",
+                                    ctx.attempt_id
+                                )));
+                            }
+
+                            let holder: Option<Option<String>> = tx
+                                .query_row(
+                                    "SELECT write_lock_attempt_id FROM task_repos
+                                     WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                                    params![task_id, repo_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            let Some(holder_opt) = holder else {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "repository '{repo_name}' is not ready in task '{task_id}'"
+                                )));
+                            };
+                            if let Some(other_holder) = holder_opt {
+                                let holder_meta: Option<(String, String, String)> = tx
+                                    .query_row(
+                                        "SELECT c.conversation_id, c.kind, c.title
+                                         FROM attempts a
+                                         JOIN work_requests wr ON wr.request_id = a.request_id
+                                         JOIN conversations c ON c.conversation_id = wr.conversation_id
+                                         WHERE a.attempt_id = ?1",
+                                        params![other_holder],
+                                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                                    )
+                                    .optional()?;
+                                let (h_conv, h_kind, h_title) = holder_meta.unwrap_or_default();
+                                let resp = json!({
+                                    "status": "locked_by",
+                                    "workspace_repo_id": repo_id,
+                                    "repo_name": repo_name,
+                                    "locked_by": {
+                                        "attempt_id": other_holder,
+                                        "conversation_id": h_conv,
+                                        "conversation_kind": h_kind,
+                                        "conversation_title": h_title,
+                                    },
+                                    "deduplicated": false,
+                                });
+                                insert_receipt(
+                                    tx,
+                                    command_id,
+                                    "mcp_acquire_repo_write_lock",
+                                    &payload_hash,
+                                    &resp.to_string(),
+                                )?;
+                                return Ok((resp, false, Vec::new()));
+                            }
+
+                            let now = now_ms();
+                            tx.execute(
+                                "UPDATE task_repos
+                                 SET write_lock_attempt_id = ?1, updated_at_ms = ?2
+                                 WHERE task_id = ?3 AND workspace_repo_id = ?4",
+                                params![ctx.attempt_id, now, task_id, repo_id],
+                            )?;
+                            tx.execute(
+                                "INSERT INTO attempt_checkpoints (
+                                     attempt_id, workspace_repo_id, canonical_rel_path,
+                                     before_ref, before_oid, before_head_oid, created_at_ms
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                params![
+                                    ctx.attempt_id,
+                                    repo_id,
+                                    repo_rel_path,
+                                    baseline.before_ref,
+                                    baseline.before_oid,
+                                    baseline.before_head_oid,
+                                    now
+                                ],
+                            )?;
+
+                            let mut locked_repos: Vec<String> =
+                                serde_json::from_str(&locked_json).unwrap_or_default();
+                            if !locked_repos.iter().any(|r| r == &repo_name) {
+                                locked_repos.push(repo_name.clone());
+                            }
+                            let new_locked_json = serde_json::to_string(&locked_repos)?;
+                            tx.execute(
+                                "UPDATE attempts SET locked_repos_json = ?1 WHERE attempt_id = ?2",
+                                params![new_locked_json, ctx.attempt_id],
+                            )?;
+
+                            let mut evts = Vec::new();
+                            evts.push(append_stream_event(
+                                tx,
+                                &format!("workspace:{}", ctx.workspace_id),
+                                "task_repo_locks_changed",
+                                &json!({
+                                    "task_id": task_id,
+                                    "attempt_id": ctx.attempt_id,
+                                    "locked_repos": [&repo_name],
+                                }),
+                            )?);
+                            evts.push(append_stream_event(
+                                tx,
+                                &format!("conversation:{}", ctx.conversation_id),
+                                "attempt_locks_updated",
+                                &json!({
+                                    "conversation_id": ctx.conversation_id,
+                                    "attempt_id": ctx.attempt_id,
+                                    "locked_repos": locked_repos,
+                                }),
+                            )?);
+
+                            let resp = json!({
+                                "status": "acquired",
+                                "already_held": false,
+                                "workspace_repo_id": repo_id,
+                                "repo_name": repo_name,
+                                "before_ref": baseline.before_ref,
+                                "before_oid": baseline.before_oid,
+                                "locked_repos": locked_repos,
+                                "deduplicated": false,
+                            });
+                            insert_receipt(
+                                tx,
+                                command_id,
+                                "mcp_acquire_repo_write_lock",
+                                &payload_hash,
+                                &resp.to_string(),
+                            )?;
+                            Ok((resp, true, evts))
+                        },
+                        |(_, _, evts)| {
+                            for evt in evts {
+                                self.events.publish_workspace(&ctx.workspace_id, evt.clone());
+                            }
+                            Ok(())
+                        },
+                    );
+
+                    match tx_res {
+                        Ok((resp, acquired, _)) => {
+                            if !acquired {
+                                let _ = delete_checkpoint_ref(&repo_path, &baseline.before_ref);
+                            }
+                            Ok(resp)
+                        }
+                        Err(err) => {
+                            let _ = delete_checkpoint_ref(&repo_path, &baseline.before_ref);
+                            Err(err)
+                        }
+                    }
+                },
+            ) {
+                return result;
+            }
+
+            // Checkout I/O mutex is currently occupied (e.g., an active writer finalizing its Git
+            // checkpoint or an Editor save/admission in progress): return immediately without
+            // blocking on the mutex.
+            let resp = match ws_db.with_conn(inspect_lock_state)? {
+                LockInspection::AlreadyHeld {
+                    before_ref,
+                    before_oid,
+                    locked_repos,
+                } => json!({
+                    "status": "acquired",
+                    "already_held": true,
+                    "workspace_repo_id": repo_id,
+                    "repo_name": repo_name,
+                    "before_ref": before_ref,
+                    "before_oid": before_oid,
+                    "locked_repos": locked_repos,
+                    "deduplicated": false,
+                }),
+                LockInspection::LockedBy {
+                    holder_attempt_id,
+                    holder_conversation_id,
+                    holder_conversation_kind,
+                    holder_conversation_title,
+                } => json!({
+                    "status": "locked_by",
+                    "workspace_repo_id": repo_id,
+                    "repo_name": repo_name,
+                    "locked_by": {
+                        "attempt_id": holder_attempt_id,
+                        "conversation_id": holder_conversation_id,
+                        "conversation_kind": holder_conversation_kind,
+                        "conversation_title": holder_conversation_title,
+                    },
+                    "deduplicated": false,
+                }),
+                LockInspection::Free => json!({
+                    "status": "busy",
+                    "workspace_repo_id": repo_id,
+                    "repo_name": repo_name,
+                    "reason": "repository checkout I/O is currently in progress; retry shortly",
+                    "deduplicated": false,
+                }),
+            };
+            ws_db.with_tx(|tx| {
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "mcp_acquire_repo_write_lock",
+                    &payload_hash,
+                    &resp.to_string(),
+                )
+            })?;
+            Ok(resp)
+        })
+    }
 }
 
 enum RecoveredState {
@@ -3151,8 +5656,31 @@ enum RecoveredState {
     Uncertain,
 }
 
+#[derive(Debug, Clone)]
+struct PendingInboxUpsert {
+    workspace_id: String,
+    task_id: String,
+    conversation_id: String,
+    source_kind: &'static str,
+    source_id: String,
+    severity: &'static str,
+    title: String,
+    body: String,
+}
+
+#[derive(Debug, Clone)]
+struct CheckpointStatSummary {
+    workspace_repo_id: String,
+    before_oid: String,
+    after_oid: String,
+    head_oid: String,
+    lines_added: i32,
+    lines_deleted: i32,
+}
+
 struct SettledResult {
     expired_runtime_request_ids: Vec<String>,
+    inbox_upserts: Vec<PendingInboxUpsert>,
 }
 
 fn mcp_drain_timeout() -> Duration {
@@ -3398,6 +5926,13 @@ fn admit_conversation_locked(
     };
 
     // Task conversation (`task_main` or `task_child`).
+    // Delegated child requests stay queued until their `parent_attempt_id` confirms stop and
+    // releases its locks — never handing off locks mid-turn or admitting partial batches while
+    // `task_main` is still emitting delegations.
+    if ws_db.with_conn(|conn| is_delegated_parent_attempt_active(conn, &candidate.request_id))? {
+        return Ok(None);
+    }
+
     let (task_rel_path, task_repos) = ws_db
         .with_conn(|conn| {
             let task_row: Option<(String, String)> = conn
@@ -3471,6 +6006,32 @@ fn admit_conversation_locked(
         Vec::new()
     };
 
+    let role_guidance = match candidate.conversation_kind.as_str() {
+        "task_main" => Some(
+            "## Devcroft Task Coordination Tools\nYou are the task's main thread (`task_main`). \
+             You can edit unlocked repositories directly or coordinate parallel work via the `devcroft` MCP tools: \
+             `query_repo_index`, `delegate_child` (spawns interactive `task_child` threads that queue until this turn finishes \
+             and then run in parallel across disjoint repos), `list_child_threads`, `read_child_result`, and \
+             non-blocking `acquire_repo_write_lock`."
+                .to_owned(),
+        ),
+        "task_child" => Some(
+            "## Devcroft Child Thread Tools\nYou are an interactive child thread (`task_child`). \
+             You can read all sibling repositories under `$DEVCROFT_TASK_ROOT`, write strictly within your locked repository set, \
+             and use the `devcroft` MCP tools: `query_repo_index`, non-blocking `acquire_repo_write_lock`, \
+             `report_progress` (informational only; never ends your turn), and `report_blocker` \
+             (surfaces a blocker immediately to Main and Inbox and pauses automatic parent wake-up)."
+                .to_owned(),
+        ),
+        _ => None,
+    };
+    extra_instructions_md = match (extra_instructions_md, role_guidance) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
     let lock_repo_ids: Vec<String> = repos_to_lock
         .iter()
         .map(|r| r.workspace_repo_id.clone())
@@ -3488,6 +6049,9 @@ fn admit_conversation_locked(
         let still_eligible = ws_db.with_conn(|conn| {
             if !is_conversation_free_and_request_queued(conn, conversation_id, &candidate.request_id)?
             {
+                return Ok(false);
+            }
+            if is_delegated_parent_attempt_active(conn, &candidate.request_id)? {
                 return Ok(false);
             }
             let phase: Option<String> = conn
@@ -3585,6 +6149,9 @@ fn admit_conversation_locked(
                     conversation_id,
                     &candidate.request_id,
                 )? {
+                    return Ok((None, Vec::new()));
+                }
+                if is_delegated_parent_attempt_active(tx, &candidate.request_id)? {
                     return Ok((None, Vec::new()));
                 }
                 let phase: Option<String> = tx
@@ -3800,6 +6367,7 @@ fn finalize_and_commit_attempt_settlement(
         let baselines = ws_db.list_attempt_checkpoints(attempt_id)?;
         let mut finalized: Vec<(AttemptCheckpointRow, FinalizedCheckpoint)> =
             Vec::with_capacity(baselines.len());
+        let mut changed_stats: Vec<CheckpointStatSummary> = Vec::new();
         for cp in baselines {
             let repo_path = ws_dir.join(&cp.canonical_rel_path);
             let res = finalize_checkpoint_on_disk(
@@ -3809,11 +6377,34 @@ fn finalize_and_commit_attempt_settlement(
                 &cp.before_head_oid,
             )
             .map_err(HostError::Internal)?;
+            if let FinalizedCheckpoint::Changed {
+                after_oid,
+                head_oid,
+                ..
+            } = &res
+            {
+                let (lines_added, lines_deleted) = compute_repo_diff_commits(
+                    &repo_path,
+                    &cp.before_oid,
+                    after_oid,
+                    Some(head_oid),
+                )
+                .map(|d| (d.lines_added, d.lines_deleted))
+                .unwrap_or((0, 0));
+                changed_stats.push(CheckpointStatSummary {
+                    workspace_repo_id: cp.workspace_repo_id.clone(),
+                    before_oid: cp.before_oid.clone(),
+                    after_oid: after_oid.clone(),
+                    head_oid: head_oid.clone(),
+                    lines_added,
+                    lines_deleted,
+                });
+            }
             finalized.push((cp, res));
         }
 
         let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
-        let (expired_rr_ids, _) = ws_db.with_tx_post_commit(
+        let ((expired_rr_ids, inbox_upserts), _) = ws_db.with_tx_post_commit(
             |tx| {
                 let mut changed_repo_ids = Vec::new();
                 for (cp, res) in &finalized {
@@ -3941,7 +6532,7 @@ fn finalize_and_commit_attempt_settlement(
                             "SELECT COALESCE(MAX(ti.item_seq), 0)
                              FROM timeline_items ti
                              LEFT JOIN work_requests wr
-                               ON ti.role = 'user'
+                               ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
                               AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
                              WHERE ti.conversation_id = ?1
                                AND COALESCE(wr.status, '') != 'queued'",
@@ -4008,6 +6599,20 @@ fn finalize_and_commit_attempt_settlement(
                     params![outcome.status_str(), now, request_id],
                 )?;
 
+                let inbox_upserts = settle_delegation_in_tx(
+                    tx,
+                    ws_id,
+                    task_id,
+                    conversation_id,
+                    request_id,
+                    attempt_id,
+                    outcome,
+                    &changed_stats,
+                    now,
+                    true,
+                    &mut evts,
+                )?;
+
                 evts.push(append_stream_event(
                     tx,
                     &format!("conversation:{conversation_id}"),
@@ -4035,7 +6640,7 @@ fn finalize_and_commit_attempt_settlement(
                     )?);
                 }
 
-                Ok((expired_rr_ids, evts))
+                Ok(((expired_rr_ids, inbox_upserts), evts))
             },
             |(_, evts)| {
                 for evt in evts {
@@ -4051,6 +6656,7 @@ fn finalize_and_commit_attempt_settlement(
 
         Ok(SettledResult {
             expired_runtime_request_ids: expired_rr_ids,
+            inbox_upserts,
         })
     })
 }
@@ -4318,17 +6924,18 @@ fn load_session_and_handoff(
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
 
-    // Exclude BOTH the current request's own user item AND any later still-queued user items so
-    // neither native-session coverage checks nor role-attributed handoffs leak future queued
-    // prompts into the currently admitting attempt.
+    // Exclude BOTH the current request's own prompt item (user message or child_completion_wake)
+    // AND any later still-queued prompt items so neither native-session coverage checks nor
+    // role-attributed handoffs leak future queued prompts into the currently admitting attempt.
     let latest_prior_seq: i64 = conn.query_row(
         "SELECT COALESCE(MAX(ti.item_seq), 0)
          FROM timeline_items ti
          LEFT JOIN work_requests wr
-           ON ti.role = 'user'
+           ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
           AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
          WHERE ti.conversation_id = ?1
-           AND NOT (ti.role = 'user' AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
+                    AND json_extract(ti.metadata_json, '$.request_id') = ?2)
            AND COALESCE(wr.status, '') != 'queued'",
         params![conversation_id, current_request_id],
         |r| r.get(0),
@@ -4352,10 +6959,11 @@ fn load_session_and_handoff(
         "SELECT ti.role, ti.content
          FROM timeline_items ti
          LEFT JOIN work_requests wr
-           ON ti.role = 'user'
+           ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
           AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
          WHERE ti.conversation_id = ?1
-           AND NOT (ti.role = 'user' AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
+                    AND json_extract(ti.metadata_json, '$.request_id') = ?2)
            AND COALESCE(wr.status, '') != 'queued'
          ORDER BY ti.item_seq DESC
          LIMIT ?3",
@@ -4865,6 +7473,816 @@ fn truncate_summary(text: &str) -> String {
         out.push('…');
         out
     }
+}
+
+/// Returns `true` when `request_id` is a `delegations.child_request_id` whose `parent_attempt_id`
+/// is still active or uncertain — preventing mid-turn lock handoff and premature partial-batch
+/// dispatch while `task_main` is still running.
+fn is_delegated_parent_attempt_active(
+    conn: &Connection,
+    request_id: &str,
+) -> Result<bool, HostError> {
+    let active: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM delegations d
+             JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
+             WHERE d.child_request_id = ?1
+               AND pa.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+             LIMIT 1",
+            params![request_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(active.is_some())
+}
+
+fn append_system_timeline_item_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    conversation_id: &str,
+    kind: &str,
+    content: &str,
+    attempt_id: Option<&str>,
+    metadata: &Value,
+    now: i64,
+) -> Result<EventEnvelope, HostError> {
+    let next_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(item_seq), 0) + 1
+         FROM timeline_items WHERE conversation_id = ?1",
+        params![conversation_id],
+        |r| r.get(0),
+    )?;
+    let item_id = format!("item-{}", Uuid::new_v4());
+    tx.execute(
+        "INSERT INTO timeline_items (
+             item_id, conversation_id, item_seq, role, kind, content,
+             anchors_json, attempt_id, metadata_json, created_at_ms
+         ) VALUES (?1, ?2, ?3, 'system', ?4, ?5, '[]', ?6, ?7, ?8)",
+        params![
+            item_id,
+            conversation_id,
+            next_seq,
+            kind,
+            content,
+            attempt_id,
+            metadata.to_string(),
+            now
+        ],
+    )?;
+    tx.execute(
+        "UPDATE conversations
+         SET revision = revision + 1, updated_at_ms = ?1
+         WHERE conversation_id = ?2",
+        params![now, conversation_id],
+    )?;
+    append_stream_event(
+        tx,
+        &format!("conversation:{conversation_id}"),
+        "timeline_item_added",
+        &json!({
+            "conversation_id": conversation_id,
+            "item_id": item_id,
+            "item_seq": next_seq,
+            "role": "system",
+            "kind": kind,
+            "attempt_id": attempt_id,
+        }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_delegation_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    ws_id: &str,
+    task_id: Option<&str>,
+    conversation_id: &str,
+    request_id: &str,
+    attempt_id: &str,
+    outcome: &SettlementOutcome,
+    changed_stats: &[CheckpointStatSummary],
+    now: i64,
+    allow_auto_wake: bool,
+    evts: &mut Vec<EventEnvelope>,
+) -> Result<Vec<PendingInboxUpsert>, HostError> {
+    // Match strictly on `child_request_id = request_id` so direct user follow-ups inside a
+    // `task_child` (`source_kind = 'user'`) NEVER re-settle the original delegation or auto-wake
+    // `task_main`.
+    let del_row: Option<(String, String, String, Option<String>, String, bool, String)> = tx
+        .query_row(
+            "SELECT delegation_id, task_id, parent_conversation_id, parent_attempt_id,
+                    batch_id, wake_parent, status
+             FROM delegations
+             WHERE child_request_id = ?1
+             LIMIT 1",
+            params![request_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        delegation_id,
+        del_task_id,
+        parent_conv_id,
+        parent_attempt_id,
+        batch_id,
+        wake_parent,
+        current_del_status,
+    )) = del_row
+    else {
+        return Ok(Vec::new());
+    };
+
+    // Preserve explicit `blocked` status recorded via `report_blocker` mid-turn: never overwrite
+    // it with `completed` and never auto-wake `task_main`.
+    if current_del_status == "blocked" {
+        return Ok(Vec::new());
+    }
+
+    let child_title: String = tx
+        .query_row(
+            "SELECT title FROM conversations WHERE conversation_id = ?1",
+            params![conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let child_label = if child_title.trim().is_empty() {
+        conversation_id
+    } else {
+        child_title.as_str()
+    };
+
+    let mut inbox_upserts = Vec::new();
+    match outcome {
+        SettlementOutcome::Completed { final_text } => {
+            let summary = truncate_summary(final_text);
+            tx.execute(
+                "UPDATE delegations
+                 SET status = 'completed', result_summary = ?1, settled_at_ms = ?2
+                 WHERE delegation_id = ?3",
+                params![summary, now, delegation_id],
+            )?;
+
+            let mut repo_names_by_id: HashMap<String, String> = HashMap::new();
+            let mut rn_stmt =
+                tx.prepare("SELECT workspace_repo_id, repo_name FROM workspace_repos")?;
+            let rn_rows =
+                rn_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for pair in rn_rows {
+                let (id, name) = pair?;
+                repo_names_by_id.insert(id, name);
+            }
+            drop(rn_stmt);
+
+            let mut total_added = 0_i32;
+            let mut total_deleted = 0_i32;
+            let mut checkpoint_json = Vec::with_capacity(changed_stats.len());
+            let mut repo_tags = Vec::with_capacity(changed_stats.len());
+            for cp in changed_stats {
+                let repo_name = repo_names_by_id
+                    .get(&cp.workspace_repo_id)
+                    .cloned()
+                    .unwrap_or_else(|| cp.workspace_repo_id.clone());
+                total_added = total_added.saturating_add(cp.lines_added);
+                total_deleted = total_deleted.saturating_add(cp.lines_deleted);
+                repo_tags.push(format!(
+                    "{repo_name} (+{} -{})",
+                    cp.lines_added, cp.lines_deleted
+                ));
+                checkpoint_json.push(json!({
+                    "workspace_repo_id": cp.workspace_repo_id,
+                    "repo_name": repo_name,
+                    "before_oid": cp.before_oid,
+                    "after_oid": cp.after_oid,
+                    "head_oid": cp.head_oid,
+                    "lines_added": cp.lines_added,
+                    "lines_deleted": cp.lines_deleted,
+                }));
+            }
+
+            let diff_suffix = if repo_tags.is_empty() {
+                "no file changes".to_owned()
+            } else {
+                format!("diff: {}", repo_tags.join(", "))
+            };
+            let card_content = if summary.is_empty() {
+                format!("Child thread '{child_label}' completed ({diff_suffix}).")
+            } else {
+                format!("Child thread '{child_label}' completed ({diff_suffix}): {summary}")
+            };
+
+            evts.push(append_system_timeline_item_in_tx(
+                tx,
+                &parent_conv_id,
+                "child_completed",
+                &card_content,
+                None,
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "child_conversation_id": conversation_id,
+                    "child_request_id": request_id,
+                    "child_attempt_id": attempt_id,
+                    "child_title": child_title,
+                    "summary": summary,
+                    "checkpoints": checkpoint_json,
+                    "total_lines_added": total_added,
+                    "total_lines_deleted": total_deleted,
+                }),
+                now,
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("conversation:{parent_conv_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "completed",
+                    "total_lines_added": total_added,
+                    "total_lines_deleted": total_deleted,
+                }),
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("workspace:{ws_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "completed",
+                }),
+            )?);
+
+            // Evaluate bounded `wake_parent` inside this same SQLite transaction so archive/delete
+            // cleanup, batch completion, and wake deduplication never race.
+            if allow_auto_wake && wake_parent {
+                let effective_task_id = task_id.unwrap_or(del_task_id.as_str());
+                if let Some(notice) = maybe_enqueue_parent_wake_in_tx(
+                    tx,
+                    ws_id,
+                    effective_task_id,
+                    &parent_conv_id,
+                    parent_attempt_id.as_deref(),
+                    &batch_id,
+                    now,
+                    evts,
+                )? {
+                    inbox_upserts.push(notice);
+                }
+            }
+        }
+        SettlementOutcome::Failed { message, .. } | SettlementOutcome::Interrupted { message } => {
+            let err_summary = truncate_summary(message);
+            tx.execute(
+                "UPDATE delegations
+                 SET status = 'failed', result_summary = ?1, settled_at_ms = ?2
+                 WHERE delegation_id = ?3",
+                params![err_summary, now, delegation_id],
+            )?;
+            let card_content = if err_summary.is_empty() {
+                format!("Child thread '{child_label}' failed.")
+            } else {
+                format!("Child thread '{child_label}' failed: {err_summary}")
+            };
+            evts.push(append_system_timeline_item_in_tx(
+                tx,
+                &parent_conv_id,
+                "child_failed",
+                &card_content,
+                None,
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "child_conversation_id": conversation_id,
+                    "child_request_id": request_id,
+                    "child_attempt_id": attempt_id,
+                    "child_title": child_title,
+                    "status": outcome.status_str(),
+                    "error_message": message,
+                }),
+                now,
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("conversation:{parent_conv_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "failed",
+                    "error_message": message,
+                }),
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("workspace:{ws_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "failed",
+                }),
+            )?);
+            inbox_upserts.push(PendingInboxUpsert {
+                workspace_id: ws_id.to_owned(),
+                task_id: del_task_id,
+                conversation_id: conversation_id.to_owned(),
+                source_kind: "delegation_failed",
+                source_id: delegation_id,
+                severity: "attention",
+                title: "Child thread failed".to_owned(),
+                body: if err_summary.is_empty() {
+                    format!("Child thread '{child_label}' failed.")
+                } else {
+                    err_summary
+                },
+            });
+        }
+        SettlementOutcome::Cancelled { .. } => {
+            tx.execute(
+                "UPDATE delegations
+                 SET status = 'cancelled', result_summary = 'Cancelled', settled_at_ms = ?1
+                 WHERE delegation_id = ?2",
+                params![now, delegation_id],
+            )?;
+            evts.push(append_system_timeline_item_in_tx(
+                tx,
+                &parent_conv_id,
+                "child_cancelled",
+                &format!("Child thread '{child_label}' was cancelled."),
+                None,
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "child_conversation_id": conversation_id,
+                    "child_request_id": request_id,
+                    "child_attempt_id": attempt_id,
+                    "child_title": child_title,
+                    "status": "cancelled",
+                }),
+                now,
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("conversation:{parent_conv_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "cancelled",
+                }),
+            )?);
+            evts.push(append_stream_event(
+                tx,
+                &format!("workspace:{ws_id}"),
+                "delegation_settled",
+                &json!({
+                    "delegation_id": delegation_id,
+                    "batch_id": batch_id,
+                    "task_id": del_task_id,
+                    "child_conversation_id": conversation_id,
+                    "status": "cancelled",
+                }),
+            )?);
+        }
+    }
+
+    Ok(inbox_upserts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_enqueue_parent_wake_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    ws_id: &str,
+    task_id: &str,
+    parent_conv_id: &str,
+    parent_attempt_id: Option<&str>,
+    batch_id: &str,
+    now: i64,
+    evts: &mut Vec<EventEnvelope>,
+) -> Result<Option<PendingInboxUpsert>, HostError> {
+    // 1. Verify task cleanup_phase == 'active' inside this same SQLite transaction.
+    let cleanup_phase: Option<String> = tx
+        .query_row(
+            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if cleanup_phase.as_deref() != Some("active") {
+        return Ok(None);
+    }
+
+    // 2. Verify all delegations in `(task_id, batch_id)` with `wake_parent = 1` succeeded cleanly
+    //    and no delegation in the batch is blocked, failed, or cancelled.
+    let incomplete_or_bad: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM delegations
+         WHERE task_id = ?1
+           AND batch_id = ?2
+           AND (
+               (wake_parent = 1 AND status != 'completed')
+               OR status IN ('blocked', 'failed', 'cancelled')
+           )",
+        params![task_id, batch_id],
+        |r| r.get(0),
+    )?;
+    if incomplete_or_bad > 0 {
+        return Ok(None);
+    }
+
+    // 3. Verify no parent attempt in this batch is still active/uncertain.
+    let active_parent: Option<i64> = tx
+        .query_row(
+            "SELECT 1
+             FROM delegations d
+             JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
+             WHERE d.task_id = ?1
+               AND d.batch_id = ?2
+               AND pa.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+             LIMIT 1",
+            params![task_id, batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if active_parent.is_some() {
+        return Ok(None);
+    }
+
+    // 4. Pause automatic wake-up if any pending approval/question exists on `task_main` or any
+    //    conversation in this batch.
+    let pending_approval: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM runtime_requests
+             WHERE status = 'pending'
+               AND (
+                   conversation_id = ?1
+                   OR conversation_id IN (
+                       SELECT child_conversation_id FROM delegations
+                       WHERE task_id = ?2 AND batch_id = ?3
+                   )
+               )
+             LIMIT 1",
+            params![parent_conv_id, task_id, batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if pending_approval.is_some() {
+        return Ok(None);
+    }
+
+    // 5. Deduplicate wakes per `(task_id, batch_id)`.
+    let wake_command_id = format!("wake:{task_id}:{batch_id}");
+    let already_woken: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM work_requests WHERE command_id = ?1 LIMIT 1",
+            params![wake_command_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if already_woken.is_some() {
+        return Ok(None);
+    }
+
+    // 6. Compute bounded `wake_depth = max(parent_request.wake_depth) + 1`.
+    //    Depths 1, 2, 3 are allowed; depth 4+ is skipped with an Inbox notice.
+    let parent_wake_depth: i32 = tx.query_row(
+        "SELECT COALESCE(MAX(wr.wake_depth), 0)
+         FROM delegations d
+         LEFT JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
+         LEFT JOIN work_requests wr ON wr.request_id = pa.request_id
+         WHERE d.task_id = ?1 AND d.batch_id = ?2",
+        params![task_id, batch_id],
+        |r| r.get(0),
+    )?;
+    let next_wake_depth = parent_wake_depth.saturating_add(1);
+
+    // Gather completed children summary for both the wake prompt and the limit-reached notice.
+    let mut child_stmt = tx.prepare(
+        "SELECT d.delegation_id, d.child_conversation_id, c.title, d.result_summary
+         FROM delegations d
+         JOIN conversations c ON c.conversation_id = d.child_conversation_id
+         WHERE d.task_id = ?1 AND d.batch_id = ?2 AND d.wake_parent = 1
+         ORDER BY d.created_at_ms ASC, d.rowid ASC",
+    )?;
+    let batch_children: Vec<(String, String, String, String)> = child_stmt
+        .query_map(params![task_id, batch_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(child_stmt);
+
+    let child_lines: Vec<String> = batch_children
+        .iter()
+        .map(|(del_id, cid, title, summary)| {
+            let label = if title.trim().is_empty() {
+                cid.as_str()
+            } else {
+                title.as_str()
+            };
+            if summary.trim().is_empty() {
+                format!("- {label} (conversation `{cid}`, delegation `{del_id}`): completed")
+            } else {
+                format!("- {label} (conversation `{cid}`, delegation `{del_id}`): {summary}")
+            }
+        })
+        .collect();
+
+    if next_wake_depth > MAX_AUTO_WAKE_DEPTH {
+        let notice_body = if child_lines.is_empty() {
+            format!(
+                "Batch `{batch_id}` finished after reaching the maximum automatic wake depth ({MAX_AUTO_WAKE_DEPTH}). Review child results in Main."
+            )
+        } else {
+            format!(
+                "Batch `{batch_id}` finished (automatic wake depth limit {MAX_AUTO_WAKE_DEPTH} reached):\n{}",
+                child_lines.join("\n")
+            )
+        };
+        evts.push(append_system_timeline_item_in_tx(
+            tx,
+            parent_conv_id,
+            "wake_limit_reached",
+            WAKE_LIMIT_NOTICE,
+            None,
+            &json!({
+                "batch_id": batch_id,
+                "wake_depth": next_wake_depth,
+                "max_wake_depth": MAX_AUTO_WAKE_DEPTH,
+                "children_count": batch_children.len(),
+                "body": notice_body,
+            }),
+            now,
+        )?);
+        evts.push(append_stream_event(
+            tx,
+            &format!("conversation:{parent_conv_id}"),
+            "wake_limit_reached",
+            &json!({
+                "conversation_id": parent_conv_id,
+                "task_id": task_id,
+                "batch_id": batch_id,
+                "wake_depth": next_wake_depth,
+                "message": WAKE_LIMIT_NOTICE,
+            }),
+        )?);
+        evts.push(append_stream_event(
+            tx,
+            &format!("workspace:{ws_id}"),
+            "wake_limit_reached",
+            &json!({
+                "conversation_id": parent_conv_id,
+                "task_id": task_id,
+                "batch_id": batch_id,
+                "wake_depth": next_wake_depth,
+                "message": WAKE_LIMIT_NOTICE,
+            }),
+        )?);
+        return Ok(Some(PendingInboxUpsert {
+            workspace_id: ws_id.to_owned(),
+            task_id: task_id.to_owned(),
+            conversation_id: parent_conv_id.to_owned(),
+            source_kind: "wake_limit_reached",
+            source_id: format!("{task_id}:{batch_id}"),
+            severity: "attention",
+            title: WAKE_LIMIT_NOTICE.to_owned(),
+            body: notice_body,
+        }));
+    }
+
+    // Inherit provider_instance_id, model, effort, and options_json from the delegating parent
+    // work_request (falling back to the latest parent work_request or pinned provider).
+    let parent_req_meta: Option<(String, String, String, String)> =
+        if let Some(pa_id) = parent_attempt_id {
+            tx.query_row(
+                "SELECT wr.provider_instance_id, wr.model, wr.effort, wr.options_json
+             FROM attempts a
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             WHERE a.attempt_id = ?1",
+                params![pa_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+    let parent_req_meta = match parent_req_meta {
+        Some(meta) => Some(meta),
+        None => tx
+            .query_row(
+                "SELECT provider_instance_id, model, effort, options_json
+                 FROM work_requests
+                 WHERE conversation_id = ?1
+                 ORDER BY created_at_ms DESC, rowid DESC LIMIT 1",
+                params![parent_conv_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?,
+    };
+    let (pi_id, model, effort, parent_options_json) = match parent_req_meta {
+        Some(meta) => meta,
+        None => {
+            let pinned: String = tx
+                .query_row(
+                    "SELECT provider_instance_id FROM conversations WHERE conversation_id = ?1",
+                    params![parent_conv_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            if pinned.is_empty() {
+                return Ok(None);
+            }
+            (pinned, String::new(), String::new(), "{}".to_owned())
+        }
+    };
+
+    let wake_options_json = derive_wake_options_json(&parent_options_json);
+    let wake_prompt = format!(
+        "Delegated child batch `{batch_id}` completed (automatic wake {next_wake_depth}/{MAX_AUTO_WAKE_DEPTH}):\n{}\n\n\
+         Review the results (use `read_child_result` for full details or checkpoint diffs) and continue the task.",
+        child_lines.join("\n")
+    );
+    let wake_request_id = format!("req-{}", Uuid::new_v4());
+
+    tx.execute(
+        "INSERT INTO work_requests (
+             request_id, command_id, conversation_id, source_kind,
+             provider_instance_id, model, effort, options_json,
+             target_repos_json, anchors_json, prompt, wake_depth,
+             status, created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, 'child_completion_wake', ?4, ?5, ?6, ?7, '[]', '[]', ?8, ?9, 'queued', ?10, ?10)",
+        params![
+            wake_request_id,
+            wake_command_id,
+            parent_conv_id,
+            pi_id,
+            model,
+            effort,
+            wake_options_json,
+            wake_prompt,
+            next_wake_depth,
+            now
+        ],
+    )?;
+
+    evts.push(append_system_timeline_item_in_tx(
+        tx,
+        parent_conv_id,
+        "child_completion_wake",
+        &wake_prompt,
+        None,
+        &json!({
+            "request_id": wake_request_id,
+            "source_kind": "child_completion_wake",
+            "batch_id": batch_id,
+            "wake_depth": next_wake_depth,
+        }),
+        now,
+    )?);
+    evts.push(append_stream_event(
+        tx,
+        &format!("conversation:{parent_conv_id}"),
+        "work_enqueued",
+        &json!({
+            "conversation_id": parent_conv_id,
+            "request_id": wake_request_id,
+            "source_kind": "child_completion_wake",
+            "batch_id": batch_id,
+            "wake_depth": next_wake_depth,
+            "status": "queued",
+            "target_repos": [],
+        }),
+    )?);
+
+    Ok(None)
+}
+
+fn resolve_child_provider_instance<'a>(
+    profile: &'a Profile,
+    requested_pi_id: &str,
+    requested_provider: &str,
+    routing_override: &devcroft_next_agent_runtime::RoutingOverride,
+) -> Result<&'a ProviderInstance, HostError> {
+    let req_pi = requested_pi_id.trim();
+    if !req_pi.is_empty() {
+        return profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == req_pi)
+            .ok_or_else(|| {
+                HostError::InvalidArgument(format!(
+                    "provider_instance_id '{req_pi}' does not belong to workspace profile '{}'",
+                    profile.profile_id
+                ))
+            });
+    }
+
+    let req_prov = requested_provider.trim();
+    if !req_prov.is_empty() {
+        let driver = ProviderDriver::parse(req_prov)
+            .ok_or_else(|| HostError::InvalidArgument(format!("unknown provider '{req_prov}'")))?;
+        return profile
+            .provider_instances
+            .iter()
+            .find(|pi| provider_kind_to_driver(pi.provider).ok() == Some(driver))
+            .ok_or_else(|| {
+                HostError::InvalidArgument(format!(
+                    "provider '{}' is not configured in workspace profile '{}'",
+                    driver.as_str(),
+                    profile.profile_id
+                ))
+            });
+    }
+
+    resolve_conversation_provider_instance(profile, "", "", routing_override)
+}
+
+fn default_child_title(target_repos: &[String], prompt: &str) -> String {
+    let snippet: String = prompt
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(prompt)
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    if target_repos.is_empty() {
+        if snippet.is_empty() {
+            "Child thread".to_owned()
+        } else {
+            snippet
+        }
+    } else {
+        let repos = target_repos.join(", ");
+        if snippet.is_empty() {
+            format!("Child: {repos}")
+        } else {
+            format!("{repos}: {snippet}")
+        }
+    }
+}
+
+/// Copies safe runtime policy options (`approval_policy`, `network_access`, `cancel_grace_ms`)
+/// from a parent work request onto a delegated child when the caller did not pass explicit
+/// `options_json` (without copying parent-turn `ScriptSpec` fields).
+fn inherit_child_policy_options(parent_options_json: &str) -> String {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(parent_options_json) else {
+        return "{}".to_owned();
+    };
+    let mut out = serde_json::Map::new();
+    for key in ["approval_policy", "network_access", "cancel_grace_ms"] {
+        if let Some(val) = map.get(key) {
+            out.insert(key.to_owned(), val.clone());
+        }
+    }
+    Value::Object(out).to_string()
+}
+
+/// Derives `options_json` for a `child_completion_wake` turn on `task_main`.
+/// If the parent request's `options_json` carries a `next_wake_options` JSON object, unwraps it
+/// so deterministic tests can chain distinct wake-turn scripts; otherwise inherits the parent's
+/// `options_json` (preserving `approval_policy`, `network_access`, etc.).
+fn derive_wake_options_json(parent_options_json: &str) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(parent_options_json)
+        && let Some(next_opts) = map.get("next_wake_options")
+        && next_opts.is_object()
+    {
+        return next_opts.to_string();
+    }
+    let trimmed = parent_options_json.trim();
+    if trimmed.is_empty() {
+        "{}".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn parse_deduplicated_json(receipt_json: &str) -> Result<Value, HostError> {
+    let mut parsed: Value = serde_json::from_str(receipt_json)?;
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("deduplicated".to_owned(), Value::Bool(true));
+    }
+    Ok(parsed)
 }
 
 #[allow(dead_code)]

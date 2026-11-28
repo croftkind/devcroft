@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     error::HostError,
+    orchestrator::{DelegateChildInput, Orchestrator},
     workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
 
@@ -176,6 +177,7 @@ impl Drop for InFlightCallGuard {
 
 pub struct McpServer {
     workspaces: Arc<WorkspaceManager>,
+    orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
     listener: tokio::sync::Mutex<Option<RunningListener>>,
@@ -186,11 +188,24 @@ impl McpServer {
     pub fn new(workspaces: Arc<WorkspaceManager>) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
+            orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
             listener: tokio::sync::Mutex::new(None),
             test_hooks: Mutex::new(None),
         })
+    }
+
+    pub fn attach_orchestrator(&self, orchestrator: Weak<Orchestrator>) {
+        *self.orchestrator.lock().expect("mcp orchestrator lock") = Some(orchestrator);
+    }
+
+    fn upgrade_orchestrator(&self) -> Option<Arc<Orchestrator>> {
+        self.orchestrator
+            .lock()
+            .expect("mcp orchestrator lock")
+            .as_ref()
+            .and_then(Weak::upgrade)
     }
 
     #[doc(hidden)]
@@ -785,6 +800,7 @@ impl McpServer {
 
                 let tool_call_id = extract_tool_call_id(&params, &arguments, &id);
                 let workspaces = Arc::clone(&self.workspaces);
+                let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
                 let tool_name_owned = tool_name.to_owned();
                 let hook = self
@@ -797,6 +813,7 @@ impl McpServer {
                     }
                     execute_mcp_tool(
                         &workspaces,
+                        orchestrator.as_deref(),
                         &ctx,
                         &tool_name_owned,
                         &arguments,
@@ -928,7 +945,19 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "checkout_ref",
             "create_task",
         ],
-        "task_main" | "task_child" => &["query_repo_index"],
+        "task_main" => &[
+            "query_repo_index",
+            "acquire_repo_write_lock",
+            "delegate_child",
+            "list_child_threads",
+            "read_child_result",
+        ],
+        "task_child" => &[
+            "query_repo_index",
+            "acquire_repo_write_lock",
+            "report_progress",
+            "report_blocker",
+        ],
         _ => &[],
     }
 }
@@ -1113,12 +1142,213 @@ fn tool_schema(name: &str) -> Value {
                 "openWorldHint": false
             }
         }),
+        "acquire_repo_write_lock" => json!({
+            "name": "acquire_repo_write_lock",
+            "description": "Strictly non-blocking per-repo write-lock acquisition for the current task attempt. Returns status='acquired' (with baseline before checkpoint) if unlocked or already held, status='locked_by' naming the holding thread if another attempt owns the lock, or status='busy' if checkout I/O is currently in progress.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Task repository name or workspace_repo_id."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["repo"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "delegate_child" => json!({
+            "name": "delegate_child",
+            "description": "Spawn an interactive task_child thread for parallel or cross-provider work within the task. Persists a durable delegation and queues the child until this task_main turn stops (never handing off locks mid-turn); disjoint target_repos execute in parallel once admitted while same-repo writers serialize.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Clear instruction for the delegated child thread."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional concise human-readable title for the child thread."
+                    },
+                    "target_repos": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of task repository names or workspace_repo_ids to write-lock exclusively for this child (empty = read-only exploration)."
+                    },
+                    "provider_instance_id": {
+                        "type": "string",
+                        "description": "Optional provider_instance_id within the workspace's Profile."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model override for the child thread."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional effort override for the child thread."
+                    },
+                    "options_json": {
+                        "type": "string",
+                        "description": "Optional JSON object string of provider turn options."
+                    },
+                    "batch_id": {
+                        "type": "string",
+                        "description": "Optional batch identifier grouping sibling delegations; defaults to this turn's batch."
+                    },
+                    "wake_parent": {
+                        "type": "boolean",
+                        "description": "Automatically wake task_main once all delegations in batch_id succeed cleanly (default: true; bounded to wake_depth <= 3)."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "list_child_threads" => json!({
+            "name": "list_child_threads",
+            "description": "List child threads (task_child) in the current task along with their delegation status, active repo locks, queue counts, blockers, and summaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_settled": {
+                        "type": "boolean",
+                        "description": "Include completed/failed/cancelled child threads (default: true)."
+                    },
+                    "batch_id": {
+                        "type": "string",
+                        "description": "Optional delegation batch_id filter."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "read_child_result" => json!({
+            "name": "read_child_result",
+            "description": "Read detailed execution state, final assistant output, progress notes, blockers, pending approvals, and checkpoint diff stats for a child thread in this task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "child_conversation_id": {
+                        "type": "string",
+                        "description": "Target task_child conversation_id."
+                    },
+                    "delegation_id": {
+                        "type": "string",
+                        "description": "Target delegation_id."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "report_progress" => json!({
+            "name": "report_progress",
+            "description": "Record an informational progress update for this child thread. Progress reports never end the attempt or settle the delegation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Concise progress summary."
+                    },
+                    "detail": {
+                        "type": "string",
+                        "description": "Optional additional detail."
+                    },
+                    "percent": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Optional completion percentage (0-100)."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["summary"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "report_blocker" => json!({
+            "name": "report_blocker",
+            "description": "Report an explicit blocker requiring human input or decision. Surfaces immediately in task_main and the Inbox, marks a delegated child as blocked, and pauses automatic parent wake-up.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "Clear explanation of the blocker and what input is needed."
+                    },
+                    "suggested_options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional suggested resolutions or choices for the developer."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
         _ => json!({ "name": name }),
     }
 }
 
 fn execute_mcp_tool(
     workspaces: &WorkspaceManager,
+    orchestrator: Option<&Orchestrator>,
     ctx: &McpAttemptContext,
     tool_name: &str,
     args: &Value,
@@ -1312,8 +1542,141 @@ fn execute_mcp_tool(
                 "deduplicated": deduplicated,
             }))
         }
+        "acquire_repo_write_lock" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let repo = require_string_arg(args, "repo")?;
+            orch.mcp_acquire_repo_write_lock(ctx, repo, &shared_command_id)
+        }
+        "delegate_child" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let prompt = require_string_arg(args, "prompt")?.to_owned();
+            let title = optional_string_arg(args, "title")?;
+            let target_repos = optional_string_array_arg(args, "target_repos")?;
+            let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
+            let provider = optional_string_arg(args, "provider")?;
+            let model = optional_string_arg(args, "model")?;
+            let effort = optional_string_arg(args, "effort")?;
+            let options_json = match args.get("options_json") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(obj @ Value::Object(_)) => Some(obj.to_string()),
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "options_json must be a JSON object or JSON object string".to_owned(),
+                    ));
+                }
+            };
+            let batch_id = optional_string_arg(args, "batch_id")?;
+            let wake_parent = match args.get("wake_parent") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "wake_parent must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_delegate_child(
+                ctx,
+                DelegateChildInput {
+                    prompt,
+                    title,
+                    target_repos,
+                    provider_instance_id,
+                    provider,
+                    model,
+                    effort,
+                    options_json,
+                    batch_id,
+                    wake_parent,
+                },
+                &shared_command_id,
+            )
+        }
+        "list_child_threads" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let include_settled = match args.get("include_settled") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_settled must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            let batch_id = optional_string_arg(args, "batch_id")?;
+            orch.mcp_list_child_threads(ctx, include_settled, batch_id.as_deref())
+        }
+        "read_child_result" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let child_conversation_id = optional_string_arg(args, "child_conversation_id")?;
+            let delegation_id = optional_string_arg(args, "delegation_id")?;
+            orch.mcp_read_child_result(
+                ctx,
+                child_conversation_id.as_deref(),
+                delegation_id.as_deref(),
+            )
+        }
+        "report_progress" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let summary = require_string_arg(args, "summary")?;
+            let detail = optional_string_arg(args, "detail")?;
+            let percent = match args.get("percent") {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(n)) => Some(n.as_i64().ok_or_else(|| {
+                    HostError::InvalidArgument("percent must be an integer".to_owned())
+                })?),
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "percent must be an integer between 0 and 100".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_report_progress(ctx, summary, detail.as_deref(), percent, &shared_command_id)
+        }
+        "report_blocker" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let reason = require_string_arg(args, "reason")?;
+            let suggested_options = optional_string_array_arg(args, "suggested_options")?;
+            orch.mcp_report_blocker(ctx, reason, &suggested_options, &shared_command_id)
+        }
         other => Err(HostError::InvalidArgument(format!(
             "unknown MCP tool '{other}'"
+        ))),
+    }
+}
+
+fn require_orchestrator(orchestrator: Option<&Orchestrator>) -> Result<&Orchestrator, HostError> {
+    orchestrator.ok_or_else(|| {
+        HostError::FailedPrecondition(
+            "host orchestrator is not attached or is shutting down".to_owned(),
+        )
+    })
+}
+
+fn optional_string_arg(args: &Value, field: &str) -> Result<Option<String>, HostError> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(HostError::InvalidArgument(format!(
+            "argument '{field}' must be a string"
+        ))),
+    }
+}
+
+fn optional_string_array_arg(args: &Value, field: &str) -> Result<Vec<String>, HostError> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    HostError::InvalidArgument(format!("{field} entries must be strings"))
+                })
+            })
+            .collect(),
+        Some(_) => Err(HostError::InvalidArgument(format!(
+            "{field} must be an array of strings"
         ))),
     }
 }

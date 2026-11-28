@@ -128,6 +128,98 @@ impl InboxManager {
                     });
                 }
 
+                // 2b. Unresolved failed delegations (on non-archived tasks)
+                let mut fail_stmt = conn.prepare(
+                    "SELECT d.delegation_id, d.task_id, d.child_conversation_id,
+                            d.result_summary, c.title
+                     FROM delegations d
+                     JOIN conversations c ON c.conversation_id = d.child_conversation_id
+                     JOIN tasks t ON t.task_id = d.task_id
+                     WHERE d.status = 'failed'
+                       AND t.cleanup_phase != 'archived'",
+                )?;
+                let mut rows = fail_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let child_conv_id: String = row.get(2)?;
+                    let summary: String = row.get(3)?;
+                    let child_title: String = row.get(4)?;
+                    let body = if !summary.trim().is_empty() {
+                        summary
+                    } else {
+                        let label = if child_title.trim().is_empty() {
+                            child_conv_id.as_str()
+                        } else {
+                            child_title.as_str()
+                        };
+                        format!("Child thread '{label}' failed.")
+                    };
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(1)?,
+                        conversation_id: child_conv_id,
+                        source_kind: "delegation_failed",
+                        source_id: row.get(0)?,
+                        severity: "attention",
+                        title: "Child thread failed".to_owned(),
+                        body,
+                    });
+                }
+
+                // 2c. Automatic wake-limit notices not yet superseded by a subsequent user prompt
+                //     in `task_main` (on non-archived tasks)
+                let mut wake_stmt = conn.prepare(
+                    "SELECT c.task_id, ti.conversation_id, ti.content, ti.metadata_json
+                     FROM timeline_items ti
+                     JOIN conversations c ON c.conversation_id = ti.conversation_id
+                     JOIN tasks t ON t.task_id = c.task_id
+                     WHERE ti.kind = 'wake_limit_reached'
+                       AND t.cleanup_phase != 'archived'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM timeline_items later
+                           WHERE later.conversation_id = ti.conversation_id
+                             AND later.role = 'user'
+                             AND later.item_seq > ti.item_seq
+                       )",
+                )?;
+                let mut rows = wake_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let task_id: String = row.get(0)?;
+                    let conv_id: String = row.get(1)?;
+                    let title: String = row.get(2)?;
+                    let meta_str: String = row.get(3)?;
+                    let meta: serde_json::Value =
+                        serde_json::from_str(&meta_str).unwrap_or_else(|_| json!({}));
+                    let Some(batch_id) = meta
+                        .get("batch_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let body = meta
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Batch `{batch_id}` finished after reaching the maximum automatic wake depth. Review child results in Main."
+                            )
+                        });
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: task_id.clone(),
+                        conversation_id: conv_id,
+                        source_kind: "wake_limit_reached",
+                        source_id: format!("{task_id}:{batch_id}"),
+                        severity: "attention",
+                        title,
+                        body,
+                    });
+                }
+
                 // 3. Uncertain attempts retaining locks or needing operator resolution
                 let mut att_stmt = conn.prepare(
                     "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.task_id, ''),
@@ -229,7 +321,13 @@ impl InboxManager {
                     "SELECT inbox_item_id, workspace_id, source_kind, source_id
                      FROM inbox_items
                      WHERE resolved_at_ms IS NULL
-                       AND source_kind IN ('runtime_request', 'delegation_blocker', 'uncertain_attempt')",
+                       AND source_kind IN (
+                           'runtime_request',
+                           'delegation_blocker',
+                           'delegation_failed',
+                           'uncertain_attempt',
+                           'wake_limit_reached'
+                       )",
                 )?;
                 let stale_ids: Vec<String> = existing_stmt
                     .query_map([], |row| {
@@ -483,6 +581,51 @@ impl InboxManager {
                             "workspace_id": workspace_id,
                             "source_kind": source_kind,
                             "source_id": source_id,
+                        }),
+                    )?))
+                } else {
+                    Ok(None)
+                }
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Marks open Inbox items for `(workspace_id, conversation_id, source_kind)` resolved.
+    pub fn resolve_conversation_source_kind(
+        &self,
+        workspace_id: &str,
+        conversation_id: &str,
+        source_kind: &str,
+    ) -> Result<(), HostError> {
+        self.host_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                let updated = tx.execute(
+                    "UPDATE inbox_items
+                     SET resolved_at_ms = ?1, updated_at_ms = ?1
+                     WHERE workspace_id = ?2
+                       AND conversation_id = ?3
+                       AND source_kind = ?4
+                       AND resolved_at_ms IS NULL",
+                    params![now, workspace_id, conversation_id, source_kind],
+                )?;
+                if updated > 0 {
+                    Ok(Some(append_stream_event(
+                        tx,
+                        INBOX_SCOPE,
+                        "inbox_item_resolved",
+                        &json!({
+                            "workspace_id": workspace_id,
+                            "conversation_id": conversation_id,
+                            "source_kind": source_kind,
+                            "count": updated,
                         }),
                     )?))
                 } else {

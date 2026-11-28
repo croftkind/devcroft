@@ -5000,3 +5000,432 @@ for line in sys.stdin:
 
     stop_async(&fixture.paths()).await.unwrap();
 }
+
+#[tokio::test]
+async fn grpc_m2_8_codex_parallel_child_delegation_subset_cwd_and_same_repo_serialization() {
+    use devcroft_next_protocol::v1::WorkRequestSource;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
+
+    let codex_home = fixture.root.join("codex-home-m28");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
+
+    let log_file = fixture.root.join("fake-codex-m28-log.jsonl");
+    let barrier_dir = fixture.root.join("fake-codex-m28-barrier");
+    fs::create_dir_all(&barrier_dir).unwrap();
+    let fake_codex = fixture.root.join("fake-codex-m28");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time, urllib.request, urllib.error
+
+LOG_PATH = {log_path:?}
+BARRIER_DIR = {barrier_dir:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_entry(entry):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def mcp_call(url, auth_header, payload):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {{"Content-Type": "application/json"}}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        return e.code, (json.loads(raw) if raw else None)
+
+mcp_url = ""
+mcp_auth = ""
+sandbox = ""
+cwd = ""
+writable_roots = []
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-m28"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        cwd = params.get("cwd", "")
+        sandbox = params.get("sandbox", "")
+        cfg = params.get("config") or {{}}
+        devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
+        mcp_url = devcroft.get("url", "")
+        mcp_auth = (devcroft.get("http_headers") or {{}}).get("Authorization", "")
+        tid = params.get("threadId") or f"thread-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
+    elif method == "turn/start":
+        prompt_text = params["input"][0]["text"]
+        sp = params.get("sandboxPolicy") or {{}}
+        writable_roots = sp.get("writableRoots") or []
+        turn_id = f"turn-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+
+        task_root = os.environ.get("DEVCROFT_TASK_ROOT", "")
+        started_ms = int(time.time() * 1000)
+
+        if prompt_text == "MAIN_DELEGATE_3":
+            s_a, b_a = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Codex API 1", "prompt": "CHILD_API_1", "target_repos": ["api"], "batch_id": "codex-b1", "wake_parent": True, "tool_call_id": "c-del-a"}}}}}})
+            s_b, b_b = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Codex Web 1", "prompt": "CHILD_WEB_1", "target_repos": ["web"], "batch_id": "codex-b1", "wake_parent": True, "tool_call_id": "c-del-b"}}}}}})
+            s_c, b_c = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Codex API 2", "prompt": "CHILD_API_2", "target_repos": ["api"], "batch_id": "codex-b1", "wake_parent": True, "tool_call_id": "c-del-c"}}}}}})
+            log_entry({{
+                "role": "main_turn_1",
+                "cwd": cwd,
+                "task_root": task_root,
+                "sandbox": sandbox,
+                "writable_roots": writable_roots,
+                "del_a_ok": (s_a == 200 and not b_a["result"]["isError"]),
+                "del_b_ok": (s_b == 200 and not b_b["result"]["isError"]),
+                "del_c_ok": (s_c == 200 and not b_c["result"]["isError"]),
+            }})
+            final_text = "Delegated API 1, Web 1, and API 2."
+
+        elif prompt_text in ("CHILD_API_1", "CHILD_WEB_1"):
+            me = "api1" if prompt_text == "CHILD_API_1" else "web1"
+            peer = "web1" if me == "api1" else "api1"
+            # Rendezvous barrier proving BOTH disjoint repo children execute concurrently!
+            with open(os.path.join(BARRIER_DIR, f"{{me}}.ready"), "w") as f:
+                f.write("ready")
+            deadline = time.time() + 5.0
+            saw_peer = False
+            while time.time() < deadline:
+                if os.path.exists(os.path.join(BARRIER_DIR, f"{{peer}}.ready")):
+                    saw_peer = True
+                    break
+                time.sleep(0.02)
+
+            # Read sibling `shared/README.md` via DEVCROFT_TASK_ROOT (sibling-read proof).
+            sibling_text = ""
+            if task_root:
+                with open(os.path.join(task_root, "shared", "README.md")) as f:
+                    sibling_text = f.read().strip()
+
+            # Write into own locked repo (`cwd` IS `<task-root>/repos/<repo>` on Codex subset!).
+            fname = "codex_api_1.txt" if me == "api1" else "codex_web_1.txt"
+            with open(os.path.join(cwd, fname), "w") as f:
+                f.write(f"written by {{me}}\n")
+
+            # Report progress + test Codex dynamic lock behavior (already held ok, new repo rejected).
+            s_p, b_p = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {{"name": "report_progress", "arguments": {{"summary": f"{{me}} wrote {{fname}}", "percent": 80, "tool_call_id": f"prog-{{me}}"}}}}}})
+            own_repo = "api" if me == "api1" else "web"
+            s_own, b_own = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {{"name": "acquire_repo_write_lock", "arguments": {{"repo": own_repo, "tool_call_id": f"lock-own-{{me}}"}}}}}})
+            s_new, b_new = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {{"name": "acquire_repo_write_lock", "arguments": {{"repo": "shared", "tool_call_id": f"lock-new-{{me}}"}}}}}})
+
+            finished_ms = int(time.time() * 1000)
+            if me == "api1":
+                with open(os.path.join(BARRIER_DIR, "api1.done"), "w") as f:
+                    f.write(str(finished_ms))
+
+            log_entry({{
+                "role": me,
+                "cwd": cwd,
+                "task_root": task_root,
+                "sandbox": sandbox,
+                "writable_roots": writable_roots,
+                "saw_peer_concurrent": saw_peer,
+                "sibling_text": sibling_text,
+                "progress_ok": (s_p == 200 and not b_p["result"]["isError"]),
+                "own_lock_already_held": b_own["result"]["structuredContent"].get("already_held"),
+                "codex_new_lock_rejected": b_new["result"]["isError"],
+                "started_ms": started_ms,
+                "finished_ms": finished_ms,
+            }})
+            final_text = f"{{me}} completed cleanly"
+
+        elif prompt_text == "CHILD_API_2":
+            api1_already_done = os.path.exists(os.path.join(BARRIER_DIR, "api1.done"))
+            with open(os.path.join(cwd, "codex_api_2.txt"), "w") as f:
+                f.write("written by api2\n")
+            log_entry({{
+                "role": "api2",
+                "cwd": cwd,
+                "task_root": task_root,
+                "sandbox": sandbox,
+                "writable_roots": writable_roots,
+                "api1_already_done": api1_already_done,
+                "started_ms": started_ms,
+            }})
+            final_text = "api2 completed cleanly"
+
+        else:
+            # Automatic `child_completion_wake` on `task_main`!
+            s_l, b_l = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {{"name": "list_child_threads", "arguments": {{"batch_id": "codex-b1"}}}}}})
+            children = b_l["result"]["structuredContent"]["children"]
+            first_cid = children[0]["conversation_id"]
+            s_r, b_r = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {{"name": "read_child_result", "arguments": {{"child_conversation_id": first_cid}}}}}})
+            log_entry({{
+                "role": "main_wake",
+                "cwd": cwd,
+                "child_count": len(children),
+                "first_child_lines_added": b_r["result"]["structuredContent"]["total_lines_added"],
+                "first_child_progress_count": len(b_r["result"]["structuredContent"]["progress_updates"]),
+                "prompt_preview": prompt_text[:80],
+            }})
+            final_text = "Main synthesized Codex child batch."
+
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": final_text}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+        break
+"#,
+        log_path = log_file.to_string_lossy().as_ref(),
+        barrier_dir = barrier_dir.to_string_lossy().as_ref(),
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_codex_str = fake_codex.to_string_lossy().into_owned();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-m28-codex-prof".to_owned(),
+            profile_id: String::new(),
+            name: "Codex M2.8".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Dev".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Fake Codex M2.8".to_owned(),
+                home_dir: codex_home.to_string_lossy().into_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "high".to_owned(),
+                config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+            }],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m28-codex-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "Codex Delegation WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-codex-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Codex parallel child delegation".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-codex-turn1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi,
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "MAIN_DELEGATE_3".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+
+    // Wait until `task_main` finishes BOTH Turn 1 AND the automatic `child_completion_wake` (Turn 2)!
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let main_final = loop {
+        let snap = client
+            .thread_service()
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if snap.work_requests.len() == 2
+            && snap.work_requests[1].status == WorkRequestStatus::Completed as i32
+        {
+            break snap;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for Codex main_wake completion, requests={:?}",
+            snap.work_requests
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+
+    assert_eq!(
+        main_final.work_requests[1].source_kind,
+        WorkRequestSource::ChildCompletionWake as i32
+    );
+    assert_eq!(main_final.work_requests[1].wake_depth, 1);
+
+    let raw_log = fs::read_to_string(&log_file).unwrap();
+    let entries: Vec<serde_json::Value> = raw_log
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    let find_role = |role: &str| {
+        entries
+            .iter()
+            .find(|e| e["role"] == role)
+            .unwrap_or_else(|| panic!("missing log entry for role '{role}': {entries:#?}"))
+    };
+
+    let task_repos_root = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("repos")
+        .canonicalize()
+        .unwrap();
+    let api_dir = task_repos_root.join("api");
+    let web_dir = task_repos_root.join("web");
+
+    let m1 = find_role("main_turn_1");
+    assert_eq!(m1["del_a_ok"], true);
+    assert_eq!(m1["del_b_ok"], true);
+    assert_eq!(m1["del_c_ok"], true);
+    assert_eq!(PathBuf::from(m1["cwd"].as_str().unwrap()), task_repos_root);
+
+    // Verify Codex subset-repo `cwd`, `writableRoots`, `DEVCROFT_TASK_ROOT`, sibling read,
+    // true concurrent overlap of `api1` & `web1`, and Codex dynamic lock guard!
+    let api1 = find_role("api1");
+    assert_eq!(PathBuf::from(api1["cwd"].as_str().unwrap()), api_dir);
+    assert_eq!(
+        PathBuf::from(api1["task_root"].as_str().unwrap()),
+        task_repos_root
+    );
+    let api1_roots: Vec<PathBuf> = api1["writable_roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| PathBuf::from(v.as_str().unwrap()))
+        .collect();
+    assert!(api1_roots.contains(&api_dir));
+    assert!(!api1_roots.contains(&web_dir));
+    assert!(!api1_roots.contains(&task_repos_root));
+    assert_eq!(
+        api1["saw_peer_concurrent"], true,
+        "api1 and web1 must execute concurrently in parallel"
+    );
+    assert_eq!(api1["sibling_text"], "# shared");
+    assert_eq!(api1["progress_ok"], true);
+    assert_eq!(api1["own_lock_already_held"], true);
+    assert_eq!(api1["codex_new_lock_rejected"], true);
+
+    let web1 = find_role("web1");
+    assert_eq!(PathBuf::from(web1["cwd"].as_str().unwrap()), web_dir);
+    assert_eq!(
+        PathBuf::from(web1["task_root"].as_str().unwrap()),
+        task_repos_root
+    );
+    let web1_roots: Vec<PathBuf> = web1["writable_roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| PathBuf::from(v.as_str().unwrap()))
+        .collect();
+    assert!(web1_roots.contains(&web_dir));
+    assert!(!web1_roots.contains(&api_dir));
+    assert!(!web1_roots.contains(&task_repos_root));
+    assert_eq!(web1["saw_peer_concurrent"], true);
+    assert_eq!(web1["sibling_text"], "# shared");
+    assert_eq!(web1["progress_ok"], true);
+
+    // Verify same-repo serialization: `api2` started strictly AFTER `api1` finished!
+    let api2 = find_role("api2");
+    assert_eq!(PathBuf::from(api2["cwd"].as_str().unwrap()), api_dir);
+    assert_eq!(
+        api2["api1_already_done"], true,
+        "same-repo child api2 must wait until api1 confirms stop"
+    );
+
+    // Verify `main_wake` called `list_child_threads` and `read_child_result` cleanly.
+    let wake = find_role("main_wake");
+    assert_eq!(wake["child_count"], 3);
+    assert_eq!(wake["first_child_lines_added"], 1);
+    assert_eq!(wake["first_child_progress_count"], 1);
+
+    // Verify all 3 files were written in the task checkouts and all locks released.
+    assert!(api_dir.join("codex_api_1.txt").is_file());
+    assert!(api_dir.join("codex_api_2.txt").is_file());
+    assert!(web_dir.join("codex_web_1.txt").is_file());
+    let task_done = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id,
+            task_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        task_done
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty())
+    );
+    assert_eq!(task_done.child_conversations.len(), 3);
+
+    stop_async(&fixture.paths()).await.unwrap();
+}

@@ -84,6 +84,28 @@ impl CheckoutIoLocks {
             .collect();
         f()
     }
+
+    /// Non-blocking variant of `with_repo_io_locks` for a single repository: returns `None`
+    /// immediately if another operation (such as checkpoint finalization, admission, or `SaveFile`)
+    /// currently holds the repository's checkout I/O mutex.
+    pub fn try_with_repo_io_lock<R>(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        repo_id: &str,
+        f: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let mutex = self
+            .repo_io_mutexes(workspace_id, task_id, &[repo_id.to_owned()])
+            .into_iter()
+            .next()?;
+        let _guard = match mutex.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        Some(f())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

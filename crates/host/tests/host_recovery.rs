@@ -5598,7 +5598,16 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tm_tools, vec!["query_repo_index"]);
+    assert_eq!(
+        tm_tools,
+        vec![
+            "query_repo_index",
+            "acquire_repo_write_lock",
+            "delegate_child",
+            "list_child_threads",
+            "read_child_result",
+        ]
+    );
     let (_, tm_denied) = mcp_post_json(
         mcp_addr,
         &task_main_lease.token,
@@ -10516,4 +10525,2882 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
         "expected full rename patch preserving both endpoints, got:\n{}",
         diff.unified_patch
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_isolation() {
+    use devcroft_next_protocol::v1::{DelegationStatus, WorkRequestSource};
+
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let clone_urls = harness.seed_repos(&["api", "web", "shared"]);
+
+    let (profile_id, scripted_pi) = harness.create_scripted_profile("m28-1");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m28-ws-1".to_owned(),
+            profile_id,
+            name: "M2.8 Delegation WS".to_owned(),
+            clone_urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-task-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Parallel child work".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id.clone();
+
+    // Start `task_main` Turn 1 paused on a permission request so it holds all 3 repo locks while
+    // calling `delegate_child` via live HTTP MCP. Also attach `next_wake_options` so the automatic
+    // `child_completion_wake` turn completes cleanly without blocking on a default script request.
+    let main_options = json!({
+        "script_spec": ScriptSpec {
+            ack_delay_ms: 5,
+            requests: vec![ScriptRequest {
+                native_request_id: "req-main-hold".to_owned(),
+                kind: "permission".to_owned(),
+                title: "Hold main turn".to_owned(),
+                detail: "hold open while delegating".to_owned(),
+                options: vec!["approve".to_owned()],
+                duplicate_once: false,
+                delay_ms: 0,
+            }],
+            post_request_chunks: vec![ScriptChunk {
+                text: "Delegated 3 child threads.".to_owned(),
+                delay_ms: 0,
+            }],
+            ..ScriptSpec::default()
+        },
+        "next_wake_options": {
+            "script_spec": ScriptSpec {
+                ack_delay_ms: 5,
+                chunks: vec![ScriptChunk {
+                    text: "Synthesized all child results in Main.".to_owned(),
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            }
+        }
+    })
+    .to_string();
+
+    let enq_main = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-main-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: main_options,
+            prompt: "Coordinate parallel API and Web changes".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att_id = enq_main.attempt.unwrap().attempt_id;
+    let main_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let main_rr_id = main_snap.pending_requests[0].runtime_request_id.clone();
+
+    let (_url, main_token) = harness
+        .mcp
+        .active_endpoint_for_attempt(&main_att_id)
+        .expect("task_main MCP token");
+
+    // Verify tool scoping: `task_main` cannot call child-only `report_progress` or `report_blocker`.
+    let (_, denied_prog) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "report_progress", "arguments": { "summary": "nope" } }
+        }),
+    )
+    .await;
+    assert_eq!(denied_prog["error"]["code"], -32601);
+
+    // Delegate Child A (api), Child B (web), and Child C (api — contends with Child A).
+    let child_a_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        write_files_before_requests: vec![ScriptFileWrite {
+            rel_path: "api/child_a.txt".to_owned(),
+            content: "from child A\nline 2\n".to_owned(),
+        }],
+        requests: vec![ScriptRequest {
+            native_request_id: "req-child-a-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Approve Child A API patch".to_owned(),
+            detail: "Confirm API edit".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Child A updated api/child_a.txt".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let child_b_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        write_files_before_requests: vec![ScriptFileWrite {
+            rel_path: "web/child_b.txt".to_owned(),
+            content: "from child B\n".to_owned(),
+        }],
+        requests: vec![ScriptRequest {
+            native_request_id: "req-child-b-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Approve Child B Web patch".to_owned(),
+            detail: "Confirm Web edit".to_owned(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Child B updated web/child_b.txt".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let child_c_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        write_files: vec![ScriptFileWrite {
+            rel_path: "api/child_c.txt".to_owned(),
+            content: "from child C\n".to_owned(),
+        }],
+        chunks: vec![ScriptChunk {
+            text: "Child C updated api/child_c.txt".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+
+    let (_, del_a) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "API worker A",
+                    "prompt": "Update API endpoints",
+                    "target_repos": ["api"],
+                    "options_json": child_a_opts,
+                    "batch_id": "b-par",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-del-a"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(del_a["result"]["isError"], false, "del_a: {del_a}");
+    assert_eq!(del_a["result"]["structuredContent"]["deduplicated"], false);
+    assert_eq!(del_a["result"]["structuredContent"]["status"], "queued");
+    let child_a_conv = del_a["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let del_a_id = del_a["result"]["structuredContent"]["delegation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Idempotent replay of `tc-del-a` must return the exact same delegation with deduplicated=true.
+    let (_, del_a_dup) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "API worker A",
+                    "prompt": "Update API endpoints",
+                    "target_repos": ["api"],
+                    "options_json": child_a_opts,
+                    "batch_id": "b-par",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-del-a"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        del_a_dup["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+    assert_eq!(
+        del_a_dup["result"]["structuredContent"]["delegation_id"],
+        del_a_id
+    );
+
+    // Conflicting payload on same `tool_call_id` -> `command_conflict`.
+    let (_, del_a_conflict) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "API worker A",
+                    "prompt": "DIFFERENT PROMPT",
+                    "target_repos": ["api"],
+                    "batch_id": "b-par",
+                    "tool_call_id": "tc-del-a"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(del_a_conflict["result"]["isError"], true);
+    assert_eq!(
+        del_a_conflict["result"]["structuredContent"]["error"]["code"],
+        "command_conflict"
+    );
+
+    let (_, del_b) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Web worker B",
+                    "prompt": "Update Web views",
+                    "target_repos": ["web"],
+                    "options_json": child_b_opts,
+                    "batch_id": "b-par",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-del-b"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(del_b["result"]["isError"], false, "del_b: {del_b}");
+    let child_b_conv = del_b["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (_, del_c) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "API worker C",
+                    "prompt": "Follow-up API change",
+                    "target_repos": ["api"],
+                    "options_json": child_c_opts,
+                    "batch_id": "b-par",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-del-c"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(del_c["result"]["isError"], false, "del_c: {del_c}");
+    let child_c_conv = del_c["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Verify NO mid-turn lock handoff: while `task_main` is still running, all 3 children remain
+    // queued with 0 attempts, and `task_main` still owns all 3 repo locks!
+    let task_mid = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    for repo in &task_mid.repos {
+        assert_eq!(
+            repo.write_lock_attempt_id, main_att_id,
+            "task_main must retain lock on {} mid-turn",
+            repo.repo_name
+        );
+    }
+    for cid in [&child_a_conv, &child_b_conv, &child_c_conv] {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: cid.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            snap.attempts.len(),
+            0,
+            "child {cid} must stay queued mid-turn"
+        );
+        assert_eq!(
+            snap.work_requests[0].status,
+            WorkRequestStatus::Queued as i32
+        );
+    }
+
+    // Verify `list_child_threads` sees all 3 queued children.
+    let (_, list_mid) = mcp_post_json(
+        mcp_addr,
+        &main_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "list_child_threads", "arguments": { "batch_id": "b-par" } }
+        }),
+    )
+    .await;
+    assert_eq!(list_mid["result"]["isError"], false);
+    assert_eq!(
+        list_mid["result"]["structuredContent"]["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Finish `task_main` Turn 1 -> locks release and `schedule_task` admits Child A (`api`) and
+    // Child B (`web`) IN PARALLEL while Child C (`api`) stays queued!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-main-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_rr_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Wait for BOTH Child A (`api`) and Child B (`web`) to reach WaitingForInput simultaneously!
+    let wait_child_state = |cid: String, expected: AttemptStatus| {
+        let threads = Arc::clone(&harness.threads);
+        let ws = ws_id.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let snap = threads
+                    .get_conversation(&GetConversationRequest {
+                        workspace_id: ws.clone(),
+                        profile_id: String::new(),
+                        conversation_id: cid.clone(),
+                        limit: 50,
+                        before_item_seq: 0,
+                    })
+                    .unwrap();
+                if snap
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.status == expected as i32)
+                {
+                    return snap;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {cid} -> {expected:?}, got {:?}",
+                    snap.attempts
+                );
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    };
+
+    let snap_a = wait_child_state(child_a_conv.clone(), AttemptStatus::WaitingForInput).await;
+    let snap_b = wait_child_state(child_b_conv.clone(), AttemptStatus::WaitingForInput).await;
+    let att_a_id = snap_a.attempts[0].attempt_id.clone();
+    let att_b_id = snap_b.attempts[0].attempt_id.clone();
+    let rr_a_id = snap_a.pending_requests[0].runtime_request_id.clone();
+    let rr_b_id = snap_b.pending_requests[0].runtime_request_id.clone();
+
+    // Confirm disjoint parallel repo locks AND same-repo serialization of Child C.
+    let task_parallel = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    let api_lock = &task_parallel
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .write_lock_attempt_id;
+    let web_lock = &task_parallel
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "web")
+        .unwrap()
+        .write_lock_attempt_id;
+    let shared_lock = &task_parallel
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap()
+        .write_lock_attempt_id;
+    assert_eq!(api_lock, &att_a_id);
+    assert_eq!(web_lock, &att_b_id);
+    assert!(shared_lock.is_empty());
+
+    let snap_c_queued = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_c_conv.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        snap_c_queued.attempts.len(),
+        0,
+        "Child C must stay queued while Child A holds api lock"
+    );
+
+    // Confirm pending child approvals surfaced inline in `task_main` + Inbox without waking `task_main`.
+    let main_during = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(main_during.work_requests.len(), 1);
+    assert!(
+        main_during
+            .items
+            .iter()
+            .filter(|i| i.kind == "child_approval_needed")
+            .count()
+            >= 2
+    );
+
+    // Confirm `task_child` tool scoping denies `delegate_child` and `list_child_threads`,
+    // and record a delegated progress update on Child A so we can verify `read_child_result`
+    // scopes progress/messages/blockers strictly to the selected delegated request.
+    let (_, child_a_token) = harness
+        .mcp
+        .active_endpoint_for_attempt(&att_a_id)
+        .expect("Child A MCP token");
+    let (_, child_denied) = mcp_post_json(
+        mcp_addr,
+        &child_a_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "delegate_child", "arguments": { "prompt": "nested" } }
+        }),
+    )
+    .await;
+    assert_eq!(child_denied["error"]["code"], -32601);
+    let (_, child_a_prog) = mcp_post_json(
+        mcp_addr,
+        &child_a_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "report_progress",
+                "arguments": {
+                    "summary": "Child A delegated progress",
+                    "percent": 75,
+                    "tool_call_id": "tc-a-prog-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(child_a_prog["result"]["isError"], false);
+
+    // Approve Child A -> Child A completes -> Child C immediately gets `api` and completes!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-a-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_a_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_child_state(child_a_conv.clone(), AttemptStatus::Completed).await;
+    wait_child_state(child_c_conv.clone(), AttemptStatus::Completed).await;
+
+    // Still NO wake on `task_main` because Child B is still waiting for approval!
+    let main_before_b = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_before_b.work_requests.len(),
+        1,
+        "task_main must not wake while Child B is still pending approval"
+    );
+
+    // Approve Child B -> Child B completes -> all 3 delegations in `b-par` succeeded ->
+    // `task_main` wakes automatically at `wake_depth = 1` and finishes!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-b-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr_b_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_child_state(child_b_conv.clone(), AttemptStatus::Completed).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let main_after_wake = loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: main_conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap.work_requests.len() == 2
+            && snap.work_requests[1].status == WorkRequestStatus::Completed as i32
+        {
+            break snap;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for task_main wake_depth=1 completion, got {:?}",
+            snap.work_requests
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    assert_eq!(
+        main_after_wake.work_requests[1].source_kind,
+        WorkRequestSource::ChildCompletionWake as i32
+    );
+    assert_eq!(main_after_wake.work_requests[1].wake_depth, 1);
+    assert_eq!(
+        main_after_wake
+            .items
+            .iter()
+            .filter(|i| i.kind == "child_completed")
+            .count(),
+        3
+    );
+    let del_a_record = main_after_wake
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == del_a_id)
+        .unwrap()
+        .clone();
+    assert_eq!(del_a_record.status, DelegationStatus::Completed as i32);
+    assert!(del_a_record.settled_at_ms > 0);
+
+    // Direct user follow-up inside Child A (`source_kind = 'user'`) must run and complete
+    // WITHOUT re-settling Child A's delegation, waking `task_main`, or polluting
+    // `read_child_result` for the original `del_a_id` with follow-up messages/blockers/progress!
+    let followup_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        write_files_before_requests: vec![ScriptFileWrite {
+            rel_path: "api/followup.txt".to_owned(),
+            content: "direct user followup\n".to_owned(),
+        }],
+        requests: vec![ScriptRequest {
+            native_request_id: "req-followup-hold".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold follow-up".to_owned(),
+            detail: String::new(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Handled direct user follow-up in Child A.".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let followup_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-child-a-followup".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: child_a_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: followup_opts,
+            prompt: "Add a small follow-up tweak in api".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let followup_att_id = followup_enq.attempt.unwrap().attempt_id;
+    let followup_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &child_a_conv,
+        &followup_att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let followup_rr_id = followup_snap.pending_requests[0].runtime_request_id.clone();
+
+    // Emit follow-up progress and blocker during the direct user follow-up turn.
+    let (_, followup_tok) = harness
+        .mcp
+        .active_endpoint_for_attempt(&followup_att_id)
+        .expect("follow-up MCP token");
+    let (_, fp) = mcp_post_json(
+        mcp_addr,
+        &followup_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "report_progress",
+                "arguments": { "summary": "Follow-up progress note", "tool_call_id": "tc-fp-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(fp["result"]["isError"], false);
+    let (_, fb) = mcp_post_json(
+        mcp_addr,
+        &followup_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "report_blocker",
+                "arguments": { "reason": "Unrelated follow-up blocker", "tool_call_id": "tc-fb-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(fb["result"]["isError"], false);
+    assert!(fb["result"]["structuredContent"]["delegation_id"].is_null());
+
+    // Even WHILE the direct user follow-up has a pending approval, `read_child_result` for the
+    // original `del_a_id` must NOT surface the follow-up's pending approval!
+    let read_mid_followup = harness
+        .orchestrator
+        .mcp_read_child_result(
+            &McpAttemptContext {
+                workspace_id: ws_id.clone(),
+                conversation_id: main_conv_id.clone(),
+                conversation_kind: "task_main".to_owned(),
+                task_id: Some(task_id.clone()),
+                attempt_id: main_att_id.clone(),
+            },
+            None,
+            Some(&del_a_id),
+        )
+        .unwrap();
+    assert_eq!(
+        read_mid_followup["pending_requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "follow-up pending approval must not leak into original delegation result"
+    );
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-child-a-followup-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: followup_rr_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &child_a_conv,
+        &followup_att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Verify Child A's delegation record & `task_main` were completely untouched by the user follow-up.
+    let main_after_followup = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_after_followup.work_requests.len(),
+        2,
+        "direct user follow-up in child must NEVER wake task_main"
+    );
+    assert_eq!(
+        main_after_followup
+            .items
+            .iter()
+            .filter(|i| i.kind == "child_completed")
+            .count(),
+        3,
+        "direct user follow-up must not post a duplicate child_completed card"
+    );
+    let del_a_after = main_after_followup
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == del_a_id)
+        .unwrap();
+    assert_eq!(del_a_after.settled_at_ms, del_a_record.settled_at_ms);
+    assert_eq!(del_a_after.result_summary, del_a_record.result_summary);
+
+    // Verify `read_child_result` for `del_a_id` stays strictly scoped to the delegated request:
+    // its assistant message, progress updates, blockers, and checkpoint diff must reflect ONLY
+    // the original delegated work, never replaced or polluted by the direct user follow-up!
+    let read_res = harness
+        .orchestrator
+        .mcp_read_child_result(
+            &McpAttemptContext {
+                workspace_id: ws_id.clone(),
+                conversation_id: main_conv_id.clone(),
+                conversation_kind: "task_main".to_owned(),
+                task_id: Some(task_id.clone()),
+                attempt_id: main_att_id,
+            },
+            None,
+            Some(&del_a_id),
+        )
+        .unwrap();
+    assert_eq!(read_res["child_conversation_id"], child_a_conv);
+    assert_eq!(read_res["delegation"]["status"], "completed");
+    assert_eq!(read_res["total_lines_added"], 2);
+    assert_eq!(read_res["checkpoints"][0]["repo_name"], "api");
+    let latest_msg = read_res["latest_assistant_message"].as_str().unwrap();
+    assert!(
+        latest_msg.contains("Child A updated api/child_a.txt"),
+        "expected original delegated message, got: {latest_msg}"
+    );
+    assert!(
+        !latest_msg.contains("Handled direct user follow-up"),
+        "direct user follow-up message must never replace delegated result: {latest_msg}"
+    );
+    let progress_list = read_res["progress_updates"].as_array().unwrap();
+    assert_eq!(progress_list.len(), 1);
+    assert_eq!(progress_list[0]["summary"], "Child A delegated progress");
+    assert_eq!(
+        read_res["blockers"].as_array().unwrap().len(),
+        0,
+        "follow-up blocker must not appear in original delegation result"
+    );
+
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
+    use devcroft_next_protocol::v1::DelegationStatus;
+
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let clone_urls = harness.seed_repos(&["api", "web", "shared"]);
+
+    let (profile_id, scripted_pi) = harness.create_scripted_profile("m28-2");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m28-ws-2".to_owned(),
+            profile_id,
+            name: "M2.8 Blocker Lock WS".to_owned(),
+            clone_urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-task-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Blockers and dynamic locks".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id.clone();
+
+    let hold_opts = |req_id: &str, text: &str| {
+        serde_json::to_string(&ScriptSpec {
+            ack_delay_ms: 5,
+            requests: vec![ScriptRequest {
+                native_request_id: req_id.to_owned(),
+                kind: "permission".to_owned(),
+                title: format!("Hold {req_id}"),
+                detail: String::new(),
+                options: vec!["approve".to_owned()],
+                duplicate_once: false,
+                delay_ms: 0,
+            }],
+            post_request_chunks: vec![ScriptChunk {
+                text: text.to_owned(),
+                delay_ms: 0,
+            }],
+            ..ScriptSpec::default()
+        })
+        .unwrap()
+    };
+
+    // Start `task_main` and delegate two read-only children in batch `b-blk` (so both can run in
+    // parallel and exercise `report_progress`, `report_blocker`, and dynamic `acquire_repo_write_lock`).
+    let enq_main = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-2-main".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_opts("req-m28-2-main", "Delegated batch b-blk."),
+            prompt: "Delegate two children".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att = enq_main.attempt.unwrap().attempt_id;
+    let main_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
+    let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
+
+    let (_, d1) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Blocked child",
+                    "prompt": "Investigate shared",
+                    "target_repos": [],
+                    "options_json": hold_opts("req-c1", "Waiting on clarification."),
+                    "batch_id": "b-blk",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-blk-1"
+                }
+            }
+        }),
+    )
+    .await;
+    let c1_conv = d1["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let c1_req_id = d1["result"]["structuredContent"]["child_request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let del1_id = d1["result"]["structuredContent"]["delegation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (_, d2) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Sibling child",
+                    "prompt": "Inspect web",
+                    "target_repos": [],
+                    "options_json": hold_opts("req-c2", "Finished inspecting web."),
+                    "batch_id": "b-blk",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-blk-2"
+                }
+            }
+        }),
+    )
+    .await;
+    let c2_conv = d2["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Release `task_main` so both children admit in parallel.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-2-main-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let wait_child = |cid: String, status: AttemptStatus| {
+        let threads = Arc::clone(&harness.threads);
+        let ws = ws_id.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let snap = threads
+                    .get_conversation(&GetConversationRequest {
+                        workspace_id: ws.clone(),
+                        profile_id: String::new(),
+                        conversation_id: cid.clone(),
+                        limit: 50,
+                        before_item_seq: 0,
+                    })
+                    .unwrap();
+                if snap
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.status == status as i32)
+                {
+                    return snap;
+                }
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    };
+
+    let c1_snap = wait_child(c1_conv.clone(), AttemptStatus::WaitingForInput).await;
+    let c2_snap = wait_child(c2_conv.clone(), AttemptStatus::WaitingForInput).await;
+    let c1_att = c1_snap.attempts[0].attempt_id.clone();
+    let c2_att = c2_snap.attempts[0].attempt_id.clone();
+    let c1_rr = c1_snap.pending_requests[0].runtime_request_id.clone();
+    let c2_rr = c2_snap.pending_requests[0].runtime_request_id.clone();
+    let (_, c1_tok) = harness.mcp.active_endpoint_for_attempt(&c1_att).unwrap();
+    let (_, c2_tok) = harness.mcp.active_endpoint_for_attempt(&c2_att).unwrap();
+
+    // 1. `report_progress` NEVER ends the attempt or settles the delegation.
+    let (_, prog1) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "report_progress",
+                "arguments": {
+                    "summary": "Halfway through shared inspection",
+                    "detail": "Checked Cargo.toml",
+                    "percent": 50,
+                    "tool_call_id": "tc-prog-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(prog1["result"]["isError"], false);
+    assert_eq!(prog1["result"]["structuredContent"]["deduplicated"], false);
+
+    // Replay `tc-prog-1` -> deduplicated; conflicting payload -> command_conflict.
+    let (_, prog1_dup) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "report_progress",
+                "arguments": {
+                    "summary": "Halfway through shared inspection",
+                    "detail": "Checked Cargo.toml",
+                    "percent": 50,
+                    "tool_call_id": "tc-prog-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        prog1_dup["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+
+    let c1_after_prog = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: c1_conv.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        c1_after_prog.attempts[0].status,
+        AttemptStatus::WaitingForInput as i32
+    );
+    assert_eq!(
+        c1_after_prog.delegations[0].status,
+        DelegationStatus::Active as i32
+    );
+
+    // 2. Non-blocking `acquire_repo_write_lock`:
+    //    Child 1 dynamically claims `shared` -> acquired + baseline checkpoint + blocks SaveFile.
+    let (_, acq1) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "acquire_repo_write_lock",
+                "arguments": { "repo": "shared", "tool_call_id": "tc-lock-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(acq1["result"]["isError"], false, "acq1: {acq1}");
+    assert_eq!(acq1["result"]["structuredContent"]["status"], "acquired");
+    assert_eq!(acq1["result"]["structuredContent"]["already_held"], false);
+    assert!(
+        acq1["result"]["structuredContent"]["before_oid"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // Conflicting `tool_call_id` targeting `web` -> `command_conflict` without locking `web`!
+    let (_, acq_conflict) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "acquire_repo_write_lock",
+                "arguments": { "repo": "web", "tool_call_id": "tc-lock-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(acq_conflict["result"]["isError"], true);
+    assert_eq!(
+        acq_conflict["result"]["structuredContent"]["error"]["code"],
+        "command_conflict"
+    );
+
+    // Second call with new `tool_call_id` on same repo -> already_held = true.
+    let (_, acq1_again) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "acquire_repo_write_lock",
+                "arguments": { "repo": "shared", "tool_call_id": "tc-lock-2" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        acq1_again["result"]["structuredContent"]["status"],
+        "acquired"
+    );
+    assert_eq!(
+        acq1_again["result"]["structuredContent"]["already_held"],
+        true
+    );
+
+    // Child 2 tries to acquire `shared` -> immediately returns non-blocking `locked_by` naming Child 1!
+    let (_, acq2_blocked) = mcp_post_json(
+        mcp_addr,
+        &c2_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "acquire_repo_write_lock",
+                "arguments": { "repo": "shared", "tool_call_id": "tc-c2-lock-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(acq2_blocked["result"]["isError"], false);
+    assert_eq!(
+        acq2_blocked["result"]["structuredContent"]["status"],
+        "locked_by"
+    );
+    assert_eq!(
+        acq2_blocked["result"]["structuredContent"]["locked_by"]["attempt_id"],
+        c1_att
+    );
+    assert_eq!(
+        acq2_blocked["result"]["structuredContent"]["locked_by"]["conversation_id"],
+        c1_conv
+    );
+
+    // Editor `SaveFile` on `shared` must be rejected while Child 1 holds the dynamic lock!
+    let shared_repo = task.repos.iter().find(|r| r.repo_name == "shared").unwrap();
+    let save_err = harness
+        .content
+        .save_file(SaveFileRequest {
+            command_id: "cmd-m28-save-blocked".to_owned(),
+            file_ref: Some(WorkspaceFileRef {
+                workspace_id: ws_id.clone(),
+                scope: FileScope::TaskRepo as i32,
+                task_id: task_id.clone(),
+                workspace_repo_id: shared_repo.workspace_repo_id.clone(),
+                rel_path: "README.md".to_owned(),
+            }),
+            content: b"blocked save\n".to_vec(),
+            expected_content_sha256: String::new(),
+        })
+        .unwrap_err();
+    assert!(matches!(save_err, HostError::FailedPrecondition(_)));
+
+    // Simulate a write inside dynamically locked `shared` so settlement captures an `after` checkpoint.
+    let shared_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join(&shared_repo.canonical_rel_path);
+    fs::write(
+        shared_dir.join("dynamic_lock.txt"),
+        "edited under dynamic lock\n",
+    )
+    .unwrap();
+
+    // 3. Child 1 reports a blocker -> marks delegation `blocked`, posts card to `task_main`,
+    //    and upserts `delegation_blocker` into Inbox.
+    let (_, blk) = mcp_post_json(
+        mcp_addr,
+        &c1_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "report_blocker",
+                "arguments": {
+                    "reason": "Need product decision on schema v2",
+                    "suggested_options": ["Keep v1", "Adopt v2"],
+                    "tool_call_id": "tc-blk-report"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(blk["result"]["isError"], false, "blk: {blk}");
+    assert_eq!(blk["result"]["structuredContent"]["delegation_id"], del1_id);
+    assert_eq!(blk["result"]["structuredContent"]["status"], "blocked");
+
+    // Finish BOTH Child 1 and Child 2 cleanly:
+    // - Child 1's dynamically acquired lock on `shared` MUST be released and checkpoint finalized.
+    // - Child 1's delegation MUST STAY `blocked` (never overwritten by `completed`)!
+    // - `task_main` MUST NOT auto-wake because batch `b-blk` contains a blocked child!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-c1-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: c1_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-c2-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: c2_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_child(c1_conv.clone(), AttemptStatus::Completed).await;
+    wait_child(c2_conv.clone(), AttemptStatus::Completed).await;
+
+    let task_after = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert!(
+        task_after
+            .repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.is_empty()),
+        "dynamic lock on shared must release on confirmed stop"
+    );
+    let diff_cp = harness
+        .workspaces
+        .get_task_diff(&GetTaskDiffRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            attempt_id: c1_att.clone(),
+            workspace_repo_id: shared_repo.workspace_repo_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(diff_cp.repos.len(), 1);
+    assert!(diff_cp.repos[0].unified_patch.contains("dynamic_lock.txt"));
+
+    let main_after = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_after.work_requests.len(),
+        1,
+        "blocked batch must NOT auto-wake task_main"
+    );
+    assert!(main_after.items.iter().any(|i| i.kind == "child_blocker"));
+    let del1 = main_after
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == del1_id)
+        .unwrap();
+    assert_eq!(del1.status, DelegationStatus::Blocked as i32);
+
+    let inbox_items = harness
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        inbox_items
+            .iter()
+            .any(|i| i.source_kind == "delegation_blocker" && i.source_id == del1_id),
+        "expected delegation_blocker in Inbox, got {inbox_items:?}"
+    );
+
+    // 4. Test failure + RetryAttempt on a delegated child: failure must surface in `task_main` +
+    //    Inbox without waking, and `RetryAttempt` must resolve the failure Inbox notice and
+    //    complete cleanly without firing a stale batch auto-wake!
+    let enq_main2 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-2-main-2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_opts("req-m28-2-main-2", "Delegated retry test child."),
+            prompt: "Delegate child that initially fails".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att2 = enq_main2.attempt.unwrap().attempt_id;
+    let main_snap2 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att2,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let main_rr2 = main_snap2.pending_requests[0].runtime_request_id.clone();
+    let (_, main_tok2) = harness.mcp.active_endpoint_for_attempt(&main_att2).unwrap();
+
+    let fail_on_deny_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-fail-or-pass".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Retryable child action".to_owned(),
+            detail: String::new(),
+            options: vec!["approve".to_owned(), "deny".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "Succeeded on retry!".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let (_, d_retry) = mcp_post_json(
+        mcp_addr,
+        &main_tok2,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Retryable child",
+                    "prompt": "Try risky op",
+                    "target_repos": ["api"],
+                    "options_json": fail_on_deny_opts,
+                    "batch_id": "b-retry",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-del-retry"
+                }
+            }
+        }),
+    )
+    .await;
+    let retry_conv = d_retry["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let retry_req_id = d_retry["result"]["structuredContent"]["child_request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let retry_del_id = d_retry["result"]["structuredContent"]["delegation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-2-main-2-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_rr2,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att2,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Deny attempt 1 -> child fails -> `delegations.status = 'failed'`, Inbox has `delegation_failed`,
+    // no wake on `task_main`.
+    let r_snap1 = wait_child(retry_conv.clone(), AttemptStatus::WaitingForInput).await;
+    let r_rr1 = r_snap1.pending_requests[0].runtime_request_id.clone();
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-retry-deny".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: r_rr1,
+            decision: "deny".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_child(retry_conv.clone(), AttemptStatus::Failed).await;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let inbox_failed = harness
+            .inbox
+            .list(&ListInboxRequest {
+                workspace_id: ws_id.clone(),
+                unread_only: false,
+                include_resolved: false,
+                limit: 50,
+            })
+            .unwrap()
+            .items;
+        if inbox_failed
+            .iter()
+            .any(|i| i.source_kind == "delegation_failed" && i.source_id == retry_del_id)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for delegation_failed inbox item, got {inbox_failed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Retry attempt 2 and approve -> completes cleanly, resolves `delegation_failed`, updates
+    // delegation to `completed`, and does NOT fire a stale batch auto-wake!
+    let retried = harness
+        .threads
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m28-retry-req".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: retry_req_id,
+        })
+        .await
+        .unwrap();
+    let att2_id = retried.attempt.unwrap().attempt_id;
+    let r_snap2 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &retry_conv,
+        &att2_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let r_rr2 = r_snap2.pending_requests[0].runtime_request_id.clone();
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-retry-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: r_rr2,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &retry_conv,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let main_final = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_final.work_requests.len(),
+        2,
+        "retried child must NOT fire a stale batch auto-wake"
+    );
+    let retried_del = main_final
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == retry_del_id)
+        .unwrap();
+    assert_eq!(retried_del.status, DelegationStatus::Completed as i32);
+
+    let inbox_after_retry = harness
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        !inbox_after_retry
+            .iter()
+            .any(|i| i.source_kind == "delegation_failed" && i.source_id == retry_del_id),
+        "delegation_failed inbox item should be resolved after retry"
+    );
+
+    // Restart host and verify `delegation_blocker` for `del1_id` is reconciled cleanly,
+    // then verify `RetryAttempt` on the settled blocked request (`c1_req_id`) succeeds, starts
+    // attempt #2, resolves the old Inbox blocker, and completes without a stale auto-wake,
+    // while retrying a normal completed non-blocked request (`c2`) is still rejected!
+    let restarted = harness.restart();
+    let inbox_restarted = restarted
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        inbox_restarted
+            .iter()
+            .any(|i| i.source_kind == "delegation_blocker" && i.source_id == del1_id)
+    );
+
+    // Retrying normal completed sibling `c2` (not blocked) must still fail with FailedPrecondition.
+    let c2_req_id = restarted
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: c2_conv,
+            limit: 10,
+            before_item_seq: 0,
+        })
+        .unwrap()
+        .work_requests[0]
+        .request_id
+        .clone();
+    let non_blocked_err = restarted
+        .threads
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m28-retry-non-blocked-completed".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: c2_req_id,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(non_blocked_err, HostError::FailedPrecondition(_)));
+
+    // Retrying the exact settled `c1_req_id` linked to the `blocked` delegation MUST succeed!
+    let c1_retried = restarted
+        .threads
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m28-retry-blocked-c1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: c1_req_id,
+        })
+        .await
+        .unwrap();
+    let c1_att2 = c1_retried
+        .attempt
+        .expect("retry of blocked delegation must admit attempt 2");
+    assert_eq!(c1_att2.attempt_no, 2);
+
+    // Old `delegation_blocker` Inbox notice is resolved immediately upon retry.
+    let inbox_after_blk_retry = restarted
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        !inbox_after_blk_retry
+            .iter()
+            .any(|i| i.source_kind == "delegation_blocker" && i.source_id == del1_id),
+        "delegation_blocker inbox notice must be resolved after retrying blocked child"
+    );
+
+    let c1_snap2 = wait_for_attempt_status_in_harness(
+        &restarted,
+        &ws_id,
+        &c1_conv,
+        &c1_att2.attempt_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let c1_rr2 = c1_snap2.pending_requests[0].runtime_request_id.clone();
+    restarted
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-c1-retry-approve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: c1_rr2,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &restarted,
+        &ws_id,
+        &c1_conv,
+        &c1_att2.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let main_after_blk_retry = restarted
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id,
+            profile_id: String::new(),
+            conversation_id: main_conv_id,
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_after_blk_retry.work_requests.len(),
+        2,
+        "retrying blocked child must NOT fire a stale batch auto-wake"
+    );
+    let del1_final = main_after_blk_retry
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == del1_id)
+        .unwrap();
+    assert_eq!(del1_final.status, DelegationStatus::Completed as i32);
+    restarted.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_cleanup_pause() {
+    use devcroft_next_protocol::v1::WorkRequestSource;
+
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let clone_urls = harness.seed_repos(&["api"]);
+
+    let (profile_id, scripted_pi) = harness.create_scripted_profile("m28-3");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m28-ws-3".to_owned(),
+            profile_id,
+            name: "M2.8 Wake Depth WS".to_owned(),
+            clone_urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-task-3".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Wake depth boundary".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let _task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id.clone();
+
+    let hold_main_spec = |step: usize| {
+        json!({
+            "script_spec": ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: format!("req-wake-hold-{step}"),
+                    kind: "permission".to_owned(),
+                    title: format!("Hold main depth {step}"),
+                    detail: String::new(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                post_request_chunks: vec![ScriptChunk {
+                    text: format!("Main depth {step} done"),
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            }
+        })
+    };
+    // Chain `next_wake_options` so depths 0 -> 1 -> 2 -> 3 each pause on a permission request
+    // while delegating the next child batch via live MCP.
+    let mut chained_opts = hold_main_spec(3);
+    for step in (0..3).rev() {
+        let mut obj = hold_main_spec(step);
+        obj["next_wake_options"] = chained_opts;
+        chained_opts = obj;
+    }
+
+    let fast_child_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Quick child step complete".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+
+    harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-depth-0".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: chained_opts.to_string(),
+            prompt: "Start chained delegation".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+
+    let mut last_child_conv = String::new();
+    for depth in 0..=3 {
+        // Wait for `task_main` work_request at `depth` to reach `WaitingForInput`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let snap = loop {
+            let s = harness
+                .threads
+                .get_conversation(&GetConversationRequest {
+                    workspace_id: ws_id.clone(),
+                    profile_id: String::new(),
+                    conversation_id: main_conv_id.clone(),
+                    limit: 100,
+                    before_item_seq: 0,
+                })
+                .unwrap();
+            if s.work_requests.len() == depth + 1
+                && s.attempts.len() == depth + 1
+                && s.attempts[depth].status == AttemptStatus::WaitingForInput as i32
+            {
+                break s;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for main depth {depth}, requests={:?}, attempts={:?}",
+                s.work_requests,
+                s.attempts
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+        assert_eq!(snap.work_requests[depth].wake_depth, depth as i32);
+        if depth == 0 {
+            assert_eq!(
+                snap.work_requests[depth].source_kind,
+                WorkRequestSource::User as i32
+            );
+        } else {
+            assert_eq!(
+                snap.work_requests[depth].source_kind,
+                WorkRequestSource::ChildCompletionWake as i32
+            );
+        }
+
+        let att_id = snap.attempts[depth].attempt_id.clone();
+        let rr_id = snap.pending_requests[0].runtime_request_id.clone();
+        let (_, tok) = harness.mcp.active_endpoint_for_attempt(&att_id).unwrap();
+
+        // Delegate one child with `wake_parent = true` at this depth.
+        let (_, del) = mcp_post_json(
+            mcp_addr,
+            &tok,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 100 + depth,
+                "method": "tools/call",
+                "params": {
+                    "name": "delegate_child",
+                    "arguments": {
+                        "title": format!("Depth {depth} child"),
+                        "prompt": format!("Work at depth {depth}"),
+                        "target_repos": ["api"],
+                        "options_json": fast_child_opts,
+                        "batch_id": format!("batch-depth-{depth}"),
+                        "wake_parent": true,
+                        "tool_call_id": format!("tc-depth-{depth}")
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(del["result"]["isError"], false, "depth {depth} del: {del}");
+        last_child_conv = del["result"]["structuredContent"]["child_conversation_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Finish main turn -> child runs & settles -> depths 0/1/2 enqueue wakes 1/2/3;
+        // depth 3 child completion hits `next_wake_depth = 4 > 3` and skips waking!
+        harness
+            .threads
+            .answer_request(AnswerRequestRequest {
+                command_id: format!("cmd-m28-depth-approve-{depth}"),
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                runtime_request_id: rr_id,
+                decision: "approve".to_owned(),
+                answer_json: "{}".to_owned(),
+            })
+            .await
+            .unwrap();
+        wait_for_attempt_status_in_harness(
+            &harness,
+            &ws_id,
+            &main_conv_id,
+            &att_id,
+            &[AttemptStatus::Completed],
+        )
+        .await;
+    }
+
+    // Wait for the depth-3 child to complete.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let s = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: last_child_conv.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if s.attempts
+            .last()
+            .is_some_and(|a| a.status == AttemptStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "depth-3 child did not finish");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Allow a brief window to ensure no 4th wake is scheduled.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let main_final = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 100,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    // Exactly 4 work_requests total: depth 0 (user) + depths 1, 2, 3 (auto wakes). NO depth 4!
+    assert_eq!(main_final.work_requests.len(), 4);
+    assert_eq!(
+        main_final
+            .work_requests
+            .iter()
+            .map(|r| r.wake_depth)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert!(
+        main_final
+            .items
+            .iter()
+            .any(|i| i.kind == "wake_limit_reached"
+                && i.content == "Children finished — automatic wake limit reached; review in Main"),
+        "expected wake_limit_reached card in task_main, got {:?}",
+        main_final.items
+    );
+
+    let inbox_items = harness
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        inbox_items.iter().any(|i| {
+            i.source_kind == "wake_limit_reached"
+                && i.title == "Children finished — automatic wake limit reached; review in Main"
+        }),
+        "expected wake_limit_reached Inbox notice, got {inbox_items:?}"
+    );
+
+    // Cleanup-phase pause: verify a `wake_parent = 1` child settling while `tasks.cleanup_phase != 'active'`
+    // NEVER enqueues a parent wake inside the settlement transaction!
+    let task2 = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-task-cleanup-wake".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Cleanup pause wake".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let t2_id = task2.summary.unwrap().task_id;
+    let t2_main = task2.main_conversation_id;
+    let t2_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-t2-main".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: t2_main.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_main_spec(99).to_string(),
+            prompt: "Delegate child for cleanup pause test".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let t2_att = t2_enq.attempt.unwrap().attempt_id;
+    let t2_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &t2_main,
+        &t2_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let t2_rr = t2_snap.pending_requests[0].runtime_request_id.clone();
+    let (_, t2_tok) = harness.mcp.active_endpoint_for_attempt(&t2_att).unwrap();
+    let t2_child_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-t2-child".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold t2 child".to_owned(),
+            detail: String::new(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        post_request_chunks: vec![ScriptChunk {
+            text: "t2 child done".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let (_, t2_del) = mcp_post_json(
+        mcp_addr,
+        &t2_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Cleanup race child",
+                    "prompt": "Hold then finish during confirming",
+                    "target_repos": ["api"],
+                    "options_json": t2_child_opts,
+                    "batch_id": "b-cleanup",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-cleanup-1"
+                }
+            }
+        }),
+    )
+    .await;
+    let t2_child_conv = t2_del["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-t2-main-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: t2_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &t2_main,
+        &t2_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Wait for t2 child to reach WaitingForInput.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let t2_c_snap = loop {
+        let s = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: t2_child_conv.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if s.attempts
+            .last()
+            .is_some_and(|a| a.status == AttemptStatus::WaitingForInput as i32)
+        {
+            break s;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    let t2_c_rr = t2_c_snap.pending_requests[0].runtime_request_id.clone();
+
+    // Simulate task entering `confirming` cleanup right before the child settles.
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE tasks SET cleanup_op = 'archive', cleanup_phase = 'confirming' WHERE task_id = ?1",
+                rusqlite::params![t2_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-t2-child-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: t2_c_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    let t2_c_att = t2_c_snap.attempts[0].attempt_id.clone();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &t2_child_conv,
+        &t2_c_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let t2_main_final = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id,
+            profile_id: String::new(),
+            conversation_id: t2_main,
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        t2_main_final.work_requests.len(),
+        1,
+        "cleanup_phase != 'active' must prevent automatic parent wake-up"
+    );
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let clone_urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = harness.create_scripted_profile("m28-nonblocking");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m28-nb-ws".to_owned(),
+            profile_id,
+            name: "M2.8 Nonblocking Lock WS".to_owned(),
+            clone_urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-nb-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Nonblocking checkout_io_lock".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let shared_repo_id = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let hold_opts = |req_id: &str| {
+        serde_json::to_string(&ScriptSpec {
+            ack_delay_ms: 5,
+            requests: vec![ScriptRequest {
+                native_request_id: req_id.to_owned(),
+                kind: "permission".to_owned(),
+                title: format!("Hold {req_id}"),
+                detail: String::new(),
+                options: vec!["approve".to_owned()],
+                duplicate_once: false,
+                delay_ms: 0,
+            }],
+            ..ScriptSpec::default()
+        })
+        .unwrap()
+    };
+
+    // Spawn two direct `task_child` threads: Child 1 holds `shared`; Child 2 starts read-only.
+    let c1_conv = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-m28-nb-c1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: task.main_conversation_id.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Writer on shared".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let c2_conv = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-m28-nb-c2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: task.main_conversation_id.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Challenger".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+
+    let enq1 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-nb-enq1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: c1_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_opts("req-nb-1"),
+            prompt: "Edit shared".to_owned(),
+            target_repos: vec!["shared".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att1_id = enq1.attempt.unwrap().attempt_id;
+    let snap1 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &c1_conv,
+        &att1_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let rr1_id = snap1.pending_requests[0].runtime_request_id.clone();
+
+    let enq2 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-nb-enq2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: c2_conv.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_opts("req-nb-2"),
+            prompt: "Inspect and try lock".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att2_id = enq2.attempt.unwrap().attempt_id;
+    let snap2 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &c2_conv,
+        &att2_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let rr2_id = snap2.pending_requests[0].runtime_request_id.clone();
+    let (_, tok2) = harness.mcp.active_endpoint_for_attempt(&att2_id).unwrap();
+
+    // 1. Hold `shared`'s checkout I/O mutex (simulating Child 1 running slow Git checkpoint
+    //    finalization during settlement while still holding `write_lock_attempt_id = att1_id`).
+    //    `acquire_repo_write_lock("shared")` from Child 2 MUST return IMMEDIATELY BEFORE the
+    //    mutex is released with `status = "locked_by"` naming Child 1!
+    let repo_mutex = harness
+        .checkout_io_locks
+        .repo_io_mutexes(&ws_id, &task_id, std::slice::from_ref(&shared_repo_id))
+        .into_iter()
+        .next()
+        .unwrap();
+    let guard = repo_mutex.lock().unwrap();
+    let (_, locked_resp) = tokio::time::timeout(
+        Duration::from_secs(1),
+        mcp_post_json(
+            mcp_addr,
+            &tok2,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "acquire_repo_write_lock",
+                    "arguments": { "repo": "shared", "tool_call_id": "tc-nb-while-settling" }
+                }
+            }),
+        ),
+    )
+    .await
+    .expect("acquire_repo_write_lock must return immediately while checkout_io_lock is held");
+    assert_eq!(locked_resp["result"]["isError"], false);
+    assert_eq!(
+        locked_resp["result"]["structuredContent"]["status"],
+        "locked_by"
+    );
+    assert_eq!(
+        locked_resp["result"]["structuredContent"]["locked_by"]["attempt_id"],
+        att1_id
+    );
+    assert_eq!(
+        locked_resp["result"]["structuredContent"]["locked_by"]["conversation_id"],
+        c1_conv
+    );
+    drop(guard);
+
+    // 2. Finish Child 1 so `shared` is unlocked (`write_lock_attempt_id IS NULL`), then hold the
+    //    checkout I/O mutex again (simulating an in-progress `SaveFile` or admission). Calling
+    //    `acquire_repo_write_lock("shared")` from Child 2 MUST still return IMMEDIATELY before the
+    //    mutex is released with `status = "busy"`!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-nb-ok1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr1_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &c1_conv,
+        &att1_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let guard2 = repo_mutex.lock().unwrap();
+    let (_, busy_resp) = tokio::time::timeout(
+        Duration::from_secs(1),
+        mcp_post_json(
+            mcp_addr,
+            &tok2,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "acquire_repo_write_lock",
+                    "arguments": { "repo": "shared", "tool_call_id": "tc-nb-while-savefile" }
+                }
+            }),
+        ),
+    )
+    .await
+    .expect("acquire_repo_write_lock must return busy immediately while checkout_io_lock is held");
+    assert_eq!(busy_resp["result"]["isError"], false);
+    assert_eq!(busy_resp["result"]["structuredContent"]["status"], "busy");
+    drop(guard2);
+
+    // 3. Once the checkout I/O mutex is free, a fresh call acquires `shared` cleanly.
+    let (_, acq_resp) = mcp_post_json(
+        mcp_addr,
+        &tok2,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "acquire_repo_write_lock",
+                "arguments": { "repo": "shared", "tool_call_id": "tc-nb-after-release" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(acq_resp["result"]["isError"], false);
+    assert_eq!(
+        acq_resp["result"]["structuredContent"]["status"],
+        "acquired"
+    );
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-nb-ok2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rr2_id,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &c2_conv,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_crash() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
+    let clone_urls = harness.seed_repos(&["api"]);
+    let (profile_id, scripted_pi) = harness.create_scripted_profile("m28-reconcile");
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m28-rec-ws".to_owned(),
+            profile_id,
+            name: "M2.8 Reconcile WS".to_owned(),
+            clone_urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m28-rec-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Crash reconciliation for failure and wake limit".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id.clone();
+
+    let hold_main = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        requests: vec![ScriptRequest {
+            native_request_id: "req-rec-main".to_owned(),
+            kind: "permission".to_owned(),
+            title: "Hold main".to_owned(),
+            detail: String::new(),
+            options: vec!["approve".to_owned()],
+            duplicate_once: false,
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let enq_main = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-rec-main-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: hold_main,
+            prompt: "Delegate failing child".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att = enq_main.attempt.unwrap().attempt_id;
+    let main_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
+    let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
+
+    // Delegate a child that fails on attempt 1 (via fail_message) so `delegations.status = 'failed'`.
+    let fail_child_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        fail_message: Some("simulated child crash".to_owned()),
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let (_, del_fail) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_child",
+                "arguments": {
+                    "title": "Failing child",
+                    "prompt": "Trigger failure",
+                    "target_repos": ["api"],
+                    "options_json": fail_child_opts,
+                    "batch_id": "b-rec-fail",
+                    "wake_parent": true,
+                    "tool_call_id": "tc-rec-fail"
+                }
+            }
+        }),
+    )
+    .await;
+    let fail_child_conv = del_fail["result"]["structuredContent"]["child_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fail_req_id = del_fail["result"]["structuredContent"]["child_request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fail_del_id = del_fail["result"]["structuredContent"]["delegation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Release `task_main` and wait for the delegated child to settle as Failed.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m28-rec-main-ok".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let s = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws_id.clone(),
+                profile_id: String::new(),
+                conversation_id: fail_child_conv.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if s.attempts
+            .last()
+            .is_some_and(|a| a.status == AttemptStatus::Failed as i32)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Also persist a durable `wake_limit_reached` timeline item in `task_main` (as written by
+    // depth-4 suppression inside the workspace settlement transaction) WITHOUT projecting it to
+    // `host.db.inbox_items`, and DELETE `delegation_failed` from `host.db.inbox_items` —
+    // simulating a crash right between the `workspace.db` commit and the `host.db` Inbox upsert!
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            let next_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(item_seq), 0) + 1 FROM timeline_items WHERE conversation_id = ?1",
+                rusqlite::params![main_conv_id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO timeline_items (
+                     item_id, conversation_id, item_seq, role, kind, content,
+                     anchors_json, attempt_id, metadata_json, created_at_ms
+                 ) VALUES ('item-wake-lim-crash', ?1, ?2, 'system', 'wake_limit_reached',
+                           'Children finished — automatic wake limit reached; review in Main',
+                           '[]', NULL, ?3, 1700000000000)",
+                rusqlite::params![
+                    main_conv_id,
+                    next_seq,
+                    json!({
+                        "batch_id": "b-wake-4",
+                        "wake_depth": 4,
+                        "max_wake_depth": 3,
+                        "body": "Batch `b-wake-4` finished after reaching max wake depth.",
+                    })
+                    .to_string(),
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    harness
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM inbox_items WHERE source_kind IN ('delegation_failed', 'wake_limit_reached')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Restart #1: startup Inbox reconciliation MUST recreate BOTH `delegation_failed` AND
+    // `wake_limit_reached` from durable `workspace.db` truth!
+    let restarted1 = harness.restart();
+    let inbox1 = restarted1
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id.clone(),
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        inbox1
+            .iter()
+            .any(|i| i.source_kind == "delegation_failed" && i.source_id == fail_del_id),
+        "reconcile_on_startup must recreate missing delegation_failed notice, got {inbox1:?}"
+    );
+    let expected_wake_source_id = format!("{task_id}:b-wake-4");
+    assert!(
+        inbox1.iter().any(|i| {
+            i.source_kind == "wake_limit_reached"
+                && i.source_id == expected_wake_source_id
+                && i.title == "Children finished — automatic wake limit reached; review in Main"
+        }),
+        "reconcile_on_startup must recreate missing wake_limit_reached notice, got {inbox1:?}"
+    );
+
+    // Retry the failed child (switch its script options to succeed on attempt 2 so `delegations.status`
+    // moves out of `failed`), then simulate a crash after retry committed BEFORE resolving the old
+    // `delegation_failed` Inbox item by re-opening `resolved_at_ms = NULL` in `host.db`.
+    let ws_db1 = restarted1.registry.open(&ws_id).unwrap();
+    ws_db1
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE work_requests SET options_json = ?1 WHERE request_id = ?2",
+                rusqlite::params![
+                    serde_json::to_string(&ScriptSpec {
+                        ack_delay_ms: 5,
+                        chunks: vec![ScriptChunk {
+                            text: "Recovered on retry".to_owned(),
+                            delay_ms: 0,
+                        }],
+                        ..ScriptSpec::default()
+                    })
+                    .unwrap(),
+                    fail_req_id
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let retried = restarted1
+        .threads
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-m28-rec-retry".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            request_id: fail_req_id,
+        })
+        .await
+        .unwrap();
+    let att2_id = retried.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &restarted1,
+        &ws_id,
+        &fail_child_conv,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Simulate crash that left the obsolete `delegation_failed` row unresolved in `host.db`.
+    restarted1
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE inbox_items SET resolved_at_ms = NULL
+                 WHERE source_kind = 'delegation_failed' AND source_id = ?1",
+                rusqlite::params![fail_del_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Also send a new user prompt in `task_main`, then simulate crash leaving `wake_limit_reached`
+    // unresolved in `host.db` so reconciliation proves it resolves obsolete wake-limit notices too!
+    let next_user = restarted1
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m28-rec-main-user-after-limit".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                chunks: vec![ScriptChunk {
+                    text: "Reviewed in Main".to_owned(),
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Thanks, continuing from Main".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let next_att = next_user.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &restarted1,
+        &ws_id,
+        &main_conv_id,
+        &next_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    restarted1
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE inbox_items SET resolved_at_ms = NULL
+                 WHERE source_kind = 'wake_limit_reached' AND source_id = ?1",
+                rusqlite::params![expected_wake_source_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Restart #2: reconciliation MUST resolve BOTH the obsolete `delegation_failed` AND
+    // the superseded `wake_limit_reached` Inbox items!
+    let restarted2 = restarted1.restart();
+    let inbox2 = restarted2
+        .inbox
+        .list(&ListInboxRequest {
+            workspace_id: ws_id,
+            unread_only: false,
+            include_resolved: false,
+            limit: 50,
+        })
+        .unwrap()
+        .items;
+    assert!(
+        !inbox2
+            .iter()
+            .any(|i| i.source_kind == "delegation_failed" && i.source_id == fail_del_id),
+        "reconcile_on_startup must resolve stale delegation_failed notice, got {inbox2:?}"
+    );
+    assert!(
+        !inbox2.iter().any(
+            |i| i.source_kind == "wake_limit_reached" && i.source_id == expected_wake_source_id
+        ),
+        "reconcile_on_startup must resolve superseded wake_limit_reached notice, got {inbox2:?}"
+    );
+    restarted2.mcp.shutdown();
 }
