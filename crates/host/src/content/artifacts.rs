@@ -5,8 +5,10 @@ use std::{
 };
 
 use devcroft_next_protocol::v1::{
-    ArtifactRecord, ArtifactRevisionRecord, GetArtifactRequest, GetArtifactResponse,
-    ListArtifactsRequest, ListArtifactsResponse, UpsertArtifactRequest,
+    ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionRecord, ArtifactRevisionSummary,
+    GetArtifactRequest, GetArtifactResponse, ListArtifactRevisionsRequest,
+    ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
+    UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,7 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4096;
 const STAGING_PREFIX: &str = ".stage-";
 const ARTIFACT_COLUMNS: &str = "artifact_id, title, mime_type, latest_rev,
-    created_by_conversation_id, created_at_ms, updated_at_ms";
+    created_by_conversation_id, created_at_ms, updated_at_ms, archived_at_ms";
 
 #[derive(Deserialize, Serialize)]
 struct PublicationReceipt {
@@ -45,14 +47,17 @@ impl ContentManager {
         ws.with_conn(|conn| {
             let mut statement = conn.prepare(&format!(
                 "SELECT {ARTIFACT_COLUMNS} FROM artifacts
-                 WHERE ?1 = '' OR EXISTS (
+                 WHERE (?2 OR archived_at_ms IS NULL)
+                   AND (?1 = '' OR EXISTS (
                     SELECT 1 FROM task_artifacts
                     WHERE task_artifacts.artifact_id = artifacts.artifact_id AND task_id = ?1
-                 )
+                 ))
                  ORDER BY updated_at_ms DESC, artifact_id"
             ))?;
             let artifacts = statement
-                .query_map([task_id], |row| map_artifact(row, workspace_id))?
+                .query_map(params![task_id, req.include_archived], |row| {
+                    map_artifact(row, workspace_id)
+                })?
                 .collect::<Result<_, _>>()?;
             Ok(ListArtifactsResponse { artifacts })
         })
@@ -68,6 +73,32 @@ impl ContentManager {
         }
         let ws = self.registry.open(workspace_id)?;
         ws.with_conn(|conn| read_artifact(&ws, conn, artifact_id, req.rev))
+    }
+
+    pub fn list_artifact_revisions(
+        &self,
+        req: &ListArtifactRevisionsRequest,
+    ) -> Result<ListArtifactRevisionsResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
+        let ws = self.registry.open(workspace_id)?;
+        ws.with_conn(|conn| {
+            load_artifact(conn, workspace_id, artifact_id)?;
+            let mut statement = conn.prepare(
+                "SELECT rev, summary, created_at_ms FROM artifact_revisions
+                 WHERE artifact_id = ?1 ORDER BY rev DESC",
+            )?;
+            let revisions = statement
+                .query_map([artifact_id], |row| {
+                    Ok(ArtifactRevisionSummary {
+                        rev: row.get(0)?,
+                        summary: row.get(1)?,
+                        created_at_ms: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(ListArtifactRevisionsResponse { revisions })
+        })
     }
 
     pub fn upsert_artifact(
@@ -243,6 +274,59 @@ impl ContentManager {
         Ok(response)
     }
 
+    pub fn archive_artifact(
+        &self,
+        req: ArchiveArtifactRequest,
+    ) -> Result<ArtifactRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
+        let payload_hash = hash_payload(&json!({"artifact_id": artifact_id}));
+        let ws = self.registry.open(workspace_id)?;
+        let (artifact, _) = ws.with_tx_post_commit(
+            |tx| {
+                let replayed =
+                    lookup_receipt(tx, command_id, "archive_artifact", &payload_hash)?.is_some();
+                let mut artifact = load_artifact(tx, workspace_id, artifact_id)?;
+                if replayed {
+                    return Ok((artifact, None));
+                }
+
+                let event = if artifact.archived_at_ms.is_none() {
+                    let archived_at_ms = now_ms();
+                    tx.execute(
+                        "UPDATE artifacts SET archived_at_ms = ?2, updated_at_ms = ?2
+                         WHERE artifact_id = ?1",
+                        params![artifact_id, archived_at_ms],
+                    )?;
+                    artifact.archived_at_ms = Some(archived_at_ms);
+                    artifact.updated_at_ms = archived_at_ms;
+                    Some(append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "artifact_archived",
+                        &json!({
+                            "workspace_id": workspace_id,
+                            "artifact_id": artifact_id,
+                            "archived_at_ms": archived_at_ms,
+                        }),
+                    )?)
+                } else {
+                    None
+                };
+                insert_receipt(tx, command_id, "archive_artifact", &payload_hash, "{}")?;
+                Ok((artifact, event))
+            },
+            |(_, event)| {
+                if let Some(event) = event {
+                    self.events.publish_workspace(workspace_id, event.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(artifact)
+    }
+
     pub(crate) fn recover_artifact_storage(&self) -> Result<(), HostError> {
         for ws in self.registry.scan_workspaces()?.opened {
             if let Err(error) = remove_unpublished_revisions(&ws) {
@@ -266,6 +350,7 @@ fn map_artifact(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<ArtifactR
         created_by_conversation_id: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
         created_at_ms: row.get(5)?,
         updated_at_ms: row.get(6)?,
+        archived_at_ms: row.get(7)?,
     })
 }
 

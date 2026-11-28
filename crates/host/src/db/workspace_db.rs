@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Result;
 use devcroft_next_protocol::v1::EventEnvelope;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
     db::{
@@ -15,6 +15,7 @@ use crate::{
 };
 
 const WORKSPACE_SCHEMA_V1: &str = include_str!("../../migrations/workspace_0001.sql");
+const WORKSPACE_SCHEMA_V2: &str = include_str!("../../migrations/workspace_0002.sql");
 
 #[derive(Debug, Clone)]
 pub struct AttemptCheckpointRow {
@@ -57,8 +58,11 @@ pub struct WorkspaceDb {
 impl WorkspaceDb {
     pub fn open(workspace_id: impl Into<String>, workspace_dir: PathBuf) -> Result<Self> {
         let db_path = workspace_dir.join(WORKSPACE_DB_FILE);
-        let conn = open_sqlite(&db_path)?;
-        apply_migration(&conn, 1, WORKSPACE_SCHEMA_V1)?;
+        let mut conn = open_sqlite(&db_path)?;
+        let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
+        apply_migration(&migration, 2, WORKSPACE_SCHEMA_V2)?;
+        migration.commit()?;
         Ok(Self {
             workspace_id: workspace_id.into(),
             workspace_dir,

@@ -9,12 +9,13 @@ use devcroft_next_client::{HostClient, Paths, stop_async};
 use devcroft_next_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
-        AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CleanupTaskRequest,
-        CloseTerminalRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
-        CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
-        FileScope, GetArtifactRequest, GetConversationRequest, GetDataDirectoryRequest,
-        GetProfileRequest, GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest,
-        GetWorkspaceChatDriftRequest, GetWorkspaceRequest, HealthRequest, ListArtifactsRequest,
+        AddWorkspaceRepoRequest, AnswerRequestRequest, ArchiveArtifactRequest,
+        ArtifactRevisionSummary, AttemptStatus, CleanupTaskRequest, CloseTerminalRequest,
+        ConversationKind, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
+        DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest, FileScope,
+        GetArtifactRequest, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
+        GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        GetWorkspaceRequest, HealthRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
         ListConversationsRequest, ListFilesRequest, ListInboxRequest, ListProfilesRequest,
         ListProviderModelsRequest, ListTerminalsRequest, ListWorkspacesRequest,
         MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
@@ -3857,6 +3858,7 @@ async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
         .list_artifacts(ListArtifactsRequest {
             workspace_id: workspace_id.clone(),
             task_id: String::new(),
+            include_archived: false,
         })
         .await
         .unwrap()
@@ -3911,6 +3913,214 @@ async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
         .await
         .unwrap_err();
     assert_eq!(invalid_body.code(), tonic::Code::InvalidArgument);
+}
+
+#[tokio::test]
+async fn grpc_artifact_history_and_archive_survive_restart() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let guard = ChildGuard(Some(child));
+    let profile_id = create_default_profile(&client, "Archive Profile").await;
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let workspace_id = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "create-archive-workspace".to_owned(),
+            profile_id,
+            name: "Archive Workspace".to_owned(),
+            clone_urls,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut content = client.content_service();
+    let publish = UpsertArtifactRequest {
+        command_id: "publish-original".to_owned(),
+        workspace_id: workspace_id.clone(),
+        title: "Status".to_owned(),
+        mime_type: "text/markdown".to_owned(),
+        summary: "Initial".to_owned(),
+        content: b"# Initial\n".to_vec(),
+        ..Default::default()
+    };
+    let first = content
+        .upsert_artifact(publish.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    let second = content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "publish-update".to_owned(),
+            artifact_id: first.artifact_id.clone(),
+            summary: "Update".to_owned(),
+            content: b"# Current\n".to_vec(),
+            expected_rev: first.rev,
+            ..publish.clone()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    drop(guard);
+
+    let db_path = fixture
+        .root
+        .join("workspaces")
+        .join(&workspace_id)
+        .join("workspace.db");
+    // Retain the published revisions while recreating the schema the previous host wrote.
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch(
+            "BEGIN;
+             ALTER TABLE artifacts DROP COLUMN archived_at_ms;
+             DELETE FROM schema_migrations WHERE version = 2;
+             COMMIT;",
+        )
+        .unwrap();
+
+    let (child, client) = fixture.start_and_connect().await;
+    let guard = ChildGuard(Some(child));
+    let mut content = client.content_service();
+    let listing = ListArtifactsRequest {
+        workspace_id: workspace_id.clone(),
+        ..Default::default()
+    };
+    let visible = content
+        .list_artifacts(listing.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .artifacts;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].archived_at_ms, None);
+    let history = ListArtifactRevisionsRequest {
+        workspace_id: workspace_id.clone(),
+        artifact_id: first.artifact_id.clone(),
+    };
+    let expected_history: Vec<_> = [&second, &first]
+        .into_iter()
+        .map(|revision| ArtifactRevisionSummary {
+            rev: revision.rev,
+            summary: revision.summary.clone(),
+            created_at_ms: revision.created_at_ms,
+        })
+        .collect();
+    assert_eq!(
+        content
+            .list_artifact_revisions(history.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .revisions,
+        expected_history
+    );
+    let request = ArchiveArtifactRequest {
+        command_id: "archive-status".to_owned(),
+        workspace_id: workspace_id.clone(),
+        artifact_id: first.artifact_id.clone(),
+    };
+    let archived = content
+        .archive_artifact(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(archived.archived_at_ms.is_some());
+    assert_eq!(archived.latest_rev, second.rev);
+    assert!(
+        content
+            .list_artifacts(listing.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .artifacts
+            .is_empty()
+    );
+    let second_archive = ArchiveArtifactRequest {
+        command_id: "archive-status-again".to_owned(),
+        ..request.clone()
+    };
+    assert_eq!(
+        content
+            .archive_artifact(second_archive)
+            .await
+            .unwrap()
+            .into_inner(),
+        archived
+    );
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let event_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM stream_events WHERE kind = 'artifact_archived'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(event_count, 1);
+    drop(db);
+    drop(guard);
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let mut content = client.content_service();
+    assert_eq!(
+        content
+            .archive_artifact(request)
+            .await
+            .unwrap()
+            .into_inner(),
+        archived
+    );
+    assert!(
+        content
+            .list_artifacts(listing.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .artifacts
+            .is_empty()
+    );
+    assert_eq!(
+        content
+            .list_artifacts(ListArtifactsRequest {
+                include_archived: true,
+                ..listing
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .artifacts,
+        vec![archived.clone()]
+    );
+    assert_eq!(
+        content
+            .list_artifact_revisions(history)
+            .await
+            .unwrap()
+            .into_inner()
+            .revisions,
+        expected_history
+    );
+    for revision in [first, second] {
+        let reopened = content
+            .get_artifact(GetArtifactRequest {
+                workspace_id: workspace_id.clone(),
+                artifact_id: revision.artifact_id.clone(),
+                rev: revision.rev,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(reopened.artifact.unwrap(), archived);
+        assert_eq!(reopened.revision.unwrap(), revision);
+    }
 }
 
 #[tokio::test]

@@ -17,17 +17,18 @@ use devcroft_next_client::{Paths, save_data_dir_selection};
 use devcroft_next_protocol::{
     HostInfo, ProtocolVersion,
     v1::{
-        AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse, CancelAttemptRequest,
-        CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
-        CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
-        CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
-        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceRequest,
-        DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
-        GetArtifactRequest, GetArtifactResponse, GetConversationRequest, GetDataDirectoryRequest,
-        GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
-        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
-        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
-        LinkTaskArtifactResponse, ListArtifactsRequest, ListArtifactsResponse,
+        AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
+        ArchiveArtifactRequest, ArtifactRecord, CancelAttemptRequest, CancelAttemptResponse,
+        CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest, CloseTerminalResponse,
+        ConversationSnapshot, CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest,
+        DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse, DeleteProfileRequest,
+        DeleteProfileResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest,
+        EnqueueWorkResponse, EventEnvelope, GetArtifactRequest, GetArtifactResponse,
+        GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest,
+        GetTaskDiffResponse, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
+        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactRevisionsRequest,
+        ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
         ListConversationsRequest, ListConversationsResponse, ListFilesRequest, ListFilesResponse,
         ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
         ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
@@ -1130,12 +1131,30 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
             .await
     }
 
+    async fn list_artifact_revisions(
+        &self,
+        request: Request<ListArtifactRevisionsRequest>,
+    ) -> Result<Response<ListArtifactRevisionsResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.list_artifact_revisions(&req))
+            .await
+    }
+
     async fn upsert_artifact(
         &self,
         request: Request<UpsertArtifactRequest>,
     ) -> Result<Response<GetArtifactResponse>, Status> {
         let req = request.into_inner();
         self.execute(move |manager| manager.upsert_artifact(req))
+            .await
+    }
+
+    async fn archive_artifact(
+        &self,
+        request: Request<ArchiveArtifactRequest>,
+    ) -> Result<Response<ArtifactRecord>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.archive_artifact(req))
             .await
     }
 

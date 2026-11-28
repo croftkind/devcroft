@@ -74,6 +74,7 @@ message ArtifactRecord {
   string created_by_conversation_id = 6;
   int64 created_at_ms = 7;
   int64 updated_at_ms = 8;
+  optional int64 archived_at_ms = 9;
 }
 
 message ArtifactRevisionRecord {
@@ -88,6 +89,7 @@ message ArtifactRevisionRecord {
 message ListArtifactsRequest {
   string workspace_id = 1;
   string task_id = 2;
+  bool include_archived = 3;
 }
 
 message ListArtifactsResponse {
@@ -106,6 +108,22 @@ message GetArtifactResponse {
   ArtifactRevisionRecord revision = 2;
 }
 
+message ListArtifactRevisionsRequest {
+  string workspace_id = 1;
+  string artifact_id = 2;
+}
+
+message ArtifactRevisionSummary {
+  int32 rev = 1;
+  string summary = 2;
+  int64 created_at_ms = 3;
+}
+
+message ListArtifactRevisionsResponse {
+  // Newest revision first. Fetch bodies with GetArtifact.
+  repeated ArtifactRevisionSummary revisions = 1;
+}
+
 message UpsertArtifactRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -117,6 +135,12 @@ message UpsertArtifactRequest {
   string created_by_conversation_id = 8;
   // Zero for creation. Updates must name the current revision.
   int32 expected_rev = 9;
+}
+
+message ArchiveArtifactRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string artifact_id = 3;
 }
 
 message LinkTaskArtifactRequest {
@@ -231,7 +255,9 @@ service WorkspaceContentService {
   rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
   rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
+  rpc ListArtifactRevisions(ListArtifactRevisionsRequest) returns (ListArtifactRevisionsResponse);
   rpc UpsertArtifact(UpsertArtifactRequest) returns (GetArtifactResponse);
+  rpc ArchiveArtifact(ArchiveArtifactRequest) returns (ArtifactRecord);
   rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
   rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
   rpc SyncPullRequests(SyncPullRequestsRequest) returns (SyncPullRequestsResponse);
