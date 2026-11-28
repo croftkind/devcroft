@@ -45,5 +45,5 @@ See [the backend architecture](docs/devcroft-v2-architecture.md) for the host
 architecture (self-contained `devcroft-next-host`, per-workspace `workspace.db`,
 and versioned Markdown Wiki), [the UX spec](docs/devcroft-ux.md) and
 [threading model](docs/threading-model.md) for workspace & task behavior, and
-[the architecture plan](plans/devcroft-v2.md) for the delivery sequence and
-coexistence checks. Devcroft tracks the plan as artifact `art-tjvvrxgr`.
+[the Devcroft architecture plan](devcroft:artifact/art-tjvvrxgr) for the delivery
+sequence and coexistence checks.

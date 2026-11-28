@@ -1,6 +1,6 @@
 # Devcroft Next Backend Architecture
 
-This document defines the backend architecture for **Devcroft Next**. It complements the UX specification ([devcroft-ux.md](devcroft-ux.md)), the workspace threading and execution model ([threading-model.md](threading-model.md)), the desktop UI spec ([threading-ui.md](threading-ui.md)), the Milestone 1 empirical findings ([milestone-1-findings.md](milestone-1-findings.md)), and the delivery plan ([plans/devcroft-v2.md](../plans/devcroft-v2.md)).
+This document defines the backend architecture for **Devcroft Next**. It complements the UX specification ([devcroft-ux.md](devcroft-ux.md)), the workspace threading and execution model ([threading-model.md](threading-model.md)), the desktop UI spec ([threading-ui.md](threading-ui.md)), the Milestone 1 empirical findings ([milestone-1-findings.md](milestone-1-findings.md)), and the [Devcroft delivery plan](devcroft:artifact/art-tjvvrxgr).
 
 ---
 

@@ -29,7 +29,9 @@ Guidelines for coding agents working in `devcroft-next`.
 - `crates/host` — Local Rust host daemon, SQLite store, workspace/checkout/run/terminal services (`devcroft-next-host`).
 - `desktop/` — NSH desktop application (TypeScript/React UI + Rust bridge in `desktop/src/`, excluded from the root Cargo workspace).
 - `scripts/` — Preview run, packaging, and installation scripts.
-- `docs/` & `plans/` — Architecture notes and design plans.
+- `docs/` — Architecture notes and specifications.
+
+Devcroft plan artifacts are the source of truth for delivery and milestone plans.
 
 ## Verification
 
