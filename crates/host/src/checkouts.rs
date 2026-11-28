@@ -1,8 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -331,15 +331,20 @@ fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bool) -> Resu
     );
 
     // Working tree starts completely empty (only `.git` was cloned), so checking out `base_oid`
-    // with hooks suppressed materializes only the pinned tracked files—never copying discovery
-    // dirt, ignored build artifacts, or hook-generated files.
+    // explicitly bound to `dst_git` + `staged_repo` with hooks suppressed materializes only the
+    // pinned tracked files—never touching discovery files, ignored artifacts, or hook outputs.
     let no_hooks = staging.path().join("no-hooks");
     fs::create_dir(&no_hooks)?;
     let mut hooks_cfg = OsString::from("core.hooksPath=");
     hooks_cfg.push(&no_hooks);
-    git_checked(
+    git_checked_bound(
+        &dst_git,
         &staged_repo,
         [
+            OsStr::new("-c"),
+            OsStr::new("core.bare=false"),
+            OsStr::new("-c"),
+            OsStr::new("core.sparseCheckout=false"),
             OsStr::new("-c"),
             hooks_cfg.as_os_str(),
             OsStr::new("checkout"),
@@ -446,10 +451,14 @@ fn should_skip_git_entry(rel: &Path, name: &str) -> bool {
     if name.ends_with(".lock") {
         return true;
     }
+    if rel == Path::new("info/sparse-checkout") {
+        return true;
+    }
     if rel.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         return matches!(
             name,
             "index"
+                | "config.worktree"
                 | "worktrees"
                 | "FETCH_HEAD"
                 | "ORIG_HEAD"
@@ -483,6 +492,8 @@ fn is_immutable_git_object(rel: &Path) -> bool {
 fn sanitize_cloned_git_dir(dst_git: &Path) -> Result<()> {
     for rel in [
         "index",
+        "config.worktree",
+        "info/sparse-checkout",
         "FETCH_HEAD",
         "ORIG_HEAD",
         "MERGE_HEAD",
@@ -503,7 +514,106 @@ fn sanitize_cloned_git_dir(dst_git: &Path) -> Result<()> {
         }
     }
     strip_lock_files(dst_git)?;
+    sanitize_cloned_git_config(&dst_git.join("config"))?;
     Ok(())
+}
+
+/// Removes path-bearing, worktree-redirecting, and sparse-checkout configuration from a cloned
+/// `.git/config` so neither checkout materialization nor subsequent Git commands inside the
+/// clone/snapshot can target the canonical checkout (for example via an absolute `core.worktree`,
+/// `config.worktree`, or `include.path`), omit tracked files via sparse checkout, or invoke
+/// external hooks/fsmonitor helpers.
+fn sanitize_cloned_git_config(config_path: &Path) -> Result<()> {
+    if !fs::symlink_metadata(config_path).is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+
+    for key in [
+        "core.worktree",
+        "core.bare",
+        "core.hooksPath",
+        "core.fsmonitor",
+        "core.sparseCheckout",
+        "core.sparseCheckoutCone",
+        "extensions.worktreeConfig",
+        "index.sparse",
+        "include.path",
+    ] {
+        git_config_unset_all_if_present(config_path, key)?;
+    }
+
+    // Also strip any conditional `includeIf.<cond>.path` entries that could re-introduce
+    // `core.worktree` or hook paths from an external config file.
+    let include_if_output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("config")
+        .arg("--file")
+        .arg(config_path)
+        .args(["--name-only", "--get-regexp", r"^includeif\..*\.path$"])
+        .output()
+        .with_context(|| format!("inspect includeIf entries in {}", config_path.display()))?;
+    if include_if_output.status.success() {
+        let mut keys: Vec<String> = String::from_utf8_lossy(&include_if_output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            git_config_unset_all_if_present(config_path, &key)?;
+        }
+    } else if include_if_output.status.code() != Some(1) {
+        anyhow::bail!(
+            "git config --get-regexp failed on {}: {}",
+            config_path.display(),
+            String::from_utf8_lossy(&include_if_output.stderr)
+        );
+    }
+
+    git_config_set_bool(config_path, "core.bare", false)?;
+    git_config_set_bool(config_path, "core.sparseCheckout", false)?;
+    Ok(())
+}
+
+fn git_config_set_bool(config_path: &Path, key: &str, value: bool) -> Result<()> {
+    let val = if value { "true" } else { "false" };
+    let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("config")
+        .arg("--file")
+        .arg(config_path)
+        .args(["--bool", key, val])
+        .output()
+        .with_context(|| format!("set {key}={val} in {}", config_path.display()))?;
+    ensure!(
+        output.status.success(),
+        "git config {key}={val} failed on {}: {}",
+        config_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+fn git_config_unset_all_if_present(config_path: &Path, key: &str) -> Result<()> {
+    let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("config")
+        .arg("--file")
+        .arg(config_path)
+        .args(["--unset-all", key])
+        .output()
+        .with_context(|| format!("unset '{key}' in {}", config_path.display()))?;
+    // Exit code 5 means the key/section did not exist.
+    if output.status.success() || output.status.code() == Some(5) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "git config --unset-all '{key}' failed on {}: {}",
+        config_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn strip_lock_files(dir: &Path) -> Result<()> {
@@ -1133,6 +1243,309 @@ pub fn delete_checkpoint_ref(repo_path: &Path, ref_name: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdleReviewPin {
+    pub pinned_oid: String,
+    pub head_oid: String,
+    pub dirty: bool,
+    pub modified: bool,
+    pub review_ref: Option<String>,
+    pub pin_source: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSnapshotRepoSpec {
+    pub workspace_repo_id: String,
+    pub repo_name: String,
+    pub canonical_path: PathBuf,
+    pub pinned_oid: String,
+}
+
+const REVIEW_SNAPSHOT_STAGING_MARKER: &str = ".devcroft-review-snapshot-staging";
+
+/// Pins an IDLE task repository (`write_lock_attempt_id IS NULL`) for an independent `task_review`
+/// without mutating `.git/index` or the canonical working tree (docs/threading-model.md §5.2):
+/// - Dirty working tree (staged, unstaged, or untracked edits): captures a synthetic commit under
+///   `refs/devcroft/reviews/<conversation_id>/<repo_name>` parented on `HEAD` and pins that OID.
+/// - Clean working tree: pins `HEAD` directly (covering both agent checkpoints and clean manual
+///   commits) and writes protective `refs/devcroft/reviews/<conversation_id>/<repo_name>` pointing
+///   to `HEAD` whenever `HEAD` is not already retained by a finalized `attempt_checkpoints` row.
+pub fn pin_idle_repo_for_review<F>(
+    repo_path: &Path,
+    conversation_id: &str,
+    repo_name: &str,
+    base_oid: &str,
+    is_oid_retained_by_checkpoint: F,
+) -> Result<IdleReviewPin, HostError>
+where
+    F: FnOnce(&str) -> Result<bool, HostError>,
+{
+    let head_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let head_tree_oid = git_checked(repo_path, ["rev-parse", "--verify", "HEAD^{tree}"])?
+        .trim()
+        .to_owned();
+    let worktree_oid = snapshot_worktree_tree_oid(repo_path)?;
+    let ref_name = format!("refs/devcroft/reviews/{conversation_id}/{repo_name}");
+
+    if worktree_oid != head_tree_oid {
+        let pinned_oid = git_commit_tree(
+            repo_path,
+            &[
+                "commit-tree",
+                &worktree_oid,
+                "-p",
+                &head_oid,
+                "-m",
+                &format!("devcroft review {conversation_id} {repo_name}"),
+            ],
+        )?
+        .trim()
+        .to_owned();
+        git_checked(repo_path, ["update-ref", &ref_name, &pinned_oid])?;
+        Ok(IdleReviewPin {
+            pinned_oid,
+            head_oid,
+            dirty: true,
+            modified: true,
+            review_ref: Some(ref_name),
+            pin_source: "worktree_snapshot",
+        })
+    } else {
+        let retained = is_oid_retained_by_checkpoint(&head_oid)?;
+        let review_ref = if retained {
+            None
+        } else {
+            git_checked(repo_path, ["update-ref", &ref_name, &head_oid])?;
+            Some(ref_name)
+        };
+        let modified = !base_oid.is_empty() && head_oid != base_oid;
+        Ok(IdleReviewPin {
+            pinned_oid: head_oid.clone(),
+            head_oid,
+            dirty: false,
+            modified,
+            review_ref,
+            pin_source: "head",
+        })
+    }
+}
+
+/// Deletes a hidden Devcroft review ref (`refs/devcroft/reviews/...`) if present (used for
+/// rollback if persisting a review conversation fails).
+pub fn delete_review_ref(repo_path: &Path, ref_name: &str) -> Result<()> {
+    ensure!(
+        ref_name.starts_with("refs/devcroft/reviews/"),
+        "refusing to delete non-review git ref '{ref_name}'"
+    );
+    if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    if git_output(repo_path, ["show-ref", "--verify", "--quiet", ref_name]).is_ok() {
+        let _ = git_output(repo_path, ["update-ref", "-d", ref_name]);
+    }
+    Ok(())
+}
+
+/// Materializes a full-layout disposable review snapshot at `snapshot_dir` containing every repo
+/// in `repos` checked out detached at its pinned OID via clean `.git`-clone (APFS `clonefile` /
+/// Linux `--reflink=always` with hardlinked `.git/objects` fallback) and suppressed hooks.
+/// Preserves relative cross-repo paths (such as `../shared`) without ever walking or copying the
+/// canonical working trees.
+pub fn materialize_review_snapshot(
+    snapshot_dir: &Path,
+    repos: &[ReviewSnapshotRepoSpec],
+) -> Result<()> {
+    ensure!(
+        !repos.is_empty(),
+        "review snapshot manifest must include at least one repository"
+    );
+    let parent = snapshot_dir
+        .parent()
+        .context("review snapshot path has no parent directory")?;
+    ensure!(
+        parent.file_name().is_some_and(|n| n == "review-snapshots"),
+        "review snapshot parent '{}' must be named 'review-snapshots'",
+        parent.display()
+    );
+    fs::create_dir_all(parent)?;
+
+    let staging = tempfile::Builder::new()
+        .prefix(".snapshot-")
+        .tempdir_in(parent)?;
+    fs::write(staging.path().join(REVIEW_SNAPSHOT_STAGING_MARKER), "1")?;
+
+    let staged_root = staging.path().join("snapshot");
+    fs::create_dir(&staged_root)?;
+    let no_hooks = staging.path().join("no-hooks");
+    fs::create_dir(&no_hooks)?;
+    let mut hooks_cfg = OsString::from("core.hooksPath=");
+    hooks_cfg.push(&no_hooks);
+
+    for repo in repos {
+        validate_single_repo_segment(&repo.repo_name)?;
+        let src_git = repo.canonical_path.join(".git");
+        ensure!(
+            fs::symlink_metadata(&src_git).is_ok_and(|m| m.is_dir()),
+            "canonical task repository '{}' at {} must contain a self-contained .git directory",
+            repo.repo_name,
+            repo.canonical_path.display()
+        );
+
+        let staged_repo = staged_root.join(&repo.repo_name);
+        fs::create_dir(&staged_repo)?;
+        let dst_git = staged_repo.join(".git");
+
+        let cloned_via_reflink = try_reflink_copy_git_dir(&src_git, &dst_git);
+        if !cloned_via_reflink {
+            if fs::symlink_metadata(&dst_git).is_ok() {
+                fs::remove_dir_all(&dst_git)?;
+            }
+            clone_git_dir_hardlink(&src_git, &dst_git)?;
+        }
+        sanitize_cloned_git_dir(&dst_git)?;
+
+        git_checked_bound(
+            &dst_git,
+            &staged_repo,
+            [
+                OsStr::new("-c"),
+                OsStr::new("core.bare=false"),
+                OsStr::new("-c"),
+                OsStr::new("core.sparseCheckout=false"),
+                OsStr::new("-c"),
+                hooks_cfg.as_os_str(),
+                OsStr::new("checkout"),
+                OsStr::new("--force"),
+                OsStr::new("--detach"),
+                OsStr::new(&repo.pinned_oid),
+            ],
+        )
+        .with_context(|| {
+            format!(
+                "checkout pinned commit '{}' for review repo '{}'",
+                repo.pinned_oid, repo.repo_name
+            )
+        })?;
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(snapshot_dir) {
+        if meta.file_type().is_symlink() || meta.is_file() {
+            fs::remove_file(snapshot_dir)?;
+        } else {
+            fs::remove_dir_all(snapshot_dir)?;
+        }
+    }
+    fs::rename(&staged_root, snapshot_dir).with_context(|| {
+        format!(
+            "publish disposable review snapshot at {}",
+            snapshot_dir.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Removes a disposable review snapshot working directory (`tasks/<task_id>/review-snapshots/<id>`)
+/// after validating that `snapshot_rel_path` stays strictly within `review-snapshots/`.
+/// Never touches `refs/devcroft/reviews/*` inside canonical task checkouts.
+pub fn remove_review_snapshot_dir(ws_dir: &Path, snapshot_rel_path: &str) -> Result<()> {
+    validate_review_snapshot_rel_path(snapshot_rel_path)?;
+    let full_path = ws_dir.join(snapshot_rel_path);
+    match fs::symlink_metadata(&full_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || meta.is_file() {
+                fs::remove_file(&full_path)?;
+            } else {
+                fs::remove_dir_all(&full_path)?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("inspect {}", full_path.display())),
+    }
+}
+
+/// Sweeps orphaned disposable review snapshot directories (and interrupted `.snapshot-*` staging
+/// directories) under `<ws_dir>/tasks/*/review-snapshots/*` whose relative path is not in
+/// `active_snapshot_rel_paths` (active or `uncertain` review attempts).
+pub fn reconcile_orphaned_review_snapshots_in_workspace(
+    ws_dir: &Path,
+    active_snapshot_rel_paths: &HashSet<String>,
+) -> Result<usize> {
+    let tasks_dir = ws_dir.join("tasks");
+    if !fs::symlink_metadata(&tasks_dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(0);
+    }
+
+    let mut removed = 0;
+    for task_entry in fs::read_dir(&tasks_dir)? {
+        let task_entry = task_entry?;
+        if !task_entry.file_type()?.is_dir() {
+            continue;
+        }
+        let task_name = task_entry.file_name();
+        let Some(task_id) = task_name.to_str() else {
+            continue;
+        };
+        let snapshots_dir = task_entry.path().join("review-snapshots");
+        if !fs::symlink_metadata(&snapshots_dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        for snap_entry in fs::read_dir(&snapshots_dir)? {
+            let snap_entry = snap_entry?;
+            let entry_name = snap_entry.file_name();
+            let rel_path = entry_name
+                .to_str()
+                .map(|name| format!("tasks/{task_id}/review-snapshots/{name}"));
+            if let Some(rel) = rel_path.as_deref()
+                && active_snapshot_rel_paths.contains(rel)
+            {
+                continue;
+            }
+            let path = snap_entry.path();
+            let ft = snap_entry.file_type()?;
+            if ft.is_dir() {
+                fs::remove_dir_all(&path).with_context(|| {
+                    format!("remove orphaned review snapshot {}", path.display())
+                })?;
+            } else {
+                fs::remove_file(&path).with_context(|| {
+                    format!("remove orphaned review snapshot entry {}", path.display())
+                })?;
+            }
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+fn validate_single_repo_segment(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed == name,
+        "invalid repository name '{name}'"
+    );
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => anyhow::bail!("repository name '{name}' must be a single path segment"),
+    }
+}
+
+fn validate_review_snapshot_rel_path(rel_path: &str) -> Result<()> {
+    let comps: Vec<Component<'_>> = Path::new(rel_path).components().collect();
+    ensure!(
+        comps.len() == 4
+            && matches!(comps[0], Component::Normal(s) if s == "tasks")
+            && matches!(comps[1], Component::Normal(_))
+            && matches!(comps[2], Component::Normal(s) if s == "review-snapshots")
+            && matches!(comps[3], Component::Normal(_)),
+        "invalid review snapshot relative path '{rel_path}'"
+    );
+    Ok(())
+}
+
 fn snapshot_worktree_tree_oid(repo_path: &Path) -> Result<String> {
     let temp_dir = tempfile::tempdir()?;
     let temp_index = temp_dir.path().join("checkpoint.index");
@@ -1167,17 +1580,24 @@ fn prepare_worktree_snapshot_index(repo_path: &Path, temp_index: &Path) -> Resul
             )
         })?;
         // Normalize flags (`assume-unchanged` / `skip-worktree`) strictly inside the disposable
-        // copy so `git add -A` observes real tracked worktree changes while preserving the user's
-        // `.git/index` untouched.
+        // copy so `git add --sparse -A` observes real tracked worktree changes (including files
+        // present on disk outside a sparse cone) while preserving absent sparse-excluded entries
+        // and keeping the user's `.git/index` untouched.
         clear_hidden_index_flags(repo_path, temp_index)?;
     } else if git_output(repo_path, ["rev-parse", "--verify", "HEAD"]).is_ok() {
         git_checked_with_index(repo_path, temp_index, ["read-tree", "HEAD"])?;
     }
-    git_checked_with_index(repo_path, temp_index, ["add", "-A"])?;
+    git_checked_with_index(repo_path, temp_index, ["add", "--sparse", "-A"])?;
     Ok(())
 }
 
 fn clear_hidden_index_flags(repo_path: &Path, temp_index: &Path) -> Result<()> {
+    let sparse_checkout = git_output(
+        repo_path,
+        ["config", "--bool", "--get", "core.sparseCheckout"],
+    )
+    .ok()
+    .is_some_and(|v| v.trim() == "true");
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -1203,7 +1623,12 @@ fn clear_hidden_index_flags(repo_path: &Path, temp_index: &Path) -> Result<()> {
                 assume_unchanged_paths.extend_from_slice(path);
                 assume_unchanged_paths.push(0);
             }
-            if matches!(tag, b'S' | b's') {
+            // In sparse-checkout repos, entries omitted by the sparse cone have `skip-worktree`
+            // set and are intentionally absent from the working tree; preserve their bit when
+            // absent on disk so `git add -A` does not stage them as deletions.
+            if matches!(tag, b'S' | b's')
+                && (!sparse_checkout || git_path_exists_on_disk(repo_path, path))
+            {
                 skip_worktree_paths.extend_from_slice(path);
                 skip_worktree_paths.push(0);
             }
@@ -1229,6 +1654,21 @@ fn clear_hidden_index_flags(repo_path: &Path, temp_index: &Path) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn git_path_exists_on_disk(repo_path: &Path, raw_path: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let rel = Path::new(OsStr::from_bytes(raw_path));
+        fs::symlink_metadata(repo_path.join(rel)).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(raw_path)
+            .ok()
+            .is_some_and(|rel| fs::symlink_metadata(repo_path.join(rel)).is_ok())
+    }
 }
 
 /// Inspects a task checkout for uncommitted changes (staged, unstaged, untracked) and
@@ -2202,6 +2642,38 @@ where
     S: AsRef<std::ffi::OsStr>,
 {
     git_output(repo_path, args)
+}
+
+/// Runs `git` explicitly bound to `git_dir` and `work_tree` (`--git-dir` + `--work-tree`),
+/// overriding any `core.worktree` or ambient Git directory discovery so forced checkouts can
+/// never touch a canonical checkout outside the destination directory.
+fn git_checked_bound<I, S>(git_dir: &Path, work_tree: &Path, args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(git_dir)
+        .arg("--work-tree")
+        .arg(work_tree)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .with_context(|| {
+            format!(
+                "execute bound git (git-dir={}, work-tree={})",
+                git_dir.display(),
+                work_tree.display()
+            )
+        })?;
+    ensure!(
+        output.status.success(),
+        "bound git failed in {}: {}",
+        work_tree.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn git_checked_with_index<I, S>(repo_path: &Path, index_path: &Path, args: I) -> Result<String>

@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     error::HostError,
-    orchestrator::{DelegateChildInput, Orchestrator},
+    orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
     workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
 
@@ -807,22 +807,46 @@ impl McpServer {
                     .test_hooks()
                     .and_then(|h| h.before_tool_execute.clone());
 
-                let call_res = tokio::task::spawn_blocking(move || {
+                let call_res = if tool_name == "start_review" {
+                    let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
                     if let Some(hook) = hook {
-                        hook(&ctx.attempt_id, &tool_name_owned);
+                        let att_for_hook = ctx.attempt_id.clone();
+                        let name_for_hook = tool_name_owned.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            hook(&att_for_hook, &name_for_hook);
+                        })
+                        .await;
                     }
-                    execute_mcp_tool(
-                        &workspaces,
-                        orchestrator.as_deref(),
-                        &ctx,
-                        &tool_name_owned,
-                        &arguments,
-                        &tool_call_id,
-                    )
-                })
-                .await;
+                    let parsed = parse_start_review_input(&arguments);
+                    let res = match (orchestrator, parsed) {
+                        (None, _) => Err(HostError::FailedPrecondition(
+                            "host orchestrator is not attached or is shutting down".to_owned(),
+                        )),
+                        (_, Err(err)) => Err(err),
+                        (Some(orch), Ok(input)) => {
+                            orch.mcp_start_review_and_admit(ctx, input, shared_command_id)
+                                .await
+                        }
+                    };
+                    Ok(res)
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(hook) = hook {
+                            hook(&ctx.attempt_id, &tool_name_owned);
+                        }
+                        execute_mcp_tool(
+                            &workspaces,
+                            orchestrator.as_deref(),
+                            &ctx,
+                            &tool_name_owned,
+                            &arguments,
+                            &tool_call_id,
+                        )
+                    })
+                    .await
+                };
 
-                // Hold `guard` alive through `spawn_blocking` completion before dropping.
+                // Hold `guard` alive through execution completion before dropping.
                 drop(guard);
 
                 let tool_result = match call_res {
@@ -949,6 +973,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "query_repo_index",
             "acquire_repo_write_lock",
             "delegate_child",
+            "start_review",
             "list_child_threads",
             "read_child_result",
         ],
@@ -958,6 +983,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "report_progress",
             "report_blocker",
         ],
+        "task_review" => &["read_task_diff"],
         _ => &[],
     }
 }
@@ -1224,6 +1250,87 @@ fn tool_schema(name: &str) -> Value {
             },
             "annotations": {
                 "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "start_review" => json!({
+            "name": "start_review",
+            "description": "Start an independent fresh-context code review (`task_review`) in a full-layout disposable CoW snapshot of every task repository (zero implementation chat history). Locked repos pin strictly to their latest completed checkpoint (or base_oid) without reading live working trees; idle repos pin clean HEAD (with a protective review ref) or dirty working trees under refs/devcroft/reviews/<conversation-id>/<repo>. Runs in parallel with implementation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Optional review focus or instructions for the independent reviewer."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional concise title for the review thread."
+                    },
+                    "target_repos": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional subset of task repository names or workspace_repo_ids to focus the review on (all sibling repos remain materialized for cross-repo builds/tests)."
+                    },
+                    "provider_instance_id": {
+                        "type": "string",
+                        "description": "Optional provider_instance_id within the workspace's Profile."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model override for the review thread."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional effort override for the review thread."
+                    },
+                    "options_json": {
+                        "type": "string",
+                        "description": "Optional JSON object string of provider turn options."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "read_task_diff" => json!({
+            "name": "read_task_diff",
+            "description": "Read the pinned repository diffs (`base_oid..pinned_oid`) for this `task_review` snapshot without inspecting live canonical working trees.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Optional task repository name or workspace_repo_id filter."
+                    },
+                    "include_patch": {
+                        "type": "boolean",
+                        "description": "Include unified diff patch text for each repo (default: true)."
+                    },
+                    "include_unchanged": {
+                        "type": "boolean",
+                        "description": "Include unchanged sibling repositories in the response (default: false)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false
@@ -1593,6 +1700,29 @@ fn execute_mcp_tool(
                 &shared_command_id,
             )
         }
+        "read_task_diff" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let repo = optional_string_arg(args, "repo")?;
+            let include_patch = match args.get("include_patch") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_patch must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            let include_unchanged = match args.get("include_unchanged") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_unchanged must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_read_task_diff(ctx, repo.as_deref(), include_patch, include_unchanged)
+        }
         "list_child_threads" => {
             let orch = require_orchestrator(orchestrator)?;
             let include_settled = match args.get("include_settled") {
@@ -1644,6 +1774,36 @@ fn execute_mcp_tool(
             "unknown MCP tool '{other}'"
         ))),
     }
+}
+
+fn parse_start_review_input(args: &Value) -> Result<StartReviewInput, HostError> {
+    let prompt = optional_string_arg(args, "prompt")?;
+    let title = optional_string_arg(args, "title")?;
+    let target_repos = optional_string_array_arg(args, "target_repos")?;
+    let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
+    let provider = optional_string_arg(args, "provider")?;
+    let model = optional_string_arg(args, "model")?;
+    let effort = optional_string_arg(args, "effort")?;
+    let options_json = match args.get("options_json") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(obj @ Value::Object(_)) => Some(obj.to_string()),
+        Some(_) => {
+            return Err(HostError::InvalidArgument(
+                "options_json must be a JSON object or JSON object string".to_owned(),
+            ));
+        }
+    };
+    Ok(StartReviewInput {
+        prompt,
+        title,
+        target_repos,
+        provider_instance_id,
+        provider,
+        model,
+        effort,
+        options_json,
+    })
 }
 
 fn require_orchestrator(orchestrator: Option<&Orchestrator>) -> Result<&Orchestrator, HostError> {

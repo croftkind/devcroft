@@ -5429,3 +5429,412 @@ for line in sys.stdin:
 
     stop_async(&fixture.paths()).await.unwrap();
 }
+
+#[tokio::test]
+async fn grpc_m2_9_codex_full_layout_disposable_review_with_sibling_path_dep_and_followup() {
+    use devcroft_next_protocol::v1::StartReviewRequest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
+
+    let codex_home = fixture.root.join("codex-home-m29");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
+
+    let log_file = fixture.root.join("fake-codex-m29-log.jsonl");
+    let fake_codex = fixture.root.join("fake-codex-m29");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, urllib.request, urllib.error
+
+LOG_PATH = {log_path:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_entry(entry):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def mcp_call(url, auth_header, payload):
+    data = json.dumps(payload).encode("utf-8")
+    headers = {{"Content-Type": "application/json"}}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        return e.code, (json.loads(raw) if raw else None)
+
+mcp_url = ""
+mcp_auth = ""
+sandbox = ""
+cwd = ""
+dev_instructions = ""
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-m29"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        cwd = params.get("cwd", "")
+        sandbox = params.get("sandbox", "")
+        dev_instructions = params.get("developerInstructions") or ""
+        cfg = params.get("config") or {{}}
+        devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
+        mcp_url = devcroft.get("url", "")
+        mcp_auth = (devcroft.get("http_headers") or {{}}).get("Authorization", "")
+        tid = params.get("threadId") or f"thread-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
+    elif method == "turn/start":
+        prompt_text = params["input"][0]["text"]
+        sp = params.get("sandboxPolicy") or {{}}
+        writable_roots = sp.get("writableRoots") or []
+        turn_id = f"turn-{{os.getpid()}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
+
+        task_root = os.environ.get("DEVCROFT_TASK_ROOT", "")
+
+        if prompt_text.startswith("MAIN_EDIT_WITH_SECRET"):
+            # Write cross-repo test script in `api` importing sibling `../shared/shared_mod.py`.
+            check_script = (
+                "import os, sys\n"
+                "sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'shared')))\n"
+                "import shared_mod\n"
+                "print('COMBINED:' + shared_mod.SHARED_TOKEN)\n"
+            )
+            with open(os.path.join(cwd, "api", "run_check.py"), "w") as f:
+                f.write(check_script)
+            final_text = "Implemented api cross-repo check."
+        else:
+            # Independent `task_review` pass (Turn 1 or Follow-up Turn 2)!
+            s_list, b_list = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {{}}}})
+            tool_names = [t["name"] for t in b_list["result"]["tools"]]
+            s_diff, b_diff = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {{"name": "read_task_diff", "arguments": {{}}}}}})
+            diff_sc = b_diff["result"]["structuredContent"]
+
+            # Execute cross-repo test inside disposable snapshot (`api/run_check.py` -> `../shared/shared_mod.py`)!
+            proc = subprocess.run(
+                [sys.executable, os.path.join(cwd, "api", "run_check.py")],
+                cwd=os.path.join(cwd, "api"),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            prev_build_exists = os.path.exists(os.path.join(cwd, "api", "review_build_artifact.txt"))
+            with open(os.path.join(cwd, "api", "review_build_artifact.txt"), "w") as f:
+                f.write("built-in-disposable-snapshot\n")
+
+            web_manual = ""
+            web_path = os.path.join(cwd, "web", "manual_ui.txt")
+            if os.path.exists(web_path):
+                with open(web_path) as f:
+                    web_manual = f.read().strip()
+
+            log_entry({{
+                "prompt": prompt_text,
+                "cwd": cwd,
+                "task_root": task_root,
+                "sandbox": sandbox,
+                "writable_roots": writable_roots,
+                "leaked_secret": ("TOP_SECRET_IMPL_NOTE" in dev_instructions),
+                "has_manifest_header": ("Pinned Repository Manifest" in dev_instructions),
+                "tool_names": tool_names,
+                "diff_ok": (s_diff == 200 and not b_diff["result"]["isError"]),
+                "diff_repo_names": sorted([r["repo_name"] for r in diff_sc["repos"]]),
+                "check_stdout": proc.stdout.strip(),
+                "web_manual": web_manual,
+                "prev_build_exists": prev_build_exists,
+            }})
+            final_text = f"Review passed: {{proc.stdout.strip()}}"
+
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": final_text}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
+        break
+"#,
+        log_path = log_file.to_string_lossy().as_ref(),
+    );
+    fs::write(&fake_codex, script).unwrap();
+    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_codex, perms).unwrap();
+
+    let fake_codex_str = fake_codex.to_string_lossy().into_owned();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-m29-codex-prof".to_owned(),
+            profile_id: String::new(),
+            name: "Codex M2.9".to_owned(),
+            gh_config_dir: String::new(),
+            git_author_name: "Dev".to_owned(),
+            git_author_email: "dev@example.com".to_owned(),
+            ssh_command: String::new(),
+            instructions_md: String::new(),
+            skills_dir: String::new(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Fake Codex M2.9".to_owned(),
+                home_dir: codex_home.to_string_lossy().into_owned(),
+                app_data_dir: String::new(),
+                shared_default_account: false,
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "high".to_owned(),
+                config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+            }],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-m29-codex-ws".to_owned(),
+            profile_id: profile.profile_id,
+            name: "Codex Review WS".to_owned(),
+            clone_urls: source_paths,
+            routing_rules_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ws_id = ws.summary.unwrap().workspace_id;
+
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-codex-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Cross-repo snapshot review".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv = task.main_conversation_id;
+
+    let task_root = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+    let task_repos_root = task_root.join("repos");
+
+    // 1. Run `task_main` with an implementation turn carrying a secret note (which must never
+    //    appear in `task_review`) that writes `api/run_check.py`.
+    let enq_main = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-main-turn1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "MAIN_EDIT_WITH_SECRET TOP_SECRET_IMPL_NOTE".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let main_att = enq_main.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &main_att,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // 2. Add a clean manual git commit in `web` AND a dirty uncommitted module in `shared`!
+    let web_dir = task_repos_root.join("web");
+    fs::write(web_dir.join("manual_ui.txt"), "manual-web-v1\n").unwrap();
+    git(&web_dir, &["add", "manual_ui.txt"]);
+    git(&web_dir, &["commit", "-m", "manual web commit"]);
+
+    let shared_dir = task_repos_root.join("shared");
+    fs::write(
+        shared_dir.join("shared_mod.py"),
+        "SHARED_TOKEN = 'dirty-sibling-v1'\n",
+    )
+    .unwrap();
+
+    // 3. Start independent review via gRPC `StartReview`!
+    let rev_resp = client
+        .thread_service()
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-grpc-review-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "REVIEW_TURN_1".to_owned(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rev_snap = rev_resp.conversation.unwrap();
+    let rev_conv_id = rev_snap.summary.unwrap().conversation_id;
+    let rev_att1 = rev_snap.attempts[0].attempt_id.clone();
+
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att1,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    // Disposable snapshot working dir MUST be deleted after confirmed stop, and canonical `api`
+    // MUST NEVER contain the reviewer's build artifact!
+    let snapshot_dir = task_root.join("review-snapshots").join(&rev_conv_id);
+    assert!(!snapshot_dir.exists());
+    assert!(
+        !task_repos_root
+            .join("api/review_build_artifact.txt")
+            .exists()
+    );
+
+    // 4. Mutate canonical `shared/shared_mod.py` after Turn 1, then send a follow-up prompt in
+    //    `task_review` — it MUST re-materialize the EXACT original pinned manifest!
+    fs::write(
+        shared_dir.join("shared_mod.py"),
+        "SHARED_TOKEN = 'mutated-canonical-v2'\n",
+    )
+    .unwrap();
+
+    let rev_fup = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-grpc-review-turn2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: rev_conv_id.clone(),
+            provider_instance_id: codex_pi,
+            model: "gpt-5.4".to_owned(),
+            effort: "high".to_owned(),
+            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
+            prompt: "REVIEW_TURN_2_FOLLOWUP".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let rev_att2 = rev_fup.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att2,
+        AttemptStatus::Completed,
+    )
+    .await;
+    assert!(!snapshot_dir.exists());
+
+    // 5. Inspect fake Codex logs for BOTH review turns!
+    let entries: Vec<serde_json::Value> = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2);
+
+    let expected_canonical_repos = task_repos_root.canonicalize().unwrap();
+    for (idx, expected_prompt) in ["REVIEW_TURN_1", "REVIEW_TURN_2_FOLLOWUP"]
+        .iter()
+        .enumerate()
+    {
+        let e = &entries[idx];
+        assert_eq!(e["prompt"], *expected_prompt);
+        let cwd_str = e["cwd"].as_str().unwrap();
+        assert!(
+            cwd_str.contains(&format!("review-snapshots/{rev_conv_id}")),
+            "review cwd must be disposable snapshot dir, got {cwd_str}"
+        );
+        assert_eq!(e["task_root"], e["cwd"]);
+        assert_eq!(e["sandbox"], "workspace-write");
+        let wroots: Vec<&str> = e["writable_roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(wroots.contains(&cwd_str));
+        assert!(
+            !wroots
+                .iter()
+                .any(|r| r.starts_with(expected_canonical_repos.to_string_lossy().as_ref())),
+            "review writable_roots must never include canonical task repos: {wroots:?}"
+        );
+        assert_eq!(e["leaked_secret"], false);
+        assert_eq!(e["has_manifest_header"], true);
+        assert_eq!(e["tool_names"], serde_json::json!(["read_task_diff"]));
+        assert_eq!(e["diff_ok"], true);
+        assert_eq!(
+            e["diff_repo_names"],
+            serde_json::json!(["api", "shared", "web"])
+        );
+        // Cross-repo `../shared` import resolved to the ORIGINAL pinned dirty `shared_mod.py`!
+        assert_eq!(e["check_stdout"], "COMBINED:dirty-sibling-v1");
+        assert_eq!(e["web_manual"], "manual-web-v1");
+        // Fresh re-materialization on Turn 2 means Turn 1's disposable build artifact is gone!
+        assert_eq!(e["prev_build_exists"], false);
+    }
+
+    let task_after = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id,
+            task_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task_after.review_conversations.len(), 1);
+    assert_eq!(
+        task_after.review_conversations[0].conversation_id,
+        rev_conv_id
+    );
+
+    stop_async(&fixture.paths()).await.unwrap();
+}

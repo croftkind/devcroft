@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -23,18 +23,21 @@ use devcroft_next_protocol::v1::{
     CancelAttemptResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, Profile,
     ProviderInstance, ProviderKind, ResolveUncertainAttemptRequest,
     ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-    RuntimeRequestRecord, TimelineItem, WorkRequestRecord,
+    RuntimeRequestRecord, StartReviewRequest, StartReviewResponse, TimelineItem, WorkRequestRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::{
     checkouts::{
-        BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
-        compute_repo_diff_commits, delete_checkpoint_ref, finalize_checkpoint_on_disk,
-        inspect_repo_head,
+        BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, ReviewSnapshotRepoSpec,
+        capture_baseline_checkpoint, compute_repo_diff_commits, delete_checkpoint_ref,
+        delete_review_ref, finalize_checkpoint_on_disk, inspect_repo_head,
+        materialize_review_snapshot, pin_idle_repo_for_review,
+        reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
     },
     db::{
         AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
@@ -46,7 +49,7 @@ use crate::{
     profiles::ProfileManager,
     threads::{
         load_attempt_record, load_runtime_request_record, load_timeline_item_record,
-        load_work_request_record,
+        load_work_request_record, load_workspace_conversation_snapshot,
     },
     workspaces::WorkspaceManager,
 };
@@ -55,6 +58,8 @@ const MAX_HANDOFF_ITEMS: usize = 20;
 const MAX_HANDOFF_CHARS: usize = 8 * 1024;
 const MAX_AUTO_WAKE_DEPTH: i32 = 3;
 const WAKE_LIMIT_NOTICE: &str = "Children finished — automatic wake limit reached; review in Main";
+const DEFAULT_REVIEW_PROMPT: &str =
+    "Review the task's changes for correctness, regressions, edge cases, and test coverage.";
 const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
 const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
@@ -71,6 +76,38 @@ pub struct DelegateChildInput {
     pub options_json: Option<String>,
     pub batch_id: Option<String>,
     pub wake_parent: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct StartReviewInput {
+    pub prompt: Option<String>,
+    pub title: Option<String>,
+    pub target_repos: Vec<String>,
+    pub provider_instance_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub options_json: Option<String>,
+}
+
+/// Per-repository entry persisted in `conversations.pinned_refs_json` keyed by `workspace_repo_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedReviewRepo {
+    pub repo_name: String,
+    pub canonical_rel_path: String,
+    pub base_oid: String,
+    pub pinned_oid: String,
+    pub modified: bool,
+    #[serde(default)]
+    pub targeted: bool,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub locked_at_pin: bool,
+    #[serde(default)]
+    pub pin_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_ref: Option<String>,
 }
 
 struct ActiveAttemptRuntime {
@@ -251,6 +288,7 @@ pub struct AttemptRecoverySummary {
     pub cancelled: usize,
     pub uncertain: usize,
     pub materialized_pending_tasks: usize,
+    pub cleaned_review_snapshots: usize,
     pub failed_workspaces: usize,
 }
 
@@ -258,6 +296,7 @@ pub struct AttemptRecoverySummary {
 #[derive(Default)]
 pub struct OrchestratorTestHooks {
     pub inside_admission_worker: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub inside_start_review_worker: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub before_cancel_tx: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub before_runtime_registered: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub after_runtime_registered: Option<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -503,6 +542,38 @@ impl Orchestrator {
                     }
                 }
             }
+
+            // Reconcile orphaned disposable review snapshot directories (and interrupted
+            // `.snapshot-*` staging dirs) while keeping any snapshot dir owned by a still-active
+            // or `uncertain` review attempt intact and preserving `refs/devcroft/reviews/*`.
+            let active_snapshot_rel_paths: HashSet<String> = ws_db
+                .with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT DISTINCT c.snapshot_rel_path
+                         FROM conversations c
+                         JOIN work_requests wr ON wr.conversation_id = c.conversation_id
+                         JOIN attempts a ON a.request_id = wr.request_id
+                         WHERE c.snapshot_rel_path IS NOT NULL
+                           AND c.snapshot_rel_path != ''
+                           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+                    )?;
+                    let rows = stmt
+                        .query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<Result<HashSet<_>, _>>()?;
+                    Ok(rows)
+                })
+                .unwrap_or_default();
+            match reconcile_orphaned_review_snapshots_in_workspace(
+                ws_db.workspace_dir(),
+                &active_snapshot_rel_paths,
+            ) {
+                Ok(removed) => summary.cleaned_review_snapshots += removed,
+                Err(error) => {
+                    eprintln!(
+                        "Orphaned review snapshot reconciliation failed in workspace '{ws_id}': {error:#}"
+                    );
+                }
+            }
         }
 
         Ok(summary)
@@ -590,16 +661,34 @@ impl Orchestrator {
                         return Ok(((req_id, item_id, rev, true, None), Vec::new()));
                     }
 
-                    let conv_row: Option<(String, Option<String>, String, i64)> = tx
+                    let conv_row: Option<(String, Option<String>, String, i64, String, Option<String>)> = tx
                         .query_row(
-                            "SELECT kind, task_id, provider_instance_id, revision
+                            "SELECT kind, task_id, provider_instance_id, revision,
+                                    pinned_refs_json, snapshot_rel_path
                              FROM conversations
                              WHERE conversation_id = ?1",
                             params![conversation_id],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                            |row| {
+                                Ok((
+                                    row.get(0)?,
+                                    row.get(1)?,
+                                    row.get(2)?,
+                                    row.get(3)?,
+                                    row.get(4)?,
+                                    row.get(5)?,
+                                ))
+                            },
                         )
                         .optional()?;
-                    let Some((conv_kind, task_id, pinned_pi_id, current_revision)) = conv_row else {
+                    let Some((
+                        conv_kind,
+                        task_id,
+                        pinned_pi_id,
+                        current_revision,
+                        pinned_refs_json,
+                        snapshot_rel_path,
+                    )) = conv_row
+                    else {
                         return Err(HostError::NotFound(format!(
                             "conversation '{conversation_id}' was not found"
                         )));
@@ -613,13 +702,7 @@ impl Orchestrator {
                     }
 
                     match conv_kind.as_str() {
-                        "task_main" | "task_child" | "workspace_chat" => {}
-                        "task_review" => {
-                            return Err(HostError::Unimplemented(
-                                "task_review execution is scheduled for Milestone 2 task 2.9"
-                                    .to_owned(),
-                            ));
-                        }
+                        "task_main" | "task_child" | "task_review" | "workspace_chat" => {}
                         "pr_review" => {
                             return Err(HostError::Unimplemented(
                                 "pr_review execution is scheduled for Milestone 4".to_owned(),
@@ -655,30 +738,53 @@ impl Orchestrator {
                             }
                         }
 
-                        let task_repos = load_task_repos_conn(tx, tid)?;
-                        if task_repos.is_empty() {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "task '{tid}' has no repositories"
-                            )));
-                        }
-                        let normalized = resolve_target_repos(&task_repos, &req.target_repos)?;
-                        let repos_to_check: Vec<&TaskRepoRow> = if normalized.is_empty() {
-                            task_repos.iter().collect()
+                        if conv_kind == "task_review" {
+                            if !req.target_repos.is_empty() {
+                                return Err(HostError::InvalidArgument(
+                                    "task_review conversations run in a pinned disposable snapshot and do not accept target_repos"
+                                        .to_owned(),
+                                ));
+                            }
+                            let manifest = parse_pinned_review_manifest(&pinned_refs_json)?;
+                            if manifest.is_empty()
+                                || snapshot_rel_path
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .is_none()
+                            {
+                                return Err(HostError::FailedPrecondition(
+                                    "task_review conversation has no pinned snapshot manifest; start reviews via StartReview"
+                                        .to_owned(),
+                                ));
+                            }
+                            Vec::new()
                         } else {
-                            task_repos
-                                .iter()
-                                .filter(|r| normalized.iter().any(|n| n == &r.repo_name))
-                                .collect()
-                        };
-                        for repo in repos_to_check {
-                            if repo.checkout_phase == "failed" {
+                            let task_repos = load_task_repos_conn(tx, tid)?;
+                            if task_repos.is_empty() {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task repository '{}' checkout failed; retry checkouts before running",
-                                    repo.repo_name
+                                    "task '{tid}' has no repositories"
                                 )));
                             }
+                            let normalized = resolve_target_repos(&task_repos, &req.target_repos)?;
+                            let repos_to_check: Vec<&TaskRepoRow> = if normalized.is_empty() {
+                                task_repos.iter().collect()
+                            } else {
+                                task_repos
+                                    .iter()
+                                    .filter(|r| normalized.iter().any(|n| n == &r.repo_name))
+                                    .collect()
+                            };
+                            for repo in repos_to_check {
+                                if repo.checkout_phase == "failed" {
+                                    return Err(HostError::FailedPrecondition(format!(
+                                        "task repository '{}' checkout failed; retry checkouts before running",
+                                        repo.repo_name
+                                    )));
+                                }
+                            }
+                            normalized
                         }
-                        normalized
                     } else {
                         if !req.target_repos.is_empty() {
                             return Err(HostError::InvalidArgument(
@@ -1476,6 +1582,30 @@ impl Orchestrator {
                                     checkpoint_results.push((cp.clone(), None));
                                 }
                             }
+                        }
+
+                        // For `task_review` uncertain attempts, delete the disposable snapshot
+                        // directory BEFORE committing SQLite resolution so a subsequent review
+                        // turn cannot race and have its freshly materialized snapshot deleted.
+                        let review_snapshot_rel: Option<String> = ws_db_bg
+                            .with_conn(|conn| {
+                                conn.query_row(
+                                    "SELECT snapshot_rel_path FROM conversations
+                                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                                    params![conversation_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map(Option::flatten)
+                                .map_err(HostError::from)
+                            })?;
+                        if let Some(rel) = review_snapshot_rel
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            remove_review_snapshot_dir(&ws_dir, rel)
+                                .map_err(HostError::Internal)?;
                         }
 
                         let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
@@ -5648,6 +5778,1073 @@ impl Orchestrator {
             Ok(resp)
         })
     }
+
+    /// Creates a fresh `task_review` conversation pinned to every repository in `task_id`
+    /// (docs/threading-model.md §5.2), enqueues its initial review prompt, and immediately admits
+    /// it to materialize a full-layout disposable CoW snapshot under
+    /// `<task-root>/review-snapshots/<conversation-id>/`.
+    ///
+    /// Runs creation through admission inside a host-owned Tokio task so dropping the caller's RPC
+    /// future mid-pinning cannot strand the review in `queued`, and deduplicated retries resume
+    /// admission whenever the persisted initial review request is still `queued`.
+    pub async fn start_review(
+        self: &Arc<Self>,
+        req: StartReviewRequest,
+    ) -> Result<StartReviewResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let task_id = require_text(&req.task_id, "task_id is required")?.to_owned();
+        let prompt = non_empty(&req.prompt)
+            .unwrap_or(DEFAULT_REVIEW_PROMPT)
+            .to_owned();
+        let input = StartReviewInput {
+            prompt: Some(prompt),
+            title: None,
+            target_repos: req.target_repos,
+            provider_instance_id: non_empty(&req.provider_instance_id).map(str::to_owned),
+            provider: None,
+            model: non_empty(&req.model).map(str::to_owned),
+            effort: non_empty(&req.effort).map(str::to_owned),
+            options_json: None,
+        };
+
+        let orchestrator = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            let orch_bg = Arc::clone(&orchestrator);
+            let ws_id_bg = ws_id.clone();
+            let task_id_bg = task_id.clone();
+            let command_id_bg = command_id.clone();
+            let created = tokio::task::spawn_blocking(move || {
+                orch_bg.create_review_conversation_blocking(
+                    &ws_id_bg,
+                    &task_id_bg,
+                    &command_id_bg,
+                    "start_review",
+                    None,
+                    input,
+                )
+            })
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("start_review worker: {err}")))??;
+
+            // Always ensure the initial review request is admitted—including on deduplicated
+            // retries after a dropped call or recoverable snapshot-preparation failure.
+            orchestrator
+                .ensure_review_request_admitted(
+                    &ws_id,
+                    &created.review_conversation_id,
+                    &created.review_request_id,
+                )
+                .await?;
+
+            let ws_db = orchestrator.workspaces.open(&ws_id)?;
+            let (conversation, work_request) = ws_db.with_conn(|conn| {
+                let conv = load_workspace_conversation_snapshot(
+                    conn,
+                    &ws_id,
+                    &created.review_conversation_id,
+                    100,
+                    0,
+                )?;
+                let wr = load_work_request_record(conn, &created.review_request_id)?;
+                Ok((conv, wr))
+            })?;
+
+            Ok::<_, HostError>(StartReviewResponse {
+                conversation: Some(conversation),
+                work_request: Some(work_request),
+                deduplicated: created.deduplicated,
+            })
+        });
+
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("start_review task panicked: {err}"))
+        })?
+    }
+
+    /// Host-owned execution for MCP `start_review`: pins and persists (or replays) the review
+    /// conversation and immediately admits its initial request—resuming admission on deduplicated
+    /// retries and propagating snapshot-preparation errors honestly so callers can retry cleanly.
+    pub async fn mcp_start_review_and_admit(
+        self: &Arc<Self>,
+        ctx: McpAttemptContext,
+        input: StartReviewInput,
+        command_id: String,
+    ) -> Result<Value, HostError> {
+        if ctx.conversation_kind != "task_main" {
+            return Err(HostError::FailedPrecondition(
+                "start_review is only available inside task_main conversations".to_owned(),
+            ));
+        }
+        let task_id = ctx
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::FailedPrecondition("start_review requires a task context".to_owned())
+            })?
+            .to_owned();
+
+        let orchestrator = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            let orch_bg = Arc::clone(&orchestrator);
+            let ws_id = ctx.workspace_id.clone();
+            let ws_id_bg = ws_id.clone();
+            let task_id_bg = task_id.clone();
+            let conv_id_bg = ctx.conversation_id.clone();
+            let att_id_bg = ctx.attempt_id.clone();
+            let command_id_bg = command_id.clone();
+            let created = tokio::task::spawn_blocking(move || {
+                orch_bg.create_review_conversation_blocking(
+                    &ws_id_bg,
+                    &task_id_bg,
+                    &command_id_bg,
+                    "mcp_start_review",
+                    Some((conv_id_bg.as_str(), att_id_bg.as_str())),
+                    input,
+                )
+            })
+            .await
+            .map_err(|err| {
+                HostError::Internal(anyhow::anyhow!("mcp_start_review worker: {err}"))
+            })??;
+
+            let (live_status, live_attempt_id) = orchestrator
+                .ensure_review_request_admitted(
+                    &ws_id,
+                    &created.review_conversation_id,
+                    &created.review_request_id,
+                )
+                .await?;
+
+            let mut value = created.to_mcp_json();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("status".to_owned(), json!(live_status));
+                if let Some(att_id) = live_attempt_id {
+                    obj.insert("attempt_id".to_owned(), json!(att_id));
+                }
+            }
+            Ok::<_, HostError>(value)
+        });
+
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("mcp_start_review task panicked: {err}"))
+        })?
+    }
+
+    async fn ensure_review_request_admitted(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        review_conversation_id: &str,
+        review_request_id: &str,
+    ) -> Result<(String, Option<String>), HostError> {
+        let ws_db = self.workspaces.open(workspace_id)?;
+        let is_queued = ws_db.with_conn(|conn| {
+            let status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM work_requests WHERE request_id = ?1",
+                    params![review_request_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(status.as_deref() == Some("queued"))
+        })?;
+
+        if is_queued {
+            let _ = self
+                .try_admit_conversation(workspace_id, review_conversation_id)
+                .await?;
+        }
+
+        ws_db.with_conn(|conn| {
+            let req_status: String = conn
+                .query_row(
+                    "SELECT status FROM work_requests WHERE request_id = ?1",
+                    params![review_request_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| "queued".to_owned());
+            let latest_att: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT attempt_id, status FROM attempts
+                     WHERE request_id = ?1
+                     ORDER BY attempt_no DESC LIMIT 1",
+                    params![review_request_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match latest_att {
+                Some((att_id, att_status)) => Ok((att_status, Some(att_id))),
+                None => Ok((req_status, None)),
+            }
+        })
+    }
+
+    /// Reads pinned `base_oid..pinned_oid` diffs for a `task_review` conversation from its
+    /// immutable review manifest (never inspecting live write-locked canonical working trees).
+    pub fn mcp_read_task_diff(
+        &self,
+        ctx: &McpAttemptContext,
+        repo_filter: Option<&str>,
+        include_patch: bool,
+        include_unchanged: bool,
+    ) -> Result<Value, HostError> {
+        if ctx.conversation_kind != "task_review" {
+            return Err(HostError::FailedPrecondition(
+                "read_task_diff is only available inside task_review conversations".to_owned(),
+            ));
+        }
+        let ws_db = self.workspaces.open(&ctx.workspace_id)?;
+        let ws_dir = ws_db.workspace_dir().to_path_buf();
+        let (task_id, pinned_refs_json, snapshot_rel_path) = ws_db.with_conn(|conn| {
+            let row: Option<(Option<String>, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT task_id, pinned_refs_json, snapshot_rel_path
+                     FROM conversations
+                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                    params![ctx.conversation_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((Some(task_id), pinned_refs_json, snapshot_rel_path)) = row else {
+                return Err(HostError::NotFound(format!(
+                    "review conversation '{}' was not found",
+                    ctx.conversation_id
+                )));
+            };
+            Ok((task_id, pinned_refs_json, snapshot_rel_path))
+        })?;
+
+        let manifest = parse_pinned_review_manifest(&pinned_refs_json)?;
+        if manifest.is_empty() {
+            return Err(HostError::FailedPrecondition(format!(
+                "review conversation '{}' has no pinned repository manifest",
+                ctx.conversation_id
+            )));
+        }
+
+        let trimmed_filter = repo_filter.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(filter) = trimmed_filter {
+            let exists = manifest
+                .iter()
+                .any(|(repo_id, entry)| repo_id == filter || entry.repo_name == filter);
+            if !exists {
+                return Err(HostError::InvalidArgument(format!(
+                    "repository '{filter}' is not part of this review manifest"
+                )));
+            }
+        }
+
+        let mut total_lines_added: i32 = 0;
+        let mut total_lines_deleted: i32 = 0;
+        let mut repos_out = Vec::new();
+
+        for (repo_id, entry) in &manifest {
+            if let Some(filter) = trimmed_filter
+                && repo_id != filter
+                && entry.repo_name != filter
+            {
+                continue;
+            }
+            if trimmed_filter.is_none() && !include_unchanged && !entry.modified && !entry.targeted
+            {
+                continue;
+            }
+
+            let snapshot_repo_path = snapshot_rel_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|rel| ws_dir.join(rel).join(&entry.repo_name))
+                .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
+
+            let diff = if let Some(snap_path) = snapshot_repo_path {
+                compute_repo_diff_commits(&snap_path, &entry.base_oid, &entry.pinned_oid, None)
+                    .map_err(HostError::Internal)?
+            } else {
+                let canonical_path = ws_dir.join(&entry.canonical_rel_path);
+                self.checkout_io_locks.with_repo_io_locks(
+                    &ctx.workspace_id,
+                    &task_id,
+                    std::slice::from_ref(repo_id),
+                    || {
+                        compute_repo_diff_commits(
+                            &canonical_path,
+                            &entry.base_oid,
+                            &entry.pinned_oid,
+                            None,
+                        )
+                        .map_err(HostError::Internal)
+                    },
+                )?
+            };
+
+            total_lines_added = total_lines_added.saturating_add(diff.lines_added);
+            total_lines_deleted = total_lines_deleted.saturating_add(diff.lines_deleted);
+
+            let mut item = json!({
+                "workspace_repo_id": repo_id,
+                "repo_name": entry.repo_name,
+                "base_oid": entry.base_oid,
+                "pinned_oid": entry.pinned_oid,
+                "modified": entry.modified,
+                "targeted": entry.targeted,
+                "dirty_at_pin": entry.dirty,
+                "locked_at_pin": entry.locked_at_pin,
+                "pin_source": entry.pin_source,
+                "lines_added": diff.lines_added,
+                "lines_deleted": diff.lines_deleted,
+            });
+            if include_patch {
+                item["unified_patch"] = Value::String(diff.unified_patch);
+            }
+            repos_out.push(item);
+        }
+
+        Ok(json!({
+            "task_id": task_id,
+            "conversation_id": ctx.conversation_id,
+            "total_lines_added": total_lines_added,
+            "total_lines_deleted": total_lines_deleted,
+            "repos": repos_out,
+        }))
+    }
+
+    fn create_review_conversation_blocking(
+        &self,
+        ws_id: &str,
+        task_id: &str,
+        command_id: &str,
+        command_kind: &str,
+        parent_caller: Option<(&str, &str)>,
+        input: StartReviewInput,
+    ) -> Result<CreatedReviewConversation, HostError> {
+        let prompt = input
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_REVIEW_PROMPT)
+            .to_owned();
+        let raw_title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let raw_pi = input
+            .provider_instance_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_provider = input
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let raw_effort = input
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let explicit_options_json = match input.options_json.as_deref() {
+            Some(raw) => Some(validate_json_object(raw, "options_json")?),
+            None => None,
+        };
+
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "task_id": task_id,
+            "parent_conversation_id": parent_caller.map(|(c, _)| c),
+            "parent_attempt_id": parent_caller.map(|(_, a)| a),
+            "prompt": prompt,
+            "title": raw_title,
+            "target_repos": input.target_repos,
+            "provider_instance_id": raw_pi,
+            "provider": raw_provider,
+            "model": raw_model,
+            "effort": raw_effort,
+            "options_json": explicit_options_json,
+        }));
+
+        self.with_command_lock(&format!("review:{ws_id}:{command_id}"), || {
+            if let Some(hook) = self
+                .test_hooks()
+                .and_then(|h| h.inside_start_review_worker.clone())
+            {
+                hook(command_id);
+            }
+            let ws_db = self.workspaces.open(ws_id)?;
+            if let Some(receipt_json) = ws_db.with_conn(|conn| {
+                lookup_receipt(conn, command_id, command_kind, &payload_hash)
+            })? {
+                return CreatedReviewConversation::from_receipt_json(&receipt_json);
+            }
+
+            // Load profile & workspace routing before acquiring checkout locks (lock order:
+            // host.db before workspace.db / checkout locks).
+            let (profile_id, routing_rules_json, parent_options_json) = ws_db.with_conn(|conn| {
+                let (profile_id, routing_rules_json): (String, String) = conn
+                    .query_row(
+                        "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!("workspace '{ws_id}' metadata missing"))
+                    })?;
+                let parent_opts = if let Some((_, parent_att_id)) = parent_caller {
+                    conn.query_row(
+                        "SELECT wr.options_json
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![parent_att_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| "{}".to_owned())
+                } else {
+                    "{}".to_owned()
+                };
+                Ok((profile_id, routing_rules_json, parent_opts))
+            })?;
+            let profile = self.profiles.get(&profile_id)?;
+            let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
+            let effective_options_json = match explicit_options_json {
+                Some(opts) => opts,
+                None => inherit_child_policy_options(&parent_options_json),
+            };
+
+            // Materialize any deferred `pending` task repos if no root-writable turn is active.
+            let _ = self
+                .workspace_manager
+                .materialize_pending_task_repos(ws_id, task_id);
+
+            let ws_dir = ws_db.workspace_dir().to_path_buf();
+
+            self.checkout_io_locks.with_task_layout_lock(ws_id, task_id, || {
+                let initial_repos = ws_db.with_conn(|conn| {
+                    let phase: Option<String> = conn
+                        .query_row(
+                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![task_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    match phase.as_deref() {
+                        Some("active") => {}
+                        Some(other) => {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "cannot start review while task '{task_id}' cleanup_phase is '{other}'"
+                            )));
+                        }
+                        None => {
+                            return Err(HostError::NotFound(format!(
+                                "task '{task_id}' was not found"
+                            )));
+                        }
+                    }
+                    load_task_repos_conn(conn, task_id)
+                })?;
+
+                if initial_repos.is_empty() {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "task '{task_id}' has no repositories"
+                    )));
+                }
+                let normalized_target_repos =
+                    resolve_target_repos(&initial_repos, &input.target_repos)?;
+                for repo in &initial_repos {
+                    if repo.checkout_phase == "failed" {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task repository '{}' checkout failed; retry checkouts before starting a review",
+                            repo.repo_name
+                        )));
+                    }
+                    if repo.checkout_phase != "ready" {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all task checkouts to become ready before starting a full-layout review",
+                            repo.repo_name, repo.checkout_phase
+                        )));
+                    }
+                }
+
+                let ready_repo_ids: Vec<String> = initial_repos
+                    .iter()
+                    .map(|r| r.workspace_repo_id.clone())
+                    .collect();
+
+                self.checkout_io_locks.with_repo_io_locks(
+                    ws_id,
+                    task_id,
+                    &ready_repo_ids,
+                    || {
+                        if let Some(receipt_json) = ws_db.with_conn(|conn| {
+                            lookup_receipt(conn, command_id, command_kind, &payload_hash)
+                        })? {
+                            return CreatedReviewConversation::from_receipt_json(&receipt_json);
+                        }
+
+                        // Re-read fresh task state & repo lock holders inside `checkout_io_locks`.
+                        let (task_main_conv_id, fresh_repos) = ws_db.with_conn(|conn| {
+                            let phase: Option<String> = conn
+                                .query_row(
+                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                    params![task_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            if phase.as_deref() != Some("active") {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "cannot start review while task '{task_id}' cleanup_phase is '{}'",
+                                    phase.as_deref().unwrap_or("missing")
+                                )));
+                            }
+
+                            if let Some((parent_conv_id, parent_att_id)) = parent_caller {
+                                let row: Option<(String, String)> = conn
+                                    .query_row(
+                                        "SELECT a.status, wr.conversation_id
+                                         FROM attempts a
+                                         JOIN work_requests wr ON wr.request_id = a.request_id
+                                         WHERE a.attempt_id = ?1",
+                                        params![parent_att_id],
+                                        |r| Ok((r.get(0)?, r.get(1)?)),
+                                    )
+                                    .optional()?;
+                                let Some((att_status, att_conv)) = row else {
+                                    return Err(HostError::FailedPrecondition(format!(
+                                        "parent attempt '{parent_att_id}' was not found"
+                                    )));
+                                };
+                                if att_conv != parent_conv_id {
+                                    return Err(HostError::FailedPrecondition(format!(
+                                        "parent attempt '{parent_att_id}' does not belong to conversation '{parent_conv_id}'"
+                                    )));
+                                }
+                                if !matches!(
+                                    att_status.as_str(),
+                                    "dispatching" | "running" | "waiting_for_input"
+                                ) {
+                                    return Err(HostError::FailedPrecondition(format!(
+                                        "parent attempt '{parent_att_id}' in status '{att_status}' cannot start a review"
+                                    )));
+                                }
+                            }
+
+                            let main_conv: Option<String> = conn
+                                .query_row(
+                                    "SELECT conversation_id FROM conversations
+                                     WHERE task_id = ?1 AND kind = 'task_main'
+                                     LIMIT 1",
+                                    params![task_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            let repos = load_task_repos_conn(conn, task_id)?;
+                            Ok((main_conv, repos))
+                        })?;
+
+                        for repo in &fresh_repos {
+                            if repo.checkout_phase == "failed" {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task repository '{}' checkout failed; retry checkouts before starting a review",
+                                    repo.repo_name
+                                )));
+                            }
+                            if repo.checkout_phase != "ready" {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "task repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all task checkouts to become ready before starting a full-layout review",
+                                    repo.repo_name, repo.checkout_phase
+                                )));
+                            }
+                        }
+                        let ready_set: HashSet<&str> =
+                            ready_repo_ids.iter().map(String::as_str).collect();
+                        if fresh_repos
+                            .iter()
+                            .any(|r| !ready_set.contains(r.workspace_repo_id.as_str()))
+                        {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task '{task_id}' repository layout changed during review pinning; retry starting the review"
+                            )));
+                        }
+                        let repos_to_pin = fresh_repos;
+                        if repos_to_pin.is_empty() {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "task '{task_id}' has no ready repositories to review"
+                            )));
+                        }
+
+                        let review_conv_id = format!("conv-{}", Uuid::new_v4());
+                        let mut created_review_refs: Vec<(PathBuf, String)> = Vec::new();
+                        let mut manifest: BTreeMap<String, PinnedReviewRepo> = BTreeMap::new();
+
+                        for repo in &repos_to_pin {
+                            let repo_path = ws_dir.join(&repo.canonical_rel_path);
+                            if repo.write_lock_attempt_id.is_some() {
+                                // Locked repo: NEVER inspect live working tree! Pin strictly to
+                                // the latest completed canonical `attempt_checkpoints.after_oid`
+                                // (or `base_oid` if no attempt has completed yet).
+                                let latest_after = ws_db.with_conn(|conn| {
+                                    latest_completed_checkpoint_oid(
+                                        conn,
+                                        task_id,
+                                        &repo.workspace_repo_id,
+                                    )
+                                })?;
+                                let (pinned_oid, pin_source) = match latest_after {
+                                    Some(after) => (after, "checkpoint"),
+                                    None => (repo.base_oid.clone(), "base"),
+                                };
+                                let modified =
+                                    !repo.base_oid.is_empty() && pinned_oid != repo.base_oid;
+                                manifest.insert(
+                                    repo.workspace_repo_id.clone(),
+                                    PinnedReviewRepo {
+                                        repo_name: repo.repo_name.clone(),
+                                        canonical_rel_path: repo.canonical_rel_path.clone(),
+                                        base_oid: repo.base_oid.clone(),
+                                        pinned_oid,
+                                        modified,
+                                        targeted: false,
+                                        dirty: false,
+                                        locked_at_pin: true,
+                                        pin_source: pin_source.to_owned(),
+                                        review_ref: None,
+                                    },
+                                );
+                            } else {
+                                // Idle repo: pin dirty working tree via synthetic commit under
+                                // `refs/devcroft/reviews/<conv_id>/<repo>`, or clean `HEAD` (+
+                                // protective review ref if not already retained by a checkpoint).
+                                let pin_res = pin_idle_repo_for_review(
+                                    &repo_path,
+                                    &review_conv_id,
+                                    &repo.repo_name,
+                                    &repo.base_oid,
+                                    |head_oid| {
+                                        ws_db.with_conn(|conn| {
+                                            is_oid_retained_by_task_checkpoint(
+                                                conn,
+                                                task_id,
+                                                &repo.workspace_repo_id,
+                                                head_oid,
+                                            )
+                                        })
+                                    },
+                                );
+                                match pin_res {
+                                    Ok(pin) => {
+                                        if let Some(ref_name) = &pin.review_ref {
+                                            created_review_refs
+                                                .push((repo_path.clone(), ref_name.clone()));
+                                        }
+                                        manifest.insert(
+                                            repo.workspace_repo_id.clone(),
+                                            PinnedReviewRepo {
+                                                repo_name: repo.repo_name.clone(),
+                                                canonical_rel_path: repo.canonical_rel_path.clone(),
+                                                base_oid: repo.base_oid.clone(),
+                                                pinned_oid: pin.pinned_oid,
+                                                modified: pin.modified,
+                                                targeted: false,
+                                                dirty: pin.dirty,
+                                                locked_at_pin: false,
+                                                pin_source: pin.pin_source.to_owned(),
+                                                review_ref: pin.review_ref,
+                                            },
+                                        );
+                                    }
+                                    Err(err) => {
+                                        for (prev_path, prev_ref) in &created_review_refs {
+                                            let _ = delete_review_ref(prev_path, prev_ref);
+                                        }
+                                        return Err(err);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compute `targeted` focus set: explicit `target_repos` if provided,
+                        // otherwise all modified repos (falling back to all repos if clean).
+                        let any_modified = manifest.values().any(|e| e.modified);
+                        for entry in manifest.values_mut() {
+                            entry.targeted = if !normalized_target_repos.is_empty() {
+                                normalized_target_repos
+                                    .iter()
+                                    .any(|name| name == &entry.repo_name)
+                            } else if any_modified {
+                                entry.modified
+                            } else {
+                                true
+                            };
+                        }
+
+                        let targeted_repo_names: Vec<String> = manifest
+                            .values()
+                            .filter(|e| e.targeted)
+                            .map(|e| e.repo_name.clone())
+                            .collect();
+                        let first_repo = targeted_repo_names.first().map(String::as_str);
+                        let routing_ov = routing_defaults
+                            .resolve_for(Some(ConversationKindContext::TaskReview), first_repo);
+                        let resolved_instance = match resolve_child_provider_instance(
+                            &profile,
+                            &raw_pi,
+                            &raw_provider,
+                            &routing_ov,
+                        ) {
+                            Ok(inst) => inst,
+                            Err(err) => {
+                                for (prev_path, prev_ref) in &created_review_refs {
+                                    let _ = delete_review_ref(prev_path, prev_ref);
+                                }
+                                return Err(err);
+                            }
+                        };
+                        let driver = match provider_kind_to_driver(resolved_instance.provider) {
+                            Ok(driver) => driver,
+                            Err(err) => {
+                                for (prev_path, prev_ref) in &created_review_refs {
+                                    let _ = delete_review_ref(prev_path, prev_ref);
+                                }
+                                return Err(err);
+                            }
+                        };
+                        if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                            for (prev_path, prev_ref) in &created_review_refs {
+                                let _ = delete_review_ref(prev_path, prev_ref);
+                            }
+                            return Err(HostError::Unimplemented(format!(
+                                "provider '{}' execution is scheduled for Milestone 3",
+                                driver.as_str()
+                            )));
+                        }
+
+                        let resolved_model = if !raw_model.is_empty() {
+                            raw_model.clone()
+                        } else if let Some(m) = routing_ov
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            m.to_owned()
+                        } else {
+                            resolved_instance.default_model.trim().to_owned()
+                        };
+                        let resolved_effort = if !raw_effort.is_empty() {
+                            raw_effort.clone()
+                        } else if let Some(e) = routing_ov
+                            .effort
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            e.to_owned()
+                        } else {
+                            resolved_instance.default_effort.trim().to_owned()
+                        };
+
+                        let review_title = raw_title
+                            .clone()
+                            .unwrap_or_else(|| default_review_title(&manifest));
+                        let pinned_refs_json = serde_json::to_string(&manifest)?;
+                        let snapshot_rel_path =
+                            format!("tasks/{task_id}/review-snapshots/{review_conv_id}");
+                        let review_request_id = format!("req-{}", Uuid::new_v4());
+                        let review_user_item_id = format!("item-{}", Uuid::new_v4());
+                        let source_kind = if parent_caller.is_some() {
+                            "parent_delegation"
+                        } else {
+                            "user"
+                        };
+                        let parent_conv_id = parent_caller
+                            .map(|(c, _)| c.to_owned())
+                            .or(task_main_conv_id);
+                        let parent_att_id = parent_caller.map(|(_, a)| a.to_owned());
+
+                        let tx_res = ws_db.with_tx_post_commit(
+                            |tx| {
+                                if let Some(receipt_json) =
+                                    lookup_receipt(tx, command_id, command_kind, &payload_hash)?
+                                {
+                                    let existing =
+                                        CreatedReviewConversation::from_receipt_json(&receipt_json)?;
+                                    return Ok((existing, Vec::new()));
+                                }
+
+                                let now = now_ms();
+                                tx.execute(
+                                    "INSERT INTO conversations (
+                                         conversation_id, kind, task_id, parent_conversation_id,
+                                         pull_request_id, title, provider_instance_id,
+                                         pinned_refs_json, snapshot_rel_path,
+                                         revision, created_at_ms, updated_at_ms
+                                     ) VALUES (?1, 'task_review', ?2, ?3, NULL, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
+                                    params![
+                                        review_conv_id,
+                                        task_id,
+                                        parent_conv_id,
+                                        review_title,
+                                        resolved_instance.provider_instance_id,
+                                        pinned_refs_json,
+                                        snapshot_rel_path,
+                                        now
+                                    ],
+                                )?;
+
+                                let review_req_command_id = format!("{command_id}:req");
+                                tx.execute(
+                                    "INSERT INTO work_requests (
+                                         request_id, command_id, conversation_id, source_kind,
+                                         provider_instance_id, model, effort, options_json,
+                                         target_repos_json, anchors_json, prompt, wake_depth,
+                                         status, created_at_ms, updated_at_ms
+                                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', '[]', ?9, 0, 'queued', ?10, ?10)",
+                                    params![
+                                        review_request_id,
+                                        review_req_command_id,
+                                        review_conv_id,
+                                        source_kind,
+                                        resolved_instance.provider_instance_id,
+                                        resolved_model,
+                                        resolved_effort,
+                                        effective_options_json,
+                                        prompt,
+                                        now
+                                    ],
+                                )?;
+
+                                tx.execute(
+                                    "INSERT INTO timeline_items (
+                                         item_id, conversation_id, item_seq, role, kind, content,
+                                         anchors_json, attempt_id, metadata_json, created_at_ms
+                                     ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
+                                    params![
+                                        review_user_item_id,
+                                        review_conv_id,
+                                        prompt,
+                                        json!({
+                                            "request_id": review_request_id,
+                                            "source_kind": source_kind,
+                                            "target_repos": targeted_repo_names,
+                                        })
+                                        .to_string(),
+                                        now
+                                    ],
+                                )?;
+
+                                let mut evts = Vec::new();
+                                if let Some(main_cid) = parent_conv_id.as_deref() {
+                                    let pin_badges: Vec<String> = manifest
+                                        .values()
+                                        .filter(|e| e.targeted || e.modified)
+                                        .map(|e| {
+                                            format!(
+                                                "{} @ {}",
+                                                e.repo_name,
+                                                short_oid(&e.pinned_oid)
+                                            )
+                                        })
+                                        .collect();
+                                    let badge_text = if pin_badges.is_empty() {
+                                        "clean task".to_owned()
+                                    } else {
+                                        pin_badges.join(" · ")
+                                    };
+                                    let card_content = format!(
+                                        "Started independent review '{review_title}' ({badge_text})"
+                                    );
+                                    evts.push(append_system_timeline_item_in_tx(
+                                        tx,
+                                        main_cid,
+                                        "review_started",
+                                        &card_content,
+                                        parent_att_id.as_deref(),
+                                        &json!({
+                                            "review_conversation_id": review_conv_id,
+                                            "review_request_id": review_request_id,
+                                            "title": review_title,
+                                            "target_repos": targeted_repo_names,
+                                            "pinned_refs": manifest,
+                                            "provider_instance_id": resolved_instance.provider_instance_id,
+                                            "model": resolved_model,
+                                            "effort": resolved_effort,
+                                        }),
+                                        now,
+                                    )?);
+                                    evts.push(append_stream_event(
+                                        tx,
+                                        &format!("conversation:{main_cid}"),
+                                        "review_started",
+                                        &json!({
+                                            "task_id": task_id,
+                                            "review_conversation_id": review_conv_id,
+                                            "review_request_id": review_request_id,
+                                            "title": review_title,
+                                            "target_repos": targeted_repo_names,
+                                        }),
+                                    )?);
+                                }
+
+                                evts.push(append_stream_event(
+                                    tx,
+                                    &format!("conversation:{review_conv_id}"),
+                                    "conversation_created",
+                                    &json!({
+                                        "workspace_id": ws_id,
+                                        "conversation_id": review_conv_id,
+                                        "kind": "task_review",
+                                        "task_id": task_id,
+                                        "parent_conversation_id": parent_conv_id,
+                                    }),
+                                )?);
+                                evts.push(append_stream_event(
+                                    tx,
+                                    &format!("conversation:{review_conv_id}"),
+                                    "timeline_item_added",
+                                    &json!({
+                                        "conversation_id": review_conv_id,
+                                        "item_id": review_user_item_id,
+                                        "item_seq": 1,
+                                        "role": "user",
+                                        "kind": "message",
+                                    }),
+                                )?);
+                                evts.push(append_stream_event(
+                                    tx,
+                                    &format!("conversation:{review_conv_id}"),
+                                    "work_enqueued",
+                                    &json!({
+                                        "conversation_id": review_conv_id,
+                                        "request_id": review_request_id,
+                                        "source_kind": source_kind,
+                                        "status": "queued",
+                                        "target_repos": [],
+                                        "revision": 1,
+                                    }),
+                                )?);
+                                evts.push(append_stream_event(
+                                    tx,
+                                    &format!("workspace:{ws_id}"),
+                                    "review_started",
+                                    &json!({
+                                        "task_id": task_id,
+                                        "review_conversation_id": review_conv_id,
+                                        "review_request_id": review_request_id,
+                                        "title": review_title,
+                                        "target_repos": targeted_repo_names,
+                                    }),
+                                )?);
+
+                                let created = CreatedReviewConversation {
+                                    task_id: task_id.to_owned(),
+                                    review_conversation_id: review_conv_id.clone(),
+                                    review_request_id: review_request_id.clone(),
+                                    title: review_title.clone(),
+                                    provider_instance_id: resolved_instance
+                                        .provider_instance_id
+                                        .clone(),
+                                    model: resolved_model.clone(),
+                                    effort: resolved_effort.clone(),
+                                    snapshot_rel_path: snapshot_rel_path.clone(),
+                                    pinned_refs: manifest.clone(),
+                                    target_repos: targeted_repo_names.clone(),
+                                    deduplicated: false,
+                                };
+                                insert_receipt(
+                                    tx,
+                                    command_id,
+                                    command_kind,
+                                    &payload_hash,
+                                    &serde_json::to_string(&created)?,
+                                )?;
+                                Ok((created, evts))
+                            },
+                            |(_, evts)| {
+                                for evt in evts {
+                                    self.events.publish_workspace(ws_id, evt.clone());
+                                }
+                                Ok(())
+                            },
+                        );
+
+                        match tx_res {
+                            Ok((created, _)) => {
+                                if created.deduplicated {
+                                    for (prev_path, prev_ref) in &created_review_refs {
+                                        let _ = delete_review_ref(prev_path, prev_ref);
+                                    }
+                                }
+                                Ok(created)
+                            }
+                            Err(err) => {
+                                for (prev_path, prev_ref) in &created_review_refs {
+                                    let _ = delete_review_ref(prev_path, prev_ref);
+                                }
+                                Err(err)
+                            }
+                        }
+                    },
+                )
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CreatedReviewConversation {
+    task_id: String,
+    review_conversation_id: String,
+    review_request_id: String,
+    title: String,
+    provider_instance_id: String,
+    model: String,
+    effort: String,
+    snapshot_rel_path: String,
+    pinned_refs: BTreeMap<String, PinnedReviewRepo>,
+    target_repos: Vec<String>,
+    #[serde(default)]
+    deduplicated: bool,
+}
+
+impl CreatedReviewConversation {
+    fn from_receipt_json(receipt_json: &str) -> Result<Self, HostError> {
+        let mut parsed: Self = serde_json::from_str(receipt_json)?;
+        parsed.deduplicated = true;
+        Ok(parsed)
+    }
+
+    fn to_mcp_json(&self) -> Value {
+        json!({
+            "task_id": self.task_id,
+            "review_conversation_id": self.review_conversation_id,
+            "review_request_id": self.review_request_id,
+            "title": self.title,
+            "provider_instance_id": self.provider_instance_id,
+            "model": self.model,
+            "effort": self.effort,
+            "snapshot_rel_path": self.snapshot_rel_path,
+            "pinned_refs": self.pinned_refs,
+            "target_repos": self.target_repos,
+            "status": "queued",
+            "deduplicated": self.deduplicated,
+        })
+    }
 }
 
 enum RecoveredState {
@@ -5925,7 +7122,266 @@ fn admit_conversation_locked(
         }));
     };
 
-    // Task conversation (`task_main` or `task_child`).
+    // Task conversation (`task_main`, `task_child`, or `task_review`).
+    if candidate.conversation_kind == "task_review" {
+        let (task_title, pinned_refs_json, snapshot_rel_path) = match ws_db.with_conn(|conn| {
+            let phase_and_title: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT cleanup_phase, title FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((phase, title)) = phase_and_title else {
+                return Ok(None);
+            };
+            if phase != "active" {
+                return Ok(None);
+            }
+            let conv_row: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT pinned_refs_json, snapshot_rel_path
+                     FROM conversations
+                     WHERE conversation_id = ?1",
+                    params![conversation_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((pinned_json, Some(snap_rel))) = conv_row else {
+                return Ok(None);
+            };
+            if snap_rel.trim().is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((title, pinned_json, snap_rel)))
+        })? {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        let manifest = parse_pinned_review_manifest(&pinned_refs_json)?;
+        if manifest.is_empty() {
+            return Err(HostError::FailedPrecondition(format!(
+                "task_review conversation '{conversation_id}' has an empty pinned_refs_json manifest"
+            )));
+        }
+
+        let manifest_repo_ids: Vec<String> = manifest.keys().cloned().collect();
+        let specs: Vec<ReviewSnapshotRepoSpec> = manifest
+            .iter()
+            .map(|(repo_id, entry)| ReviewSnapshotRepoSpec {
+                workspace_repo_id: repo_id.clone(),
+                repo_name: entry.repo_name.clone(),
+                canonical_path: ws_dir.join(&entry.canonical_rel_path),
+                pinned_oid: entry.pinned_oid.clone(),
+            })
+            .collect();
+
+        return checkout_locks.with_repo_io_locks(
+            workspace_id,
+            &task_id,
+            &manifest_repo_ids,
+            || {
+                let still_eligible = ws_db.with_conn(|conn| {
+                    if !is_conversation_free_and_request_queued(
+                        conn,
+                        conversation_id,
+                        &candidate.request_id,
+                    )? {
+                        return Ok(false);
+                    }
+                    let phase: Option<String> = conn
+                        .query_row(
+                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![task_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    Ok(phase.as_deref() == Some("active"))
+                })?;
+                if !still_eligible {
+                    return Ok(None);
+                }
+
+                let attempt_id = format!("att-{}", Uuid::new_v4());
+                let snapshot_dir = ws_dir.join(&snapshot_rel_path);
+                materialize_review_snapshot(&snapshot_dir, &specs).map_err(|err| {
+                    HostError::FailedPrecondition(format!(
+                        "failed to materialize disposable review snapshot: {err:#}"
+                    ))
+                })?;
+                let canonical_snapshot_dir =
+                    std::fs::canonicalize(&snapshot_dir).unwrap_or(snapshot_dir.clone());
+
+                let mut scratch_guard = match ScratchTempDir::create(Some(host_id), Some(&attempt_id))
+                {
+                    Ok(guard) => Some(guard),
+                    Err(err) => {
+                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
+                        return Err(HostError::Internal(err));
+                    }
+                };
+                let scratch_path = scratch_guard.as_ref().map(|s| s.path().to_path_buf());
+                let mut writable_roots = vec![canonical_snapshot_dir.clone()];
+                if let Some(scratch) = &scratch_path {
+                    let canonical_scratch =
+                        std::fs::canonicalize(scratch).unwrap_or_else(|_| scratch.clone());
+                    if !writable_roots.contains(&canonical_scratch) {
+                        writable_roots.push(canonical_scratch);
+                    }
+                }
+                let sandbox = SandboxMode::WorkspaceWrite {
+                    writable_roots,
+                    network_access,
+                };
+
+                // Load session/handoff strictly from this `task_review` conversation's own
+                // timeline — NEVER any implementation (`task_main`/`task_child`) history.
+                let (resume_session, handoff) = ws_db.with_conn(|conn| {
+                    load_session_and_handoff(
+                        conn,
+                        conversation_id,
+                        &candidate.provider_instance_id,
+                        &canonical_snapshot_dir,
+                        &candidate.request_id,
+                    )
+                })?;
+
+                let temp_dir_str = scratch_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+
+                let tx_res = ws_db.with_tx_post_commit(
+                    |tx| {
+                        if !is_conversation_free_and_request_queued(
+                            tx,
+                            conversation_id,
+                            &candidate.request_id,
+                        )? {
+                            return Ok((None, Vec::new()));
+                        }
+                        let phase: Option<String> = tx
+                            .query_row(
+                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                params![task_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if phase.as_deref() != Some("active") {
+                            return Ok((None, Vec::new()));
+                        }
+
+                        let attempt_no: i32 = tx.query_row(
+                            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
+                            params![candidate.request_id],
+                            |r| r.get(0),
+                        )?;
+                        let now = now_ms();
+
+                        tx.execute(
+                            "UPDATE work_requests
+                             SET status = 'running', updated_at_ms = ?1
+                             WHERE request_id = ?2",
+                            params![now, candidate.request_id],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO attempts (
+                                 attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                                 locked_repos_json, created_at_ms
+                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, '[]', ?6)",
+                            params![
+                                attempt_id,
+                                candidate.request_id,
+                                attempt_no,
+                                canonical_snapshot_dir.to_string_lossy(),
+                                temp_dir_str,
+                                now
+                            ],
+                        )?;
+
+                        let evt = append_stream_event(
+                            tx,
+                            &format!("conversation:{conversation_id}"),
+                            "attempt_started",
+                            &json!({
+                                "conversation_id": conversation_id,
+                                "request_id": candidate.request_id,
+                                "attempt_id": attempt_id,
+                                "attempt_no": attempt_no,
+                                "status": "dispatching",
+                                "locked_repos": [],
+                                "cwd": canonical_snapshot_dir.to_string_lossy(),
+                                "snapshot_rel_path": snapshot_rel_path,
+                            }),
+                        )?;
+                        let rec = load_attempt_record(tx, &attempt_id)?;
+                        Ok((Some(rec), vec![evt]))
+                    },
+                    |(rec, evts)| {
+                        if rec.is_some() {
+                            if let Some(guard) = scratch_guard.take() {
+                                let _ = guard.keep();
+                            }
+                            for evt in evts {
+                                events.publish_workspace(workspace_id, evt.clone());
+                            }
+                        }
+                        Ok(())
+                    },
+                );
+
+                let attempt_record = match tx_res {
+                    Ok((Some(rec), _)) => rec,
+                    Ok((None, _)) => {
+                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
+                        return Ok(None);
+                    }
+                    Err(err) => {
+                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
+                        return Err(err);
+                    }
+                };
+
+                let extra_instructions_md =
+                    Some(build_review_extra_instructions(&task_title, &manifest));
+
+                Ok(Some(PreparedDispatch {
+                    workspace_id: workspace_id.to_owned(),
+                    task_id: Some(task_id.clone()),
+                    conversation_id: conversation_id.to_owned(),
+                    conversation_kind: candidate.conversation_kind,
+                    request_id: candidate.request_id,
+                    attempt_id,
+                    provider_instance_id: candidate.provider_instance_id,
+                    driver,
+                    account,
+                    profile_instructions_md: profile.instructions_md.clone(),
+                    profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+                    workspace_dir: ws_dir,
+                    routing_rules_json: routing_rules_json.to_owned(),
+                    repo_index_md: repo_index_md.to_owned(),
+                    model: candidate.model,
+                    effort: candidate.effort,
+                    options_json: candidate.options_json,
+                    prompt: candidate.prompt,
+                    cwd: canonical_snapshot_dir.clone(),
+                    temp_dir: scratch_path,
+                    sandbox,
+                    approval_policy,
+                    task_repos_root: Some(canonical_snapshot_dir),
+                    locked_repos: Vec::new(),
+                    read_only_sibling_repos: Vec::new(),
+                    extra_instructions_md,
+                    resume_session,
+                    conversation_handoff: handoff,
+                    cancel_grace_ms,
+                    attempt_record,
+                }))
+            },
+        );
+    }
+
     // Delegated child requests stay queued until their `parent_attempt_id` confirms stop and
     // releases its locks — never handing off locks mid-turn or admitting partial batches while
     // `task_main` is still emitting delegations.
@@ -6011,7 +7467,8 @@ fn admit_conversation_locked(
             "## Devcroft Task Coordination Tools\nYou are the task's main thread (`task_main`). \
              You can edit unlocked repositories directly or coordinate parallel work via the `devcroft` MCP tools: \
              `query_repo_index`, `delegate_child` (spawns interactive `task_child` threads that queue until this turn finishes \
-             and then run in parallel across disjoint repos), `list_child_threads`, `read_child_result`, and \
+             and then run in parallel across disjoint repos), `start_review` (launches an independent fresh-context `task_review` \
+             in a full-layout disposable CoW snapshot), `list_child_threads`, `read_child_result`, and \
              non-blocking `acquire_repo_write_lock`."
                 .to_owned(),
         ),
@@ -6403,6 +7860,30 @@ fn finalize_and_commit_attempt_settlement(
             finalized.push((cp, res));
         }
 
+        let review_meta: Option<(Option<String>, Option<String>, String, String)> =
+            ws_db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT snapshot_rel_path, parent_conversation_id, title, pinned_refs_json
+                     FROM conversations
+                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                    params![conversation_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(HostError::from)
+            })?;
+
+        // For `task_review`, delete the disposable snapshot working directory BEFORE committing
+        // SQLite settlement (while this attempt is still active in SQLite) so a queued follow-up
+        // review turn can never race and have its freshly re-materialized snapshot deleted.
+        // Review Git refs (`refs/devcroft/reviews/<conv_id>/*`) are intentionally retained until
+        // task archive/delete.
+        if let Some((Some(snap_rel), _, _, _)) = &review_meta
+            && !snap_rel.trim().is_empty()
+        {
+            remove_review_snapshot_dir(ws_dir, snap_rel).map_err(HostError::Internal)?;
+        }
+
         let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
         let ((expired_rr_ids, inbox_upserts), _) = ws_db.with_tx_post_commit(
             |tx| {
@@ -6612,6 +8093,112 @@ fn finalize_and_commit_attempt_settlement(
                     true,
                     &mut evts,
                 )?;
+
+                if let Some((_, Some(parent_conv_id), review_title, pinned_refs_json)) = &review_meta
+                {
+                    let manifest =
+                        parse_pinned_review_manifest(pinned_refs_json).unwrap_or_default();
+                    let pin_badges: Vec<String> = manifest
+                        .values()
+                        .filter(|e| e.targeted || e.modified)
+                        .map(|e| format!("{} @ {}", e.repo_name, short_oid(&e.pinned_oid)))
+                        .collect();
+                    let badge_text = if pin_badges.is_empty() {
+                        "snapshot".to_owned()
+                    } else {
+                        pin_badges.join(" · ")
+                    };
+                    let label = if review_title.trim().is_empty() {
+                        conversation_id
+                    } else {
+                        review_title.as_str()
+                    };
+                    match outcome {
+                        SettlementOutcome::Completed { final_text } => {
+                            let summary = truncate_summary(final_text);
+                            let content = if summary.is_empty() {
+                                format!("Review '{label}' ({badge_text}) completed.")
+                            } else {
+                                format!("Review '{label}' ({badge_text}) completed: {summary}")
+                            };
+                            evts.push(append_system_timeline_item_in_tx(
+                                tx,
+                                parent_conv_id,
+                                "review_completed",
+                                &content,
+                                None,
+                                &json!({
+                                    "review_conversation_id": conversation_id,
+                                    "review_request_id": request_id,
+                                    "review_attempt_id": attempt_id,
+                                    "title": review_title,
+                                    "pinned_refs": manifest,
+                                    "summary": summary,
+                                }),
+                                now,
+                            )?);
+                            evts.push(append_stream_event(
+                                tx,
+                                &format!("conversation:{parent_conv_id}"),
+                                "review_completed",
+                                &json!({
+                                    "task_id": task_id,
+                                    "review_conversation_id": conversation_id,
+                                    "review_request_id": request_id,
+                                    "review_attempt_id": attempt_id,
+                                    "summary": summary,
+                                }),
+                            )?);
+                            evts.push(append_stream_event(
+                                tx,
+                                &format!("workspace:{ws_id}"),
+                                "review_completed",
+                                &json!({
+                                    "task_id": task_id,
+                                    "review_conversation_id": conversation_id,
+                                    "review_request_id": request_id,
+                                    "review_attempt_id": attempt_id,
+                                }),
+                            )?);
+                        }
+                        SettlementOutcome::Failed { message, .. } => {
+                            let err_summary = truncate_summary(message);
+                            let content = format!(
+                                "Review '{label}' ({badge_text}) failed: {err_summary}"
+                            );
+                            evts.push(append_system_timeline_item_in_tx(
+                                tx,
+                                parent_conv_id,
+                                "review_failed",
+                                &content,
+                                None,
+                                &json!({
+                                    "review_conversation_id": conversation_id,
+                                    "review_request_id": request_id,
+                                    "review_attempt_id": attempt_id,
+                                    "title": review_title,
+                                    "pinned_refs": manifest,
+                                    "error_message": message,
+                                }),
+                                now,
+                            )?);
+                            evts.push(append_stream_event(
+                                tx,
+                                &format!("conversation:{parent_conv_id}"),
+                                "review_failed",
+                                &json!({
+                                    "task_id": task_id,
+                                    "review_conversation_id": conversation_id,
+                                    "review_request_id": request_id,
+                                    "review_attempt_id": attempt_id,
+                                    "error_message": message,
+                                }),
+                            )?);
+                        }
+                        SettlementOutcome::Cancelled { .. }
+                        | SettlementOutcome::Interrupted { .. } => {}
+                    }
+                }
 
                 evts.push(append_stream_event(
                     tx,
@@ -8283,6 +9870,134 @@ fn parse_deduplicated_json(receipt_json: &str) -> Result<Value, HostError> {
         obj.insert("deduplicated".to_owned(), Value::Bool(true));
     }
     Ok(parsed)
+}
+
+fn parse_pinned_review_manifest(
+    pinned_refs_json: &str,
+) -> Result<BTreeMap<String, PinnedReviewRepo>, HostError> {
+    let trimmed = pinned_refs_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return Ok(BTreeMap::new());
+    }
+    serde_json::from_str(trimmed).map_err(|err| {
+        HostError::FailedPrecondition(format!("invalid review pinned_refs_json manifest: {err}"))
+    })
+}
+
+fn latest_completed_checkpoint_oid(
+    conn: &Connection,
+    task_id: &str,
+    workspace_repo_id: &str,
+) -> Result<Option<String>, HostError> {
+    conn.query_row(
+        "SELECT ac.after_oid
+         FROM attempt_checkpoints ac
+         JOIN attempts a ON a.attempt_id = ac.attempt_id
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.task_id = ?1
+           AND ac.workspace_repo_id = ?2
+           AND ac.after_oid IS NOT NULL
+           AND ac.after_oid != ''
+         ORDER BY ac.created_at_ms DESC, ac.rowid DESC
+         LIMIT 1",
+        params![task_id, workspace_repo_id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn is_oid_retained_by_task_checkpoint(
+    conn: &Connection,
+    task_id: &str,
+    workspace_repo_id: &str,
+    oid: &str,
+) -> Result<bool, HostError> {
+    let retained: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM attempt_checkpoints ac
+             JOIN attempts a ON a.attempt_id = ac.attempt_id
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             JOIN conversations c ON c.conversation_id = wr.conversation_id
+             WHERE c.task_id = ?1
+               AND ac.workspace_repo_id = ?2
+               AND ac.after_oid = ?3
+               AND ac.after_ref IS NOT NULL
+             LIMIT 1",
+            params![task_id, workspace_repo_id, oid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(retained.is_some())
+}
+
+fn short_oid(oid: &str) -> &str {
+    if oid.len() > 7 { &oid[..7] } else { oid }
+}
+
+fn default_review_title(manifest: &BTreeMap<String, PinnedReviewRepo>) -> String {
+    let focus: Vec<&PinnedReviewRepo> = manifest.values().filter(|e| e.targeted).collect();
+    let chosen: Vec<&PinnedReviewRepo> = if !focus.is_empty() {
+        focus
+    } else {
+        manifest.values().collect()
+    };
+    match chosen.as_slice() {
+        [] => "Review".to_owned(),
+        [one] => format!("Review: {} @ {}", one.repo_name, short_oid(&one.pinned_oid)),
+        [a, b] => format!(
+            "Review: {} @ {} · {} @ {}",
+            a.repo_name,
+            short_oid(&a.pinned_oid),
+            b.repo_name,
+            short_oid(&b.pinned_oid)
+        ),
+        many => format!("Review: {} repos", many.len()),
+    }
+}
+
+fn build_review_extra_instructions(
+    task_title: &str,
+    manifest: &BTreeMap<String, PinnedReviewRepo>,
+) -> String {
+    let mut lines = vec![
+        "## Independent Code Review Context".to_owned(),
+        format!("- Task goal: {}", task_title.trim()),
+        "- You have zero implementation conversation history so your review remains independent and unbiased.".to_owned(),
+        "- Every task repository is materialized at its exact pinned commit inside this disposable snapshot directory (`$DEVCROFT_TASK_ROOT/<repo>`), preserving relative sibling paths (such as `../shared`).".to_owned(),
+        "- You may run builds, tests, and linters freely inside this disposable snapshot; any files written here are discarded after your turn stops and never affect the canonical task checkouts.".to_owned(),
+        "- Use the `devcroft` MCP tool `read_task_diff` to inspect exact pinned diffs (`base_oid..pinned_oid`) without reading live implementation trees.".to_owned(),
+        String::new(),
+        "### Pinned Repository Manifest".to_owned(),
+    ];
+    for entry in manifest.values() {
+        let mut flags = Vec::new();
+        if entry.targeted {
+            flags.push("review target");
+        }
+        if entry.modified {
+            flags.push("modified");
+        } else {
+            flags.push("unchanged sibling");
+        }
+        if entry.dirty {
+            flags.push("pinned dirty worktree");
+        }
+        if entry.locked_at_pin {
+            flags.push("canonical repo locked at pin; pinned to latest checkpoint/base");
+        }
+        lines.push(format!(
+            "- `{}`: base `{}` -> pinned `{}` ({}; source: `{}`)",
+            entry.repo_name,
+            short_oid(&entry.base_oid),
+            short_oid(&entry.pinned_oid),
+            flags.join(", "),
+            entry.pin_source,
+        ));
+    }
+    lines.join("\n")
 }
 
 #[allow(dead_code)]

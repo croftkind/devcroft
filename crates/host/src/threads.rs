@@ -7,8 +7,8 @@ use devcroft_next_protocol::v1::{
     EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
     ListConversationsRequest, ListConversationsResponse, ResolveUncertainAttemptRequest,
     ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
-    RuntimeRequestRecord, RuntimeRequestStatus, SubscribeEventsRequest, TimelineItem,
-    WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
+    SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -97,6 +97,13 @@ impl ThreadManager {
         req: AnswerRequestRequest,
     ) -> Result<AnswerRequestResponse, HostError> {
         self.orchestrator.answer_request(req).await
+    }
+
+    pub async fn start_review(
+        &self,
+        req: StartReviewRequest,
+    ) -> Result<StartReviewResponse, HostError> {
+        self.orchestrator.start_review(req).await
     }
 
     pub fn list_conversations(
@@ -554,7 +561,7 @@ fn list_general_conversations(
     Ok(out)
 }
 
-fn load_workspace_conversation_snapshot(
+pub(crate) fn load_workspace_conversation_snapshot(
     conn: &Connection,
     workspace_id: &str,
     conversation_id: &str,

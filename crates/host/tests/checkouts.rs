@@ -7,8 +7,9 @@ use std::{
 use devcroft_next_host::{
     checkouts::{
         CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
-        LinkedWorktreeStrategy, RepoSelection, repo_diff_against_ref, repo_status_porcelain,
-        resolve_default_base_ref, resolve_explicit_base_ref,
+        LinkedWorktreeStrategy, RepoSelection, ReviewSnapshotRepoSpec, materialize_review_snapshot,
+        repo_diff_against_ref, repo_status_porcelain, resolve_default_base_ref,
+        resolve_explicit_base_ref,
     },
     db::WorkspaceDb,
     error::HostError,
@@ -842,4 +843,631 @@ fn assume_unchanged_and_skip_worktree_index_flags_do_not_hide_checkpoint_edits()
         ls_flags.lines().any(|l| l == "s both.txt"),
         "expected combined flags preserved in user index: {ls_flags}"
     );
+}
+
+#[test]
+fn review_snapshot_binds_worktree_and_sanitizes_absolute_core_worktree_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical_repo = temp.path().join("canonical/api");
+    fs::create_dir_all(&canonical_repo).unwrap();
+
+    run_git(&canonical_repo, ["init", "-b", "main"]);
+    run_git(&canonical_repo, ["config", "user.name", "Test"]);
+    run_git(
+        &canonical_repo,
+        ["config", "user.email", "test@example.com"],
+    );
+    fs::write(canonical_repo.join("tracked.txt"), "v1-pinned\n").unwrap();
+    fs::write(canonical_repo.join("keep.txt"), "pinned-keep\n").unwrap();
+    run_git(&canonical_repo, ["add", "."]);
+    run_git(
+        &canonical_repo,
+        ["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+    );
+    let pinned_oid = run_git(&canonical_repo, ["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+
+    // Configure an absolute `core.worktree`, an external `include.path` also setting
+    // `core.worktree`, and an external `core.hooksPath` in canonical `.git/config`.
+    let canonical_abs = canonical_repo.canonicalize().unwrap();
+    let extra_cfg = temp.path().join("external-worktree.gitconfig");
+    fs::write(
+        &extra_cfg,
+        format!("[core]\n\tworktree = {}\n", canonical_abs.display()),
+    )
+    .unwrap();
+    let bad_hooks = temp.path().join("bad-hooks");
+    fs::create_dir_all(&bad_hooks).unwrap();
+    run_git(
+        &canonical_repo,
+        ["config", "core.worktree", &canonical_abs.to_string_lossy()],
+    );
+    run_git(
+        &canonical_repo,
+        ["config", "include.path", &extra_cfg.to_string_lossy()],
+    );
+    run_git(
+        &canonical_repo,
+        ["config", "core.hooksPath", &bad_hooks.to_string_lossy()],
+    );
+
+    // Simulate active in-progress implementation edits in the canonical checkout!
+    fs::write(
+        canonical_repo.join("tracked.txt"),
+        "in-progress-canonical-edit\n",
+    )
+    .unwrap();
+    fs::write(
+        canonical_repo.join("wip_untracked.txt"),
+        "must-survive-snapshot\n",
+    )
+    .unwrap();
+
+    let snapshot_dir = temp.path().join("task-1/review-snapshots/conv-review-1");
+    materialize_review_snapshot(
+        &snapshot_dir,
+        &[ReviewSnapshotRepoSpec {
+            workspace_repo_id: "repo-api".to_owned(),
+            repo_name: "api".to_owned(),
+            canonical_path: canonical_repo.clone(),
+            pinned_oid: pinned_oid.clone(),
+        }],
+    )
+    .unwrap();
+
+    // 1. Canonical implementation edits MUST survive completely untouched!
+    assert_eq!(
+        fs::read_to_string(canonical_repo.join("tracked.txt")).unwrap(),
+        "in-progress-canonical-edit\n",
+        "snapshot checkout must NEVER overwrite canonical files via copied core.worktree"
+    );
+    assert_eq!(
+        fs::read_to_string(canonical_repo.join("wip_untracked.txt")).unwrap(),
+        "must-survive-snapshot\n"
+    );
+
+    // 2. Pinned files MUST appear inside the snapshot directory!
+    let snap_repo = snapshot_dir.join("api");
+    assert_eq!(
+        fs::read_to_string(snap_repo.join("tracked.txt")).unwrap(),
+        "v1-pinned\n"
+    );
+    assert_eq!(
+        fs::read_to_string(snap_repo.join("keep.txt")).unwrap(),
+        "pinned-keep\n"
+    );
+    assert!(!snap_repo.join("wip_untracked.txt").exists());
+
+    // 3. Subsequent plain Git commands inside the snapshot MUST stay bound to the snapshot
+    //    (sanitized config has no `core.worktree`, `core.hooksPath`, or `include.path`)!
+    let snap_toplevel = PathBuf::from(
+        run_git(&snap_repo, ["rev-parse", "--show-toplevel"])
+            .trim()
+            .to_owned(),
+    )
+    .canonicalize()
+    .unwrap();
+    assert_eq!(snap_toplevel, snap_repo.canonicalize().unwrap());
+    assert!(
+        repo_status_porcelain(&snap_repo).unwrap().trim().is_empty(),
+        "sanitized snapshot worktree must report clean git status"
+    );
+    for forbidden_key in ["core.worktree", "core.hooksPath", "include.path"] {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&snap_repo)
+            .args(["config", "--local", "--get-all", forbidden_key])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "cloned snapshot config must strip '{forbidden_key}', got: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+#[test]
+fn review_snapshot_sanitizes_worktree_config_and_disables_worktree_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical_repo = temp.path().join("canonical/api");
+    fs::create_dir_all(&canonical_repo).unwrap();
+
+    run_git(&canonical_repo, ["init", "-b", "main"]);
+    run_git(&canonical_repo, ["config", "user.name", "Test"]);
+    run_git(
+        &canonical_repo,
+        ["config", "user.email", "test@example.com"],
+    );
+    fs::write(canonical_repo.join("tracked.txt"), "v1-pinned\n").unwrap();
+    run_git(&canonical_repo, ["add", "."]);
+    run_git(
+        &canonical_repo,
+        ["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+    );
+    let pinned_oid = run_git(&canonical_repo, ["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+
+    // Put the worktree-redirecting settings strictly inside `.git/config.worktree` enabled by
+    // `extensions.worktreeConfig = true` (leaving `.git/config` free of `core.worktree`).
+    let canonical_abs = canonical_repo.canonicalize().unwrap();
+    let extra_cfg = temp.path().join("worktree-include.gitconfig");
+    fs::write(
+        &extra_cfg,
+        format!("[core]\n\tworktree = {}\n", canonical_abs.display()),
+    )
+    .unwrap();
+    run_git(
+        &canonical_repo,
+        ["config", "extensions.worktreeConfig", "true"],
+    );
+    run_git(
+        &canonical_repo,
+        [
+            "config",
+            "--worktree",
+            "core.worktree",
+            &canonical_abs.to_string_lossy(),
+        ],
+    );
+    run_git(
+        &canonical_repo,
+        [
+            "config",
+            "--worktree",
+            "include.path",
+            &extra_cfg.to_string_lossy(),
+        ],
+    );
+    assert!(canonical_repo.join(".git/config.worktree").is_file());
+
+    // Simulate active in-progress edits in the canonical checkout.
+    fs::write(canonical_repo.join("tracked.txt"), "canonical-wip\n").unwrap();
+    fs::write(canonical_repo.join("wip.txt"), "stay-canonical\n").unwrap();
+
+    let snapshot_dir = temp
+        .path()
+        .join("task-wt-cfg/review-snapshots/conv-review-wt");
+    materialize_review_snapshot(
+        &snapshot_dir,
+        &[ReviewSnapshotRepoSpec {
+            workspace_repo_id: "repo-api".to_owned(),
+            repo_name: "api".to_owned(),
+            canonical_path: canonical_repo.clone(),
+            pinned_oid,
+        }],
+    )
+    .unwrap();
+
+    // Canonical checkout edits survive untouched.
+    assert_eq!(
+        fs::read_to_string(canonical_repo.join("tracked.txt")).unwrap(),
+        "canonical-wip\n"
+    );
+    assert_eq!(
+        fs::read_to_string(canonical_repo.join("wip.txt")).unwrap(),
+        "stay-canonical\n"
+    );
+
+    // Snapshot has pinned content, no `.git/config.worktree`, no `extensions.worktreeConfig`,
+    // and plain `git` resolves strictly to the snapshot worktree.
+    let snap_repo = snapshot_dir.join("api");
+    assert_eq!(
+        fs::read_to_string(snap_repo.join("tracked.txt")).unwrap(),
+        "v1-pinned\n"
+    );
+    assert!(!snap_repo.join("wip.txt").exists());
+    assert!(
+        !snap_repo.join(".git/config.worktree").exists(),
+        "cloned snapshot must not inherit .git/config.worktree"
+    );
+    let snap_toplevel = PathBuf::from(
+        run_git(&snap_repo, ["rev-parse", "--show-toplevel"])
+            .trim()
+            .to_owned(),
+    )
+    .canonicalize()
+    .unwrap();
+    assert_eq!(snap_toplevel, snap_repo.canonicalize().unwrap());
+    assert!(repo_status_porcelain(&snap_repo).unwrap().trim().is_empty());
+
+    let ext_out = Command::new("git")
+        .arg("-C")
+        .arg(&snap_repo)
+        .args([
+            "config",
+            "--local",
+            "--get-all",
+            "extensions.worktreeConfig",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !ext_out.status.success(),
+        "cloned snapshot must unset extensions.worktreeConfig, got: {}",
+        String::from_utf8_lossy(&ext_out.stdout)
+    );
+}
+
+#[test]
+fn review_snapshot_disables_sparse_checkout_and_pins_full_tree() {
+    use devcroft_next_host::checkouts::pin_idle_repo_for_review;
+
+    let temp = tempfile::tempdir().unwrap();
+    let canonical_repo = temp.path().join("canonical/api");
+    fs::create_dir_all(canonical_repo.join("visible")).unwrap();
+    fs::create_dir_all(canonical_repo.join("excluded")).unwrap();
+
+    run_git(&canonical_repo, ["init", "-b", "main"]);
+    run_git(&canonical_repo, ["config", "user.name", "Test"]);
+    run_git(
+        &canonical_repo,
+        ["config", "user.email", "test@example.com"],
+    );
+    fs::write(canonical_repo.join("visible/a.txt"), "visible-v1\n").unwrap();
+    fs::write(canonical_repo.join("excluded/b.txt"), "excluded-v1\n").unwrap();
+    run_git(&canonical_repo, ["add", "."]);
+    run_git(
+        &canonical_repo,
+        ["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+    );
+    let head_oid = run_git(&canonical_repo, ["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+
+    // Enable sparse checkout in canonical repo so `excluded/b.txt` is omitted on disk.
+    run_git(&canonical_repo, ["sparse-checkout", "set", "visible"]);
+    assert!(canonical_repo.join("visible/a.txt").is_file());
+    assert!(!canonical_repo.join("excluded/b.txt").exists());
+    assert!(canonical_repo.join(".git/info/sparse-checkout").is_file());
+
+    // 1. Pinning a clean sparse-checkout repo must pin `HEAD` without treating sparse-excluded
+    //    files as deleted, and materializing the snapshot must restore the full tracked tree.
+    let clean_pin = pin_idle_repo_for_review(
+        &canonical_repo,
+        "conv-sparse-clean",
+        "api",
+        &head_oid,
+        |_| Ok(false),
+    )
+    .unwrap();
+    assert!(
+        !clean_pin.dirty,
+        "clean sparse checkout must not appear dirty"
+    );
+    assert_eq!(clean_pin.pin_source, "head");
+    assert_eq!(clean_pin.pinned_oid, head_oid);
+
+    let clean_snapshot_dir = temp
+        .path()
+        .join("task-sparse/review-snapshots/conv-sparse-clean");
+    materialize_review_snapshot(
+        &clean_snapshot_dir,
+        &[ReviewSnapshotRepoSpec {
+            workspace_repo_id: "repo-api".to_owned(),
+            repo_name: "api".to_owned(),
+            canonical_path: canonical_repo.clone(),
+            pinned_oid: clean_pin.pinned_oid.clone(),
+        }],
+    )
+    .unwrap();
+
+    let clean_snap_repo = clean_snapshot_dir.join("api");
+    assert_eq!(
+        fs::read_to_string(clean_snap_repo.join("visible/a.txt")).unwrap(),
+        "visible-v1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(clean_snap_repo.join("excluded/b.txt")).unwrap(),
+        "excluded-v1\n",
+        "review snapshot must materialize tracked files omitted by canonical sparse checkout"
+    );
+    assert!(!clean_snap_repo.join(".git/info/sparse-checkout").exists());
+    assert!(!clean_snap_repo.join(".git/config.worktree").exists());
+    assert_eq!(
+        run_git(
+            &clean_snap_repo,
+            [
+                "config",
+                "--local",
+                "--bool",
+                "--get",
+                "core.sparseCheckout"
+            ]
+        )
+        .trim(),
+        "false"
+    );
+    for forbidden_key in ["core.sparseCheckoutCone", "extensions.worktreeConfig"] {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&clean_snap_repo)
+            .args(["config", "--local", "--get-all", forbidden_key])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "cloned snapshot must strip '{forbidden_key}', got: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let clean_snap_toplevel = PathBuf::from(
+        run_git(&clean_snap_repo, ["rev-parse", "--show-toplevel"])
+            .trim()
+            .to_owned(),
+    )
+    .canonicalize()
+    .unwrap();
+    assert_eq!(clean_snap_toplevel, clean_snap_repo.canonicalize().unwrap());
+    assert!(
+        repo_status_porcelain(&clean_snap_repo)
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+
+    // 2. Editing a visible file in the sparse-checkout canonical repo and pinning must preserve
+    //    both the dirty edit to `visible/a.txt` AND the untouched sparse-excluded `excluded/b.txt`.
+    fs::write(canonical_repo.join("visible/a.txt"), "visible-v2-dirty\n").unwrap();
+    let dirty_pin = pin_idle_repo_for_review(
+        &canonical_repo,
+        "conv-sparse-dirty",
+        "api",
+        &head_oid,
+        |_| Ok(false),
+    )
+    .unwrap();
+    assert!(dirty_pin.dirty);
+    assert_eq!(dirty_pin.pin_source, "worktree_snapshot");
+
+    let dirty_snapshot_dir = temp
+        .path()
+        .join("task-sparse/review-snapshots/conv-sparse-dirty");
+    materialize_review_snapshot(
+        &dirty_snapshot_dir,
+        &[ReviewSnapshotRepoSpec {
+            workspace_repo_id: "repo-api".to_owned(),
+            repo_name: "api".to_owned(),
+            canonical_path: canonical_repo.clone(),
+            pinned_oid: dirty_pin.pinned_oid,
+        }],
+    )
+    .unwrap();
+
+    let dirty_snap_repo = dirty_snapshot_dir.join("api");
+    assert_eq!(
+        fs::read_to_string(dirty_snap_repo.join("visible/a.txt")).unwrap(),
+        "visible-v2-dirty\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dirty_snap_repo.join("excluded/b.txt")).unwrap(),
+        "excluded-v1\n",
+        "dirty pin of a sparse checkout must preserve excluded tracked files"
+    );
+    assert!(
+        repo_status_porcelain(&dirty_snap_repo)
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+
+    // Canonical sparse checkout remains undisturbed.
+    assert!(!canonical_repo.join("excluded/b.txt").exists());
+    assert_eq!(
+        fs::read_to_string(canonical_repo.join("visible/a.txt")).unwrap(),
+        "visible-v2-dirty\n"
+    );
+}
+
+#[test]
+fn review_snapshot_captures_outside_cone_modified_and_untracked_files_in_sparse_and_sparse_index_repos()
+ {
+    use devcroft_next_host::checkouts::{compute_repo_diff_uncommitted, pin_idle_repo_for_review};
+
+    for (label, sparse_index) in [("sparse", false), ("sparse-index", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let canonical_repo = temp.path().join(format!("canonical/{label}"));
+        fs::create_dir_all(canonical_repo.join("visible")).unwrap();
+        fs::create_dir_all(canonical_repo.join("excluded")).unwrap();
+
+        run_git(&canonical_repo, ["init", "-b", "main"]);
+        run_git(&canonical_repo, ["config", "user.name", "Test"]);
+        run_git(
+            &canonical_repo,
+            ["config", "user.email", "test@example.com"],
+        );
+        fs::write(canonical_repo.join("visible/a.txt"), "visible-v1\n").unwrap();
+        fs::write(canonical_repo.join("excluded/b.txt"), "excluded-b-v1\n").unwrap();
+        fs::write(canonical_repo.join("excluded/c.txt"), "excluded-c-v1\n").unwrap();
+        run_git(&canonical_repo, ["add", "."]);
+        run_git(
+            &canonical_repo,
+            ["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+        );
+        let head_oid = run_git(&canonical_repo, ["rev-parse", "HEAD"])
+            .trim()
+            .to_owned();
+
+        if sparse_index {
+            run_git(
+                &canonical_repo,
+                ["sparse-checkout", "init", "--cone", "--sparse-index"],
+            );
+        }
+        run_git(&canonical_repo, ["sparse-checkout", "set", "visible"]);
+        assert!(canonical_repo.join("visible/a.txt").is_file());
+        assert!(!canonical_repo.join("excluded/b.txt").exists());
+        assert!(!canonical_repo.join("excluded/c.txt").exists());
+
+        let index_before = fs::read(canonical_repo.join(".git/index")).unwrap();
+
+        // 1. Manually materialize and modify a tracked file outside the sparse cone while
+        //    leaving sibling omitted file `excluded/c.txt` absent on disk.
+        fs::create_dir_all(canonical_repo.join("excluded")).unwrap();
+        fs::write(
+            canonical_repo.join("excluded/b.txt"),
+            "excluded-b-outside-cone-edit\n",
+        )
+        .unwrap();
+
+        let mod_pin = pin_idle_repo_for_review(
+            &canonical_repo,
+            &format!("conv-{label}-mod"),
+            "api",
+            &head_oid,
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert!(
+            mod_pin.dirty,
+            "{label}: modified tracked file outside sparse cone must be detected as dirty"
+        );
+        assert_eq!(mod_pin.pin_source, "worktree_snapshot");
+        assert_ne!(mod_pin.pinned_oid, head_oid);
+
+        let mod_diff = compute_repo_diff_uncommitted(&canonical_repo).unwrap();
+        assert!(mod_diff.dirty);
+        assert!(
+            mod_diff
+                .unified_patch
+                .contains("excluded-b-outside-cone-edit")
+        );
+        assert!(!mod_diff.unified_patch.contains("excluded/c.txt"));
+
+        let mod_snap_dir = temp
+            .path()
+            .join(format!("task-{label}/review-snapshots/conv-{label}-mod"));
+        materialize_review_snapshot(
+            &mod_snap_dir,
+            &[ReviewSnapshotRepoSpec {
+                workspace_repo_id: "repo-api".to_owned(),
+                repo_name: "api".to_owned(),
+                canonical_path: canonical_repo.clone(),
+                pinned_oid: mod_pin.pinned_oid,
+            }],
+        )
+        .unwrap();
+        let mod_snap_repo = mod_snap_dir.join("api");
+        assert_eq!(
+            fs::read_to_string(mod_snap_repo.join("visible/a.txt")).unwrap(),
+            "visible-v1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(mod_snap_repo.join("excluded/b.txt")).unwrap(),
+            "excluded-b-outside-cone-edit\n",
+            "{label}: snapshot must contain outside-cone tracked modification"
+        );
+        assert_eq!(
+            fs::read_to_string(mod_snap_repo.join("excluded/c.txt")).unwrap(),
+            "excluded-c-v1\n",
+            "{label}: omitted sibling tracked file must survive outside-cone pin"
+        );
+        assert!(
+            repo_status_porcelain(&mod_snap_repo)
+                .unwrap()
+                .trim()
+                .is_empty()
+        );
+
+        // Canonical `.git/index` and sparse working tree must remain untouched.
+        assert_eq!(
+            fs::read(canonical_repo.join(".git/index")).unwrap(),
+            index_before,
+            "{label}: canonical .git/index must remain byte-for-byte unchanged"
+        );
+        assert!(!canonical_repo.join("excluded/c.txt").exists());
+        assert_eq!(
+            fs::read_to_string(canonical_repo.join("excluded/b.txt")).unwrap(),
+            "excluded-b-outside-cone-edit\n"
+        );
+
+        // 2. Remove the modified file and create a nonignored untracked file outside the cone
+        //    (both `excluded/b.txt` and `excluded/c.txt` absent on disk).
+        fs::remove_file(canonical_repo.join("excluded/b.txt")).unwrap();
+        fs::write(
+            canonical_repo.join("excluded/new.txt"),
+            "outside-cone-untracked\n",
+        )
+        .unwrap();
+
+        let untracked_pin = pin_idle_repo_for_review(
+            &canonical_repo,
+            &format!("conv-{label}-untracked"),
+            "api",
+            &head_oid,
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert!(
+            untracked_pin.dirty,
+            "{label}: untracked file outside sparse cone must be detected as dirty"
+        );
+        assert_eq!(untracked_pin.pin_source, "worktree_snapshot");
+        assert_ne!(untracked_pin.pinned_oid, head_oid);
+
+        let untracked_diff = compute_repo_diff_uncommitted(&canonical_repo).unwrap();
+        assert!(untracked_diff.dirty);
+        assert!(
+            untracked_diff
+                .unified_patch
+                .contains("outside-cone-untracked")
+        );
+        assert!(!untracked_diff.unified_patch.contains("excluded/b.txt"));
+        assert!(!untracked_diff.unified_patch.contains("excluded/c.txt"));
+
+        let untracked_snap_dir = temp.path().join(format!(
+            "task-{label}/review-snapshots/conv-{label}-untracked"
+        ));
+        materialize_review_snapshot(
+            &untracked_snap_dir,
+            &[ReviewSnapshotRepoSpec {
+                workspace_repo_id: "repo-api".to_owned(),
+                repo_name: "api".to_owned(),
+                canonical_path: canonical_repo.clone(),
+                pinned_oid: untracked_pin.pinned_oid,
+            }],
+        )
+        .unwrap();
+        let untracked_snap_repo = untracked_snap_dir.join("api");
+        assert_eq!(
+            fs::read_to_string(untracked_snap_repo.join("visible/a.txt")).unwrap(),
+            "visible-v1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(untracked_snap_repo.join("excluded/new.txt")).unwrap(),
+            "outside-cone-untracked\n",
+            "{label}: snapshot must contain nonignored untracked file outside sparse cone"
+        );
+        assert_eq!(
+            fs::read_to_string(untracked_snap_repo.join("excluded/b.txt")).unwrap(),
+            "excluded-b-v1\n",
+            "{label}: omitted tracked file excluded/b.txt must survive untracked outside-cone pin"
+        );
+        assert_eq!(
+            fs::read_to_string(untracked_snap_repo.join("excluded/c.txt")).unwrap(),
+            "excluded-c-v1\n",
+            "{label}: omitted tracked file excluded/c.txt must survive untracked outside-cone pin"
+        );
+        assert!(
+            repo_status_porcelain(&untracked_snap_repo)
+                .unwrap()
+                .trim()
+                .is_empty()
+        );
+
+        // Canonical `.git/index` and sparse working tree must remain untouched.
+        assert_eq!(
+            fs::read(canonical_repo.join(".git/index")).unwrap(),
+            index_before,
+            "{label}: canonical .git/index must remain byte-for-byte unchanged after untracked pin"
+        );
+        assert!(!canonical_repo.join("excluded/b.txt").exists());
+        assert!(!canonical_repo.join("excluded/c.txt").exists());
+        assert_eq!(
+            fs::read_to_string(canonical_repo.join("excluded/new.txt")).unwrap(),
+            "outside-cone-untracked\n"
+        );
+    }
 }

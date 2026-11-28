@@ -252,43 +252,59 @@ impl LaunchContextMaterializer {
                 "DEVCROFT_TASK_ROOT".to_owned(),
                 canonical_task_root.to_string_lossy().into_owned(),
             );
-            let mut scope_lines = vec![
-                "## Devcroft Task Execution Scope".to_owned(),
-                format!(
-                    "- Task repositories root (`DEVCROFT_TASK_ROOT`): `{}`",
-                    canonical_task_root.display()
-                ),
-            ];
-            if let Some(kind) = input.conversation_kind {
-                scope_lines.push(format!("- Conversation kind: `{}`", kind.as_str()));
-            }
-            if input.locked_repos.is_empty() {
-                scope_lines.push(
-                    "- Write authority: read-only (no repository write locks held for this turn)."
+            let scope_lines = if input.conversation_kind
+                == Some(ConversationKindContext::TaskReview)
+            {
+                vec![
+                    "## Devcroft Review Snapshot Scope".to_owned(),
+                    format!(
+                        "- Disposable review snapshot root (`DEVCROFT_TASK_ROOT`): `{}`",
+                        canonical_task_root.display()
+                    ),
+                    "- Conversation kind: `task_review`".to_owned(),
+                    "- Write authority: writable strictly inside this disposable review snapshot so builds, tests, and linters run cleanly in isolation; canonical task checkouts are never modified."
                         .to_owned(),
-                );
+                ]
             } else {
-                scope_lines.push(format!(
-                    "- Writable (locked) repositories: {}",
-                    input
-                        .locked_repos
-                        .iter()
-                        .map(|r| format!("`{r}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            if !input.read_only_sibling_repos.is_empty() {
-                scope_lines.push(format!(
-                    "- Read-only sibling repositories (readable via `$DEVCROFT_TASK_ROOT/<repo>` or `../<repo>`, never writable): {}",
-                    input
-                        .read_only_sibling_repos
-                        .iter()
-                        .map(|r| format!("`{r}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
+                let mut lines = vec![
+                    "## Devcroft Task Execution Scope".to_owned(),
+                    format!(
+                        "- Task repositories root (`DEVCROFT_TASK_ROOT`): `{}`",
+                        canonical_task_root.display()
+                    ),
+                ];
+                if let Some(kind) = input.conversation_kind {
+                    lines.push(format!("- Conversation kind: `{}`", kind.as_str()));
+                }
+                if input.locked_repos.is_empty() {
+                    lines.push(
+                        "- Write authority: read-only (no repository write locks held for this turn)."
+                            .to_owned(),
+                    );
+                } else {
+                    lines.push(format!(
+                        "- Writable (locked) repositories: {}",
+                        input
+                            .locked_repos
+                            .iter()
+                            .map(|r| format!("`{r}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if !input.read_only_sibling_repos.is_empty() {
+                    lines.push(format!(
+                        "- Read-only sibling repositories (readable via `$DEVCROFT_TASK_ROOT/<repo>` or `../<repo>`, never writable): {}",
+                        input
+                            .read_only_sibling_repos
+                            .iter()
+                            .map(|r| format!("`{r}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                lines
+            };
             sections.push(scope_lines.join("\n"));
         } else if let Some(kind) = input.conversation_kind {
             sections.push(format!(

@@ -34,9 +34,9 @@ use devcroft_next_protocol::v1::{
     FileScope, GetConversationRequest, GetTaskDiffRequest, GetTaskRequest, ListInboxRequest,
     OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
-    ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, SubscribeEventsRequest,
-    TaskDiffMode, TerminalScope, UpdateTaskStateRequest, UpsertProfileRequest, WorkRequestStatus,
-    WorkspaceFileRef,
+    ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
+    SubscribeEventsRequest, TaskDiffMode, TerminalScope, UpdateTaskStateRequest,
+    UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -5604,6 +5604,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             "query_repo_index",
             "acquire_repo_write_lock",
             "delegate_child",
+            "start_review",
             "list_child_threads",
             "read_child_result",
         ]
@@ -13403,4 +13404,1935 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         "reconcile_on_startup must resolve superseded wake_limit_reached notice, got {inbox2:?}"
     );
     restarted2.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.unwrap();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-pin-ws".to_owned(),
+            profile_id,
+            name: "M2.9 Pinning WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-pin-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "M2.9 Pinning Matrix Task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+    let api_id = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let web_id = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "web")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let shared_id = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "shared")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+
+    let task_root = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+    let api_dir = task_root.join("repos/api");
+    let web_dir = task_root.join("repos/web");
+    let shared_dir = task_root.join("repos/shared");
+
+    // 1. Complete a canonical checkpoint in `api` via `task_main`.
+    let cp1_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-pin-cp1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                chunks: vec![ScriptChunk {
+                    text: "Wrote api checkpoint".to_owned(),
+                    delay_ms: 0,
+                }],
+                write_files: vec![ScriptFileWrite {
+                    rel_path: "api/checkpointed.txt".to_owned(),
+                    content: "checkpointed-v1\n".to_owned(),
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Write api checkpoint".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let cp1_att = cp1_enq.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &cp1_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    let task_after_cp1 = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    let api_cp1_oid = task_after_cp1
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .latest_checkpoint_oid
+        .clone();
+    assert!(!api_cp1_oid.is_empty());
+
+    // 2. Lock `api` with an active paused attempt AND write a half-written file into `api` while
+    //    locked — review pinning MUST NEVER inspect live `api`!
+    let lock_child = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-m29-pin-child".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            task_id: task_id.clone(),
+            parent_conversation_id: main_conv_id.clone(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::TaskChild as i32,
+            title: "Hold api lock".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let lock_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-pin-lock-api".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: lock_child.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "hold-api".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold api".to_owned(),
+                    detail: "Keep api locked during review pin".to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Hold api lock".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let lock_att = lock_enq.attempt.unwrap().attempt_id;
+    let lock_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &lock_child,
+        &lock_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let lock_rr = lock_snap.pending_requests[0].runtime_request_id.clone();
+    fs::write(api_dir.join("HALF_WRITTEN.txt"), "do-not-snapshot-me\n").unwrap();
+
+    // 3. In idle `web`: make a clean manual git commit (`HEAD != base_oid`, clean working tree).
+    fs::write(web_dir.join("manual_commit.txt"), "clean-manual-commit\n").unwrap();
+    git_in(&web_dir, &["add", "manual_commit.txt"]);
+    git_in(&web_dir, &["commit", "-m", "manual terminal commit"]);
+    let web_manual_head = git_in(&web_dir, &["rev-parse", "HEAD"]);
+
+    // 4. In idle `shared`: make dirty manual edits (tracked modification + untracked file).
+    fs::write(
+        shared_dir.join("README.md"),
+        "# shared\ndirty-manual-edit\n",
+    )
+    .unwrap();
+    fs::write(
+        shared_dir.join("untracked_note.txt"),
+        "untracked-manual-file\n",
+    )
+    .unwrap();
+
+    // 5. Call StartReview RPC (plus verify idempotency & conflict!).
+    let started = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-start-review-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Verify pinned matrix".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(!started.deduplicated);
+    let rev_snap = started.conversation.expect("review snapshot");
+    let rev_summary = rev_snap.summary.expect("review summary");
+    let rev_conv_id = rev_summary.conversation_id.clone();
+    assert_eq!(rev_summary.kind, ConversationKind::TaskReview as i32);
+
+    // Idempotent replay with same command_id returns deduplicated = true.
+    let replayed = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-start-review-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Verify pinned matrix".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(replayed.deduplicated);
+    assert_eq!(
+        replayed
+            .conversation
+            .unwrap()
+            .summary
+            .unwrap()
+            .conversation_id,
+        rev_conv_id
+    );
+
+    // Same command_id with different prompt returns CommandConflict.
+    let conflict = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-start-review-1".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Different prompt".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: "high".to_owned(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(conflict, HostError::CommandConflict(_)));
+
+    // Inspect `pinned_refs_json` manifest across all 3 repos.
+    let manifest: serde_json::Value = serde_json::from_str(&rev_summary.pinned_refs_json).unwrap();
+    let api_pin = &manifest[&api_id];
+    assert_eq!(api_pin["repo_name"], "api");
+    assert_eq!(api_pin["pinned_oid"], api_cp1_oid);
+    assert_eq!(api_pin["locked_at_pin"], true);
+    assert_eq!(api_pin["pin_source"], "checkpoint");
+    assert_eq!(api_pin["modified"], true);
+    assert!(api_pin.get("review_ref").is_none());
+
+    let web_pin = &manifest[&web_id];
+    assert_eq!(web_pin["repo_name"], "web");
+    assert_eq!(web_pin["pinned_oid"], web_manual_head);
+    assert_eq!(web_pin["locked_at_pin"], false);
+    assert_eq!(web_pin["dirty"], false);
+    assert_eq!(web_pin["pin_source"], "head");
+    assert_eq!(web_pin["modified"], true);
+    let web_ref = web_pin["review_ref"]
+        .as_str()
+        .expect("protective web review_ref");
+    assert_eq!(web_ref, format!("refs/devcroft/reviews/{rev_conv_id}/web"));
+    assert_eq!(git_in(&web_dir, &["rev-parse", web_ref]), web_manual_head);
+
+    let shared_pin = &manifest[&shared_id];
+    assert_eq!(shared_pin["repo_name"], "shared");
+    assert_eq!(shared_pin["locked_at_pin"], false);
+    assert_eq!(shared_pin["dirty"], true);
+    assert_eq!(shared_pin["pin_source"], "worktree_snapshot");
+    assert_eq!(shared_pin["modified"], true);
+    let shared_ref = shared_pin["review_ref"]
+        .as_str()
+        .expect("dirty shared review_ref");
+    assert_eq!(
+        shared_ref,
+        format!("refs/devcroft/reviews/{rev_conv_id}/shared")
+    );
+    assert_eq!(
+        git_in(&shared_dir, &["rev-parse", shared_ref]),
+        shared_pin["pinned_oid"].as_str().unwrap()
+    );
+    // Canonical `.git/index` in `shared` was NOT dirtied (untracked file still untracked).
+    let shared_status = git_in(&shared_dir, &["status", "--porcelain"]);
+    assert!(
+        shared_status.contains("?? untracked_note.txt"),
+        "canonical index must remain untouched, status={shared_status:?}"
+    );
+
+    // Review runs immediately with ScriptedProvider's default WorkspaceWrite approval pause —
+    // inspect the live disposable snapshot AND exercise MCP `tools/list` + `read_task_diff`!
+    let rev_att = rev_snap.attempts[0].attempt_id.clone();
+    let rev_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let rev_rr = rev_paused.pending_requests[0].runtime_request_id.clone();
+
+    let snapshot_dir = task_root.join("review-snapshots").join(&rev_conv_id);
+    assert!(snapshot_dir.is_dir());
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("api/checkpointed.txt")).unwrap(),
+        "checkpointed-v1\n"
+    );
+    assert!(
+        !snapshot_dir.join("api/HALF_WRITTEN.txt").exists(),
+        "locked repo's half-written file must NEVER leak into review snapshot"
+    );
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("web/manual_commit.txt")).unwrap(),
+        "clean-manual-commit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("shared/README.md")).unwrap(),
+        "# shared\ndirty-manual-edit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("shared/untracked_note.txt")).unwrap(),
+        "untracked-manual-file\n"
+    );
+
+    // Verify `task_review` holds NO canonical repo write locks and wrote NO attempt_checkpoints.
+    let task_during_rev = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        task_during_rev
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "web")
+            .unwrap()
+            .write_lock_attempt_id,
+        ""
+    );
+    assert_eq!(
+        task_during_rev
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "shared")
+            .unwrap()
+            .write_lock_attempt_id,
+        ""
+    );
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    assert!(ws_db.list_attempt_checkpoints(&rev_att).unwrap().is_empty());
+
+    // Exercise MCP `tools/list` and `read_task_diff` on the live `task_review` attempt!
+    let (_, rev_tok) = harness.mcp.active_endpoint_for_attempt(&rev_att).unwrap();
+    let (_, rev_tools_body) = mcp_post_json(
+        mcp_addr,
+        &rev_tok,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let rev_tool_names: Vec<&str> = rev_tools_body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(rev_tool_names, vec!["read_task_diff"]);
+
+    let (diff_status, diff_body) = mcp_post_json(
+        mcp_addr,
+        &rev_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "read_task_diff", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(diff_status, 200);
+    assert_eq!(diff_body["result"]["isError"], false);
+    let diff_sc = &diff_body["result"]["structuredContent"];
+    let diff_repos = diff_sc["repos"].as_array().unwrap();
+    assert_eq!(diff_repos.len(), 3);
+    let api_diff = diff_repos.iter().find(|r| r["repo_name"] == "api").unwrap();
+    assert!(
+        api_diff["unified_patch"]
+            .as_str()
+            .unwrap()
+            .contains("checkpointed-v1")
+    );
+    assert!(
+        !api_diff["unified_patch"]
+            .as_str()
+            .unwrap()
+            .contains("HALF_WRITTEN")
+    );
+    let web_diff = diff_repos.iter().find(|r| r["repo_name"] == "web").unwrap();
+    assert!(
+        web_diff["unified_patch"]
+            .as_str()
+            .unwrap()
+            .contains("clean-manual-commit")
+    );
+    let shared_diff = diff_repos
+        .iter()
+        .find(|r| r["repo_name"] == "shared")
+        .unwrap();
+    assert!(
+        shared_diff["unified_patch"]
+            .as_str()
+            .unwrap()
+            .contains("untracked-manual-file")
+    );
+
+    // Approve & finish the review turn -> snapshot working dir MUST be deleted while review refs
+    // remain intact and `task_main` receives `review_started` + `review_completed` cards!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-rev-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rev_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    assert!(
+        !snapshot_dir.exists(),
+        "disposable review snapshot working dir must be deleted after confirmed stop"
+    );
+    // Review refs are RETAINED until task archive/delete!
+    assert_eq!(git_in(&web_dir, &["rev-parse", web_ref]), web_manual_head);
+    assert_eq!(
+        git_in(&shared_dir, &["rev-parse", shared_ref]),
+        shared_pin["pinned_oid"].as_str().unwrap()
+    );
+
+    let main_after = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert!(main_after.items.iter().any(|i| i.kind == "review_started"));
+    assert!(
+        main_after
+            .items
+            .iter()
+            .any(|i| i.kind == "review_completed")
+    );
+
+    // Release the paused child holding `api`.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-lock-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: lock_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &lock_child,
+        &lock_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Subcheck: locked repo with NO prior completed checkpoint pins strictly to `base_oid`!
+    let task2 = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-pin-task2".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Locked without checkpoint".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task2_id = task2.summary.unwrap().task_id;
+    let task2_main = task2.main_conversation_id;
+    let task2_api = task2
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "api")
+        .unwrap()
+        .clone();
+    let t2_lock = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-t2-lock".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: task2_main.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "t2-hold".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold".to_owned(),
+                    detail: "Hold".to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Hold task2".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let t2_att = t2_lock.attempt.unwrap().attempt_id;
+    let t2_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &task2_main,
+        &t2_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let t2_rr = t2_snap.pending_requests[0].runtime_request_id.clone();
+
+    let rev2 = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-rev2".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task2_id.clone(),
+            prompt: "Review locked without checkpoint".to_owned(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap();
+    let rev2_snap = rev2.conversation.unwrap();
+    let rev2_sum = rev2_snap.summary.unwrap();
+    let rev2_manifest: serde_json::Value =
+        serde_json::from_str(&rev2_sum.pinned_refs_json).unwrap();
+    assert_eq!(
+        rev2_manifest[&task2_api.workspace_repo_id]["pinned_oid"],
+        task2_api.base_oid
+    );
+    assert_eq!(
+        rev2_manifest[&task2_api.workspace_repo_id]["pin_source"],
+        "base"
+    );
+    assert_eq!(
+        rev2_manifest[&task2_api.workspace_repo_id]["locked_at_pin"],
+        true
+    );
+    assert_eq!(
+        rev2_manifest[&task2_api.workspace_repo_id]["modified"],
+        false
+    );
+    assert_eq!(
+        rev2_manifest[&task2_api.workspace_repo_id]["targeted"],
+        true
+    );
+    // Unchanged sibling repos are STILL present in manifest for full-layout builds (`../shared`)!
+    assert_eq!(rev2_manifest.as_object().unwrap().len(), 3);
+
+    // Cleanly cancel rev2 and finish task2_main.
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-m29-rev2-cancel".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: rev2_snap.attempts[0].attempt_id.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev2_sum.conversation_id,
+        &rev2_snap.attempts[0].attempt_id,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-t2-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: t2_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &task2_main,
+        &t2_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Protective review refs on clean `web`/`shared` in task2 must NOT trigger false cleanup
+    // local-commit warnings when archiving task2!
+    let warn_check = harness
+        .workspaces
+        .archive_task(CleanupTaskRequest {
+            command_id: "cmd-m29-t2-arch-1".to_owned(),
+            workspace_id: ws_id,
+            task_id: task2_id,
+            confirm: false,
+        })
+        .unwrap();
+    assert!(
+        warn_check.warnings.is_empty(),
+        "refs/devcroft/reviews/* must not cause false local-commit cleanup warnings, got {:?}",
+        warn_check.warnings
+    );
+
+    harness.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.unwrap();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-fup-ws".to_owned(),
+            profile_id,
+            name: "M2.9 Followup WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-fup-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Follow-up rematerialization".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let task_root = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+    let api_dir = task_root.join("repos/api");
+    let web_dir = task_root.join("repos/web");
+    let web_base_oid = task
+        .repos
+        .iter()
+        .find(|r| r.repo_name == "web")
+        .unwrap()
+        .base_oid
+        .clone();
+
+    // Clean manual commit in `web` + dirty edit in `api`.
+    fs::write(web_dir.join("feature.txt"), "original-manual-commit-v1\n").unwrap();
+    git_in(&web_dir, &["add", "feature.txt"]);
+    git_in(&web_dir, &["commit", "-m", "manual v1"]);
+    fs::write(api_dir.join("dirty.txt"), "original-dirty-v1\n").unwrap();
+
+    // Turn 1: start review and let it complete.
+    let started = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-fup-start".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Initial review pass".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let rev_snap = started.conversation.unwrap();
+    let rev_conv_id = rev_snap.summary.unwrap().conversation_id;
+    let att1_id = rev_snap.attempts[0].attempt_id.clone();
+    let paused1 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &att1_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-fup-ans1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: paused1.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &att1_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    let snapshot_dir = task_root.join("review-snapshots").join(&rev_conv_id);
+    assert!(!snapshot_dir.exists());
+
+    // Now heavily mutate canonical `web` (reset back to base + new commit + aggressive git gc)
+    // and revert/replace `api` — ONLY `refs/devcroft/reviews/<conv_id>/*` retain the pinned trees!
+    git_in(&web_dir, &["reset", "--hard", &web_base_oid]);
+    fs::write(web_dir.join("feature.txt"), "completely-rewritten-v2\n").unwrap();
+    git_in(&web_dir, &["add", "feature.txt"]);
+    git_in(&web_dir, &["commit", "-m", "rewritten v2"]);
+    git_in(&web_dir, &["gc", "--prune=now"]);
+
+    fs::remove_file(api_dir.join("dirty.txt")).unwrap();
+    fs::write(api_dir.join("different.txt"), "post-review-api-change\n").unwrap();
+    git_in(&api_dir, &["gc", "--prune=now"]);
+
+    // EnqueueWork with non-empty `target_repos` on `task_review` must be rejected.
+    let bad_target = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-fup-bad-target".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: rev_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: "{}".to_owned(),
+            prompt: "Should reject target_repos".to_owned(),
+            target_repos: vec!["api".to_owned()],
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_target, HostError::InvalidArgument(_)));
+
+    // Turn 2: follow-up prompt on `task_review` MUST cleanly re-materialize the EXACT original
+    // pinned manifest (including `web` v1, `api` dirty v1, and sibling `shared`)!
+    let fup = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-fup-turn2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: rev_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "fup-pause".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold Turn 2".to_owned(),
+                    detail: "Inspect rematerialized snapshot".to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                write_files: vec![ScriptFileWrite {
+                    rel_path: "api/reviewer_scratch.txt".to_owned(),
+                    content: "disposable-build-artifact\n".to_owned(),
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Double check web and api".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att2_id = fup.attempt.unwrap().attempt_id;
+    let paused2 = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &att2_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    assert!(snapshot_dir.is_dir());
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("web/feature.txt")).unwrap(),
+        "original-manual-commit-v1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("api/dirty.txt")).unwrap(),
+        "original-dirty-v1\n"
+    );
+    assert!(!snapshot_dir.join("api/different.txt").exists());
+    assert!(snapshot_dir.join("shared/README.md").is_file());
+
+    // `read_task_diff` on Turn 2 still returns the original pinned diff!
+    let (_, rev_tok2) = harness.mcp.active_endpoint_for_attempt(&att2_id).unwrap();
+    let (_, diff2) = mcp_post_json(
+        mcp_addr,
+        &rev_tok2,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "read_task_diff", "arguments": { "repo": "web" } }
+        }),
+    )
+    .await;
+    assert_eq!(diff2["result"]["isError"], false);
+    assert!(
+        diff2["result"]["structuredContent"]["repos"][0]["unified_patch"]
+            .as_str()
+            .unwrap()
+            .contains("original-manual-commit-v1")
+    );
+
+    // Finish Turn 2 -> reviewer scratch file never touched canonical `api/`, and snapshot dir is
+    // removed again!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-fup-ans2".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: paused2.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    assert!(!snapshot_dir.exists());
+    assert!(!api_dir.join("reviewer_scratch.txt").exists());
+    harness.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-rec-ws".to_owned(),
+            profile_id,
+            name: "M2.9 Recovery WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-rec-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Orphan & uncertain review recovery".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let task_root = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+    fs::write(task_root.join("repos/api/edit.txt"), "dirty-for-review\n").unwrap();
+
+    // Start a review and let it pause, then simulate host crash before PID persistence (forcing
+    // recovery into `uncertain` so its snapshot dir MUST be retained across restart!).
+    let started = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-rec-start".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Uncertain review".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let rev_snap = started.conversation.unwrap();
+    let rev_conv_id = rev_snap.summary.unwrap().conversation_id;
+    let rev_att_id = rev_snap.attempts[0].attempt_id.clone();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    let live_snap_dir = task_root.join("review-snapshots").join(&rev_conv_id);
+    assert!(live_snap_dir.is_dir());
+
+    // Plant two orphaned directories under `review-snapshots/`: an abandoned conversation snapshot
+    // and an interrupted `.snapshot-staging` directory.
+    let orphan_conv_dir = task_root
+        .join("review-snapshots")
+        .join("conv-orphaned-review");
+    let orphan_staging_dir = task_root
+        .join("review-snapshots")
+        .join(".snapshot-interrupted-123");
+    fs::create_dir_all(&orphan_conv_dir).unwrap();
+    fs::write(orphan_conv_dir.join("stale.txt"), "orphan\n").unwrap();
+    fs::create_dir_all(&orphan_staging_dir).unwrap();
+    fs::write(orphan_staging_dir.join("partial.txt"), "staging\n").unwrap();
+
+    // Simulate host crash while the review attempt is `running` with unknown PID -> restart
+    // recovers it as `uncertain`, retains `live_snap_dir`, and sweeps BOTH orphan directories!
+    let ws_db = harness.registry.open(&ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE attempts SET status = 'running', process_pid = NULL WHERE attempt_id = ?1",
+                rusqlite::params![rev_att_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let restarted = harness.restart();
+    let after_restart = restarted
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: rev_conv_id.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        after_restart.attempts[0].status,
+        AttemptStatus::Uncertain as i32
+    );
+    assert!(
+        !orphan_conv_dir.exists(),
+        "startup orphan reconciliation must remove orphaned review snapshot dirs"
+    );
+    assert!(
+        !orphan_staging_dir.exists(),
+        "startup orphan reconciliation must remove interrupted .snapshot-* staging dirs"
+    );
+    assert!(
+        live_snap_dir.is_dir(),
+        "uncertain review attempt must retain its snapshot dir until ResolveUncertainAttempt"
+    );
+
+    // ResolveUncertainAttempt removes `live_snap_dir`, retains `refs/devcroft/reviews/*`, and
+    // lets a follow-up review turn re-materialize cleanly!
+    restarted
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-m29-rec-resolve".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            attempt_id: rev_att_id,
+            resolution: "interrupted".to_owned(),
+            note: "confirmed dead".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        !live_snap_dir.exists(),
+        "ResolveUncertainAttempt must remove the uncertain review snapshot dir"
+    );
+
+    let rev_ref = format!("refs/devcroft/reviews/{rev_conv_id}/api");
+    assert!(!git_in(&task_root.join("repos/api"), &["rev-parse", &rev_ref]).is_empty());
+
+    let fup = restarted
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-rec-fup".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: rev_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                chunks: vec![ScriptChunk {
+                    text: "Follow-up after uncertain resolution".to_owned(),
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Follow-up after resolve".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let att2_id = fup.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &restarted,
+        &ws_id,
+        &rev_conv_id,
+        &att2_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    assert!(!live_snap_dir.exists());
+    restarted.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_history() {
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.unwrap();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-mcp-ws".to_owned(),
+            profile_id,
+            name: "M2.9 MCP WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-mcp-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "MCP Start Review".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let main_conv_id = task.main_conversation_id;
+
+    // Seed `task_main` with a secret implementation message that MUST NEVER leak into `task_review`.
+    let main_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-mcp-main1".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "main-hold-mcp".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold main".to_owned(),
+                    detail: "Wait while MCP start_review runs".to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "IMPL_SECRET_HISTORY_DO_NOT_LEAK".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att = main_enq.attempt.unwrap().attempt_id;
+    let main_snap = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
+    let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
+
+    // Call `start_review` via MCP while `task_main` is STILL active (holding all locks)!
+    let review_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "Independent parallel review finished cleanly.".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let (status, body) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "start_review",
+                "arguments": {
+                    "title": "Parallel Security Review",
+                    "prompt": "Check api invariants",
+                    "target_repos": ["api"],
+                    "options_json": review_opts,
+                    "tool_call_id": "tc-m29-rev-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["isError"], false);
+    let sc = &body["result"]["structuredContent"];
+    let rev_conv_id = sc["review_conversation_id"].as_str().unwrap().to_owned();
+    let rev_att_id = sc["attempt_id"].as_str().unwrap().to_owned();
+    assert_eq!(sc["deduplicated"], false);
+
+    // Replay same `tool_call_id` -> deduplicated = true.
+    let (_, replay_body) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "start_review",
+                "arguments": {
+                    "title": "Parallel Security Review",
+                    "prompt": "Check api invariants",
+                    "target_repos": ["api"],
+                    "options_json": review_opts,
+                    "tool_call_id": "tc-m29-rev-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(replay_body["result"]["isError"], false);
+    assert_eq!(
+        replay_body["result"]["structuredContent"]["deduplicated"],
+        true
+    );
+
+    // Conflicting arguments with same `tool_call_id` -> command_conflict!
+    let (_, conflict_body) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "start_review",
+                "arguments": {
+                    "title": "Different Review",
+                    "prompt": "Different prompt",
+                    "tool_call_id": "tc-m29-rev-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(conflict_body["result"]["isError"], true);
+    assert_eq!(
+        conflict_body["result"]["structuredContent"]["error"]["code"],
+        "command_conflict"
+    );
+
+    // Review MUST complete IN PARALLEL while `task_main` is STILL paused on approval!
+    let rev_done = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_conv_id,
+        &rev_att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    assert!(
+        !rev_done
+            .items
+            .iter()
+            .any(|item| item.content.contains("IMPL_SECRET_HISTORY_DO_NOT_LEAK")),
+        "task_review must start with zero implementation history"
+    );
+    let main_still_waiting = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            limit: 50,
+            before_item_seq: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        main_still_waiting.attempts[0].status,
+        AttemptStatus::WaitingForInput as i32
+    );
+
+    // Release `task_main` cleanly.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-mcp-main-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_rr,
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admission() {
+    use std::sync::mpsc;
+
+    let harness = HostHarness::new();
+    let mcp_addr = harness.mcp.start().await.unwrap();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-rev-p2-ws".to_owned(),
+            profile_id,
+            name: "M2.9 Retry Admission WS".to_owned(),
+            clone_urls: urls,
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-rev-p2-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Retry admission task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+    let task_root = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id);
+
+    // Subtest A: Drop the StartReview RPC future while its blocking worker is active ->
+    // host-owned execution still finishes persisting AND admitting the review, and retrying with
+    // the exact same command_id returns the admitted review cleanly!
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    harness
+        .orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            inside_start_review_worker: Some(Arc::new(move |cmd_id| {
+                if cmd_id == "cmd-m29-drop-rpc" {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                }
+            })),
+            ..OrchestratorTestHooks::default()
+        })));
+
+    let threads_for_drop = Arc::clone(&harness.threads);
+    let drop_req = StartReviewRequest {
+        command_id: "cmd-m29-drop-rpc".to_owned(),
+        workspace_id: ws_id.clone(),
+        task_id: task_id.clone(),
+        prompt: "Drop mid-pinning".to_owned(),
+        provider_instance_id: scripted_pi.clone(),
+        model: "scripted".to_owned(),
+        effort: String::new(),
+        target_repos: Vec::new(),
+    };
+    let rpc_handle = tokio::spawn(async move { threads_for_drop.start_review(drop_req).await });
+
+    // Wait until the blocking worker is actively executing, then abort/drop the caller RPC task!
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("start_review worker should enter hook")
+        .expect("hook channel closed unexpectedly");
+    rpc_handle.abort();
+    let _ = rpc_handle.await;
+
+    // Release the worker and clear hooks.
+    release_tx.send(()).unwrap();
+    harness.orchestrator.set_test_hooks(None);
+
+    // Retry with the exact same `command_id` -> deduplicated = true AND review is admitted (NOT stranded)!
+    let retried_after_drop = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-drop-rpc".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Drop mid-pinning".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(retried_after_drop.deduplicated);
+    let drop_conv = retried_after_drop.conversation.unwrap();
+    let drop_conv_id = drop_conv.summary.unwrap().conversation_id;
+    assert!(
+        !drop_conv.attempts.is_empty(),
+        "dropped StartReview must not strand review in queued"
+    );
+    let drop_att_id = drop_conv.attempts[0].attempt_id.clone();
+    let drop_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &drop_conv_id,
+        &drop_att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-drop-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: drop_paused.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &drop_conv_id,
+        &drop_att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Subtest B: Recoverable snapshot-preparation failure on gRPC `StartReview` ->
+    // first call fails honestly (leaving the review persisted as `queued`), then after repairing
+    // the filesystem, retrying the EXACT SAME `command_id` resumes admission and succeeds!
+    let snapshots_parent = task_root.join("review-snapshots");
+    if snapshots_parent.exists() {
+        fs::remove_dir_all(&snapshots_parent).unwrap();
+    }
+    fs::write(&snapshots_parent, "block-directory-creation\n").unwrap();
+
+    let prep_err = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-prep-fail-rpc".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Recoverable prep failure".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(prep_err, HostError::FailedPrecondition(_)),
+        "expected FailedPrecondition on snapshot prep failure, got {prep_err:?}"
+    );
+
+    // Repair filesystem and retry with the EXACT SAME `command_id`!
+    fs::remove_file(&snapshots_parent).unwrap();
+    let recovered_rpc = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-prep-fail-rpc".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Recoverable prep failure".to_owned(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(recovered_rpc.deduplicated);
+    let rec_conv = recovered_rpc.conversation.unwrap();
+    let rec_conv_id = rec_conv.summary.unwrap().conversation_id;
+    assert_eq!(
+        rec_conv.attempts.len(),
+        1,
+        "retrying StartReview after prep repair MUST resume admission of the queued request"
+    );
+    let rec_att_id = rec_conv.attempts[0].attempt_id.clone();
+    let rec_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rec_conv_id,
+        &rec_att_id,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-prep-rpc-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rec_paused.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rec_conv_id,
+        &rec_att_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Subtest C: Same recoverable preparation failure on MCP `start_review` ->
+    // first call returns `isError: true` (never silently swallowing prep errors), and retrying
+    // with the EXACT SAME `tool_call_id` after repair resumes admission and succeeds!
+    let main_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-prep-mcp-main".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "hold-mcp-prep".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold".to_owned(),
+                    detail: "Hold".to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Hold main for MCP prep failure retry".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att = main_enq.attempt.unwrap().attempt_id;
+    let main_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
+
+    if snapshots_parent.exists() {
+        fs::remove_dir_all(&snapshots_parent).unwrap();
+    }
+    fs::write(&snapshots_parent, "block-mcp-snapshot\n").unwrap();
+
+    let review_opts = serde_json::to_string(&ScriptSpec {
+        ack_delay_ms: 5,
+        chunks: vec![ScriptChunk {
+            text: "MCP review recovered on retry".to_owned(),
+            delay_ms: 0,
+        }],
+        ..ScriptSpec::default()
+    })
+    .unwrap();
+    let (_, mcp_fail) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "start_review",
+                "arguments": {
+                    "prompt": "MCP prep failure test",
+                    "options_json": review_opts,
+                    "tool_call_id": "tc-m29-prep-fail-mcp"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        mcp_fail["result"]["isError"], true,
+        "MCP start_review must propagate snapshot prep errors instead of swallowing them"
+    );
+
+    // Repair filesystem and retry the EXACT SAME `tool_call_id`!
+    fs::remove_file(&snapshots_parent).unwrap();
+    let (_, mcp_retry) = mcp_post_json(
+        mcp_addr,
+        &main_tok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "start_review",
+                "arguments": {
+                    "prompt": "MCP prep failure test",
+                    "options_json": review_opts,
+                    "tool_call_id": "tc-m29-prep-fail-mcp"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mcp_retry["result"]["isError"], false);
+    let sc = &mcp_retry["result"]["structuredContent"];
+    assert_eq!(sc["deduplicated"], true);
+    let mcp_rev_conv = sc["review_conversation_id"].as_str().unwrap().to_owned();
+    let mcp_rev_att = sc["attempt_id"]
+        .as_str()
+        .expect("MCP start_review retry must admit and return attempt_id")
+        .to_owned();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &mcp_rev_conv,
+        &mcp_rev_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-prep-mcp-main-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_paused.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn m2_9_review_pending_sibling_from_add_workspace_repo_during_root_writable_turn() {
+    let harness = HostHarness::new();
+    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
+
+    // Create workspace with 2 repos (`api`, `web`) first; `shared` will be added while a
+    // root-writable `task_main` turn is active!
+    let ws = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-m29-pend-ws".to_owned(),
+            profile_id,
+            name: "M2.9 Pending Sibling WS".to_owned(),
+            clone_urls: urls[..2].to_vec(),
+            routing_rules_json: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.unwrap().workspace_id;
+    let task = harness
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-m29-pend-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Pending sibling task".to_owned(),
+            source_chat_id: String::new(),
+            source_attempt_id: String::new(),
+            base_pins: Vec::new(),
+            artifact_ids: Vec::new(),
+            initial_prompt: String::new(),
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let main_conv_id = task.main_conversation_id;
+
+    // Start a live root-writable `task_main` turn (holds locks on all current repos).
+    let main_enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-m29-pend-main".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: main_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::to_string(&ScriptSpec {
+                ack_delay_ms: 5,
+                requests: vec![ScriptRequest {
+                    native_request_id: "pend-hold".to_owned(),
+                    kind: "permission".to_owned(),
+                    title: "Hold root lease".to_owned(),
+                    detail: "Keep root lease active while AddWorkspaceRepo defers shared"
+                        .to_owned(),
+                    options: vec!["approve".to_owned()],
+                    duplicate_once: false,
+                    delay_ms: 0,
+                }],
+                ..ScriptSpec::default()
+            })
+            .unwrap(),
+            prompt: "Hold root lease".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let main_att = main_enq.attempt.unwrap().attempt_id;
+    let main_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    // AddWorkspaceRepo(`shared`) while root-writable turn is active -> `shared` stays `pending`!
+    harness
+        .workspaces
+        .add_repo(AddWorkspaceRepoRequest {
+            command_id: "cmd-m29-pend-add-shared".to_owned(),
+            workspace_id: ws_id.clone(),
+            clone_url: urls[2].clone(),
+        })
+        .unwrap();
+    let task_during = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        task_during
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "shared")
+            .unwrap()
+            .checkout_phase,
+        "pending"
+    );
+
+    // Starting a review while sibling `shared` is still `pending` MUST fail cleanly — both with
+    // no explicit targets AND when targeting only `api` — rather than persisting a partial manifest!
+    for (cmd_id, targets) in [
+        ("cmd-m29-pend-rev-all", Vec::new()),
+        ("cmd-m29-pend-rev-api", vec!["api".to_owned()]),
+    ] {
+        let err = harness
+            .threads
+            .start_review(StartReviewRequest {
+                command_id: cmd_id.to_owned(),
+                workspace_id: ws_id.clone(),
+                task_id: task_id.clone(),
+                prompt: "Should reject while sibling pending".to_owned(),
+                provider_instance_id: scripted_pi.clone(),
+                model: "scripted".to_owned(),
+                effort: String::new(),
+                target_repos: targets,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HostError::FailedPrecondition(_)),
+            "StartReview must reject while sibling checkout is pending, got {err:?}"
+        );
+    }
+
+    // Confirm zero partial `task_review` conversations were persisted!
+    let task_no_partial = harness
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    assert!(task_no_partial.review_conversations.is_empty());
+
+    // Finish the root-writable `task_main` turn -> `shared` auto-materializes to `ready`!
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-pend-main-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: main_paused.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &main_conv_id,
+        &main_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Now calling `StartReview` (even reusing the same command_id!) succeeds and includes ALL 3
+    // repositories (`api`, `web`, AND `shared`) in `pinned_refs_json` and the snapshot!
+    let started = harness
+        .threads
+        .start_review(StartReviewRequest {
+            command_id: "cmd-m29-pend-rev-api".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+            prompt: "Full layout after pending sibling materialized".to_owned(),
+            provider_instance_id: scripted_pi,
+            model: "scripted".to_owned(),
+            effort: String::new(),
+            target_repos: vec!["api".to_owned()],
+        })
+        .await
+        .unwrap();
+    assert!(!started.deduplicated);
+    let rev_snap = started.conversation.unwrap();
+    let rev_sum = rev_snap.summary.unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&rev_sum.pinned_refs_json).unwrap();
+    let mut repo_names: Vec<&str> = manifest
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v["repo_name"].as_str().unwrap())
+        .collect();
+    repo_names.sort();
+    assert_eq!(repo_names, vec!["api", "shared", "web"]);
+
+    let rev_att = rev_snap.attempts[0].attempt_id.clone();
+    let rev_paused = wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_sum.conversation_id,
+        &rev_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let snapshot_dir = harness
+        .data_root
+        .join("workspaces")
+        .join(&ws_id)
+        .join("tasks")
+        .join(&task_id)
+        .join("review-snapshots")
+        .join(&rev_sum.conversation_id);
+    assert!(snapshot_dir.join("api/README.md").is_file());
+    assert!(snapshot_dir.join("web/README.md").is_file());
+    assert!(snapshot_dir.join("shared/README.md").is_file());
+
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m29-pend-rev-ans".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: rev_paused.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &ws_id,
+        &rev_sum.conversation_id,
+        &rev_att,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    harness.mcp.shutdown();
 }

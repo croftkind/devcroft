@@ -855,11 +855,13 @@ impl ThreadService for ThreadServiceImpl {
 
     async fn start_review(
         &self,
-        _request: Request<StartReviewRequest>,
+        request: Request<StartReviewRequest>,
     ) -> Result<Response<StartReviewResponse>, Status> {
-        Err(Status::unimplemented(
-            "StartReview is scheduled for Milestone 2 task 2.9",
-        ))
+        self.manager
+            .start_review(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn answer_request(
