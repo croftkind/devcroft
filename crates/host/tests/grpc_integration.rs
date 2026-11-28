@@ -12,16 +12,17 @@ use devcroft_next_protocol::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CleanupTaskRequest,
         CloseTerminalRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
         CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
-        FileScope, GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest,
-        GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
-        GetWorkspaceRequest, HealthRequest, ListConversationsRequest, ListFilesRequest,
-        ListInboxRequest, ListProfilesRequest, ListProviderModelsRequest, ListTerminalsRequest,
-        ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput,
-        ProviderKind, ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-        RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+        FileScope, GetArtifactRequest, GetConversationRequest, GetDataDirectoryRequest,
+        GetProfileRequest, GetTaskDiffRequest, GetTaskRequest, GetUsageSummaryRequest,
+        GetWorkspaceChatDriftRequest, GetWorkspaceRequest, HealthRequest, ListArtifactsRequest,
+        ListConversationsRequest, ListFilesRequest, ListInboxRequest, ListProfilesRequest,
+        ListProviderModelsRequest, ListTerminalsRequest, ListWorkspacesRequest,
+        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
+        ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
         SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode,
         TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpdateTaskStateRequest,
-        UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+        UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
         terminal_input::Payload as InputPayload, terminal_output::Payload as OutputPayload,
     },
 };
@@ -3727,6 +3728,189 @@ for line in sys.stdin:
     assert_eq!(ws_after.workspace_chats.len(), 1);
 
     stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let guard = ChildGuard(Some(child));
+    let profile_id = create_default_profile(&client, "Artifact Profile").await;
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let workspace_id = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "create-artifact-workspace".to_owned(),
+            profile_id,
+            name: "Artifact Workspace".to_owned(),
+            clone_urls,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut content = client.content_service();
+    let publish = UpsertArtifactRequest {
+        command_id: "publish-r1".to_owned(),
+        workspace_id: workspace_id.clone(),
+        title: "Status".to_owned(),
+        mime_type: "text/markdown".to_owned(),
+        summary: "Initial".to_owned(),
+        content: b"# Initial\n".to_vec(),
+        ..Default::default()
+    };
+    let first = content
+        .upsert_artifact(publish.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(first.rev, 1);
+    let change = UpsertArtifactRequest {
+        command_id: "publish-r2".to_owned(),
+        artifact_id: first.artifact_id.clone(),
+        title: "Current status".to_owned(),
+        summary: "Update".to_owned(),
+        content: b"# Current\n".to_vec(),
+        expected_rev: 1,
+        ..publish.clone()
+    };
+    let second = content
+        .upsert_artifact(change.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(second.rev, 2);
+    assert_ne!(first.storage_rel_path, second.storage_rel_path);
+    let stale = content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "publish-stale".to_owned(),
+            ..change.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+
+    let workspace_dir = fixture.root.join("workspaces").join(&workspace_id);
+    let artifact_dir = workspace_dir.join("artifacts").join(&first.artifact_id);
+    let db = rusqlite::Connection::open(workspace_dir.join("workspace.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_artifact_revision BEFORE INSERT ON artifact_revisions
+         BEGIN SELECT RAISE(ABORT, 'injected artifact commit failure'); END;",
+    )
+    .unwrap();
+    let third = UpsertArtifactRequest {
+        command_id: "publish-r3".to_owned(),
+        expected_rev: 2,
+        content: b"# Next\n".to_vec(),
+        ..change
+    };
+    assert_eq!(
+        content
+            .upsert_artifact(third.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Internal
+    );
+    db.execute_batch("DROP TRIGGER fail_artifact_revision;")
+        .unwrap();
+    drop(db);
+    assert_eq!(fs::read_dir(&artifact_dir).unwrap().count(), 3);
+    let staging = artifact_dir.join(".stage-interrupted");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("body"), b"partial").unwrap();
+    drop(guard);
+
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let mut content = client.content_service();
+    assert_eq!(fs::read_dir(&artifact_dir).unwrap().count(), 2);
+    let request = GetArtifactRequest {
+        workspace_id: workspace_id.clone(),
+        artifact_id: first.artifact_id.clone(),
+        rev: 1,
+    };
+    let reopened = content
+        .get_artifact(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(reopened.revision.unwrap(), first);
+    assert_eq!(reopened.artifact.unwrap().latest_rev, 2);
+    let latest = content
+        .get_artifact(GetArtifactRequest {
+            rev: 0,
+            ..request.clone()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(latest.revision.unwrap(), second);
+    let listed = content
+        .list_artifacts(ListArtifactsRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.artifacts, vec![latest.artifact.unwrap()]);
+
+    let replayed = content
+        .upsert_artifact(publish.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replayed.revision.unwrap(), first);
+    let conflict = content
+        .upsert_artifact(UpsertArtifactRequest {
+            content: b"different content".to_vec(),
+            ..publish
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), tonic::Code::InvalidArgument);
+    let retried = content
+        .upsert_artifact(third)
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(retried.rev, 3);
+    assert_eq!(retried.content, b"# Next\n");
+
+    let body_path = workspace_dir.join(&first.storage_rel_path);
+    let original = body_path.with_file_name("original-body");
+    fs::rename(&body_path, &original).unwrap();
+    let outside = fixture._temp.path().join("outside-artifact");
+    fs::write(&outside, b"outside artifact storage").unwrap();
+    std::os::unix::fs::symlink(&outside, &body_path).unwrap();
+    let symlink = content.get_artifact(request).await.unwrap_err();
+    assert_eq!(symlink.code(), tonic::Code::InvalidArgument);
+    fs::remove_file(&body_path).unwrap();
+    fs::rename(&original, &body_path).unwrap();
+    assert_eq!(fs::read(&body_path).unwrap(), first.content);
+
+    let invalid_body = content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "invalid-body".to_owned(),
+            workspace_id,
+            title: "Invalid body".to_owned(),
+            mime_type: "text/markdown".to_owned(),
+            content: vec![0xff],
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(invalid_body.code(), tonic::Code::InvalidArgument);
 }
 
 #[tokio::test]

@@ -97,6 +97,7 @@ message ListArtifactsResponse {
 message GetArtifactRequest {
   string workspace_id = 1;
   string artifact_id = 2;
+  // Zero selects the latest revision. Positive values select an exact revision.
   int32 rev = 3;
 }
 
@@ -114,6 +115,8 @@ message UpsertArtifactRequest {
   string summary = 6;
   bytes content = 7;
   string created_by_conversation_id = 8;
+  // Zero for creation. Updates must name the current revision.
+  int32 expected_rev = 9;
 }
 
 message LinkTaskArtifactRequest {

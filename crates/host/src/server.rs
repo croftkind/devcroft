@@ -170,6 +170,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
     if let Err(error) = workspace_manager.recover_interrupted_operations() {
         eprintln!("Recover interrupted workspace setup: {error:#}");
     }
+    if let Err(error) = content_manager.recover_artifact_storage() {
+        eprintln!("Recover artifact storage on startup: {error:#}");
+    }
     if let Err(error) = thread_manager.recover_attempts_on_startup() {
         eprintln!("Recover interrupted attempts on startup: {error:#}");
     }
@@ -1111,29 +1114,29 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
 
     async fn list_artifacts(
         &self,
-        _request: Request<ListArtifactsRequest>,
+        request: Request<ListArtifactsRequest>,
     ) -> Result<Response<ListArtifactsResponse>, Status> {
-        Err(Status::unimplemented(
-            "Artifacts are scheduled for Milestone 3",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.list_artifacts(&req))
+            .await
     }
 
     async fn get_artifact(
         &self,
-        _request: Request<GetArtifactRequest>,
+        request: Request<GetArtifactRequest>,
     ) -> Result<Response<GetArtifactResponse>, Status> {
-        Err(Status::unimplemented(
-            "Artifacts are scheduled for Milestone 3",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_artifact(&req))
+            .await
     }
 
     async fn upsert_artifact(
         &self,
-        _request: Request<UpsertArtifactRequest>,
+        request: Request<UpsertArtifactRequest>,
     ) -> Result<Response<GetArtifactResponse>, Status> {
-        Err(Status::unimplemented(
-            "Artifacts are scheduled for Milestone 3",
-        ))
+        let req = request.into_inner();
+        self.execute(move |manager| manager.upsert_artifact(req))
+            .await
     }
 
     async fn link_task_artifact(

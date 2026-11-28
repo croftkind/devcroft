@@ -27,6 +27,8 @@ use crate::{
     workspaces::WorkspaceManager,
 };
 
+mod artifacts;
+
 /// Optional test hooks allowing deterministic concurrency and crash-recovery tests of `SaveFile`.
 #[doc(hidden)]
 #[derive(Default)]
@@ -1351,7 +1353,13 @@ fn resolve_writable_file_path(
 }
 
 fn read_regular_file_nofollow(path: &Path) -> Result<Vec<u8>, HostError> {
-    let mut file = OpenOptions::new()
+    let mut buf = Vec::new();
+    open_regular_file_nofollow(path)?.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn open_regular_file_nofollow(path: &Path) -> Result<File, HostError> {
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
@@ -1367,9 +1375,7 @@ fn read_regular_file_nofollow(path: &Path) -> Result<Vec<u8>, HostError> {
             "path is not a regular file".to_owned(),
         ));
     }
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-    Ok(buf)
+    Ok(file)
 }
 
 fn read_existing_sha_on_disk(target_path: &Path) -> Result<Option<String>, HostError> {
