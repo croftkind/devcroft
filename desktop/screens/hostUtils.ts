@@ -57,6 +57,12 @@ export function formatRelativeTime(ms: number): string {
   return `${days}d`;
 }
 
+export const taskStatusColors: Record<TaskStatusLabel, string> = {
+  "To Do": "#a4a4b1",
+  "In Progress": "#7ea9f4",
+  Done: "#6ac999",
+};
+
 export function taskStateToLabel(userState: string): TaskStatusLabel {
   switch (userState) {
     case "in_progress":

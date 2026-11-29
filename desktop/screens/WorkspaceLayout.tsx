@@ -37,6 +37,7 @@ import {
   parseRoutingRules,
   shortSha,
   taskStateToLabel,
+  taskStatusColors,
   workspaceAccentColor,
   workspaceInitials,
   type TaskStatusLabel,
@@ -49,7 +50,7 @@ import {
   type SettingsSectionId,
 } from "./SettingsView";
 import { StartReviewDialog } from "./StartReviewDialog";
-import { TaskCleanupDialog } from "./TaskCleanupDialog";
+import { ConversationCleanupDialog, type CleanupTarget } from "./ConversationCleanupDialog";
 import { TaskDiff, type DiffModeOption } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
 import { TaskThreadStrip } from "./TaskThreadStrip";
@@ -59,7 +60,8 @@ import {
   primaryReviewShortSha,
 } from "./threadUiHelpers";
 import { WorkspaceConversation, type AddressReviewRequest, type TaskDraft } from "./WorkspaceConversation";
-import { WorkspaceChatArtifactSidebar, WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./WorkspaceInspector";
+import { WorkspaceChatStatusBar } from "./WorkspaceChatStatusBar";
+import { WorkspaceChatInspector, WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./WorkspaceInspector";
 import {
   defaultSelectionForInstances,
   effortToWire,
@@ -88,14 +90,11 @@ type SidebarEntry =
   | { kind: "task"; id: string; title: string; updatedAtMs: number; task: TaskSummaryDto }
   | { kind: "chat"; id: string; title: string; updatedAtMs: number; chat: ConversationSummaryDto };
 
-const statusColors: Record<TaskStatusLabel, string> = {
-  "To Do": "#a4a4b1",
-  "In Progress": "#7ea9f4",
-  Done: "#6ac999",
-};
 const shortcutClass = "rounded border border-[#303037] bg-[#202026] px-1 py-0.5 font-mono text-[10px] text-[#9595a1]";
 const sidebarRow = "min-w-0 gap-1 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-[#17171c] selected:border-[#36363f] selected:bg-[#19191f] focus-visible:border-[#729ce3]";
 const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#141418] px-2 hover:bg-[#232329] selected:bg-[#292632] focus-visible:border-[#819bf6]";
+const actionMenuClass = `${workspaceSurfaceClass} w-[166px] gap-0.5 rounded-xl p-1 shadow-2xl`;
+const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
 
 const taskTools = [
   { id: "diff", title: "Diff", icon: "code" },
@@ -251,7 +250,11 @@ export function WorkspaceLayout() {
   const createTaskOpen = signal(false);
   const createChildDialog = signal<{ preferAlternateProviderId?: string } | null>(null);
   const startReviewDialog = signal<{ targetRepos?: string[] } | null>(null);
-  const cleanupDialog = signal<{ mode: "archive" | "delete"; task: TaskSummaryDto } | null>(null);
+  const cleanupDialog = signal<(CleanupTarget & { workspaceId: string }) | null>(null);
+  const openTaskCleanup = (task: TaskSummaryDto, mode: "archive" | "delete") => {
+    const workspaceId = activeWorkspace()?.summary.workspaceId;
+    if (workspaceId) cleanupDialog.set({ kind: "task", workspaceId, id: task.taskId, title: task.title, mode });
+  };
   const newMenuOpen = signal(false);
   const taskTerminalOpen = signal(false);
   const taskTerminalHeight = signal<number | undefined>();
@@ -271,6 +274,7 @@ export function WorkspaceLayout() {
   let lastEventSeq = 0;
   let activeWorkspaceIdRef = "";
   let workspaceGen = 0;
+  let workspaceRefreshGen = 0;
   let taskGen = 0;
   let convGen = 0;
   let driftGen = 0;
@@ -368,6 +372,10 @@ export function WorkspaceLayout() {
     return page() === "threads" && entry?.kind === "chat" ? entry.chat.conversationId : "";
   });
   const chatArtifacts = computed(() => activeArtifacts().filter((artifact) => artifact.createdByConversationId === selectedChatId()));
+  const chatTasks = computed(() => {
+    const chatId = selectedChatId();
+    return chatId ? (activeWorkspace()?.tasks ?? []).filter((task) => task.sourceChatId === chatId) : [];
+  });
   const artifactIndexVisible = computed(() =>
     page() === "artifacts" || headerDialog() === "switcher" || (!!selectedChatId() && chatInspectorOpen()),
   );
@@ -507,11 +515,12 @@ export function WorkspaceLayout() {
   };
 
   const refreshWorkspace = async (workspaceId: string) => {
-    if (!workspaceId) return;
+    if (!workspaceId || activeWorkspaceIdRef !== workspaceId) return;
     const myWsGen = workspaceGen;
+    const myRefreshGen = ++workspaceRefreshGen;
     try {
       const ws = await WorkspaceHost.get(workspaceId);
-      if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== workspaceId) {
+      if (disposed || myRefreshGen !== workspaceRefreshGen || myWsGen !== workspaceGen || activeWorkspaceIdRef !== workspaceId) {
         return;
       }
       activeWorkspace.set(ws);
@@ -521,10 +530,39 @@ export function WorkspaceLayout() {
           : [ws.summary, ...list],
       );
     } catch (err) {
-      if (!disposed && myWsGen === workspaceGen && activeWorkspaceIdRef === workspaceId) {
+      if (!disposed && myRefreshGen === workspaceRefreshGen && myWsGen === workspaceGen && activeWorkspaceIdRef === workspaceId) {
         actionError.set(err instanceof Error ? err.message : String(err));
       }
     }
+  };
+
+  const removeDeletedEntry = (workspaceId: string, kind: "task" | "chat", id: string) => {
+    const ws = activeWorkspace();
+    if (!ws || ws.summary.workspaceId !== workspaceId) return;
+    const removedSelection = selectedEntry()?.id === `${kind}:${id}`;
+    batch(() => {
+      if (removedSelection) {
+        taskGen += 1;
+        convGen += 1;
+        driftGen += 1;
+        selectedEntryId.set("");
+        activeTask.set(null);
+        activeTaskThreadId.set("");
+        taskMainSummary.set(null);
+        activeSnapshot.set(null);
+        chatDrift.set(null);
+        tool.set(undefined);
+        toolInitialRepoId.set(undefined);
+        diffInitialMode.set(undefined);
+        diffInitialAttemptId.set(undefined);
+        actionError.set("");
+      }
+      activeWorkspace.set(kind === "task"
+        ? { ...ws, tasks: ws.tasks.filter((task) => task.taskId !== id) }
+        : { ...ws, workspaceChats: ws.workspaceChats.filter((chat) => chat.conversationId !== id) });
+      artifactVersion.update((n) => n + 1);
+    });
+    void refreshWorkspace(workspaceId);
   };
 
   const resnapshotWorkspace = (wsId: string) => {
@@ -565,6 +603,20 @@ export function WorkspaceLayout() {
       resnapshotWorkspace(wsId);
       void subscribeWorkspaceEvents(wsId, 0);
       return;
+    }
+
+    if (env.kind === "task_deleted" || env.kind === "workspace_chat_deleted") {
+      try {
+        const kind = env.kind === "task_deleted" ? "task" : "chat";
+        const payload = JSON.parse(env.payloadJson) as { task_id?: string; conversation_id?: string };
+        const id = kind === "task" ? payload.task_id : payload.conversation_id;
+        if (id) {
+          removeDeletedEntry(wsId, kind, id);
+          return;
+        }
+      } catch {
+        // Fall through to refreshing the workspace when the event has no usable ID.
+      }
     }
 
     if (env.kind === "text_delta") {
@@ -1564,7 +1616,6 @@ export function WorkspaceLayout() {
         toolActivity={toolActivityByConv()[convId] ?? ""}
         actionBusy={actionBusy()}
         actionError={actionError()}
-        chatDrift={snap.summary.kind === "workspace_chat" ? chatDrift() : null}
         taskRepos={currentTask?.repos}
         taskDescription={mainTask?.description}
         onSaveTaskDescription={editableTask ? (value) => saveTaskDescription(workspaceId, editableTask.summary.taskId, value) : undefined}
@@ -1648,11 +1699,16 @@ export function WorkspaceLayout() {
             {threads.length > 1 && <Icon name="chevron" size={10} />}
           </MenuButton>}
         </View>
-        {snap && snap.summary.conversationId === conversationId && (chat || snap.summary.taskId === task?.summary.taskId)
-          ? renderConversation(artifactWorkspaceId(), snap, task, true)
-          : <Text class="px-3 py-3 text-[12px] text-[#9696a3]">
-              {actionError() || "Loading conversation…"}
-            </Text>}
+        {snap && snap.summary.conversationId === conversationId && (chat || snap.summary.taskId === task?.summary.taskId) ? (
+          <>
+            {chat && <WorkspaceChatStatusBar drift={chatDrift()} />}
+            {renderConversation(artifactWorkspaceId(), snap, task, true)}
+          </>
+        ) : (
+          <Text class="px-3 py-3 text-[12px] text-[#9696a3]">
+            {actionError() || "Loading conversation…"}
+          </Text>
+        )}
       </View>
     );
   };
@@ -2061,22 +2117,46 @@ export function WorkspaceLayout() {
                     )}
                     {isTaskSelected() && currentTask && (
                       <>
-                        <MenuButton
-                          accessibilityLabel="Task status"
-                          class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2"
-                          items={(["To Do", "In Progress", "Done"] as const).map((status) => ({
-                            id: status,
-                            label: status,
-                            checked: status === taskStateToLabel(currentTask.summary.userState),
-                          }))}
-                          onSelect={({ id }) => void updateTaskStatus(id as TaskStatusLabel)}
+                        <Menu
+                          offset={3}
+                          popupClass={actionMenuClass}
+                          trigger={
+                            <View role="button" accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2">
+                              <StatusDot color={taskStatusColors[taskStateToLabel(currentTask.summary.userState)]} />
+                              {windowSize().width >= 675 && (
+                                <Text class="text-[10px] text-[#d6d6de]">{taskStateToLabel(currentTask.summary.userState)}</Text>
+                              )}
+                              <Icon name="chevron" size={10} />
+                            </View>
+                          }
                         >
-                          <StatusDot color={statusColors[taskStateToLabel(currentTask.summary.userState)]} />
-                          {windowSize().width >= 675 && (
-                            <Text class="text-[10px] text-[#d6d6de]">{taskStateToLabel(currentTask.summary.userState)}</Text>
-                          )}
-                          <Icon name="chevron" size={10} />
-                        </MenuButton>
+                          <Text class="px-2 py-1 text-[10px] font-medium uppercase text-[#8e8e9c]">Status</Text>
+                          {(["To Do", "In Progress", "Done"] as const).map((status) => {
+                            const selected = status === taskStateToLabel(currentTask.summary.userState);
+                            return (
+                              <MenuItem
+                                accessibilityLabel={status}
+                                checked={selected}
+                                role="menuitemradio"
+                                class={`${actionMenuItemClass} ${selected ? "bg-[#1d1d23]" : ""}`}
+                                onSelect={() => void updateTaskStatus(status)}
+                              >
+                                <StatusDot color={taskStatusColors[status]} />
+                                <Text class={`flex-1 text-[12px] ${selected ? "text-[#f1f1f5]" : "text-[#aaaab8]"}`}>{status}</Text>
+                                {selected && <Icon name="check" size={12} color="#69c7a0" />}
+                              </MenuItem>
+                            );
+                          })}
+                          <View class="my-1 h-px bg-[#2a2a31]" />
+                          <MenuItem accessibilityLabel="Archive Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "archive")}>
+                            <Icon name="archive" size={13} color="#a2a2af" />
+                            <Text class="text-[12px] text-[#aaaab8]">Archive Task…</Text>
+                          </MenuItem>
+                          <MenuItem accessibilityLabel="Delete Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "delete")}>
+                            <Icon name="trash" size={13} color="#ef536b" />
+                            <Text class="text-[12px] text-[#ef536b]">Delete Task…</Text>
+                          </MenuItem>
+                        </Menu>
                         {windowSize().width >= 900 && currentTask.repos.filter((repo) => !!repo.writeLockAttemptId).map((repo) => (
                           <View
                             accessibilityLabel={`Active repo write lock: ${repo.repoName}`}
@@ -2093,14 +2173,41 @@ export function WorkspaceLayout() {
               }}
 
               {selectedChatId() && (
-                <IconButton
-                  label="Toggle chat artifacts"
-                  icon="panelRight"
-                  class="h-7 w-7"
-                  size={15}
-                  selected={chatInspectorOpen()}
-                  onPress={() => chatInspectorOverride.set(!chatInspectorOpen())}
-                />
+                <View class="shrink-0 flex-row items-center gap-1">
+                  <Menu
+                    align="end"
+                    offset={3}
+                    popupClass={actionMenuClass}
+                    trigger={
+                      <View role="button" accessibilityLabel="Chat actions" class="h-7 w-7 items-center justify-center rounded-md hover:bg-[#232329]">
+                        <Icon name="more" size={16} />
+                      </View>
+                    }
+                  >
+                    <MenuItem
+                      accessibilityLabel="Delete Chat…"
+                      class={actionMenuItemClass}
+                      onSelect={() => {
+                        const entry = selectedEntry();
+                        const workspaceId = activeWorkspace()?.summary.workspaceId;
+                        if (entry?.kind === "chat" && workspaceId) {
+                          cleanupDialog.set({ kind: "chat", workspaceId, id: entry.chat.conversationId, title: entry.title });
+                        }
+                      }}
+                    >
+                      <Icon name="trash" size={13} color="#ef536b" />
+                      <Text class="text-[12px] text-[#ef536b]">Delete Chat…</Text>
+                    </MenuItem>
+                  </Menu>
+                  <IconButton
+                    label="Toggle chat inspector"
+                    icon="panelRight"
+                    class="h-7 w-7"
+                    size={15}
+                    selected={chatInspectorOpen()}
+                    onPress={() => chatInspectorOverride.set(!chatInspectorOpen())}
+                  />
+                </View>
               )}
               {isTaskSelected() && (
                 <View class="shrink-0 flex-row items-center gap-1">
@@ -2163,6 +2270,9 @@ export function WorkspaceLayout() {
               )}
             </View>
 
+            {selectedChatId() && activeSnapshot()?.summary.conversationId === selectedChatId() && (
+              <WorkspaceChatStatusBar drift={chatDrift()} />
+            )}
             <ResizablePanelGroup
               axis="vertical"
               class="min-h-0 flex-1"
@@ -2348,12 +2458,17 @@ export function WorkspaceLayout() {
                       </View>
 
                       {snap.summary.conversationId === selectedChatId() && chatInspectorOpen() && (
-                        <WorkspaceChatArtifactSidebar
+                        <WorkspaceChatInspector
                           artifacts={chatArtifacts()}
+                          tasks={chatTasks()}
                           loading={!workspaceArtifacts()}
                           error={artifactListError()}
                           overlay={!inspectorDocked()}
-                          onOpen={(artifact) => openArtifact(ws.summary.workspaceId, artifact.artifactId, artifact.latestRev)}
+                          onOpenArtifact={(artifact) => openArtifact(ws.summary.workspaceId, artifact.artifactId, artifact.latestRev)}
+                          onOpenTask={(taskId) => {
+                            const entry = sidebarEntries().find((entry) => entry.id === `task:${taskId}`);
+                            if (entry) chooseEntry(entry);
+                          }}
                           onClose={() => chatInspectorOverride.set(false)}
                           onRetry={() => artifactVersion.update((n) => n + 1)}
                         />
@@ -2379,10 +2494,6 @@ export function WorkspaceLayout() {
                           onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
                           onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
                           onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}
-                          onNewChild={() => createChildDialog.set({})}
-                          onStartReview={() => startReviewDialog.set({})}
-                          onArchiveTask={() => cleanupDialog.set({ mode: "archive", task: currentTask.summary })}
-                          onDeleteTask={() => cleanupDialog.set({ mode: "delete", task: currentTask.summary })}
                           onClose={() => inspectorOverride.set(false)}
                         />
                       )}
@@ -2554,30 +2665,24 @@ export function WorkspaceLayout() {
         />
       )}
 
-      {() => cleanupDialog() && activeWorkspace() && (
-        <TaskCleanupDialog
-          mode={cleanupDialog()!.mode}
-          workspaceId={activeWorkspace()!.summary.workspaceId}
-          task={cleanupDialog()!.task}
+      {() => {
+        const target = cleanupDialog();
+        return target && <ConversationCleanupDialog
+          workspaceId={target.workspaceId}
+          target={target}
           onClose={() => cleanupDialog.set(null)}
           onCompleted={() => {
-            const wsId = activeWorkspace()!.summary.workspaceId;
-            batch(() => {
-              cleanupDialog.set(null);
-              activeTask.set(null);
-              activeTaskThreadId.set("");
-              taskMainSummary.set(null);
-              activeSnapshot.set(null);
-              tool.set(undefined);
-              toolInitialRepoId.set(undefined);
-              diffInitialMode.set(undefined);
-              diffInitialAttemptId.set(undefined);
-              selectedEntryId.set("");
-            });
-            void refreshWorkspace(wsId);
+            cleanupDialog.set(null);
+            if (target.workspaceId !== activeWorkspaceIdRef) return;
+            if (target.kind === "task" && target.mode === "archive") {
+              void loadTask(target.workspaceId, target.id);
+              void refreshWorkspace(target.workspaceId);
+            } else {
+              removeDeletedEntry(target.workspaceId, target.kind, target.id);
+            }
           }}
-        />
-      )}
+        />;
+      }}
     </View>
   );
 }

@@ -5,6 +5,7 @@ export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
 
 const iconPaths = {
   agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",
+  user: "M5 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   alert: "M12 3 22 20H2Z M12 9v4m0 3v.5",
   file: "M5 3h9l5 5v13H5Z M14 3v6h5 M8 13h8m-8 4h8",
   stop: "M6 6h12v12H6Z",
@@ -48,6 +49,8 @@ const iconPaths = {
   checkCircle: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z m-13 0 2 2 4-4",
   clock: "M12 6v6l4 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7",
+  archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
+  more: "M4 12h.1m7.9 0h.1m7.9 0h.1",
 } satisfies Record<string, string>;
 
 export type IconName = keyof typeof iconPaths;

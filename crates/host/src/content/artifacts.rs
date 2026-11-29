@@ -6,9 +6,10 @@ use std::{
 
 use devcroft_next_protocol::v1::{
     ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionAuthor, ArtifactRevisionRecord,
-    ArtifactRevisionSummary, GetArtifactRequest, GetArtifactResponse, LinkTaskArtifactRequest,
-    LinkTaskArtifactResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
-    ListArtifactsRequest, ListArtifactsResponse, UpsertArtifactRequest,
+    ArtifactRevisionSummary, CleanupArtifact, GetArtifactRequest, GetArtifactResponse,
+    LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactRevisionsRequest,
+    ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
+    UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -506,6 +507,67 @@ impl ContentManager {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn cleanup_artifacts(
+    conn: &Connection,
+    task_id: Option<&str>,
+    conversation_id: Option<&str>,
+) -> Result<Vec<CleanupArtifact>, HostError> {
+    let mut statement = conn.prepare(
+        "SELECT a.artifact_id, a.title
+         FROM artifacts a
+         JOIN conversations c ON a.created_by_conversation_id = c.conversation_id
+         WHERE (c.task_id = ?1 OR c.conversation_id = ?2)
+           AND NOT EXISTS (
+               SELECT 1 FROM task_artifacts ta WHERE ta.artifact_id = a.artifact_id
+               AND (?1 IS NULL OR ta.task_id != ?1)
+           )
+         ORDER BY a.title, a.artifact_id",
+    )?;
+    Ok(statement
+        .query_map(params![task_id, conversation_id], |row| {
+            Ok(CleanupArtifact {
+                artifact_id: row.get(0)?,
+                title: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn delete_artifacts_in_tx(
+    conn: &Connection,
+    artifacts: &[CleanupArtifact],
+) -> Result<(), HostError> {
+    for artifact in artifacts {
+        conn.execute(
+            "DELETE FROM artifacts WHERE artifact_id = ?1",
+            params![artifact.artifact_id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_deleted_artifact_storage(ws: &WorkspaceDb, artifacts: &[CleanupArtifact]) {
+    let root = ws.workspace_dir().join("artifacts");
+    if artifacts.is_empty() || ensure_root_dir_safe(ws, &root).is_err() {
+        return;
+    }
+    for artifact in artifacts {
+        if !is_generated_name(&artifact.artifact_id, "art-") {
+            continue;
+        }
+        // Host-generated artifact IDs cannot be reused. Recovery sweeps any unreferenced
+        // revisions left behind if the host exits or file removal fails after commit.
+        if let Err(error) = fs::remove_dir_all(root.join(&artifact.artifact_id))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "Remove deleted artifact '{}': {error}",
+                artifact.artifact_id
+            );
+        }
     }
 }
 

@@ -17,8 +17,8 @@ pub use bridge::{
 };
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};
 pub use workspaces::{
-    CleanupDirtyRepoWarningDto, CleanupTaskResultDto, RepoBasePinInputDto, RepoDiffDto,
-    RepoDriftDisclosureDto, TaskArtifactLinkDto, TaskDiffResultDto, TaskDto,
+    CleanupArtifactDto, CleanupDirtyRepoWarningDto, CleanupTaskResultDto, RepoBasePinInputDto,
+    RepoDiffDto, RepoDriftDisclosureDto, TaskArtifactLinkDto, TaskDiffResultDto, TaskDto,
     TaskPullRequestSummaryDto, TaskRepoDto, TaskSummaryDto, WorkspaceChatDriftResultDto,
     WorkspaceChatRepoRefDto, WorkspaceDto, WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
 };

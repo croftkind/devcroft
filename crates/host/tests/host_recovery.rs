@@ -30,9 +30,10 @@ use devcroft_next_host::{
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
     CleanupTaskRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
-    CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
-    FileScope, GetConversationRequest, GetTaskDiffRequest, GetTaskRequest, ListArtifactsRequest,
-    ListInboxRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceChatRequest,
+    DeleteWorkspaceRequest, EnqueueWorkRequest, FileScope, GetConversationRequest,
+    GetTaskDiffRequest, GetTaskRequest, ListArtifactsRequest, ListInboxRequest,
+    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
     ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
     SubscribeEventsRequest, TaskDiffMode, TerminalScope, UpdateTaskStateRequest,
@@ -1050,6 +1051,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             task_id: arch_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         }),
         Err(HostError::FailedPrecondition(_))
     ));
@@ -1063,6 +1065,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             task_id: arch_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(confirming.cleanup_op, "archive");
@@ -1074,14 +1077,14 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         .iter()
         .find(|w| w.repo_name == "api")
         .unwrap();
-    assert!(api_warn.has_uncommitted_changes);
+    assert_eq!(api_warn.uncommitted_file_count, 1);
     assert_eq!(api_warn.local_only_commit_count, 0);
     let client_warn = confirming
         .warnings
         .iter()
         .find(|w| w.repo_name == "client")
         .unwrap();
-    assert!(!client_warn.has_uncommitted_changes);
+    assert_eq!(client_warn.uncommitted_file_count, 0);
     assert_eq!(client_warn.local_only_commit_count, 2);
 
     // Restart while in `confirming` -> rolls back cleanly to `active` with cleanup_op = ""!
@@ -1107,6 +1110,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             task_id: arch_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     let arch_confirm_hash = hash_payload(&json!({
@@ -1114,6 +1118,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         "task_id": arch_id,
         "op": "archive",
         "confirm": true,
+        "delete_artifacts": false,
     }));
     {
         let ws_db = harness.registry.open(&ws_id).unwrap();
@@ -1157,6 +1162,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             task_id: arch_id,
             confirm: true,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(arch_retry.cleanup_phase, "archived");
@@ -1177,6 +1183,28 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         })
         .unwrap();
     let del_id = task_del.summary.unwrap().task_id;
+    let generated = harness
+        .content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "cmd-del-generated-artifact".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Generated task notes".to_owned(),
+            mime_type: "text/markdown".to_owned(),
+            content: b"# Task notes".to_vec(),
+            created_by_conversation_id: task_del.main_conversation_id,
+            ..Default::default()
+        })
+        .unwrap()
+        .artifact
+        .unwrap();
+    let generated_dir = harness
+        .registry
+        .open(&ws_id)
+        .unwrap()
+        .workspace_dir()
+        .join("artifacts")
+        .join(&generated.artifact_id);
+    assert!(generated_dir.is_dir());
     let del_dir = harness
         .data_root
         .join("workspaces")
@@ -1191,19 +1219,25 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             task_id: del_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         }),
         Err(HostError::FailedPrecondition(_))
     ));
 
-    harness
+    let delete_preview = harness
         .workspaces
         .delete_task(CleanupTaskRequest {
             command_id: "cmd-del-confirm".to_owned(),
             workspace_id: ws_id.clone(),
             task_id: del_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
+    assert_eq!(
+        delete_preview.artifacts[0].artifact_id,
+        generated.artifact_id
+    );
 
     // Make a child dir unwritable -> confirm=true enters deleting_files and fails;
     // fix permissions -> restart resumes deleting_files and deletes task record cleanly!
@@ -1220,6 +1254,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
                 workspace_id: ws_id.clone(),
                 task_id: del_id.clone(),
                 confirm: true,
+                delete_artifacts: true,
             })
             .is_err()
     );
@@ -1235,11 +1270,26 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         "deleting_files"
     );
     assert_eq!(stuck_task.summary.as_ref().unwrap().cleanup_op, "delete");
+    assert!(generated_dir.is_dir());
 
     // Repair permissions and simulate crash/restart -> recovery finishes deleting the task!
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let harness = harness.restart();
     assert!(!del_dir.exists());
+    assert!(!generated_dir.exists());
+    let artifacts = harness
+        .content
+        .list_artifacts(&ListArtifactsRequest {
+            workspace_id: ws_id.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        !artifacts
+            .artifacts
+            .iter()
+            .any(|a| a.artifact_id == generated.artifact_id)
+    );
     assert!(matches!(
         harness.workspaces.get_task(&GetTaskRequest {
             workspace_id: ws_id.clone(),
@@ -1255,10 +1305,227 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id,
             task_id: del_id,
             confirm: true,
+            delete_artifacts: true,
         })
         .unwrap();
     assert!(del_retry.deleted);
     assert_eq!(del_retry.cleanup_phase, "deleted");
+}
+
+#[test]
+fn concurrent_task_delete_retries_share_the_completed_receipt() {
+    let h = HostHarness::new();
+    let workspace_id = h
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "concurrent-delete-workspace".into(),
+            profile_id: h.create_profile("Work"),
+            name: "Concurrent cleanup".into(),
+            clone_urls: h.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let task_id = h
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "concurrent-delete-task".into(),
+            workspace_id: workspace_id.clone(),
+            title: "Disposable task".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .task_id;
+    let confirmation = CleanupTaskRequest {
+        command_id: "delete-concurrent-task".into(),
+        workspace_id,
+        task_id,
+        confirm: true,
+        delete_artifacts: true,
+    };
+    h.workspaces
+        .delete_task(CleanupTaskRequest {
+            command_id: "preview-concurrent-delete".into(),
+            confirm: false,
+            delete_artifacts: false,
+            ..confirmation.clone()
+        })
+        .unwrap();
+    let start = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        let delete = || {
+            start.wait();
+            h.workspaces.delete_task(confirmation.clone()).unwrap()
+        };
+        let first = scope.spawn(delete);
+        let second = scope.spawn(delete);
+        let response = first.join().unwrap();
+        assert!(response.deleted);
+        assert_eq!(second.join().unwrap(), response);
+    });
+}
+
+#[test]
+fn workspace_chat_deletion_preserves_created_tasks_and_their_linked_artifacts() {
+    let h = HostHarness::new();
+    let workspace_id = h
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "chat-deletion-workspace".into(),
+            profile_id: h.create_profile("Work"),
+            name: "Chat deletion".into(),
+            clone_urls: h.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let conversation_id = h
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "create-chat-to-delete".into(),
+            workspace_id: workspace_id.clone(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let publish = |title: &str| {
+        h.content
+            .upsert_artifact(UpsertArtifactRequest {
+                command_id: format!("publish-{title}"),
+                workspace_id: workspace_id.clone(),
+                title: title.into(),
+                mime_type: "text/markdown".into(),
+                content: b"# Artifact".to_vec(),
+                created_by_conversation_id: conversation_id.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .artifact
+            .unwrap()
+    };
+    let removable = publish("Disposable notes");
+    let linked = publish("Shared plan");
+    let task = h
+        .workspaces
+        .create_task(CreateTaskRequest {
+            command_id: "task-from-deleted-chat".into(),
+            workspace_id: workspace_id.clone(),
+            title: "Retained task".into(),
+            source_chat_id: conversation_id.clone(),
+            artifact_ids: vec![linked.artifact_id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let task_id = task.summary.unwrap().task_id;
+    let request = DeleteWorkspaceChatRequest {
+        command_id: "execute-chat-deletion".into(),
+        workspace_id: workspace_id.clone(),
+        conversation_id: conversation_id.clone(),
+        confirm: true,
+        delete_artifacts: true,
+    };
+    assert!(matches!(
+        h.threads.delete_workspace_chat(DeleteWorkspaceChatRequest {
+            conversation_id: task.main_conversation_id,
+            ..request.clone()
+        }),
+        Err(HostError::NotFound(_))
+    ));
+    let ws_db = h.registry.open(&workspace_id).unwrap();
+    ws_db.with_tx(|tx| {
+        tx.execute(
+            "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind,
+             provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+             VALUES ('chat-request', 'chat-prompt', ?1, 'user', '', '', 'Chat message', 'running', 1, 1)",
+            rusqlite::params![conversation_id],
+        )?;
+        tx.execute(
+            "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
+             VALUES ('chat-attempt', 'chat-request', 1, 'running', '', 1)",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert!(matches!(
+        h.threads.delete_workspace_chat(request.clone()),
+        Err(HostError::FailedPrecondition(_))
+    ));
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE attempts SET status = 'completed' WHERE attempt_id = 'chat-attempt'",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE work_requests SET status = 'completed' WHERE request_id = 'chat-request'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let preview = h
+        .threads
+        .delete_workspace_chat(DeleteWorkspaceChatRequest {
+            command_id: "preview-chat-deletion".into(),
+            confirm: false,
+            delete_artifacts: false,
+            ..request.clone()
+        })
+        .unwrap();
+    assert!(!preview.deleted);
+    assert_eq!(preview.artifacts.len(), 1);
+    assert_eq!(preview.artifacts[0].artifact_id, removable.artifact_id);
+    assert!(
+        h.threads
+            .delete_workspace_chat(request.clone())
+            .unwrap()
+            .deleted
+    );
+    assert!(h.threads.delete_workspace_chat(request).unwrap().deleted);
+    assert!(matches!(
+        h.threads.get_conversation(&GetConversationRequest {
+            workspace_id: workspace_id.clone(),
+            conversation_id,
+            ..Default::default()
+        }),
+        Err(HostError::NotFound(_))
+    ));
+    let retained_task = h
+        .workspaces
+        .get_task(&GetTaskRequest {
+            workspace_id: workspace_id.clone(),
+            task_id,
+        })
+        .unwrap();
+    assert!(retained_task.summary.unwrap().source_chat_id.is_empty());
+    let artifacts = h
+        .content
+        .list_artifacts(&ListArtifactsRequest {
+            workspace_id,
+            ..Default::default()
+        })
+        .unwrap()
+        .artifacts;
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0].artifact_id, linked.artifact_id);
+    assert!(artifacts[0].created_by_conversation_id.is_empty());
+    assert!(
+        !ws_db
+            .workspace_dir()
+            .join("artifacts")
+            .join(removable.artifact_id)
+            .exists()
+    );
 }
 
 #[test]
@@ -1753,12 +2020,13 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(preview.cleanup_phase, "confirming");
     assert_eq!(preview.warnings.len(), 1);
     assert_eq!(preview.warnings[0].repo_name, "api");
-    assert!(!preview.warnings[0].has_uncommitted_changes);
+    assert_eq!(preview.warnings[0].uncommitted_file_count, 0);
     assert_eq!(
         preview.warnings[0].local_only_commit_count, 1,
         "must warn on unpushed commits on other local branches without counting refs/devcroft/*"
@@ -1774,6 +2042,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(clean_preview.cleanup_phase, "confirming");
@@ -1810,11 +2079,12 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(stash_preview.warnings.len(), 1);
     assert_eq!(stash_preview.warnings[0].repo_name, "api");
-    assert!(!stash_preview.warnings[0].has_uncommitted_changes);
+    assert_eq!(stash_preview.warnings[0].uncommitted_file_count, 0);
     assert!(
         stash_preview.warnings[0].local_only_commit_count > 0,
         "refs/stash must trigger local-only work warning"
@@ -1830,6 +2100,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert!(after_drop.warnings.is_empty());
@@ -1872,6 +2143,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             workspace_id: ws_id,
             task_id,
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(tag_preview.warnings.len(), 1);
@@ -1918,6 +2190,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(preview1.cleanup_phase, "confirming");
@@ -1960,6 +2233,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(preview_retry.cleanup_phase, "confirming");
@@ -1986,6 +2260,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(confirmed.cleanup_phase, "archived");
@@ -2035,6 +2310,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
                 workspace_id: ws_id1,
                 task_id: tid1,
                 confirm: false,
+                delete_artifacts: false,
             })
         });
 
@@ -2155,6 +2431,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         }),
         Err(HostError::FailedPrecondition(_))
     ));
@@ -2171,6 +2448,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(preview.cleanup_phase, "confirming");
@@ -2207,6 +2485,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(archived.cleanup_phase, "archived");
@@ -2894,6 +3173,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         }),
         Err(HostError::FailedPrecondition(_))
     ));
@@ -8505,6 +8785,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(preview.cleanup_phase, "confirming");
@@ -9245,6 +9526,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     harness
@@ -9254,6 +9536,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .unwrap();
     assert!(matches!(
@@ -9767,6 +10050,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     harness
@@ -9776,6 +10060,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .unwrap();
     let archived_read = harness
@@ -14366,6 +14651,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             workspace_id: ws_id,
             task_id: task2_id,
             confirm: false,
+            delete_artifacts: false,
         })
         .unwrap();
     assert!(

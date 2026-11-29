@@ -1675,11 +1675,11 @@ fn git_path_exists_on_disk(repo_path: &Path, raw_path: &[u8]) -> bool {
 /// unpushed local-only commits across `HEAD` and all user-owned refs (`refs/heads/*`,
 /// `refs/tags/*`, `refs/stash`, etc.) ahead of remotes and the task's pinned `base_oid`,
 /// while excluding internal `refs/devcroft/*` checkpoint/review refs.
-pub fn inspect_repo_cleanup_warnings(repo_path: &Path, base_oid: &str) -> Result<(bool, i32)> {
+pub fn inspect_repo_cleanup_warnings(repo_path: &Path, base_oid: &str) -> Result<(i32, i32)> {
     if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
-        return Ok((false, 0));
+        return Ok((0, 0));
     }
-    let has_uncommitted = !repo_status_porcelain(repo_path)?.trim().is_empty();
+    let uncommitted_files = repo_status_porcelain(repo_path)?.lines().count() as i32;
 
     let mut args = vec![
         "rev-list",
@@ -1694,12 +1694,13 @@ pub fn inspect_repo_cleanup_warnings(repo_path: &Path, base_oid: &str) -> Result
     if !base_oid.trim().is_empty() {
         args.push(base_oid.trim());
     }
-    let local_commits = git_output(repo_path, args)
-        .ok()
-        .and_then(|s| s.trim().parse::<i32>().ok())
-        .unwrap_or(0);
+    args.push("--");
+    let local_commits = git_checked(repo_path, args)?
+        .trim()
+        .parse()
+        .context("parse local commit count for cleanup")?;
 
-    Ok((has_uncommitted, local_commits))
+    Ok((uncommitted_files, local_commits))
 }
 
 /// Inspects a discovery repository to produce a concise staleness-aware Repository Index entry.

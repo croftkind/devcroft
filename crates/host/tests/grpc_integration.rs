@@ -1451,13 +1451,14 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .await
         .unwrap()
         .into_inner();
     assert_eq!(confirm_arch.cleanup_phase, "confirming");
     assert_eq!(confirm_arch.warnings.len(), 1);
-    assert!(confirm_arch.warnings[0].has_uncommitted_changes);
+    assert_eq!(confirm_arch.warnings[0].uncommitted_file_count, 1);
 
     // Opening a task-scoped terminal over gRPC while confirming MUST be rejected with FailedPrecondition
     // (both with TaskScoped metadata and with explicit task cwd + default Unspecified scope).
@@ -1500,6 +1501,7 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .await
         .unwrap()
@@ -1515,6 +1517,7 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: true,
+            delete_artifacts: false,
         })
         .await
         .unwrap()
@@ -1940,6 +1943,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .await
         .unwrap_err();
@@ -5867,6 +5871,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .await
         .unwrap()
@@ -5881,6 +5886,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .await;
     assert!(del_blocked.is_err());
@@ -5904,6 +5910,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
             workspace_id: ws_id.clone(),
             task_id: task_id.clone(),
             confirm: false,
+            delete_artifacts: false,
         })
         .await
         .unwrap()

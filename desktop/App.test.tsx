@@ -3,6 +3,8 @@ import type {
   ArtifactBodyDto,
   ArtifactRevisionDto,
   ArtifactSummaryDto,
+  CleanupArtifactDto,
+  CleanupTaskResultDto,
   ConversationSnapshotDto,
   DataDirectoryInfoDto,
   EventEnvelopeDto,
@@ -872,20 +874,27 @@ function buildNativeMocks(state: MockState) {
               {
                 workspaceRepoId: "repo-api",
                 repoName: "api",
-                hasUncommittedChanges: true,
+                uncommittedFileCount: 1,
                 localOnlyCommitCount: 1,
               },
             ],
+        artifacts: [],
       };
     },
-    "WorkspaceHost.deleteTask": async (_cmd: string, _wsId: string, taskId: string, confirm: boolean) => {
-      record("WorkspaceHost.deleteTask", [taskId, confirm]);
+    "WorkspaceHost.deleteTask": async (_cmd: string, wsId: string, taskId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupTaskResultDto> => {
+      record("WorkspaceHost.deleteTask", [taskId, confirm, deleteArtifacts]);
+      if (confirm) {
+        const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+        ws.tasks = ws.tasks.filter((task) => task.taskId !== taskId);
+        delete state.tasks[taskId];
+      }
       return {
         taskId,
         cleanupOp: "delete",
         cleanupPhase: confirm ? "deleted" : "confirming",
         deleted: confirm,
         warnings: [],
+        artifacts: [],
       };
     },
     "WorkspaceHost.cancelTaskCleanup": async (_wsId: string, taskId: string) => {
@@ -902,6 +911,16 @@ function buildNativeMocks(state: MockState) {
       return state.chatDrift[convId] ?? { conversationId: convId, attemptId: "", repos: [] };
     },
 
+    "ThreadHost.deleteWorkspaceChat": async (_cmd: string, wsId: string, convId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupArtifactDto[]> => {
+      record("ThreadHost.deleteWorkspaceChat", [convId, confirm, deleteArtifacts]);
+      if (confirm) {
+        const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+        ws.workspaceChats = ws.workspaceChats.filter((chat) => chat.conversationId !== convId);
+        ws.tasks = ws.tasks.map((task) => task.sourceChatId === convId ? { ...task, sourceChatId: "" } : task);
+        delete state.conversations[convId];
+      }
+      return [];
+    },
     "ThreadHost.listConversations": async (_wsId: string, _profId: string, taskId: string, kind: string) =>
       clone(
         Object.values(state.conversations)
@@ -1401,8 +1420,10 @@ test("creates a task from a chat draft card and reopens it with source and drift
   });
   await app.waitFor("Implement the API follow-up.");
   expect(state.calls.some((call) => call.name === "WorkspaceHost.createTask")).toBe(false);
+  expect(app.shows("label:Open created task: Follow-up from chat")).toBe(false);
   await app.press("label:Create task: Follow-up from chat");
   await app.waitFor("label:Open task: Follow-up from chat");
+  await app.waitFor("label:Open created task: Follow-up from chat");
   expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
   expect(app.shows("Where should rate limiting live?")).toBe(true);
   await app.press("label:Open task: Follow-up from chat");
@@ -1416,6 +1437,11 @@ test("creates a task from a chat draft card and reopens it with source and drift
     ]]);
   await app.press("label:Architecture exploration");
   await app.waitFor("label:Open task: Follow-up from chat");
+  await app.press("label:Open created task: Follow-up from chat");
+  await app.waitFor("label:Start task");
+  const taskInspector = app.layout("label:Task inspector")!;
+  const repositories = app.layout("label:Modified Repositories")!;
+  expect(repositories.y - taskInspector.y).toBeLessThan(32);
 });
 
 test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
@@ -1639,7 +1665,8 @@ test("archive task dialog previews dirty repo warnings before confirming", async
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Archive task");
+  await app.press("label:Task status");
+  await app.press("label:Archive Task…");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Confirm Archive Task");
   expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveTask" && c.args[1] === true)).toBe(true);
@@ -1813,16 +1840,119 @@ test("cancelling Archive or Delete cleanup dialog calls CancelTaskCleanup to res
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Archive task");
+  await app.press("label:Task status");
+  await app.press("label:Archive Task…");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Cancel cleanup");
-  await app.waitFor("label:Archive task");
+  await app.waitFor("label:Task status");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(1);
 
-  await app.press("label:Delete task");
+  await app.press("label:Task status");
+  await app.press("label:Delete Task…");
   await app.waitFor("All task checkouts are clean with no local-only commits.");
   await app.press("label:Cancel cleanup");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(2);
+});
+
+test("deletes a task from its status menu with opt-in artifact cleanup", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const deleteTask = mocks["WorkspaceHost.deleteTask"];
+  mocks["WorkspaceHost.deleteTask"] = async (...args: Parameters<typeof deleteTask>) => {
+    const result = await deleteTask(...args);
+    return args[3] ? result : {
+      ...result,
+      warnings: [{
+        repoName: "api", workspaceRepoId: "repo-api",
+        uncommittedFileCount: 1, localOnlyCommitCount: 2,
+      }],
+      artifacts: [{ artifactId: "art-notes", title: "Generated design notes" }],
+    };
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.press("label:Task status");
+  expect(app.shows("label:Inspector new child thread")).toBe(false);
+  expect(app.shows("label:Inspector start review")).toBe(false);
+  expect(app.shows("label:Archive task")).toBe(false);
+  expect(app.shows("label:Delete task")).toBe(false);
+  await app.waitFor("label:Archive Task…");
+  await app.press("label:Delete Task…");
+  await app.waitFor("1 uncommitted file · 2 local commits");
+  await app.waitFor("Generated design notes");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteTask").map((c) => c.args)).toEqual([
+    ["task-1", false, false],
+  ]);
+  await app.press("label:Delete generated artifacts");
+  await app.press("label:Delete Permanently");
+  await app.waitFor("Where should rate limiting live?");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteTask").at(-1)?.args).toEqual(["task-1", true, true]);
+  expect(app.shows("label:Add rate limiting")).toBe(false);
+});
+
+test("cancels workspace chat deletion and then deletes the chat while keeping its task", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const deleteChat = mocks["ThreadHost.deleteWorkspaceChat"];
+  mocks["ThreadHost.deleteWorkspaceChat"] = async (...args: Parameters<typeof deleteChat>) => {
+    const result = await deleteChat(...args);
+    return args[3] ? result : [{ artifactId: "art-chat-notes", title: "Exploration notes" }];
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.press("label:Architecture exploration");
+  await app.press("label:Chat actions");
+  await app.press("label:Delete Chat…");
+  await app.waitFor("Exploration notes");
+  await app.press("label:Cancel cleanup");
+  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").map((c) => c.args)).toEqual([
+    ["conv-chat-1", false, false],
+  ]);
+  await app.waitFor("Where should rate limiting live?");
+  await app.press("label:Chat actions");
+  await app.press("label:Delete Chat…");
+  await app.waitFor("Exploration notes");
+  await app.press("label:Delete Permanently");
+  await app.waitFor("label:Task status");
+  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").at(-1)?.args).toEqual(["conv-chat-1", true, false]);
+  expect(app.shows("label:Architecture exploration")).toBe(false);
+  expect(app.shows("label:Add rate limiting")).toBe(true);
+});
+
+test("can delete a workspace chat while keeping its artifacts if preview fails without a message", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const deleteChat = mocks["ThreadHost.deleteWorkspaceChat"];
+  mocks["ThreadHost.deleteWorkspaceChat"] = async (...args: Parameters<typeof deleteChat>) => {
+    if (!args[3]) throw new Error("");
+    return deleteChat(...args);
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.press("label:Architecture exploration");
+  await app.press("label:Chat actions");
+  await app.press("label:Delete Chat…");
+  await app.waitFor("Couldn’t check for generated artifacts. Deleting this chat will keep them.");
+  expect(app.shows("label:Delete generated artifacts")).toBe(false);
+  await app.press("label:Delete Permanently");
+  await app.waitFor("label:Task status");
+  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").at(-1)?.args).toEqual(["conv-chat-1", true, false]);
+  expect(app.shows("label:Architecture exploration")).toBe(false);
 });
 
 test("keepDraft rebases savedContent onto disk version in both TaskEditor and RepositoryView", async () => {
@@ -2023,9 +2153,14 @@ test("saves edits before Start and reuses the command on retry", async () => {
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
   await app.type("label:Task Name", "Idempotent Task");
-  await app.type("label:Task Description", "Implement feature safely");
+  await app.type("label:Task Description", "**Implement feature safely**");
   await app.press("label:New Task >> label:Create Task");
-  await app.waitFor("Implement feature safely");
+  await app.waitFor("label:Task brief >> text:Implement feature safely");
+  expect(app.spanStyle("label:Task brief >> text:Implement feature safely").fontWeight).toBeGreaterThan(400);
+  const brief = app.layout("label:Task brief")!;
+  const composer = app.layout("id:conversation-composer")!;
+  expect(brief.x).toBe(composer.x);
+  expect(brief.width).toBe(composer.width);
   await app.waitFor("label:Start task");
   expect(state.tasks["task-2"].summary.userState).toBe("todo");
   expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
@@ -2033,12 +2168,12 @@ test("saves edits before Start and reuses the command on retry", async () => {
   await app.press("label:Edit task description");
   await app.type("label:Task description editor", " and verify behavior");
   await app.press("label:Save task description");
-  expect(state.tasks["task-2"].description).toBe("Implement feature safely and verify behavior");
+  expect(state.tasks["task-2"].description).toBe("**Implement feature safely** and verify behavior");
 
   await app.press("label:Start task");
   await app.waitFor("Error: transient host timeout");
   await app.press("label:Start task");
-  await app.waitFor("Implement feature safely and verify behavior");
+  await app.waitFor("label:Task brief >> text:Implement feature safely and verify behavior");
 
   const createCalls = state.calls.filter((c) => c.name === "WorkspaceHost.createTask");
   const startCalls = state.calls.filter((c) => c.name === "ThreadHost.startTask");
@@ -2046,7 +2181,7 @@ test("saves edits before Start and reuses the command on retry", async () => {
   expect(startCalls.length).toBe(2);
   expect(startCalls[0].args[0]).toBe(startCalls[1].args[0]);
   expect(state.tasks["task-2"].summary.userState).toBe("in_progress");
-  expect(state.conversations["conv-task-2"].workRequests[0].prompt).toBe("Implement feature safely and verify behavior");
+  expect(state.conversations["conv-task-2"].workRequests[0].prompt).toBe("**Implement feature safely** and verify behavior");
 });
 
 test("encodes question answers as JSON strings matching Codex adapter expectations", async () => {
@@ -2393,9 +2528,16 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   expect(app.shows(secondBody)).toBe(true);
 });
 
-test("shows chat-scoped artifacts in the sidebar and revision cards in the transcript", async () => {
+test("shows artifacts and created tasks for the selected chat in the inspector", async () => {
   const state = createFixtureState();
   const chat = state.conversations["conv-chat-1"];
+  state.workspaces[0].tasks.push({
+    ...state.workspaces[0].tasks[0],
+    taskId: "task-other-chat",
+    title: "Other chat task",
+    sourceChatId: "conv-other-chat",
+    updatedAtMs: 1,
+  });
   const other: ArtifactSummaryDto = {
     artifactId: "art-unrelated", title: "Unrelated artifact", mimeType: "text/html",
     latestRev: 1, createdByConversationId: "conv-task-1", archived: false,
@@ -2424,29 +2566,52 @@ test("shows chat-scoped artifacts in the sidebar and revision cards in the trans
     } },
   });
   await app.press("label:Architecture exploration");
-  await app.waitFor("label:Workspace Chat artifacts");
+  await app.waitFor("label:Workspace Chat inspector");
+  expect(app.count("text:You")).toBe(1);
   await app.waitFor("label:Exploration notes");
   await app.waitFor("label:Open artifact: Exploration notes, revision 1");
+  await app.waitFor("label:Open created task: Add rate limiting");
   expect(app.shows("label:Unrelated artifact")).toBe(false);
-  const sidebar = app.layout("label:Workspace Chat artifacts")!;
+  expect(app.shows("label:Open created task: Other chat task")).toBe(false);
+  const sidebar = app.layout("label:Workspace Chat inspector")!;
+  const statusBar = app.layout("label:Workspace chat status bar")!;
   const composer = app.layout("label:Message")!;
   expect(sidebar.x >= composer.x + composer.width - 1).toBe(true);
-  await app.press("label:Toggle chat artifacts");
-  expect(app.shows("label:Workspace Chat artifacts")).toBe(false);
-  await app.press("label:Toggle chat artifacts");
-  await app.waitFor("label:Workspace Chat artifacts");
+  expect(statusBar.x + statusBar.width).toBe(sidebar.x + sidebar.width);
+  expect(sidebar.y).toBeGreaterThanOrEqual(statusBar.y + statusBar.height);
+  expect(app.layout("label:Artifacts")!.y - sidebar.y).toBeLessThan(32);
+  await app.press("label:Created Tasks");
+  expect(app.shows("label:Open created task: Add rate limiting")).toBe(false);
+  expect(app.shows("label:Exploration notes")).toBe(true);
+  await app.press("label:Created Tasks");
+  await app.waitFor("label:Open created task: Add rate limiting");
+  await app.press("label:Toggle chat inspector");
+  expect(app.shows("label:Workspace Chat inspector")).toBe(false);
+  await app.press("label:Toggle chat inspector");
+  await app.waitFor("label:Workspace Chat inspector");
+
+  await app.setViewport(1020, 640);
+  await app.waitFor("label:Close chat inspector");
+  const overlay = app.layout("label:Workspace Chat inspector")!;
+  const narrowStatusBar = app.layout("label:Workspace chat status bar")!;
+  expect(narrowStatusBar.x + narrowStatusBar.width).toBe(overlay.x + overlay.width);
+  expect(overlay.y).toBeGreaterThanOrEqual(narrowStatusBar.y + narrowStatusBar.height);
+  await app.press("label:Close chat inspector");
+  expect(app.shows("label:Workspace Chat inspector")).toBe(false);
+  await app.setViewport(1440, 900);
+  await app.press("label:Toggle chat inspector");
 
   artifact.latestRev = 2;
   chat.artifactPublications.push({ ...published, rev: 2, summary: "Follow-up research", createdAtMs: published.createdAtMs + 1 });
   await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
   await app.waitFor("label:Open artifact: Exploration notes, revision 2");
-  await app.waitFor("r2 · Markdown");
+  await app.waitFor("r2");
   await app.type("label:Message", "Keep this draft");
   await app.press("label:Open artifact: Exploration notes, revision 1");
   await app.waitFor("Original notes");
-  await app.waitFor("label:Artifact Workspace Chat");
+  await app.waitFor("label:Artifact Workspace Chat >> label:Workspace chat status bar");
   await app.press("label:Back to chat");
-  await app.waitFor("label:Workspace Chat artifacts");
+  await app.waitFor("label:Workspace Chat inspector");
   expect(app.value("label:Message")).toBe("Keep this draft");
   await app.press("label:Exploration notes");
   await app.waitFor("Updated notes");

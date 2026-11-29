@@ -1,6 +1,6 @@
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CleanupDirtyRepoWarning, CleanupTaskRequest, CleanupTaskResponse,
-    CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, GetTaskDiffRequest,
+    AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
+    CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, GetTaskDiffRequest,
     GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
     GetWorkspaceChatDriftResponse, GetWorkspaceRequest, ListWorkspacesRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
@@ -150,8 +150,23 @@ pub struct RepoBasePinInputDto {
 pub struct CleanupDirtyRepoWarningDto {
     pub workspace_repo_id: String,
     pub repo_name: String,
-    pub has_uncommitted_changes: bool,
     pub local_only_commit_count: i32,
+    pub uncommitted_file_count: i32,
+}
+
+#[derive(JsObject)]
+pub struct CleanupArtifactDto {
+    pub artifact_id: String,
+    pub title: String,
+}
+
+impl From<CleanupArtifact> for CleanupArtifactDto {
+    fn from(value: CleanupArtifact) -> Self {
+        Self {
+            artifact_id: value.artifact_id,
+            title: value.title,
+        }
+    }
 }
 
 #[derive(JsObject)]
@@ -161,6 +176,7 @@ pub struct CleanupTaskResultDto {
     pub cleanup_phase: String,
     pub deleted: bool,
     pub warnings: Vec<CleanupDirtyRepoWarningDto>,
+    pub artifacts: Vec<CleanupArtifactDto>,
 }
 
 #[derive(JsObject)]
@@ -475,6 +491,7 @@ impl WorkspaceHost {
                     workspace_id,
                     task_id,
                     confirm,
+                    delete_artifacts: false,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -490,6 +507,7 @@ impl WorkspaceHost {
         workspace_id: String,
         task_id: String,
         confirm: bool,
+        delete_artifacts: bool,
     ) -> Result<CleanupTaskResultDto, String> {
         let resp = call_host(move |client| async move {
             client
@@ -499,6 +517,7 @@ impl WorkspaceHost {
                     workspace_id,
                     task_id,
                     confirm,
+                    delete_artifacts,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -761,10 +780,11 @@ fn cleanup_dto(resp: CleanupTaskResponse) -> CleanupTaskResultDto {
             .map(|w: CleanupDirtyRepoWarning| CleanupDirtyRepoWarningDto {
                 workspace_repo_id: w.workspace_repo_id,
                 repo_name: w.repo_name,
-                has_uncommitted_changes: w.has_uncommitted_changes,
                 local_only_commit_count: w.local_only_commit_count,
+                uncommitted_file_count: w.uncommitted_file_count,
             })
             .collect(),
+        artifacts: resp.artifacts.into_iter().map(Into::into).collect(),
     }
 }
 

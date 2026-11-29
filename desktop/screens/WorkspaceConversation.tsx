@@ -12,12 +12,11 @@ import type {
   TaskRepoDto,
   TimelineItemDto,
   WorkRequestDto,
-  WorkspaceChatDriftResultDto,
 } from "devcroft-next/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
-import { formatRelativeTime, shortSha } from "./hostUtils";
+import { formatRelativeTime } from "./hostUtils";
 import {
   buildReviewRepoPills,
   extractFullReviewFindings,
@@ -31,6 +30,16 @@ import {
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
+
+const chatColumnClass = "w-full max-w-[752px] self-center";
+const chatMarkdownClasses = {
+  root: "gap-2",
+  paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
+  orderedList: "gap-1",
+  listMarker: "text-[13px] text-[#d5d5dd]",
+  code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
+  blockquote: "border-l-2 border-[#3b3b42] pl-3",
+};
 
 export type AddressReviewRequest = {
   reviewConversationId: string;
@@ -148,8 +157,8 @@ function TaskDescription(props: {
     }
   };
   return (
-    <View accessibilityLabel="Task brief" class="shrink-0 gap-2 border-b border-[#242428] bg-[#111115] px-4 py-2.5">
-      <View class="flex-row items-center gap-2">
+    <View accessibilityLabel="Task brief" class="min-h-0 shrink gap-2 border-b border-[#242428] py-2.5">
+      <View class="shrink-0 flex-row items-center gap-2">
         <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#dedee7]">Description</Text>
         {props.onSave && !editing() && (
           <Button accessibilityLabel="Edit task description" class="h-6 items-center justify-center rounded-md px-2 hover:bg-[#222229]"
@@ -165,7 +174,15 @@ function TaskDescription(props: {
         )}
       </View>
       {!editing() ? (
-        <Text class="line-clamp-4 text-[12px] leading-[18px] text-[#bfc0ca]">{props.description || "No description provided."}</Text>
+        <Scroll class="min-h-0 shrink">
+          <TextView
+            markdown={props.description || "No description provided."}
+            options={{ html: false, math: false }}
+            selectable
+            class="text-[13px] text-[#d5d5dd]"
+            classes={chatMarkdownClasses}
+          />
+        </Scroll>
       ) : (
         <>
           <Input
@@ -173,10 +190,10 @@ function TaskDescription(props: {
             multiline autoFocus readonly={saving()}
             value={draft()}
             onChange={({ value }) => draft.set(value)}
-            class="h-[104px] rounded-lg border border-[#33333d] bg-[#0b0b0e] p-2 text-[12px] leading-[18px] text-[#ededf2]"
+            class="h-[104px] min-h-0 shrink rounded-lg border border-[#33333d] bg-[#0b0b0e] p-2 text-[12px] leading-[18px] text-[#ededf2]"
           />
           {error() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>}
-          <View class="flex-row justify-end gap-2">
+          <View class="shrink-0 flex-row justify-end gap-2">
             <Button disabled={saving()} onPress={() => editingFor.set("")} class="rounded-md px-2 py-1 hover:bg-[#222229]">
               <Text class="text-[11px] text-[#c2c2cd]">Cancel</Text>
             </Button>
@@ -663,7 +680,7 @@ function TimelineEntry(props: {
           }`}
         >
           {isUser ? (
-            <Text class="text-[10px] font-bold text-[#dedee5]">You</Text>
+            <Icon name="user" size={13} color="#bfc0ca" />
           ) : isSystem ? (
             <Icon name="chip" size={12} color="#8ab4fb" />
           ) : (
@@ -695,14 +712,7 @@ function TimelineEntry(props: {
             class={isUser
               ? "rounded-xl border border-[#30313e] bg-[#191b24] px-3 py-2 text-[13px] text-[#d5d5dd]"
               : "text-[13px] text-[#d5d5dd]"}
-            classes={{
-              root: "gap-2",
-              paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
-              orderedList: "gap-1",
-              listMarker: "text-[13px] text-[#d5d5dd]",
-              code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
-              blockquote: "border-l-2 border-[#3b3b42] pl-3",
-            }}
+            classes={chatMarkdownClasses}
           />
         ) : null}
         {anchors.length > 0 && <ArtifactAttachmentChips anchors={anchors} onOpen={props.onOpenArtifactAnchor} />}
@@ -751,7 +761,6 @@ export function WorkspaceConversation(props: {
   toolActivity: string;
   actionBusy: boolean;
   actionError: string;
-  chatDrift?: WorkspaceChatDriftResultDto | null;
   taskRepos?: TaskRepoDto[];
   taskDescription?: string;
   onSaveTaskDescription?: (description: string) => Promise<void>;
@@ -781,6 +790,7 @@ export function WorkspaceConversation(props: {
   let timeline: ScrollRef | undefined;
   let followingLatest = true;
   const conversationId = computed(() => props.snapshot.summary.conversationId);
+  const chatGutterClass = () => props.sidePane ? "px-2.5" : "px-5";
 
   effect(() => {
     conversationId();
@@ -827,9 +837,6 @@ export function WorkspaceConversation(props: {
   );
   const failedRepos = computed(() =>
     (props.taskRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
-  );
-  const driftedChatRepos = computed(() =>
-    (props.chatDrift?.repos ?? []).filter((repo) => repo.headMoved || repo.hasUncommittedChanges),
   );
 
   // Child header write-lock and queued-repo derivation
@@ -1016,36 +1023,6 @@ export function WorkspaceConversation(props: {
         </View>
       )}
 
-      {isWorkspaceChat() && (
-        <View
-          accessibilityLabel="Workspace chat status bar"
-          class={`shrink-0 flex-row flex-wrap items-center gap-2 border-b px-4 py-2 ${
-            driftedChatRepos().length > 0
-              ? "border-[#63481c] bg-[#21180c]"
-              : "border-[#22222a] bg-[#101014]"
-          }`}
-        >
-          {driftedChatRepos().length > 0 ? (
-            <View class="min-w-0 flex-1 flex-row items-center gap-2">
-              <Icon name="alert" size={13} color="#f0b649" />
-              <Text class="min-w-0 flex-1 text-[11.5px] text-[#f2cf88]">
-                {driftedChatRepos().map((r) => r.summary || `${r.repoName} drifted`).join(" · ")}
-              </Text>
-            </View>
-          ) : (
-            <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-              <Icon name="branch" size={11} color="#7aa2f7" />
-              <Text class="text-[11px] text-[#8d8d9c]">Workspace exploration (read-only)</Text>
-              {(props.chatDrift?.repos ?? []).slice(0, 4).map((repo) => (
-                <Text class="rounded border border-[#282832] bg-[#15151b] px-1.5 py-0.5 font-mono text-[10px] text-[#b4b4c2]">
-                  {repo.repoName}@{repo.liveRefName || shortSha(repo.liveOid)}
-                </Text>
-              ))}
-            </View>
-          )}
-        </View>
-      )}
-
       {!isTaskReview() && (props.driftDisclosures?.length ?? 0) > 0 && (
         <View accessibilityLabel="Task drift disclosure" class="shrink-0 gap-1 border-b border-[#63481c] bg-[#21180c] px-4 py-2">
           <View class="flex-row items-center gap-1.5">
@@ -1112,8 +1089,15 @@ export function WorkspaceConversation(props: {
       ))}
 
       {props.taskDescription !== undefined && (
-        <TaskDescription conversationId={props.snapshot.summary.conversationId} description={props.taskDescription} onSave={props.onSaveTaskDescription}
-          onStart={props.onStartTask} starting={props.actionBusy} />
+        <View class={`${chatColumnClass} ${chatGutterClass()} max-h-[40%] shrink-0`}>
+          <TaskDescription
+            conversationId={conversationId()}
+            description={props.taskDescription}
+            onSave={props.onSaveTaskDescription}
+            onStart={props.onStartTask}
+            starting={props.actionBusy}
+          />
+        </View>
       )}
       <Scroll
         ref={(node) => { timeline = node; }}
@@ -1124,7 +1108,7 @@ export function WorkspaceConversation(props: {
         }}
       >
         <View
-          class={`w-full max-w-[752px] self-center gap-2 pb-4 pt-1 ${props.sidePane ? "px-2.5" : "px-5"}`}
+          class={`${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 pt-1`}
           onLayout={() => {
             if (followingLatest) timeline?.scrollToEnd({ animated: false });
           }}
@@ -1253,11 +1237,11 @@ export function WorkspaceConversation(props: {
         </View>
       </Scroll>
 
-      <View class={`w-full max-w-[752px] shrink-0 self-center gap-2 pt-2 ${props.sidePane ? "px-2.5 pb-2.5" : "px-5 pb-4"}`}>
+      <View class={`${chatColumnClass} ${chatGutterClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
         {props.actionError ? (
           <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError}</Text>
         ) : null}
-        <View class="gap-1.5 rounded-2xl border border-[#33333b] bg-[#141418] px-3 pb-2.5 pt-2">
+        <View testID="conversation-composer" class="gap-1.5 rounded-2xl border border-[#33333b] bg-[#141418] px-3 pb-2.5 pt-2">
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
               anchors={props.draftAnchors}

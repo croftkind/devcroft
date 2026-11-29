@@ -1,5 +1,6 @@
 import { Scroll, Text, View, signal } from "nsh";
 import { Button, Collapsible } from "nsh/base";
+import type { JSX } from "nsh/jsx-runtime";
 import {
   HostBridge,
   type ArtifactSummaryDto,
@@ -8,9 +9,10 @@ import {
   type ProviderInstanceDto,
   type TaskDto,
   type TaskRepoDto,
+  type TaskSummaryDto,
 } from "devcroft-next/native";
 import { artifactFormat } from "./ArtifactView";
-import { shortSha } from "./hostUtils";
+import { shortSha, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {
   buildReviewRepoPills,
   providerBadgeLabel,
@@ -36,43 +38,89 @@ function ArtifactInspectorRow(props: {
     <Button
       accessibilityLabel={props.artifact.title}
       accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
-      class={`${card} flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
+      class={`${card} gap-0.5 px-2.5 py-2 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
       onPress={props.onOpen}
     >
-      <Icon name="layers" size={11} color="#b89bf5" />
-      <View class="min-w-0 flex-1">
-        <Text class={rowText}>{props.artifact.title}</Text>
-        <Text class={`${mono} text-[#9b9baa]`}>r{props.artifact.latestRev} · {props.detail}</Text>
+      <View class="flex-row items-center gap-1.5">
+        <Icon name="layers" size={12} color="#b89bf5" />
+        <Text class={`${rowText} font-medium`}>{props.artifact.title}</Text>
+        <Text class={`${mono} shrink-0 text-[#878794]`}>r{props.artifact.latestRev}</Text>
       </View>
+      <Text class="ml-[18px] text-[11px] text-[#9b9baa]">{props.detail}</Text>
     </Button>
   );
 }
 
-export function WorkspaceChatArtifactSidebar(props: {
+function ChatInspectorSection(props: { title: string; count: number; children: JSX.Element }) {
+  const open = signal(true);
+  return (
+    <Collapsible open={open()} class="px-2 pb-1 pt-1.5" content={
+      <View class="gap-1.5 pb-1.5">{props.children}</View>
+    }>
+      <View
+        role="button"
+        accessibilityLabel={props.title}
+        accessibilityState={{ expanded: open() }}
+        class={`${rowFocus} mb-1 h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1`}
+        onPress={() => open.update((value) => !value)}
+      >
+        <Icon name={open() ? "chevron" : "right"} size={11} color="#818190" />
+        <Text class="min-w-0 flex-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">{props.title}</Text>
+        <Text class={`${mono} shrink-0 text-[#878794]`}>{props.count}</Text>
+      </View>
+    </Collapsible>
+  );
+}
+
+function ChatTaskRow(props: { task: TaskSummaryDto; onOpen: () => void }) {
+  const status = () => taskStateToLabel(props.task.userState);
+  return (
+    <Button
+      accessibilityLabel={`Open created task: ${props.task.title}`}
+      class={`${card} gap-1 px-2.5 py-2 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
+      onPress={props.onOpen}
+    >
+      <View class="flex-row items-center gap-1.5">
+        <StatusDot color={taskStatusColors[status()]} />
+        <Text class="min-w-0 flex-1 text-[11px] text-[#9b9baa]">
+          {status()}{props.task.cleanupPhase === "archived" ? " · archived" : ""}
+        </Text>
+        <Icon name="right" size={10} color="#878794" />
+      </View>
+      <Text class="line-clamp-2 text-[12px] font-medium text-[#ececf0]">{props.task.title}</Text>
+      <Text class={`${mono} text-[#878794]`}>
+        {props.task.checkoutTotalCount} {props.task.checkoutTotalCount === 1 ? "repo" : "repos"}
+      </Text>
+    </Button>
+  );
+}
+
+export function WorkspaceChatInspector(props: {
   artifacts: ArtifactSummaryDto[];
+  tasks: TaskSummaryDto[];
   loading: boolean;
   error: string;
   overlay: boolean;
-  onOpen: (artifact: ArtifactSummaryDto) => void;
+  onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
+  onOpenTask: (taskId: string) => void;
   onClose: () => void;
   onRetry: () => void;
 }) {
   return (
     <View
-      accessibilityLabel="Workspace Chat artifacts"
+      accessibilityLabel="Workspace Chat inspector"
       class={`w-[296px] shrink-0 px-2.5 py-3 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
     >
       <View class="min-h-0 shrink overflow-hidden rounded-xl border border-[#29292f] bg-[#151518]">
-        <View class="h-9 shrink-0 flex-row items-center gap-2 border-b border-[#29292f] px-3">
-          <Icon name="layers" size={12} color="#b89bf5" />
-          <Text class="flex-1 text-[12px] font-semibold text-[#e7e7ed]">Chat artifacts</Text>
-          <Text class={`${mono} text-[#a1a1ad]`}>{props.artifacts.length}</Text>
-          {props.overlay && <IconButton label="Close chat artifacts" icon="close" size={12} onPress={props.onClose} />}
-        </View>
-        <Scroll class="min-h-0 shrink" scrollbar={false}>
-          <View class="gap-1.5 p-2">
+        {props.overlay && (
+          <View class="shrink-0 items-end px-1 pt-1">
+            <IconButton label="Close chat inspector" icon="close" size={12} onPress={props.onClose} />
+          </View>
+        )}
+        <Scroll class="min-h-0 shrink">
+          <ChatInspectorSection title="Artifacts" count={props.artifacts.length}>
             {props.artifacts.map((artifact) => (
-              <ArtifactInspectorRow artifact={artifact} detail={artifactFormat(artifact.mimeType)} onOpen={() => props.onOpen(artifact)} />
+              <ArtifactInspectorRow artifact={artifact} detail={artifactFormat(artifact.mimeType)} onOpen={() => props.onOpenArtifact(artifact)} />
             ))}
             {props.error ? (
               <View class="items-start gap-1.5 p-1">
@@ -86,6 +134,16 @@ export function WorkspaceChatArtifactSidebar(props: {
                 {props.loading ? "Loading artifacts…" : "No artifacts published in this chat yet."}
               </Text>
             )}
+          </ChatInspectorSection>
+          <View class="border-t border-[#29292f]">
+            <ChatInspectorSection title="Created Tasks" count={props.tasks.length}>
+              {props.tasks.map((task) => (
+                <ChatTaskRow task={task} onOpen={() => props.onOpenTask(task.taskId)} />
+              ))}
+              {!props.tasks.length && (
+                <Text class="p-1 text-[12px] text-[#9b9baa]">No tasks created from this chat yet.</Text>
+              )}
+            </ChatInspectorSection>
           </View>
         </Scroll>
       </View>
@@ -278,10 +336,6 @@ export function WorkspaceInspector(props: {
   onOpenRepoDiff: (repo: TaskRepoDto) => void;
   onOpenRepoEditor: (repo: TaskRepoDto) => void;
   onStartRepoReview: (repo: TaskRepoDto) => void;
-  onNewChild: () => void;
-  onStartReview: () => void;
-  onArchiveTask: () => void;
-  onDeleteTask: () => void;
   onClose: () => void;
 }) {
   const showAllRepos = signal(false);
@@ -409,25 +463,6 @@ export function WorkspaceInspector(props: {
                   />
                 );
               })}
-
-              <View class="flex-row items-center gap-1.5 pt-0.5">
-                <Button
-                  accessibilityLabel="Inspector new child thread"
-                  onPress={props.onNewChild}
-                  class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-[#2a2c38] bg-[#141620] hover:bg-[#1d2030]"
-                >
-                  <Icon name="plus" size={10} color="#7ea9f4" />
-                  <Text class="text-[10.5px] font-medium text-[#b5cdfa]">Child thread</Text>
-                </Button>
-                <Button
-                  accessibilityLabel="Inspector start review"
-                  onPress={props.onStartReview}
-                  class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-[#3a3154] bg-[#191526] hover:bg-[#241d38]"
-                >
-                  <Icon name="shield" size={10} color="#a78bfa" />
-                  <Text class="text-[10.5px] font-medium text-[#cbb8fb]">Review</Text>
-                </Button>
-              </View>
             </View>
           }
         >
@@ -509,23 +544,6 @@ export function WorkspaceInspector(props: {
             </View>
           </Collapsible>
         )}
-
-        <View class="flex-row items-center gap-1.5 p-2.5">
-          <Button
-            accessibilityLabel="Archive task"
-            onPress={props.onArchiveTask}
-            class="h-7 flex-1 items-center justify-center rounded-md border border-[#2c2c35] bg-[#16161c] hover:bg-[#21212a]"
-          >
-            <Text class="text-[11px] font-medium text-[#c8c8d4]">Archive</Text>
-          </Button>
-          <Button
-            accessibilityLabel="Delete task"
-            onPress={props.onDeleteTask}
-            class="h-7 flex-1 items-center justify-center rounded-md border border-[#5a2c30] bg-[#241315] hover:bg-[#351b1e]"
-          >
-            <Text class="text-[11px] font-medium text-[#f2a8ac]">Delete</Text>
-          </Button>
-        </View>
       </Scroll>
     </View>
   );

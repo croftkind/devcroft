@@ -29,8 +29,9 @@ use crate::{
 
 mod artifacts;
 pub(crate) use artifacts::{
-    MessageAnchor, TaskArtifactRelation, link_task_artifact_in_tx, parse_message_anchors,
-    prepare_artifact_assets, prompt_with_artifact_anchors, receive_artifact_upload,
+    MessageAnchor, TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx,
+    link_task_artifact_in_tx, parse_message_anchors, prepare_artifact_assets,
+    prompt_with_artifact_anchors, receive_artifact_upload, remove_deleted_artifact_storage,
     validate_artifact_anchor,
 };
 

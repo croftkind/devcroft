@@ -8,13 +8,14 @@ use std::{
 
 use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CleanupDirtyRepoWarning, CleanupTaskRequest, CleanupTaskResponse,
-    CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
-    EventEnvelope, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
-    GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse, RefreshRepoIndexRequest,
-    RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink,
-    TaskDiffMode, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskDescriptionRequest,
-    UpdateTaskStateRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
+    CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
+    DeleteWorkspaceResponse, EventEnvelope, GetTaskDiffRequest, GetTaskDiffResponse,
+    GetTaskRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
+    RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
+    RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
+    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace,
+    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,10 @@ use crate::{
         inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
         strategy_by_id, sync_discovery_repo,
     },
-    content::{TaskArtifactRelation, link_task_artifact_in_tx},
+    content::{
+        TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx, link_task_artifact_in_tx,
+        remove_deleted_artifact_storage,
+    },
     db::{
         EventBus, HostDb, WORKSPACE_CREATION_MARKER, WORKSPACE_DB_FILE, WorkspaceDb,
         WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
@@ -135,13 +139,14 @@ struct StoredCleanupReceipt {
     cleanup_phase: String,
     deleted: bool,
     warnings: Vec<StoredCleanupWarning>,
+    artifacts: Vec<(String, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredCleanupWarning {
     workspace_repo_id: String,
     repo_name: String,
-    has_uncommitted_changes: bool,
+    uncommitted_file_count: i32,
     local_only_commit_count: i32,
 }
 
@@ -158,9 +163,14 @@ impl From<&CleanupTaskResponse> for StoredCleanupReceipt {
                 .map(|w| StoredCleanupWarning {
                     workspace_repo_id: w.workspace_repo_id.clone(),
                     repo_name: w.repo_name.clone(),
-                    has_uncommitted_changes: w.has_uncommitted_changes,
+                    uncommitted_file_count: w.uncommitted_file_count,
                     local_only_commit_count: w.local_only_commit_count,
                 })
+                .collect(),
+            artifacts: resp
+                .artifacts
+                .iter()
+                .map(|a| (a.artifact_id.clone(), a.title.clone()))
                 .collect(),
         }
     }
@@ -179,9 +189,14 @@ impl From<StoredCleanupReceipt> for CleanupTaskResponse {
                 .map(|w| CleanupDirtyRepoWarning {
                     workspace_repo_id: w.workspace_repo_id,
                     repo_name: w.repo_name,
-                    has_uncommitted_changes: w.has_uncommitted_changes,
+                    uncommitted_file_count: w.uncommitted_file_count,
                     local_only_commit_count: w.local_only_commit_count,
                 })
+                .collect(),
+            artifacts: stored
+                .artifacts
+                .into_iter()
+                .map(|(artifact_id, title)| CleanupArtifact { artifact_id, title })
                 .collect(),
         }
     }
@@ -3405,11 +3420,15 @@ impl WorkspaceManager {
     }
 
     pub fn archive_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
-        self.cleanup_task(req, "archive")
+        self.with_command_lock(&req.workspace_id, &req.command_id, || {
+            self.cleanup_task(&req, "archive")
+        })
     }
 
     pub fn delete_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
-        self.cleanup_task(req, "delete")
+        self.with_command_lock(&req.workspace_id, &req.command_id, || {
+            self.cleanup_task(&req, "delete")
+        })
     }
 
     pub fn cancel_task_cleanup(&self, req: &GetTaskRequest) -> Result<Task, HostError> {
@@ -3479,7 +3498,7 @@ impl WorkspaceManager {
 
     fn cleanup_task(
         &self,
-        req: CleanupTaskRequest,
+        req: &CleanupTaskRequest,
         op: &'static str,
     ) -> Result<CleanupTaskResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
@@ -3490,6 +3509,7 @@ impl WorkspaceManager {
         } else {
             "delete_task"
         };
+        let delete_artifacts = req.confirm && op == "delete" && req.delete_artifacts;
 
         let ws_db = self.registry.open(workspace_id)?;
         let payload_hash = hash_payload(&json!({
@@ -3497,6 +3517,7 @@ impl WorkspaceManager {
             "task_id": task_id,
             "op": op,
             "confirm": req.confirm,
+            "delete_artifacts": delete_artifacts,
         }));
 
         if let Some(receipt_json) =
@@ -3611,13 +3632,13 @@ impl WorkspaceManager {
                 || -> Result<(), HostError> {
                     for (repo_id, repo_name, canonical_rel, base_oid) in &task_repos_to_inspect {
                         let repo_path = ws_db.workspace_dir().join(canonical_rel);
-                        let (has_uncommitted, local_commits) =
+                        let (uncommitted_file_count, local_commits) =
                             inspect_repo_cleanup_warnings(&repo_path, base_oid)?;
-                        if has_uncommitted || local_commits > 0 {
+                        if uncommitted_file_count > 0 || local_commits > 0 {
                             warnings.push(CleanupDirtyRepoWarning {
                                 workspace_repo_id: repo_id.clone(),
                                 repo_name: repo_name.clone(),
-                                has_uncommitted_changes: has_uncommitted,
+                                uncommitted_file_count,
                                 local_only_commit_count: local_commits,
                             });
                         }
@@ -3632,6 +3653,11 @@ impl WorkspaceManager {
                 cleanup_phase: already_archived_phase.unwrap_or_else(|| "confirming".to_owned()),
                 deleted: false,
                 warnings,
+                artifacts: if op == "delete" {
+                    ws_db.with_conn(|conn| cleanup_artifacts(conn, Some(task_id), None))?
+                } else {
+                    Vec::new()
+                },
             };
             let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
             ws_db.with_tx(|tx| {
@@ -3654,14 +3680,15 @@ impl WorkspaceManager {
             }
             ws_db.with_tx_post_commit(
                 |tx| {
-                    let row: Option<(Option<String>, String)> = tx
+                    let row: Option<(Option<String>, String, Option<String>, Option<String>)> = tx
                         .query_row(
-                            "SELECT cleanup_op, cleanup_phase FROM tasks WHERE task_id = ?1",
+                            "SELECT cleanup_op, cleanup_phase, cleanup_command_id, cleanup_payload_hash
+                             FROM tasks WHERE task_id = ?1",
                             params![task_id],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                         )
                         .optional()?;
-                    let Some((existing_op, cleanup_phase)) = row else {
+                    let Some((existing_op, cleanup_phase, pending_command, pending_hash)) = row else {
                         return Err(HostError::NotFound(format!(
                             "task '{task_id}' was not found"
                         )));
@@ -3674,6 +3701,7 @@ impl WorkspaceManager {
                             cleanup_phase: "archived".to_owned(),
                             deleted: false,
                             warnings: Vec::new(),
+                            artifacts: Vec::new(),
                         };
                         let stored_json =
                             serde_json::to_string(&StoredCleanupReceipt::from(&resp))?;
@@ -3689,13 +3717,22 @@ impl WorkspaceManager {
                         return Ok((true, None));
                     }
 
+                    if cleanup_phase == "deleting_files" {
+                        if pending_command.as_deref() == Some(command_id)
+                            && pending_hash.as_deref() == Some(payload_hash.as_str())
+                        {
+                            return Ok((false, None));
+                        }
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task '{task_id}' already has a cleanup in progress"
+                        )));
+                    }
+
                     let valid_transition = if op == "archive" {
-                        matches!(cleanup_phase.as_str(), "confirming" | "deleting_files")
-                            && existing_op.as_deref() == Some("archive")
+                        cleanup_phase == "confirming" && existing_op.as_deref() == Some("archive")
                     } else {
                         cleanup_phase == "archived"
-                            || (matches!(cleanup_phase.as_str(), "confirming" | "deleting_files")
-                                && existing_op.as_deref() == Some("delete"))
+                            || (cleanup_phase == "confirming" && existing_op.as_deref() == Some("delete"))
                     };
                     if !valid_transition {
                         return Err(HostError::FailedPrecondition(format!(
@@ -3713,9 +3750,9 @@ impl WorkspaceManager {
                         "UPDATE tasks
                          SET cleanup_op = ?1, cleanup_phase = 'deleting_files',
                              cleanup_command_id = ?2, cleanup_payload_hash = ?3,
-                             updated_at_ms = ?4
-                         WHERE task_id = ?5",
-                        params![op, command_id, payload_hash, now, task_id],
+                             updated_at_ms = ?4, cleanup_delete_artifacts = ?5
+                         WHERE task_id = ?6",
+                        params![op, command_id, payload_hash, now, delete_artifacts, task_id],
                     )?;
                     let evt = append_stream_event(
                         tx,
@@ -3741,6 +3778,7 @@ impl WorkspaceManager {
                 cleanup_phase: "archived".to_owned(),
                 deleted: false,
                 warnings: Vec::new(),
+                artifacts: Vec::new(),
             });
         }
 
@@ -3811,6 +3849,7 @@ impl WorkspaceManager {
             },
             deleted: is_delete,
             warnings: Vec::new(),
+            artifacts: Vec::new(),
         };
         let command_kind = if is_delete {
             "delete_task"
@@ -3819,10 +3858,26 @@ impl WorkspaceManager {
         };
         let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
 
-        ws_db.with_tx_post_commit(
+        let (_, removed_artifacts) = ws_db.with_tx_post_commit(
             |tx| {
                 let now = now_ms();
+                let mut removed_artifacts = Vec::new();
                 let evt = if is_delete {
+                    let delete_artifacts: bool = tx.query_row(
+                        "SELECT cleanup_delete_artifacts FROM tasks WHERE task_id = ?1",
+                        params![task_id],
+                        |row| row.get(0),
+                    )?;
+                    if delete_artifacts {
+                        removed_artifacts = cleanup_artifacts(tx, Some(task_id), None)?;
+                        delete_artifacts_in_tx(tx, &removed_artifacts)?;
+                    }
+                    tx.execute(
+                        "DELETE FROM stream_events WHERE scope IN (
+                            SELECT 'conversation:' || conversation_id FROM conversations WHERE task_id = ?1
+                         )",
+                        params![task_id],
+                    )?;
                     tx.execute("DELETE FROM tasks WHERE task_id = ?1", params![task_id])?;
                     append_stream_event(
                         tx,
@@ -3851,13 +3906,14 @@ impl WorkspaceManager {
                         insert_receipt(tx, cmd_id, command_kind, payload_hash, &stored_json)?;
                     }
                 }
-                Ok(evt)
+                Ok((evt, removed_artifacts))
             },
-            |evt| {
+            |(evt, _)| {
                 self.events.publish_workspace(workspace_id, evt.clone());
                 Ok(())
             },
         )?;
+        remove_deleted_artifact_storage(ws_db, &removed_artifacts);
 
         let _ = self.host_db.with_tx_post_commit(
             |tx| resolve_for_task_in_tx(tx, workspace_id, task_id),

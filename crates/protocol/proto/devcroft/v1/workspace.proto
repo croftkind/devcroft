@@ -225,7 +225,7 @@ message UpdateTaskDescriptionRequest {
 message CleanupDirtyRepoWarning {
   string workspace_repo_id = 1;
   string repo_name = 2;
-  bool has_uncommitted_changes = 3;
+  int32 uncommitted_file_count = 3;
   int32 local_only_commit_count = 4;
 }
 
@@ -234,6 +234,7 @@ message CleanupTaskRequest {
   string workspace_id = 2;
   string task_id = 3;
   bool confirm = 4;
+  bool delete_artifacts = 5;
 }
 
 message CleanupTaskResponse {
@@ -242,6 +243,7 @@ message CleanupTaskResponse {
   string cleanup_phase = 3;
   bool deleted = 4;
   repeated CleanupDirtyRepoWarning warnings = 5;
+  repeated CleanupArtifact artifacts = 6;
 }
 
 message GetTaskDiffRequest {

@@ -208,6 +208,24 @@ message ConversationSnapshot {
   repeated ArtifactPublication artifact_publications = 8;
 }
 
+message CleanupArtifact {
+  string artifact_id = 1;
+  string title = 2;
+}
+
+message DeleteWorkspaceChatRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string conversation_id = 3;
+  bool confirm = 4;
+  bool delete_artifacts = 5;
+}
+
+message DeleteWorkspaceChatResponse {
+  bool deleted = 1;
+  repeated CleanupArtifact artifacts = 2;
+}
+
 message CreateConversationRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -354,6 +372,7 @@ service ThreadService {
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
   rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
   rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
+  rpc DeleteWorkspaceChat(DeleteWorkspaceChatRequest) returns (DeleteWorkspaceChatResponse);
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
   rpc StartTask(StartTaskRequest) returns (EnqueueWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);

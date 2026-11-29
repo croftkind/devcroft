@@ -13,8 +13,8 @@ use devcroft_next_protocol::{
         AnswerRequestRequest, ArtifactRecord, AttemptRecord, AttemptStatus, CancelAttemptRequest,
         CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
         CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
-        DelegationStatus, DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry,
-        FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
+        DelegationStatus, DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest,
+        EventEnvelope, FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
         GetDataDirectoryRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
         ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
         ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
@@ -28,6 +28,8 @@ use devcroft_next_protocol::{
 };
 use nsh_core::prelude::*;
 use tokio_stream::StreamExt;
+
+use crate::workspaces::CleanupArtifactDto;
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
     let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
@@ -943,6 +945,39 @@ impl ThreadHost {
         })
         .await?;
         conversation_snapshot_to_dto(snap)
+    }
+
+    /// Previews generated artifacts or permanently deletes a workspace chat.
+    pub async fn delete_workspace_chat(
+        command_id: String,
+        workspace_id: String,
+        conversation_id: String,
+        confirm: bool,
+        delete_artifacts: bool,
+    ) -> Result<Vec<CleanupArtifactDto>, String> {
+        let response = call_host(move |client| async move {
+            client
+                .thread_service()
+                .delete_workspace_chat(DeleteWorkspaceChatRequest {
+                    command_id,
+                    workspace_id,
+                    conversation_id,
+                    confirm,
+                    delete_artifacts,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| {
+                    let message = e.message().trim();
+                    if message.is_empty() {
+                        e.code().description().to_owned()
+                    } else {
+                        message.to_owned()
+                    }
+                })
+        })
+        .await?;
+        Ok(response.artifacts.into_iter().map(Into::into).collect())
     }
 
     /// Enqueues a user prompt on a conversation and dispatches a provider turn.

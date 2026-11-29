@@ -22,11 +22,12 @@ use devcroft_next_protocol::{
         CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
         CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
         CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
-        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceRequest,
-        DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
-        GetArtifactAssetRequest, GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse,
-        GetConversationRequest, GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest,
-        GetTaskDiffResponse, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceChatRequest,
+        DeleteWorkspaceChatResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
+        EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
+        GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
+        GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
+        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
         GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
         InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactRevisionsRequest,
         ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
@@ -821,6 +822,16 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<ConversationSnapshot>, Status> {
         self.manager
             .create_conversation(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn delete_workspace_chat(
+        &self,
+        request: Request<DeleteWorkspaceChatRequest>,
+    ) -> Result<Response<DeleteWorkspaceChatResponse>, Status> {
+        self.manager
+            .delete_workspace_chat(request.into_inner())
             .map(Response::new)
             .map_err(Status::from)
     }

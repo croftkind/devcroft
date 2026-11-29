@@ -4,12 +4,13 @@ use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
     ConversationSummary, CreateConversationRequest, DelegateChildRequest, DelegateChildResponse,
-    DelegationRecord, DelegationStatus, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
-    GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
-    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-    RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus,
-    StartReviewRequest, StartReviewResponse, StartTaskRequest, SubscribeEventsRequest,
-    TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    DelegationRecord, DelegationStatus, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
+    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
+    ListConversationsRequest, ListConversationsResponse, ResolveUncertainAttemptRequest,
+    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
+    RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
+    StartTaskRequest, SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource,
+    WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::{
+    content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
         EventBus, HostDb, WorkspaceDb, WorkspaceRegistry, append_stream_event, insert_receipt,
         lookup_receipt, scope_matches,
@@ -219,6 +221,84 @@ impl ThreadManager {
         ws_db.with_conn(|conn| {
             load_workspace_conversation_snapshot(conn, ws_id, conv_id, limit, req.before_item_seq)
         })
+    }
+
+    pub fn delete_workspace_chat(
+        &self,
+        req: DeleteWorkspaceChatRequest,
+    ) -> Result<DeleteWorkspaceChatResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
+        let ws = self.workspaces.open(ws_id)?;
+        let command_kind = "delete_workspace_chat";
+        let payload_hash = hash_payload(&json!({
+            "conversation_id": conv_id,
+            "delete_artifacts": req.delete_artifacts,
+        }));
+
+        let (response, _, removed_artifacts) = ws.with_tx_post_commit(
+            |tx| {
+                if req.confirm
+                    && lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some()
+                {
+                    return Ok((DeleteWorkspaceChatResponse { deleted: true, artifacts: Vec::new() }, None, Vec::new()));
+                }
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM conversations WHERE conversation_id = ?1 AND kind = 'workspace_chat'
+                     )",
+                    params![conv_id],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    return Err(HostError::NotFound(format!("workspace chat '{conv_id}' was not found")));
+                }
+                let has_active_attempts: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM attempts a JOIN work_requests w ON w.request_id = a.request_id
+                        WHERE w.conversation_id = ?1
+                          AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                     )",
+                    params![conv_id],
+                    |row| row.get(0),
+                )?;
+                if has_active_attempts {
+                    return Err(HostError::FailedPrecondition(
+                        "Finish or cancel the active turn before deleting this chat.".to_owned(),
+                    ));
+                }
+                if !req.confirm {
+                    let artifacts = cleanup_artifacts(tx, None, Some(conv_id))?;
+                    return Ok((DeleteWorkspaceChatResponse { deleted: false, artifacts }, None, Vec::new()));
+                }
+                let removed_artifacts = if req.delete_artifacts {
+                    let artifacts = cleanup_artifacts(tx, None, Some(conv_id))?;
+                    delete_artifacts_in_tx(tx, &artifacts)?;
+                    artifacts
+                } else {
+                    Vec::new()
+                };
+                tx.execute("DELETE FROM conversations WHERE conversation_id = ?1", params![conv_id])?;
+                tx.execute("DELETE FROM stream_events WHERE scope = ?1", params![format!("conversation:{conv_id}")])?;
+                insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+                let event = append_stream_event(
+                    tx,
+                    &format!("workspace:{ws_id}"),
+                    "workspace_chat_deleted",
+                    &json!({ "conversation_id": conv_id }),
+                )?;
+                Ok((DeleteWorkspaceChatResponse { deleted: true, artifacts: Vec::new() }, Some(event), removed_artifacts))
+            },
+            |(_, event, _)| {
+                if let Some(event) = event {
+                    self.events.publish_workspace(ws_id, event.clone());
+                }
+                Ok(())
+            },
+        )?;
+        remove_deleted_artifact_storage(&ws, &removed_artifacts);
+        Ok(response)
     }
 
     pub fn create_conversation(
