@@ -24,7 +24,11 @@ use crate::{
     error::{HostError, hash_payload, now_ms, require_text},
 };
 
+mod anchors;
 mod assets;
+pub(crate) use anchors::{
+    MessageAnchor, parse_message_anchors, prompt_with_artifact_anchors, validate_artifact_anchor,
+};
 use assets::{UploadedAsset, load_manifest};
 pub(crate) use assets::{prepare_artifact_assets, receive_artifact_upload};
 

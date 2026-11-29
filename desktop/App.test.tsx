@@ -1,5 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import type {
+  ArtifactBodyDto,
+  ArtifactRevisionDto,
+  ArtifactSummaryDto,
   ConversationSnapshotDto,
   DataDirectoryInfoDto,
   EventEnvelopeDto,
@@ -16,6 +19,7 @@ import {
   buildArtifactHostHtml,
   parseArtifactMessage,
 } from "./screens/artifactSandbox";
+import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
 import { parseUnifiedPatch } from "./screens/hostUtils";
 import {
   ensureModelsLoadedForConfig,
@@ -884,7 +888,7 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.enqueueWork": async (...args: unknown[]) => {
       record("ThreadHost.enqueueWork", args);
-      const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos] = args as [
+      const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos, anchorsJson] = args as [
         string,
         string,
         string,
@@ -895,6 +899,7 @@ function buildNativeMocks(state: MockState) {
         string,
         string,
         string[],
+        string,
       ];
       const conv = state.conversations[convId];
       if (conv) {
@@ -908,7 +913,7 @@ function buildNativeMocks(state: MockState) {
             role: "user",
             kind: "message",
             content: prompt,
-            anchorsJson: "[]",
+            anchorsJson,
             attemptId: "att-new",
             metadataJson: "{}",
             createdAtMs: Date.now(),
@@ -926,7 +931,7 @@ function buildNativeMocks(state: MockState) {
             effort,
             optionsJson: "{}",
             targetRepos: targetRepos ?? [],
-            anchorsJson: "[]",
+            anchorsJson,
             prompt,
             wakeDepth: 0,
             status: "running",
@@ -2145,6 +2150,254 @@ test("sandboxed artifact bridge builds hardened srcdoc and parses selection mess
   if (parsed?.kind === "selection") {
     expect(parsed.elementSelector).toBe("#hero");
   }
+});
+
+test("pins repeated Markdown selections by UTF-8 source range and refuses stale quotes", () => {
+  const source = "# 🧪 Canary\n\nCafé **first** and Café **second**.";
+  const view = "🧪 Canary\nCafé first and Café second.";
+  const start = view.lastIndexOf("Café");
+  const selection = markdownPreviewRange(source, view, "Café", start);
+  expect(selection).toEqual({ kind: "markdown", start: 35, end: 40, quote: "Café" });
+  expect(revealMarkdownRange(source, selection!)).toEqual({
+    anchor: { line: 2, column: 19 }, head: { line: 2, column: 23 },
+  });
+  expect(revealMarkdownRange(source.replace("Café **second**", "Other **second**"), selection!)).toBe(null);
+  expect(markdownEditorRange(source, {
+    anchor: { line: 2, column: 23 }, head: { line: 2, column: 19 },
+  })).toEqual(selection);
+  const anchor = { kind: "artifact", artifact_id: `art-${"a".repeat(32)}`, rev: 1, selection };
+  expect(parseArtifactAnchors(JSON.stringify([anchor]))).toEqual([anchor]);
+  expect(parseArtifactAnchors(JSON.stringify([{ ...anchor, rev: 0 }]))).toEqual([]);
+});
+
+test("opens exact artifact revisions from the Inspector, gallery, and Quick Switcher", async () => {
+  const state = createFixtureState();
+  const artifact: ArtifactSummaryDto = {
+    artifactId: "art-rollout",
+    title: "Rollout notes",
+    mimeType: "text/markdown",
+    latestRev: 1,
+    archived: false,
+  };
+  state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
+  const revisions: ArtifactRevisionDto[] = [
+    { rev: 1, summary: "Initial plan", createdAtMs: Date.now(), authorKind: "user" },
+  ];
+  const mocks = {
+    ...buildNativeMocks(state),
+    "ContentHost.listArtifacts": async (workspaceId: string) =>
+      workspaceId === "ws-1" ? [{ ...artifact }] : [],
+    "ContentHost.listArtifactRevisions": async () => [...revisions],
+    "ContentHost.getArtifact": async (workspaceId: string, artifactId: string, rev: number): Promise<ArtifactBodyDto> => {
+      state.calls.push({ name: "ContentHost.getArtifact", args: [workspaceId, artifactId, rev] });
+      return { artifact: { ...artifact }, rev, assetPaths: [], content: rev === 1 ? "# Original rollout" : "# Revised rollout" };
+    },
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Waiting for your approval or answer…");
+  await app.press("label:Rollout notes");
+  await app.waitFor("Original rollout");
+  await app.press("Source");
+  await app.waitFor("label:Artifact source");
+  await app.press("Preview");
+  await app.waitFor("Original rollout");
+
+  artifact.latestRev = 2;
+  revisions.unshift({ rev: 2, summary: "Revise rollout", createdAtMs: Date.now(), authorKind: "agent" });
+  await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
+  await app.waitFor("Markdown · Revision 2");
+  expect(app.shows("Original rollout")).toBe(true);
+
+  await app.keyboard.press("mod+j");
+  await app.type("label:Search Quick Switcher", "Rollout notes");
+  await app.keyboard.press("enter");
+  await app.waitFor("Revised rollout");
+
+  artifact.archived = true;
+  await app.host.send("devcroft:event", { seq: 11, scope: "workspace:ws-1", kind: "artifact_archived", payloadJson: "{}", resnapshotRequired: false });
+  await app.waitFor("No artifacts in this workspace");
+  await app.waitFor("Markdown · Archived · Revise rollout");
+  await app.press("label:Revision history");
+  const previous = app.menu()?.find((item) => item.label.startsWith("Revision 1"));
+  expect(!!previous).toBe(true);
+  await app.chooseMenuItem(previous!.label);
+  await app.waitFor("Original rollout");
+  await app.waitFor("Markdown · Archived · Initial plan");
+  expect(state.calls.filter((call) => call.name === "ContentHost.getArtifact").map((call) => call.args))
+    .toEqual([["ws-1", "art-rollout", 1], ["ws-1", "art-rollout", 2], ["ws-1", "art-rollout", 1]]);
+});
+
+test("keeps an artifact selection scoped to its revision and retries the first chat prompt", async () => {
+  const state = createFixtureState();
+  const first: ArtifactSummaryDto = {
+    artifactId: `art-${"a".repeat(32)}`, title: "First artifact", mimeType: "text/markdown", latestRev: 1, archived: false,
+  };
+  const second: ArtifactSummaryDto = {
+    ...first, artifactId: `art-${"b".repeat(32)}`, title: "Second artifact",
+  };
+  const firstBody = "First passage about release timing";
+  const secondBody = "Second passage about canary results";
+  state.tasks["task-1"].artifacts = [{ ...first, relation: "produced" }];
+  const mocks = {
+    ...buildNativeMocks(state),
+    "ContentHost.listArtifacts": async () => [first, second],
+    "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
+    "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> =>
+      id === first.artifactId
+        ? { artifact: first, rev, content: firstBody, assetPaths: [] }
+        : { artifact: second, rev, content: secondBody, assetPaths: [] },
+  };
+
+  const create = mocks["ThreadHost.createConversation"];
+  mocks["ThreadHost.createConversation"] = async (...args: unknown[]) => {
+    const snapshot = await create(...args) as ConversationSnapshotDto;
+    state.workspaces[0].workspaceChats.push(snapshot.summary);
+    return snapshot;
+  };
+  const enqueue = mocks["ThreadHost.enqueueWork"];
+  let fail = true;
+  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+    if (fail) {
+      fail = false;
+      state.calls.push({ name: "ThreadHost.enqueueWork", args });
+      throw new Error("Retry this artifact prompt");
+    }
+    return enqueue(...args);
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
+  });
+  const selectSource = async (text: string) => {
+    await app.press("Source");
+    await app.drag(text, { x: 10 });
+    await app.keyboard.press("mod+a");
+  };
+
+  await app.waitFor("Waiting for your approval or answer…");
+  await app.press("label:First artifact");
+  await app.waitFor(firstBody);
+  await selectSource(firstBody);
+  await app.waitFor("Attach selection");
+  await app.press("label:Second artifact");
+  await app.waitFor(secondBody);
+  expect(app.shows("Attach selection")).toBe(false);
+
+  await app.press("label:Threads");
+  await app.press("label:Architecture exploration");
+  await app.press("label:Workspace Artifacts");
+  await app.press("label:Second artifact");
+  await app.waitFor(secondBody);
+  expect(app.shows("label:Artifact task thread")).toBe(false);
+  expect(app.shows("label:Back to task")).toBe(false);
+  await selectSource(secondBody);
+  await app.waitFor("New chat with selection");
+  await app.press("New chat with selection");
+  await app.type("label:First message", "Explain the results");
+  await app.press("Start chat");
+
+  await app.waitFor("Error: Retry this artifact prompt");
+  await app.waitFor("label:Remove artifact selection");
+  expect(app.value("label:Message")).toBe("Explain the results");
+  await app.press("label:Send message");
+  await app.waitFor("label:Open artifact selection, revision 1");
+  expect(app.shows("label:Remove artifact selection")).toBe(false);
+
+  const created = state.calls.filter((call) => call.name === "ThreadHost.createConversation");
+  const attempts = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork");
+  expect(created.length).toBe(1);
+  expect(attempts.length).toBe(2);
+  expect(attempts[1].args).toEqual(attempts[0].args);
+  expect(parseArtifactAnchors(String(attempts[1].args[10]))).toEqual([{
+    kind: "artifact", artifact_id: second.artifactId, rev: 1,
+    selection: { kind: "markdown", start: 0, end: secondBody.length, quote: secondBody },
+  }]);
+  await app.press("label:Open artifact selection, revision 1");
+  await app.waitFor("label:Artifact source");
+  expect(app.shows(secondBody)).toBe(true);
+});
+
+test("keeps the selected task thread and its draft beside an artifact", async () => {
+  const state = createFixtureState();
+  const main = state.conversations["conv-task-1"];
+  const child: ConversationSnapshotDto = {
+    ...main,
+    summary: {
+      ...main.summary,
+      conversationId: "conv-artifact-child",
+      parentConversationId: main.summary.conversationId,
+      kind: "task_child",
+      title: "Canary follow-up",
+      activeAttemptStatus: "completed",
+      pendingRequestCount: 0,
+      blocked: false,
+    },
+    items: [{ ...main.items[0], conversationId: "conv-artifact-child", content: "Inspect the canary logs." }],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    delegations: [],
+  };
+  state.tasks["task-1"].childConversations = [child.summary];
+  state.conversations[child.summary.conversationId] = child;
+  const artifact: ArtifactSummaryDto = {
+    artifactId: `art-${"a".repeat(32)}`, title: "Canary notes", mimeType: "text/markdown", latestRev: 1, archived: false,
+  };
+  const content = "Canary passed in both regions.";
+  state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listArtifacts": async () => [artifact],
+      "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
+      "ContentHost.getArtifact": async (): Promise<ArtifactBodyDto> => ({ artifact, rev: 1, content, assetPaths: [] }),
+    } },
+  });
+
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.press("label:Thread pill: Canary follow-up");
+  await app.waitFor("Inspect the canary logs.");
+  await app.type("label:Message", "Compare both regions");
+  await app.press("label:Canary notes");
+  await app.waitFor(content);
+  await app.waitFor("label:Artifact task thread");
+  const preview = app.layout("label:Artifact viewer")!;
+  const thread = app.layout("label:Artifact task thread")!;
+  expect(thread.x >= preview.x + preview.width - 1).toBe(true);
+  expect(thread.y).toBe(preview.y);
+  expect(app.shows("Inspect the canary logs.")).toBe(true);
+  expect(app.value("label:Message")).toBe("Compare both regions");
+  await app.type("label:Message", " before release");
+
+  await app.press("label:Choose task thread");
+  await app.chooseMenuItem("Main");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Choose task thread");
+  await app.chooseMenuItem("Canary follow-up");
+  await app.waitFor("Inspect the canary logs.");
+  expect(app.value("label:Message")).toBe("Compare both regions before release");
+
+  await app.press("Source");
+  await app.drag(content, { x: 10 });
+  await app.keyboard.press("mod+a");
+  await app.press("Attach selection");
+  await app.waitFor("label:Remove artifact selection");
+  expect(app.shows("label:Artifact source")).toBe(true);
+
+  await app.press("label:Back to task");
+  await app.waitFor("label:Pinned child thread header");
+  expect(app.shows("Inspect the canary logs.")).toBe(true);
+  expect(app.shows("label:Artifact task thread")).toBe(false);
+  expect(app.shows("label:Remove artifact selection")).toBe(true);
+  expect(app.value("label:Message")).toBe("Compare both regions before release");
 });
 
 test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {

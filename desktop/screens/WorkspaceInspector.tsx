@@ -3,6 +3,7 @@ import { Button, Collapsible } from "nsh/base";
 import {
   HostBridge,
   type ConversationSummaryDto,
+  type TaskArtifactLinkDto,
   type ProviderInstanceDto,
   type TaskDto,
   type TaskRepoDto,
@@ -205,6 +206,7 @@ export function WorkspaceInspector(props: {
   overlay: boolean;
   onToggleSection: (section: TaskInspectorSection) => void;
   onSelectConversation: (conversationId: string) => void;
+  onOpenArtifact: (artifact: TaskArtifactLinkDto) => void;
   onOpenRepoDiff: (repo: TaskRepoDto) => void;
   onOpenRepoEditor: (repo: TaskRepoDto) => void;
   onStartRepoReview: (repo: TaskRepoDto) => void;
@@ -383,7 +385,12 @@ export function WorkspaceInspector(props: {
             content={
               <View class="gap-1.5 pb-1.5">
                 {props.task.artifacts.map((art) => (
-                  <View class={`${card} flex-row items-center gap-2 px-2.5 py-1.5`}>
+                  <Button
+                    accessibilityLabel={art.title}
+                    accessibilityHint={`Open revision ${art.latestRev} · ${art.relation}`}
+                    class={`${card} flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
+                    onPress={() => props.onOpenArtifact(art)}
+                  >
                     <Icon name="layers" size={11} color="#7ea9f4" />
                     <View class="min-w-0 flex-1">
                       <Text class={rowText}>{art.title}</Text>
@@ -391,7 +398,7 @@ export function WorkspaceInspector(props: {
                         r{art.latestRev} · {art.relation}
                       </Text>
                     </View>
-                  </View>
+                  </Button>
                 ))}
               </View>
             }

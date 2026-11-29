@@ -29,7 +29,8 @@ export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose
     })).filter(({ entries }) => entries.length);
   });
   const results = computed(() => groups().flatMap(({ entries }) => entries));
-  const active = () => results()[selected()];
+  const selectedIndex = () => Math.min(selected(), results().length - 1);
+  const active = () => results()[selectedIndex()];
   const rowRefs = new Map<string, ViewRef>();
   let input: InputRef | undefined;
   let list: ScrollRef | undefined;
@@ -43,7 +44,7 @@ export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose
   const move = (delta: number) => {
     const entries = results();
     if (!entries.length) return;
-    const next = (selected() + delta + entries.length) % entries.length;
+    const next = (selectedIndex() + delta + entries.length) % entries.length;
     selected.set(next);
     rowRefs.get(entries[next].id)?.reveal({ vertical: "nearest", animated: false });
     input?.focus();
@@ -65,7 +66,7 @@ export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose
           <Icon name="command" size={14} color="#83abf5" />
           <Input ref={(node) => { input = node; }} autoFocus autoCorrect={false} submitBehavior="submit" accessibilityLabel="Search Quick Switcher"
             class="h-full min-w-0 flex-1 text-[13px] text-[#ededf2] placeholder:text-[#898997]"
-            placeholder="Jump to thread, Diff, Editor, Terminal, Artifact, PR, or Wiki..."
+            placeholder="Jump to a thread, tool, or artifact…"
             value={query()} onChange={({ value }) => search(value)} onSubmit={() => openEntry(active())} />
           <Button accessibilityLabel="Close Quick Switcher" class="justify-center rounded border border-[#29292f] px-1.5 py-0.5 hover:bg-[#222229]" onPress={props.onClose}>
             <Text class="font-mono text-[10px] text-[#9b9bab]">Esc</Text>

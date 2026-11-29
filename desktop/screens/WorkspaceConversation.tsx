@@ -12,6 +12,8 @@ import type {
   WorkRequestDto,
   WorkspaceChatDriftResultDto,
 } from "devcroft-next/native";
+import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
+import { parseArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime, shortSha } from "./hostUtils";
 import {
   buildReviewRepoPills,
@@ -442,6 +444,7 @@ function TimelineEntry(props: {
   reviewConversations: readonly ConversationSummaryDto[];
   taskRepos: readonly TaskRepoDto[];
   onRetry?: (requestId: string) => void;
+  onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
@@ -464,6 +467,7 @@ function TimelineEntry(props: {
   }
 
   const isUser = props.item.role === "user";
+  const anchors = isUser ? parseArtifactAnchors(props.item.anchorsJson) : [];
   const isSystem = props.item.role === "system";
   const status = props.attempt?.status;
   const canRetry =
@@ -526,6 +530,7 @@ function TimelineEntry(props: {
             }}
           />
         ) : null}
+        {anchors.length > 0 && <ArtifactAttachmentChips anchors={anchors} onOpen={props.onOpenArtifactAnchor} />}
         {props.attempt?.errorMessage && !isUser ? (
           <View class="flex-row items-center justify-between gap-2 rounded-lg border border-[#5f3134] bg-[#241315] px-3 py-2">
             <Text class="min-w-0 flex-1 text-[12px] text-[#f2a8ac]">{props.attempt.errorMessage}</Text>
@@ -558,9 +563,13 @@ function TimelineEntry(props: {
 
 export function WorkspaceConversation(props: {
   snapshot: ConversationSnapshotDto;
+  sidePane?: boolean;
   instances: ProviderInstanceDto[];
   selection: ThreadModelSelection;
   draft: string;
+  draftAnchors: ArtifactAnchor[];
+  onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  onRemoveArtifactAnchor: (anchor: ArtifactAnchor) => void;
   compact: boolean;
   streamingText: string;
   toolActivity: string;
@@ -929,7 +938,7 @@ export function WorkspaceConversation(props: {
         }}
       >
         <View
-          class="w-full max-w-[752px] self-center gap-2 px-5 pb-4 pt-1"
+          class={`w-full max-w-[752px] self-center gap-2 pb-4 pt-1 ${props.sidePane ? "px-2.5" : "px-5"}`}
           onLayout={() => {
             if (followingLatest) timeline?.scrollToEnd({ animated: false });
           }}
@@ -950,6 +959,7 @@ export function WorkspaceConversation(props: {
                   reviewConversations={props.reviewConversations ?? []}
                   taskRepos={props.taskRepos ?? []}
                   onRetry={props.onRetryRequest}
+                  onOpenArtifactAnchor={props.onOpenArtifactAnchor}
                   onOpenThread={props.onOpenThread}
                   onOpenCheckpointDiff={props.onOpenCheckpointDiff}
                   onAddressReviewInMain={props.onAddressReviewInMain}
@@ -1044,11 +1054,18 @@ export function WorkspaceConversation(props: {
         </View>
       </Scroll>
 
-      <View class="w-full max-w-[752px] shrink-0 self-center gap-2 px-5 pb-4 pt-2">
+      <View class={`w-full max-w-[752px] shrink-0 self-center gap-2 pt-2 ${props.sidePane ? "px-2.5 pb-2.5" : "px-5 pb-4"}`}>
         {props.actionError ? (
           <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError}</Text>
         ) : null}
         <View class="gap-1.5 rounded-2xl border border-[#33333b] bg-[#141418] px-3 pb-2.5 pt-2">
+          {props.draftAnchors.length > 0 && (
+            <ArtifactAttachmentChips
+              anchors={props.draftAnchors}
+              onOpen={props.onOpenArtifactAnchor}
+              onRemove={props.onRemoveArtifactAnchor}
+            />
+          )}
           <Input
             ref={(node) => { input = node; }}
             class="h-10 text-[13px] text-[#ededf1] placeholder:text-[#858591]"
@@ -1069,7 +1086,7 @@ export function WorkspaceConversation(props: {
                 class="h-7 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027] selected:bg-[#272730]"
               >
                 <Icon name="compact" size={13} />
-                <Text class="text-[11px] text-[#aeaeb9]">Compact</Text>
+                {!props.sidePane && <Text class="text-[11px] text-[#aeaeb9]">Compact</Text>}
               </Button>
               {props.onNewChildWithOtherProvider && props.instances.length > 1 && !isWorkspaceChat() && (
                 <Button
@@ -1078,13 +1095,14 @@ export function WorkspaceConversation(props: {
                   class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1.5 hover:border-[#2e2e38] hover:bg-[#1b1b22]"
                 >
                   <Icon name="plus" size={11} color="#7ea9f4" />
-                  <Text class="text-[10.5px] text-[#9bb9f5]">Child (other provider)</Text>
+                  {!props.sidePane && <Text class="text-[10.5px] text-[#9bb9f5]">Child (other provider)</Text>}
                 </Button>
               )}
             </View>
             <View class="min-w-0 flex-row items-center gap-1.5">
               <WorkspaceModelPicker
                 instances={props.instances}
+                compact={props.sidePane}
                 value={props.selection}
                 fixedProviderInstanceId={props.snapshot.summary.providerInstanceId || undefined}
                 onChange={props.onSelectionChange}

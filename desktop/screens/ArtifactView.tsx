@@ -1,310 +1,268 @@
-import { Scroll, Text, View, batch, computed, effect, signal, windowSize, type InputRef } from "nsh";
-import { Button, Editor, Input } from "nsh/base";
-import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { defaultModelSelection, type ModelSelection } from "./workspaceModels";
-import type { InspectorItem } from "./workspacePreview";
-import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import { Scroll, Text, View, batch, computed, effect, platform, signal } from "nsh";
+import { Button, Editor, MenuButton, TextView, type EditorRef } from "nsh/base";
+import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
+import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
+import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
+import { formatRelativeTime } from "./hostUtils";
+import { Icon } from "./workspaceUI";
 
-const tokenSteps = [
-  {
-    title: "cluster-service",
-    subtitle: "IAM Check + Nonce",
-    detail: "Resolve effective permissions via GetEffectivePermissions and generate a 12-byte CSPRNG nonce for the cluster session.",
-  },
-  {
-    title: "AES-256-GCM Seal",
-    subtitle: "RawURLEncoding",
-    detail: "AES-256-GCM with 12-byte CSPRNG nonce, encoded with unpadded base64.RawURLEncoding.",
-  },
-  {
-    title: "Traefik Auth Middleware",
-    subtitle: "local:v1:<unpadded_b64>",
-    detail: "Validates the local:v1 cookie prefix, unwraps the AES-GCM payload, and checks cluster claims before proxying.",
-  },
-];
+const controlClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#303037] bg-[#17171c] px-2 hover:bg-[#24242b] selected:bg-[#262734] focus-visible:border-[#819bf6]";
 
-function artifactSource(item: InspectorItem) {
-  if (item.id === "token-flow") {
-    return [
-      "<!doctype html>",
-      "<html lang=\"en\">",
-      "<body>",
-      "  <section data-artifact=\"token-encryption-flow\" data-version=\"v3\">",
-      "    <div class=\"node\" data-step=\"cluster-service\">IAM Check + Nonce</div>",
-      "    <div class=\"node active\" data-step=\"aes-256-gcm-seal\">RawURLEncoding</div>",
-      "    <div class=\"node\" data-step=\"traefik-middleware\">local:v1:&lt;unpadded_b64&gt;</div>",
-      "  </section>",
-      "</body>",
-      "</html>",
-    ].join("\n");
-  }
-  return JSON.stringify({
-    artifact: item.title,
-    type: item.subtitle ?? "Interactive HTML",
-    revision: item.meta ?? "v1",
-    source: item.source ?? "Workspace",
-    summary: item.detail,
-  }, null, 2);
+export function artifactFormat(mimeType: string) {
+  return mimeType === "text/markdown" ? "Markdown" : "HTML";
 }
 
-export function ArtifactView(props: {
-  item: InspectorItem;
-  mode: "preview" | "source";
-  chatOpen: boolean;
-  onToggleChat: () => void;
-}) {
-  const step = signal(1);
-  const sample = signal("qdr-prod-eu-01");
-  const share = signal(false);
-  const messagesByArtifact = signal<Record<string, { author: "user" | "assistant"; text: string }[]>>({});
-  const draft = signal("");
-  const modelSelection = signal<ModelSelection>(defaultModelSelection);
-  let chatInput: InputRef | undefined;
+export type ArtifactLocation = { artifactId: string; rev: number; anchor?: ArtifactAnchor };
 
-  const itemId = computed(() => props.item.id);
+export function ArtifactView(props: {
+  workspaceId: string;
+  selection: () => ArtifactLocation | null;
+  metadata: () => ArtifactSummaryDto | undefined;
+  historyVersion: () => number;
+  attachesToTask: () => boolean;
+  onAttach: (anchor: ArtifactAnchor) => string | undefined;
+  onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
+}) {
+  const body = signal<ArtifactBodyDto | null>(null);
+  const history = signal<ArtifactRevisionDto[]>([]);
+  const bodyError = signal("");
+  const historyError = signal("");
+  const bodyRetry = signal(0);
+  const historyRetry = signal(0);
+  const mode = signal<"preview" | "source">("preview");
+  const attachError = signal("");
+  const selected = signal<ArtifactAnchor["selection"] | null>(null);
+  const previewRangeUnavailable = signal(false);
+  const requested = computed(() => props.selection()?.anchor?.selection);
+  const artifactId = computed(() => props.selection()?.artifactId);
+  const rev = computed(() => props.selection()?.rev);
+
   effect(() => {
-    itemId();
-    step.set(1);
-    draft.set("");
+    props.workspaceId;
+    artifactId();
+    batch(() => {
+      history.set([]);
+    });
   });
 
-  const activeElement = () => props.item.id === "token-flow"
-    ? tokenSteps[step()].title
-    : props.item.id === "cookie-inspector"
-      ? "Cookie Payload"
-      : "Share Link";
-
-  const messages = () => messagesByArtifact()[props.item.id] ?? [];
-
-  const submit = (raw: string) => {
-    const text = raw.trim();
-    if (!text) return;
-    const reply = props.item.id === "token-flow"
-      ? `${tokenSteps[step()].title}: ${tokenSteps[step()].detail}`
-      : props.item.detail;
+  effect(() => {
+    artifactId();
+    rev();
+    const selection = requested();
     batch(() => {
-      messagesByArtifact.update((entries) => ({
-        ...entries,
-        [props.item.id]: [...(entries[props.item.id] ?? []), { author: "user", text }, { author: "assistant", text: reply }],
-      }));
-      draft.set("");
+      mode.set(selection?.kind === "markdown" ? "source" : "preview");
+      selected.set(null);
+      attachError.set("");
+      previewRangeUnavailable.set(false);
     });
-  };
+  });
 
-  const referenceElement = () => {
-    const token = `@${props.item.title} (${activeElement()}) `;
-    const existing = draft();
-    const prefix = existing && !existing.endsWith(" ") ? `${existing} ` : existing;
+  effect(() => {
+    const id = artifactId();
+    const revision = rev();
+    if (!id || !revision) return;
+    const { workspaceId } = props;
+    bodyRetry();
+    let current = true;
     batch(() => {
-      if (!props.chatOpen) props.onToggleChat();
-      draft.set(`${prefix}${token}`);
+      body.set(null);
+      bodyError.set("");
     });
-    chatInput?.focus();
-  };
+    void ContentHost.getArtifact(workspaceId, id, revision).then(
+      (value) => { if (current) body.set(value); },
+      (error) => { if (current) bodyError.set(String(error)); },
+    );
+    return () => { current = false; };
+  });
 
-  const showChat = computed(() => props.chatOpen && windowSize().width >= 960);
-  const showChatOverlay = computed(() => props.chatOpen && windowSize().width < 960 && windowSize().width >= 640);
-  const sourceMeta = () => [props.item.source, props.item.time].filter(Boolean).join(" · ");
-  const taskTag = () => props.item.source?.split(" · ")[0];
+  effect(() => {
+    const id = artifactId();
+    if (!id) return;
+    const { workspaceId } = props;
+    props.historyVersion();
+    historyRetry();
+    let current = true;
+    historyError.set("");
+    void ContentHost.listArtifactRevisions(workspaceId, id).then(
+      (value) => { if (current) history.set(value); },
+      (error) => { if (current) historyError.set(String(error)); },
+    );
+    return () => { current = false; };
+  });
+
+  const currentBody = computed(() => {
+    const value = body();
+    return value && value.artifact.artifactId === artifactId() && value.rev === rev() ? value : null;
+  });
+  const metadata = () => props.metadata() ?? currentBody()?.artifact;
+  const markdown = () => metadata()?.mimeType === "text/markdown";
+  const canPreview = () => markdown() || platform.os === "macos";
+  const sourceVisible = () => !canPreview() || mode() === "source";
+  const document = computed(() => {
+    const content = currentBody()?.content;
+    return content === undefined || !markdown() ? null : { markdown: content, options: { html: false, images: false } };
+  });
+  const renderedText = computed(() => {
+    const value = document();
+    return value ? TextView.plainText(TextView.parse(value.markdown, value.options)) : "";
+  });
+  const changeMode = (next: "preview" | "source") => batch(() => {
+    if (mode() === next) return;
+    mode.set(next);
+    selected.set(null);
+    previewRangeUnavailable.set(false);
+  });
+  const attach = () => {
+    const value = currentBody();
+    const selection = selected();
+    if (value && selection) {
+      attachError.set(props.onAttach({ kind: "artifact", artifact_id: value.artifact.artifactId, rev: value.rev, selection }) ?? "");
+    }
+  };
+  const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
   return (
-    <View accessibilityLabel="Artifact viewer" class="relative min-h-0 min-w-0 flex-1 flex-row bg-[#0a0a0c]">
-      <View class="min-h-0 min-w-0 flex-1">
-        <View class="h-9 shrink-0 flex-row items-center gap-2 border-b border-[#222228] bg-[#0e0e12] px-3.5">
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">
-            {props.item.detail}{sourceMeta() ? ` · ${sourceMeta()}` : ""}
-          </Text>
-          <View class="shrink-0 rounded border border-[#3d3458] bg-[#1b1729] px-2 py-0.5">
-            <Text class="font-mono text-[10.5px] text-[#c8b6fb]">{activeElement()}</Text>
-          </View>
-          <Button
-            accessibilityLabel="Reference in chat"
-            onPress={referenceElement}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2c2c35] bg-[#16161c] px-2 hover:bg-[#22222a] focus-visible:border-[#729ce3]"
-          >
-            <Icon name="link" size={11} color="#7aa2f7" />
-            <Text class="text-[11px] font-medium text-[#d6d6e0]">Reference in chat</Text>
-          </Button>
+    <View accessibilityLabel="Artifact viewer" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+      <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] bg-[#111115] px-3 py-2">
+        <View class="min-w-0 flex-1 gap-0.5">
+          <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+          {metadata() && (
+            <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
+              {artifactFormat(metadata()!.mimeType)}{metadata()!.archived ? " · Archived" : ""}
+              {selectedRevision()?.summary ? ` · ${selectedRevision()!.summary}` : ""}
+            </Text>
+          )}
         </View>
-
-        {() => props.mode === "source" ? (
-          <View class="min-h-0 flex-1 bg-[#0b0b0e] pt-1.5">
-            <Editor
-              accessibilityLabel={`Artifact source: ${props.item.title}`}
-              class="min-h-0 flex-1 bg-[#0b0b0e]"
-              value={artifactSource(props.item)}
-              language={props.item.id === "token-flow" ? "index.html" : "artifact.json"}
-              readOnly
-              fontSize={12.5}
-              lineHeight={21}
-              folding={false}
-              indentGuides={false}
-              activeLine={false}
-              classes={{
-                gutter: "bg-[#0b0b0e] px-3",
-                lineNumber: "text-[#545462]",
-                content: "bg-[#0b0b0e] px-2",
-              }}
-            />
+        <MenuButton
+          accessibilityLabel="Revision history"
+          class={controlClass}
+          disabled={!history().length}
+          items={history().map((revision, index) => ({
+            id: String(revision.rev),
+            label: [
+              `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
+              revision.summary.slice(0, 70),
+              revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
+              formatRelativeTime(revision.createdAtMs),
+            ].filter(Boolean).join(" · "),
+            checked: revision.rev === rev(),
+          }))}
+          onSelect={({ id }) => {
+            const selectedId = artifactId();
+            if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
+          }}
+        >
+          <Text class="text-[11px] text-[#d8d8e1]">Revision {rev()}</Text>
+          <Icon name="chevron" size={10} />
+        </MenuButton>
+        {currentBody() && canPreview() && (
+          <View class="flex-row items-center gap-1">
+            <Button class={controlClass} selected={!sourceVisible()} onPress={() => changeMode("preview")}>
+              <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
+            </Button>
+            <Button class={controlClass} selected={sourceVisible()} onPress={() => changeMode("source")}>
+              <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
+            </Button>
           </View>
-        ) : (
-          <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center gap-3 p-6">
-            {props.item.id === "token-flow" ? (
-              <View class="w-full max-w-[660px] gap-3">
-                <View class="flex-row flex-wrap items-center justify-center gap-3 rounded-xl border border-[#24242d] bg-[#101015] px-6 py-9">
-                  {tokenSteps.map((node, index) => {
-                    const selected = () => step() === index;
-                    return (
-                      <>
-                        {index > 0 && (
-                          <View class="flex-row items-center">
-                            <View class="h-[1.5px] w-6 bg-[#5c8ef7]" />
-                            <Icon name="right" color="#5c8ef7" size={12} />
-                          </View>
-                        )}
-                        <Button
-                          accessibilityLabel={node.title}
-                          selected={selected()}
-                          onPress={() => step.set(index)}
-                          class="min-w-[144px] items-center justify-center gap-1 rounded-xl border border-[#2b2b36] bg-[#14141a] px-4 py-4 hover:border-[#3c3c4b] selected:border-[#7c65d6] selected:bg-[#191628] focus-visible:border-[#8e76eb]"
-                        >
-                          <Text class={`text-[12px] font-semibold ${selected() ? "text-[#f2f0fa]" : "text-[#d5d5df]"}`}>{node.title}</Text>
-                          <Text class={`font-mono text-[10.5px] ${selected() ? "text-[#b5a0f8]" : "text-[#7a7a8a]"}`}>{node.subtitle}</Text>
-                        </Button>
-                      </>
-                    );
-                  })}
-                </View>
-                <View class="gap-1 rounded-xl border border-[#24242d] bg-[#101015] px-4 py-3">
-                  <View class="flex-row items-center gap-2">
-                    <View class="h-1.5 w-1.5 rounded-sm bg-[#9b82f6]" />
-                    <Text class="text-[12px] font-semibold text-[#ececf2]">{tokenSteps[step()].title}</Text>
-                  </View>
-                  <Text class="pl-3.5 text-[12px] leading-[18px] text-[#8d8d9b]">{tokenSteps[step()].detail}</Text>
-                </View>
-              </View>
-            ) : props.item.id === "cookie-inspector" ? (
-              <View class="w-full max-w-[540px] gap-3 rounded-xl border border-[#24242d] bg-[#101015] p-5">
-                <Text class="text-[12px] font-semibold text-[#e6e6ee]">Cluster ID</Text>
-                <Input
-                  accessibilityLabel="Cluster ID"
-                  value={sample()}
-                  onChange={({ value }) => sample.set(value)}
-                  class="h-9 rounded-lg border border-[#32323d] bg-[#0c0c10] px-3 font-mono text-xs text-white"
-                />
-                <View class="rounded-lg border border-[#23232c] bg-[#0b0b0e] p-3">
-                  <Text class="font-mono text-xs text-[#74d6af]">
-                    {JSON.stringify({ cluster_id: sample(), encoding: "base64.RawURLEncoding", prefix: "local:v1:", ttl: "15m" }, null, 2)}
-                  </Text>
-                </View>
-              </View>
-            ) : (
-              <View class="w-full max-w-[540px] gap-3 rounded-xl border border-[#24242d] bg-[#101015] p-5">
-                <Text class="text-[13px] font-semibold text-[#ededf2]">Read-Only Share Link</Text>
-                <Text class="text-[12px] text-[#8d8d9b]">Anyone with the signed link can inspect this draft without modifying workspace state.</Text>
-                <Button
-                  accessibilityLabel={share() ? "Revoke demo link" : "Create demo link"}
-                  onPress={() => share.update((v) => !v)}
-                  class="h-8 self-start flex-row items-center gap-1.5 rounded-lg border border-[#343440] bg-[#191922] px-3 hover:bg-[#23232e]"
-                >
-                  <Icon name="link" size={12} color="#7aa2f7" />
-                  <Text class="text-xs font-medium text-[#e6e6ee]">{share() ? "Revoke demo link" : "Create demo link"}</Text>
-                </Button>
-                {share() && <Text class="font-mono text-xs text-[#74d6af]">https://devcroft.example/share/demo-draft</Text>}
-              </View>
-            )}
-          </Scroll>
+        )}
+        {selected() && (
+          <Button class={controlClass} onPress={attach}>
+            <Text class="text-[11px] font-semibold text-[#c8d7ff]">
+              {props.attachesToTask() ? "Attach selection" : "New chat with selection"}
+            </Text>
+          </Button>
         )}
       </View>
-
-      {() => (showChat() || showChatOverlay()) && (
-        <View
-          accessibilityLabel="Artifact Chat panel"
-          class={`w-[328px] shrink-0 border-l border-[#24242a] bg-[#0e0e12] ${showChatOverlay() ? "absolute bottom-0 right-0 top-0 z-10 shadow-xl" : "min-h-0"}`}
-        >
-          <View class="h-9 shrink-0 flex-row items-center justify-between border-b border-[#24242a] px-3">
-            <View class="flex-row items-center gap-1.5">
-              <Icon name="spark" size={12} color="#a78bfa" />
-              <Text class="text-[12px] font-semibold text-[#e6e6ee]">Artifact Chat</Text>
-            </View>
-            <IconButton label="Close Artifact Chat" icon="right" size={12} class="h-6 w-6" onPress={props.onToggleChat} />
-          </View>
-
-          {() => messages().length > 0 ? (
-            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-2.5 p-3">
-              {messages().map((entry) => (
-                <View class={`gap-1 rounded-xl border p-2.5 ${entry.author === "user" ? "border-[#2d2d38] bg-[#181822]" : "border-[#25252e] bg-[#121217]"}`}>
-                  <Text class="text-[10.5px] font-semibold text-[#9a9aa8]">{entry.author === "user" ? "Emruz Hossain" : "Devcroft"}</Text>
-                  <Text class="text-[12px] leading-[18px] text-[#dcdce4]">{entry.text}</Text>
-                </View>
-              ))}
-            </Scroll>
-          ) : (
-            <View class="min-h-0 flex-1 items-center justify-center gap-3 px-6">
-              <View class="h-9 w-9 items-center justify-center rounded-xl border border-[#3a3154] bg-[#1b1729]">
-                <Icon name="layers" size={16} color="#a78bfa" />
-              </View>
-              <Text class="text-center text-[13px] font-semibold text-[#ededf2]">{props.item.title}</Text>
-              <Text class="text-center text-[11.5px] leading-[17px] text-[#838391]">
-                Fresh AI session scoped to this artifact. Reference any diagram element or source lines, or explain how it works below.
-              </Text>
-              <Button
-                accessibilityLabel="Explain Artifact"
-                onPress={() => submit(`Explain ${props.item.title}.`)}
-                class="mt-1 h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-6 hover:bg-white focus-visible:border-[#729ce3]"
-              >
-                <Icon name="spark" size={12} color="#16161c" />
-                <Text class="text-[12px] font-semibold text-[#141419]">Explain Artifact</Text>
-              </Button>
-              <Text class="mt-1 font-mono text-[10px] text-[#6d6d7b]">
-                {[props.item.meta, taskTag(), props.item.time].filter(Boolean).join(" · ")}
-              </Text>
-            </View>
-          )}
-
-          <View class="shrink-0 gap-2 p-2.5">
-            <View class="flex-row flex-wrap items-center gap-1.5">
-              <Button
-                accessibilityLabel="Check edge cases"
-                onPress={() => { draft.set("Check edge cases for nonce reuse and invalid padding."); chatInput?.focus(); }}
-                class="h-6 flex-row items-center gap-1 rounded-md border border-[#292931] bg-[#141418] px-2 hover:bg-[#1e1e26]"
-              >
-                <Icon name="reply" size={10} color="#8a8a98" />
-                <Text class="text-[10.5px] text-[#a5a5b3]">Check edge cases</Text>
-              </Button>
-            </View>
-            <View class="gap-2 rounded-xl border border-[#2d2d35] bg-[#141418] px-3 pb-2 pt-2">
-              <Input
-                ref={(node) => { chatInput = node; }}
-                class="h-8 text-[12px] text-[#ededf1] placeholder:text-[#7d7d8a]"
-                accessibilityLabel="Artifact chat message"
-                placeholder={`Ask about ${props.item.title}...`}
-                value={draft()}
-                onChange={({ value }) => draft.set(value)}
-                onSubmit={({ text }) => submit(text)}
-                multiline
-                submitBehavior="submit"
-              />
-              <View class="flex-row items-center justify-between gap-1.5">
-                <Button disabled accessibilityLabel="Attach file" class="h-6 w-6 items-center justify-center opacity-55">
-                  <Icon name="clip" size={14} />
-                </Button>
-                <View class="min-w-0 flex-row items-center gap-1">
-                  <WorkspaceModelPicker compact value={modelSelection()} onChange={(next) => modelSelection.set(next)} />
-                  <Button
-                    accessibilityLabel="Send contextual message"
-                    disabled={!draft().trim()}
-                    class="h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#e8e8ee] hover:bg-white disabled:opacity-65"
-                    onPress={() => submit(draft())}
-                  >
-                    <Icon name="send" size={12} color="#1b1b21" />
-                  </Button>
-                </View>
-              </View>
-            </View>
-          </View>
+      {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">{attachError()}</Text>}
+      {previewRangeUnavailable() && (
+        <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Select this passage in Source to attach it.</Text>
+      )}
+      {!!historyError() && (
+        <View class="flex-row items-center gap-2 border-b border-[#32282d] px-3 py-2">
+          <Text role="alert" class="flex-1 text-[12px] text-[#f2a8ac]">Could not load revision history. {historyError()}</Text>
+          <Button class={controlClass} onPress={() => historyRetry.update((n) => n + 1)}>
+            <Text class="text-[11px] text-[#d8d8e1]">Retry history</Text>
+          </Button>
         </View>
       )}
+      {() => {
+        const value = currentBody();
+        if (!value) {
+          return (
+            <View class="flex-1 items-center justify-center gap-2 p-5">
+              {bodyError() ? (
+                <>
+                  <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not open revision {rev()}. {bodyError()}</Text>
+                  <Button class={controlClass} onPress={() => bodyRetry.update((n) => n + 1)}>
+                    <Text class="text-[11px] text-[#d8d8e1]">Retry revision</Text>
+                  </Button>
+                </>
+              ) : <Text class="text-[12px] text-[#9696a3]">Loading revision {rev()}…</Text>}
+            </View>
+          );
+        }
+        const target = requested();
+        if (sourceVisible()) {
+          const reveal = target?.kind === "markdown" ? revealMarkdownRange(value.content, target) : null;
+          const revealInEditor = (editor: EditorRef) => {
+            if (reveal) editor.setSelections([reveal]);
+          };
+          return (
+            <View class="min-h-0 flex-1">
+              {((target?.kind === "markdown" && !reveal) || (target?.kind === "html" && !canPreview())) && (
+                <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">
+                  The attached selection is unavailable in this revision.
+                </Text>
+              )}
+              <Editor
+                ref={revealInEditor}
+                accessibilityLabel="Artifact source"
+                class="min-h-0 flex-1 bg-[#0b0b0e]"
+                value={value.content}
+                language={markdown() ? "artifact.md" : "artifact.html"}
+                readOnly
+                folding={false}
+                activeLine={false}
+                onSelectionChange={({ selections }) => {
+                  const selection = selections[selections.length - 1];
+                  if (currentBody() === value && sourceVisible()) {
+                    selected.set(markdown() && selection ? markdownEditorRange(value.content, selection) : null);
+                  }
+                }}
+              />
+            </View>
+          );
+        }
+        if (!markdown()) {
+          return <ArtifactHtmlPreview
+            workspaceId={props.workspaceId}
+            body={value}
+            reveal={target?.kind === "html" ? { path: target.path, quote: target.quote } : null}
+            onSelection={(locator) => {
+              if (currentBody() === value && !sourceVisible()) {
+                selected.set(locator ? { kind: "html", ...locator } : null);
+              }
+            }}
+          />;
+        }
+        return (
+          <Scroll class="min-h-0 flex-1" contentClass="items-center px-5 py-6">
+            <TextView
+              markdown={value.content}
+              options={{ html: false, images: false }}
+              links="report"
+              selectable
+              class="w-full max-w-[740px]"
+              onSelectionChange={({ text, start }) => {
+                if (currentBody() !== value || sourceVisible()) return;
+                const range = markdownPreviewRange(value.content, renderedText(), text, start);
+                selected.set(range);
+                previewRangeUnavailable.set(!!text.trim() && !range);
+              }}
+            />
+          </Scroll>
+        );
+      }}
     </View>
   );
 }

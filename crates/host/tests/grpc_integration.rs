@@ -4136,6 +4136,188 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
 }
 
 #[tokio::test]
+async fn grpc_artifact_anchors_are_validated_persisted_and_dispatched() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "anchor-profile".to_owned(),
+            name: "Anchor fixture".to_owned(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider: ProviderKind::Scripted as i32,
+                display_name: "Scripted".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let provider_id = profile.provider_instances[0].provider_instance_id.clone();
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "anchor-workspace".to_owned(),
+            profile_id: profile.profile_id,
+            name: "Anchor fixture".to_owned(),
+            clone_urls,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut content = client.content_service();
+    let original = UpsertArtifactRequest {
+        command_id: "anchor-artifact-1".to_owned(),
+        workspace_id: ws.clone(),
+        title: "Canary notes".to_owned(),
+        mime_type: "text/markdown".to_owned(),
+        content: "🧪 café original".as_bytes().to_vec(),
+        ..Default::default()
+    };
+    let artifact_id = content
+        .upsert_artifact(original.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .artifact
+        .unwrap()
+        .artifact_id;
+    content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "anchor-artifact-2".to_owned(),
+            artifact_id: artifact_id.clone(),
+            expected_rev: 1,
+            content: "Revised instructions".as_bytes().to_vec(),
+            ..original
+        })
+        .await
+        .unwrap();
+    let mut threads = client.thread_service();
+    let conversation_id = threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "anchor-chat".to_owned(),
+            workspace_id: ws.clone(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            title: "Anchor test".to_owned(),
+            provider_instance_id: provider_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let quote = "café original";
+    let start = "🧪 ".len();
+    let anchors = serde_json::json!([{
+        "kind": "artifact",
+        "artifact_id": artifact_id,
+        "rev": 1,
+        "selection": {"kind": "markdown", "start": start, "end": start + quote.len(), "quote": quote},
+    }]);
+    let request = EnqueueWorkRequest {
+        command_id: "anchor-enqueue".to_owned(),
+        workspace_id: ws.clone(),
+        conversation_id: conversation_id.clone(),
+        prompt: "Explain this passage".to_owned(),
+        anchors_json: anchors.to_string(),
+        ..Default::default()
+    };
+    let mut invalid = anchors.clone();
+    invalid[0]["rev"] = 2.into();
+    assert_eq!(
+        threads
+            .enqueue_work(EnqueueWorkRequest {
+                anchors_json: invalid.to_string(),
+                ..request.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument,
+    );
+    invalid[0]["rev"] = 1.into();
+    invalid[0]["selection"]["start"] = 1.into();
+    invalid[0]["selection"]["end"] = (1 + quote.len()).into();
+    assert_eq!(
+        threads
+            .enqueue_work(EnqueueWorkRequest {
+                anchors_json: invalid.to_string(),
+                ..request.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument,
+    );
+
+    let result = threads
+        .enqueue_work(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let replay = threads.enqueue_work(request).await.unwrap().into_inner();
+    assert_eq!(
+        replay.work_request.as_ref().unwrap().request_id,
+        result.work_request.as_ref().unwrap().request_id
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.work_request.unwrap().anchors_json)
+            .unwrap(),
+        anchors,
+    );
+    let user_item = result.user_item.unwrap();
+    assert_eq!(user_item.content, "Explain this passage");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&user_item.anchors_json).unwrap(),
+        anchors
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = threads
+            .get_conversation(GetConversationRequest {
+                workspace_id: ws.clone(),
+                conversation_id: conversation_id.clone(),
+                limit: 100,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(snapshot.work_requests.len(), 1);
+        if snapshot
+            .items
+            .iter()
+            .any(|item| item.content.contains("Read-only analysis for:"))
+        {
+            assert!(
+                snapshot
+                    .items
+                    .iter()
+                    .any(|item| item.content.contains(quote)
+                        && item.content.contains("exact revisions")
+                        && item.content.contains(&artifact_id))
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "provider did not receive the attached quote"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[tokio::test]
 async fn grpc_artifact_asset_transfer_is_bounded_and_revision_scoped() {
     let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;

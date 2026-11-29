@@ -40,6 +40,10 @@ use crate::{
         materialize_review_snapshot, pin_idle_repo_for_review,
         reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
     },
+    content::{
+        MessageAnchor, TaskArtifactRelation, link_task_artifact_in_tx, parse_message_anchors,
+        prompt_with_artifact_anchors, validate_artifact_anchor,
+    },
     db::{
         AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
         append_stream_event, insert_receipt, lookup_receipt,
@@ -602,7 +606,8 @@ impl Orchestrator {
         }
 
         let options_json = validate_json_object(&req.options_json, "options_json")?;
-        let anchors_json = validate_json_array(&req.anchors_json, "anchors_json")?;
+        let anchors = parse_message_anchors(&req.anchors_json)?;
+        let anchors_json = serde_json::to_string(&anchors)?;
         let requested_pi_id = req.provider_instance_id.trim().to_owned();
         let requested_model = req.model.trim().to_owned();
         let requested_effort = req.effort.trim().to_owned();
@@ -853,6 +858,14 @@ impl Orchestrator {
                     let request_id = format!("req-{}", Uuid::new_v4());
                     let user_item_id = format!("item-{}", Uuid::new_v4());
                     let target_repos_json = serde_json::to_string(&normalized_target_repos)?;
+
+                    for anchor in &anchors {
+                        validate_artifact_anchor(&ws_db, tx, anchor)?;
+                        if let Some(task_id) = task_id.as_deref() {
+                            let MessageAnchor::Artifact { artifact_id, .. } = anchor;
+                            link_task_artifact_in_tx(tx, task_id, artifact_id, TaskArtifactRelation::Consumed, now)?;
+                        }
+                    }
 
                     tx.execute(
                         "UPDATE conversations
@@ -8727,7 +8740,7 @@ fn load_admission_candidate(
 
     conn.query_row(
         "SELECT c.kind, c.task_id, wr.request_id, wr.provider_instance_id,
-                wr.model, wr.effort, wr.options_json, wr.target_repos_json, wr.prompt
+                wr.model, wr.effort, wr.options_json, wr.target_repos_json, wr.prompt, wr.anchors_json
          FROM work_requests wr
          JOIN conversations c ON c.conversation_id = wr.conversation_id
          WHERE wr.conversation_id = ?1 AND wr.status = 'queued'
@@ -8745,7 +8758,7 @@ fn load_admission_candidate(
                 effort: row.get(5)?,
                 options_json: row.get(6)?,
                 target_repos: serde_json::from_str(&target_json).unwrap_or_default(),
-                prompt: row.get(8)?,
+                prompt: prompt_with_artifact_anchors(row.get(8)?, &row.get::<_, String>(9)?),
             })
         },
     )
@@ -8975,7 +8988,7 @@ fn load_session_and_handoff(
     // Build bounded role-attributed history handoff from items already delivered to the
     // conversation's execution history (excluding the active prompt and any later queued prompts).
     let mut items_stmt = conn.prepare(
-        "SELECT ti.role, ti.content
+        "SELECT ti.role, ti.content, ti.anchors_json
          FROM timeline_items ti
          LEFT JOIN work_requests wr
            ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
@@ -8994,7 +9007,12 @@ fn load_session_and_handoff(
                 current_request_id,
                 MAX_HANDOFF_ITEMS as i64
             ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    prompt_with_artifact_anchors(row.get(1)?, &row.get::<_, String>(2)?),
+                ))
+            },
         )?
         .collect::<Result<Vec<_>, _>>()?;
     raw_items.reverse();
@@ -9444,21 +9462,6 @@ fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
     if !parsed.is_object() {
         return Err(HostError::InvalidArgument(format!(
             "{field} must be a JSON object"
-        )));
-    }
-    Ok(parsed.to_string())
-}
-
-fn validate_json_array(raw: &str, field: &str) -> Result<String, HostError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok("[]".to_owned());
-    }
-    let parsed: Value = serde_json::from_str(trimmed)
-        .map_err(|err| HostError::InvalidArgument(format!("invalid {field}: {err}")))?;
-    if !parsed.is_array() {
-        return Err(HostError::InvalidArgument(format!(
-            "{field} must be a JSON array"
         )));
     }
     Ok(parsed.to_string())

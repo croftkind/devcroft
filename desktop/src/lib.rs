@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod artifact_webview;
 mod bridge;
 mod terminal;
 mod workspaces;
@@ -5,7 +7,8 @@ mod workspaces;
 use nsh_core::prelude::*;
 
 pub use bridge::{
-    AttemptDto, CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
+    ArtifactBodyDto, ArtifactPreviewAssetDto, ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto,
+    CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
     ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto,
     EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge,
     ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto,
@@ -29,4 +32,10 @@ fn native(registry: &mut Registry) {
     registry.module::<TerminalHost>();
     registry.class::<EventSubscription>();
     registry.register::<GhosttyTerminal>();
+}
+
+#[cfg(target_os = "macos")]
+#[native_components(macos)]
+fn macos_components(components: &nsh_platform_macos::Components) {
+    artifact_webview::register(components);
 }

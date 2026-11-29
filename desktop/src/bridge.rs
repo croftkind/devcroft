@@ -5,16 +5,18 @@ use std::{
     process::Command,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use devcroft_next_client::{HostClient, Paths};
 use devcroft_next_protocol::{
     HostInfo,
     v1::{
-        AnswerRequestRequest, AttemptRecord, AttemptStatus, CancelAttemptRequest,
+        AnswerRequestRequest, ArtifactRecord, AttemptRecord, AttemptStatus, CancelAttemptRequest,
         CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
         CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
         DelegationStatus, DeleteProfileRequest, EnqueueWorkRequest, EventEnvelope, FileEntry,
-        FileScope, GetConversationRequest, GetDataDirectoryRequest, ListConversationsRequest,
-        ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
+        FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
+        GetDataDirectoryRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
+        ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
         ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
         ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
         ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
@@ -365,6 +367,50 @@ pub struct SaveFileResultDto {
     pub rel_path: String,
     pub content_sha256: String,
     pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct ArtifactSummaryDto {
+    pub artifact_id: String,
+    pub title: String,
+    pub mime_type: String,
+    pub latest_rev: i32,
+    pub archived: bool,
+}
+
+impl From<ArtifactRecord> for ArtifactSummaryDto {
+    fn from(artifact: ArtifactRecord) -> Self {
+        Self {
+            artifact_id: artifact.artifact_id,
+            title: artifact.title,
+            mime_type: artifact.mime_type,
+            latest_rev: artifact.latest_rev,
+            archived: artifact.archived_at_ms.is_some(),
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct ArtifactBodyDto {
+    pub artifact: ArtifactSummaryDto,
+    pub rev: i32,
+    pub content: String,
+    pub asset_paths: Vec<String>,
+}
+
+#[derive(JsObject)]
+pub struct ArtifactPreviewAssetDto {
+    pub path: String,
+    pub mime_type: String,
+    pub content_base64: String,
+}
+
+#[derive(JsObject)]
+pub struct ArtifactRevisionDto {
+    pub rev: i32,
+    pub summary: String,
+    pub created_at_ms: i64,
+    pub author_kind: String,
 }
 
 #[derive(JsObject)]
@@ -1185,12 +1231,129 @@ impl ThreadHost {
     }
 }
 
-/// Lock-aware workspace and task file listing, reading, and saving.
+/// Workspace artifacts and lock-aware repository files.
 #[module]
 pub struct ContentHost;
 
 #[module]
 impl ContentHost {
+    /// Lists workspace artifact metadata, including records that have been archived.
+    pub async fn list_artifacts(workspace_id: String) -> Result<Vec<ArtifactSummaryDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_artifacts(ListArtifactsRequest {
+                    workspace_id,
+                    task_id: String::new(),
+                    include_archived: true,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.artifacts.into_iter().map(Into::into).collect())
+    }
+
+    /// Reads a revision body, including revisions of archived artifacts.
+    pub async fn get_artifact(
+        workspace_id: String,
+        artifact_id: String,
+        rev: i32,
+    ) -> Result<ArtifactBodyDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .get_artifact(GetArtifactRequest {
+                    workspace_id,
+                    artifact_id,
+                    rev,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        let artifact = resp.artifact.ok_or("missing artifact metadata")?;
+        let revision = resp.revision.ok_or("missing artifact revision")?;
+        Ok(ArtifactBodyDto {
+            artifact: artifact.into(),
+            rev: revision.rev,
+            content: String::from_utf8(revision.content)
+                .map_err(|_| "artifact contains non-UTF-8 content".to_owned())?,
+            asset_paths: revision
+                .assets
+                .into_iter()
+                .map(|asset| asset.logical_path)
+                .collect(),
+        })
+    }
+
+    /// Reads only the requested assets on the exact artifact revision's manifest.
+    pub async fn get_artifact_assets(
+        workspace_id: String,
+        artifact_id: String,
+        rev: i32,
+        paths: Vec<String>,
+    ) -> Result<Vec<ArtifactPreviewAssetDto>, String> {
+        if paths.len() > 16 || rev < 1 {
+            return Err("Artifact assets require a bounded list and an exact revision".to_owned());
+        }
+        call_host(move |client| async move {
+            let mut content = client.content_service();
+            let mut assets = Vec::with_capacity(paths.len());
+            for logical_path in paths {
+                let response = content
+                    .get_artifact_asset(GetArtifactAssetRequest {
+                        workspace_id: workspace_id.clone(),
+                        artifact_id: artifact_id.clone(),
+                        rev,
+                        logical_path,
+                    })
+                    .await
+                    .map_err(|error| error.message().to_owned())?
+                    .into_inner();
+                let asset = response.asset.ok_or("Missing artifact asset metadata")?;
+                assets.push(ArtifactPreviewAssetDto {
+                    path: asset.logical_path,
+                    mime_type: asset.mime_type,
+                    content_base64: STANDARD.encode(response.content),
+                });
+            }
+            Ok(assets)
+        })
+        .await
+    }
+
+    /// Lists revision metadata newest first without reading the bodies.
+    pub async fn list_artifact_revisions(
+        workspace_id: String,
+        artifact_id: String,
+    ) -> Result<Vec<ArtifactRevisionDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_artifact_revisions(ListArtifactRevisionsRequest {
+                    workspace_id,
+                    artifact_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp
+            .revisions
+            .into_iter()
+            .map(|revision| ArtifactRevisionDto {
+                rev: revision.rev,
+                summary: revision.summary,
+                created_at_ms: revision.created_at_ms,
+                author_kind: revision.author.map_or_else(|| "unknown".into(), |a| a.kind),
+            })
+            .collect())
+    }
+
     /// Lists files inside a task checkout or workspace-root repository, along with lock metadata.
     pub async fn list_files(
         workspace_id: String,
