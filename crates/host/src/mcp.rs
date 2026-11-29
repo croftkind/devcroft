@@ -990,6 +990,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "git_status",
             "sync_repo",
             "checkout_ref",
+            "draft_task",
             "create_task",
             "list_artifacts",
             "read_artifact",
@@ -1155,9 +1156,13 @@ fn tool_schema(name: &str) -> Value {
                 "openWorldHint": false
             }
         }),
-        "create_task" => json!({
-            "name": "create_task",
-            "description": "Create a new isolated Task from this Workspace Chat while keeping the chat open (0..N tasks). Pins each repo to this turn's discussed commit unless explicitly overridden in base_pins, and returns explicit live drift disclosures if any workspace clone moved or has uncommitted edits.",
+        "draft_task" | "create_task" => json!({
+            "name": name,
+            "description": if name == "draft_task" {
+                "Post a task proposal card to this Workspace Chat. The user can review its title and description, then create the isolated task from the card. Use once per suggested task."
+            } else {
+                "Create a new isolated Task immediately when explicitly requested. Pins each repo to this turn's discussed commit unless overridden in base_pins, and returns live drift disclosures."
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1165,9 +1170,9 @@ fn tool_schema(name: &str) -> Value {
                         "type": "string",
                         "description": "Concise task title."
                     },
-                    "initial_prompt": {
+                    "description": {
                         "type": "string",
-                        "description": "Optional initial goal/prompt carried into the task's main conversation."
+                        "description": "Editable task description used when the user starts the task."
                     },
                     "base_pins": {
                         "type": "array",
@@ -1584,10 +1589,10 @@ fn execute_mcp_tool(
             )?;
             serde_json::to_value(checked).map_err(|err| HostError::Internal(err.into()))
         }
-        "create_task" => {
+        "draft_task" | "create_task" => {
             let title = require_string_arg(args, "title")?;
-            let initial_prompt = args
-                .get("initial_prompt")
+            let description = args
+                .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
@@ -1653,7 +1658,7 @@ fn execute_mcp_tool(
                 }
             }
 
-            let (task, deduplicated) = workspaces.create_task_with_meta(CreateTaskRequest {
+            let request = CreateTaskRequest {
                 command_id: shared_command_id,
                 workspace_id: ctx.workspace_id.clone(),
                 title: title.to_owned(),
@@ -1661,8 +1666,12 @@ fn execute_mcp_tool(
                 source_attempt_id: ctx.attempt_id.clone(),
                 base_pins,
                 artifact_ids,
-                initial_prompt,
-            })?;
+                description,
+            };
+            if tool_name == "draft_task" {
+                return workspaces.draft_task(request);
+            }
+            let (task, deduplicated) = workspaces.create_task_with_meta(request)?;
 
             let summary = task.summary.as_ref();
             let repos: Vec<Value> = task

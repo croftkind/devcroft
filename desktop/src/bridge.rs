@@ -20,7 +20,7 @@ use devcroft_next_protocol::{
         ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
         ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
         ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
-        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest,
+        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, StartTaskRequest,
         SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
         TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
         WorkRequestStatus, WorkspaceFileRef,
@@ -273,6 +273,16 @@ pub struct RuntimeRequestDto {
 }
 
 #[derive(JsObject)]
+pub struct ArtifactPublicationDto {
+    pub artifact_id: String,
+    pub rev: i32,
+    pub title: String,
+    pub mime_type: String,
+    pub summary: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(JsObject)]
 pub struct ConversationSnapshotDto {
     pub summary: ConversationSummaryDto,
     pub high_water_seq: i64,
@@ -281,6 +291,7 @@ pub struct ConversationSnapshotDto {
     pub attempts: Vec<AttemptDto>,
     pub pending_requests: Vec<RuntimeRequestDto>,
     pub delegations: Vec<DelegationDto>,
+    pub artifact_publications: Vec<ArtifactPublicationDto>,
 }
 
 #[derive(JsObject)]
@@ -375,6 +386,7 @@ pub struct ArtifactSummaryDto {
     pub title: String,
     pub mime_type: String,
     pub latest_rev: i32,
+    pub created_by_conversation_id: String,
     pub archived: bool,
 }
 
@@ -385,6 +397,7 @@ impl From<ArtifactRecord> for ArtifactSummaryDto {
             title: artifact.title,
             mime_type: artifact.mime_type,
             latest_rev: artifact.latest_rev,
+            created_by_conversation_id: artifact.created_by_conversation_id,
             archived: artifact.archived_at_ms.is_some(),
         }
     }
@@ -977,6 +990,22 @@ impl ThreadHost {
             conversation_revision: resp.conversation_revision,
             deduplicated: resp.deduplicated,
         })
+    }
+
+    /// Starts a task's first Main thread run using its saved description.
+    pub async fn start_task(
+        command_id: String,
+        workspace_id: String,
+        conversation_id: String,
+        provider_instance_id: String,
+        model: String,
+        effort: String,
+    ) -> Result<(), String> {
+        call_host(move |client| async move {
+            client.thread_service().start_task(StartTaskRequest {
+                command_id, workspace_id, conversation_id, provider_instance_id, model, effort,
+            }).await.map(|_| ()).map_err(|e| e.message().to_owned())
+        }).await
     }
 
     /// Requests cooperative cancellation of a running attempt.
@@ -1903,6 +1932,18 @@ fn conversation_snapshot_to_dto(
             .delegations
             .into_iter()
             .map(delegation_to_dto)
+            .collect(),
+        artifact_publications: snap
+            .artifact_publications
+            .into_iter()
+            .map(|publication| ArtifactPublicationDto {
+                artifact_id: publication.artifact_id,
+                rev: publication.rev,
+                title: publication.title,
+                mime_type: publication.mime_type,
+                summary: publication.summary,
+                created_at_ms: publication.created_at_ms,
+            })
             .collect(),
     })
 }

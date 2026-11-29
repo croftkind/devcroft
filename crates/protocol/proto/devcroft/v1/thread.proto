@@ -188,6 +188,15 @@ message GetConversationRequest {
   int64 before_item_seq = 5;
 }
 
+message ArtifactPublication {
+  string artifact_id = 1;
+  int32 rev = 2;
+  string title = 3;
+  string mime_type = 4;
+  string summary = 5;
+  int64 created_at_ms = 6;
+}
+
 message ConversationSnapshot {
   ConversationSummary summary = 1;
   int64 high_water_seq = 2;
@@ -196,6 +205,7 @@ message ConversationSnapshot {
   repeated AttemptRecord attempts = 5;
   repeated RuntimeRequestRecord pending_requests = 6;
   repeated DelegationRecord delegations = 7;
+  repeated ArtifactPublication artifact_publications = 8;
 }
 
 message CreateConversationRequest {
@@ -223,6 +233,15 @@ message EnqueueWorkRequest {
   repeated string target_repos = 10;
   string anchors_json = 11;
   int64 expected_revision = 12;
+}
+
+message StartTaskRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string conversation_id = 3;
+  string provider_instance_id = 4;
+  string model = 5;
+  string effort = 6;
 }
 
 message EnqueueWorkResponse {
@@ -336,6 +355,7 @@ service ThreadService {
   rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
   rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
+  rpc StartTask(StartTaskRequest) returns (EnqueueWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);

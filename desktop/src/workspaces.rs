@@ -5,7 +5,7 @@ use devcroft_next_protocol::v1::{
     GetWorkspaceChatDriftResponse, GetWorkspaceRequest, ListWorkspacesRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
-    TaskSummary, UpdateTaskStateRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo,
+    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo,
     WorkspaceSummary,
 };
 use nsh_core::prelude::*;
@@ -129,6 +129,7 @@ pub struct RepoDriftDisclosureDto {
 #[derive(JsObject)]
 pub struct TaskDto {
     pub summary: TaskSummaryDto,
+    pub description: String,
     pub task_rel_path: String,
     pub main_conversation_id: String,
     pub child_conversations: Vec<ConversationSummaryDto>,
@@ -353,7 +354,7 @@ impl WorkspaceHost {
         source_attempt_id: String,
         base_pins: Vec<RepoBasePinInputDto>,
         artifact_ids: Vec<String>,
-        initial_prompt: String,
+        description: String,
     ) -> Result<TaskDto, String> {
         let pins: Vec<RepoBasePin> = base_pins
             .into_iter()
@@ -373,7 +374,7 @@ impl WorkspaceHost {
                     source_attempt_id,
                     base_pins: pins,
                     artifact_ids,
-                    initial_prompt,
+                    description,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -441,6 +442,21 @@ impl WorkspaceHost {
                 .map_err(|e| e.message().to_owned())
         })
         .await?;
+        task_dto(task)
+    }
+
+    /// Saves the task brief shown on the Main thread.
+    pub async fn update_task_description(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        description: String,
+    ) -> Result<TaskDto, String> {
+        let task = call_host(move |client| async move {
+            client.workspace_service().update_task_description(UpdateTaskDescriptionRequest {
+                command_id, workspace_id, task_id, description,
+            }).await.map(|r| r.into_inner()).map_err(|e| e.message().to_owned())
+        }).await?;
         task_dto(task)
     }
 
@@ -709,6 +725,7 @@ fn drift_disclosure_dto(d: RepoDriftDisclosure) -> RepoDriftDisclosureDto {
 fn task_dto(task: Task) -> Result<TaskDto, String> {
     Ok(TaskDto {
         summary: task_summary(task.summary.ok_or("Missing task summary")?),
+        description: task.description,
         task_rel_path: task.task_rel_path,
         main_conversation_id: task.main_conversation_id,
         child_conversations: task

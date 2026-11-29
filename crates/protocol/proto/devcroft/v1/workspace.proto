@@ -120,6 +120,7 @@ message Task {
   repeated TaskArtifactLink artifacts = 7;
   repeated TaskPullRequestSummary pull_requests = 8;
   repeated RepoDriftDisclosure drift_disclosures = 9;
+  string description = 10;
 }
 
 message RepoBasePin {
@@ -199,7 +200,7 @@ message CreateTaskRequest {
   string source_attempt_id = 5;
   repeated RepoBasePin base_pins = 6;
   repeated string artifact_ids = 7;
-  string initial_prompt = 8;
+  string description = 8;
 }
 
 message GetTaskRequest {
@@ -212,6 +213,13 @@ message UpdateTaskStateRequest {
   string workspace_id = 2;
   string task_id = 3;
   string user_state = 4;
+}
+
+message UpdateTaskDescriptionRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string description = 4;
 }
 
 message CleanupDirtyRepoWarning {
@@ -287,6 +295,7 @@ service WorkspaceService {
   rpc GetTask(GetTaskRequest) returns (Task);
   rpc RetryTaskCheckouts(GetTaskRequest) returns (Task);
   rpc UpdateTaskState(UpdateTaskStateRequest) returns (Task);
+  rpc UpdateTaskDescription(UpdateTaskDescriptionRequest) returns (Task);
   rpc ArchiveTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc DeleteTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc CancelTaskCleanup(GetTaskRequest) returns (Task);

@@ -1,18 +1,18 @@
 use std::sync::Arc;
 
 use devcroft_next_protocol::v1::{
-    AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, AttemptStatus,
+    AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
     ConversationSummary, CreateConversationRequest, DelegateChildRequest, DelegateChildResponse,
     DelegationRecord, DelegationStatus, EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope,
     GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
     ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
     RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus,
-    StartReviewRequest, StartReviewResponse, SubscribeEventsRequest, TimelineItem,
-    WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    StartReviewRequest, StartReviewResponse, StartTaskRequest, SubscribeEventsRequest,
+    TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
@@ -27,6 +27,59 @@ use crate::{
     orchestrator::{AttemptRecoverySummary, Orchestrator},
     profiles::ProfileManager,
 };
+
+pub(crate) fn append_system_timeline_item_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    conversation_id: &str,
+    kind: &str,
+    content: &str,
+    attempt_id: Option<&str>,
+    metadata: &Value,
+    now: i64,
+) -> Result<EventEnvelope, HostError> {
+    let next_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(item_seq), 0) + 1
+         FROM timeline_items WHERE conversation_id = ?1",
+        params![conversation_id],
+        |r| r.get(0),
+    )?;
+    let item_id = format!("item-{}", Uuid::new_v4());
+    tx.execute(
+        "INSERT INTO timeline_items (
+             item_id, conversation_id, item_seq, role, kind, content,
+             anchors_json, attempt_id, metadata_json, created_at_ms
+         ) VALUES (?1, ?2, ?3, 'system', ?4, ?5, '[]', ?6, ?7, ?8)",
+        params![
+            item_id,
+            conversation_id,
+            next_seq,
+            kind,
+            content,
+            attempt_id,
+            metadata.to_string(),
+            now
+        ],
+    )?;
+    tx.execute(
+        "UPDATE conversations
+         SET revision = revision + 1, updated_at_ms = ?1
+         WHERE conversation_id = ?2",
+        params![now, conversation_id],
+    )?;
+    append_stream_event(
+        tx,
+        &format!("conversation:{conversation_id}"),
+        "timeline_item_added",
+        &json!({
+            "conversation_id": conversation_id,
+            "item_id": item_id,
+            "item_seq": next_seq,
+            "role": "system",
+            "kind": kind,
+            "attempt_id": attempt_id,
+        }),
+    )
+}
 
 pub struct ThreadManager {
     host_db: Arc<HostDb>,
@@ -70,6 +123,13 @@ impl ThreadManager {
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
         self.orchestrator.enqueue_work(req).await
+    }
+
+    pub async fn start_task(
+        &self,
+        req: StartTaskRequest,
+    ) -> Result<EnqueueWorkResponse, HostError> {
+        self.orchestrator.start_task(req).await
     }
 
     pub async fn cancel_attempt(
@@ -634,36 +694,63 @@ pub(crate) fn load_workspace_conversation_snapshot(
             r.get(0)
         })?;
 
-    let mut items_stmt = if before_item_seq > 0 {
-        conn.prepare(
-            "SELECT item_id, conversation_id, item_seq, role, kind, content,
-                    anchors_json, COALESCE(attempt_id, ''), metadata_json, created_at_ms
-             FROM timeline_items
-             WHERE conversation_id = ?1 AND item_seq < ?2
-             ORDER BY item_seq DESC LIMIT ?3",
+    let mut items_stmt = conn.prepare(
+        "SELECT i.item_id, i.conversation_id, i.item_seq, i.role, i.kind, i.content,
+                i.anchors_json, COALESCE(i.attempt_id, ''),
+                CASE WHEN receipt.command_id IS NULL THEN i.metadata_json ELSE
+                    json_set(i.metadata_json, '$.task_id', json_extract(receipt.response_json, '$.task_id'))
+                END, i.created_at_ms
+         FROM timeline_items i
+         LEFT JOIN command_receipts receipt
+             ON i.kind = 'task_draft'
+             AND receipt.command_id = 'accept-task-draft:' || json_extract(i.metadata_json, '$.draft_id')
+             AND receipt.command_kind = 'create_task'
+         WHERE i.conversation_id = ?1 AND (?2 <= 0 OR i.item_seq < ?2)
+         ORDER BY i.item_seq DESC LIMIT ?3",
+    )?;
+    let mut items = items_stmt
+        .query_map(
+            params![conversation_id, before_item_seq, limit],
+            row_to_timeline_item,
         )?
-    } else {
-        conn.prepare(
-            "SELECT item_id, conversation_id, item_seq, role, kind, content,
-                    anchors_json, COALESCE(attempt_id, ''), metadata_json, created_at_ms
-             FROM timeline_items
-             WHERE conversation_id = ?1
-             ORDER BY item_seq DESC LIMIT ?2",
-        )?
-    };
-    let mut items = Vec::new();
-    if before_item_seq > 0 {
-        let mut rows = items_stmt.query(params![conversation_id, before_item_seq, limit])?;
-        while let Some(row) = rows.next()? {
-            items.push(row_to_timeline_item(row)?);
-        }
-    } else {
-        let mut rows = items_stmt.query(params![conversation_id, limit])?;
-        while let Some(row) = rows.next()? {
-            items.push(row_to_timeline_item(row)?);
-        }
-    }
+        .collect::<Result<Vec<_>, _>>()?;
     items.reverse();
+
+    // Keep publication cards on the same page as the surrounding transcript.
+    let first_ms = if items.len() == limit as usize {
+        items.first().map_or(i64::MIN, |item| item.created_at_ms)
+    } else {
+        i64::MIN
+    };
+    let before_ms = if before_item_seq > 0 {
+        conn.query_row(
+            "SELECT COALESCE(MIN(created_at_ms), ?3) FROM timeline_items
+             WHERE conversation_id = ?1 AND item_seq >= ?2",
+            params![conversation_id, before_item_seq, i64::MAX],
+            |row| row.get::<_, i64>(0),
+        )?
+    } else {
+        i64::MAX
+    };
+    let mut publication_stmt = conn.prepare(
+        "SELECT a.artifact_id, r.rev, a.title, a.mime_type, r.summary, r.created_at_ms
+         FROM artifact_revisions r
+         JOIN artifacts a ON a.artifact_id = r.artifact_id
+         WHERE r.author_conversation_id = ?1 AND r.created_at_ms >= ?2 AND r.created_at_ms < ?3
+         ORDER BY r.created_at_ms, r.rowid",
+    )?;
+    let artifact_publications = publication_stmt
+        .query_map(params![conversation_id, first_ms, before_ms], |row| {
+            Ok(ArtifactPublication {
+                artifact_id: row.get(0)?,
+                rev: row.get(1)?,
+                title: row.get(2)?,
+                mime_type: row.get(3)?,
+                summary: row.get(4)?,
+                created_at_ms: row.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
 
     let mut wr_stmt = conn.prepare(
         "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
@@ -800,6 +887,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
         attempts,
         pending_requests,
         delegations,
+        artifact_publications,
     })
 }
 
@@ -937,6 +1025,7 @@ fn load_general_conversation_snapshot(
         attempts: Vec::new(),
         pending_requests: Vec::new(),
         delegations: Vec::new(),
+        artifact_publications: Vec::new(),
     })
 }
 

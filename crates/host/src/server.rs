@@ -40,11 +40,12 @@ use devcroft_next_protocol::{
         RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
         ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
         SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
-        StartReviewRequest, StartReviewResponse, SubmitPrReviewRequest, SubmitPrReviewResponse,
-        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
-        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
-        UpdateTaskStateRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
-        UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
+        SubmitPrReviewResponse, SubscribeEventsRequest, SubscribeInboxRequest,
+        SyncPullRequestsRequest, SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput,
+        TerminalOutput, UpdateTaskDescriptionRequest, UpdateTaskStateRequest,
+        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
+        UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -732,6 +733,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn update_task_description(
+        &self,
+        request: Request<UpdateTaskDescriptionRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update_task_description(req))
+            .await
+    }
+
     async fn archive_task(
         &self,
         request: Request<CleanupTaskRequest>,
@@ -821,6 +831,17 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<EnqueueWorkResponse>, Status> {
         self.manager
             .enqueue_work(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn start_task(
+        &self,
+        request: Request<StartTaskRequest>,
+    ) -> Result<Response<EnqueueWorkResponse>, Status> {
+        self.manager
+            .start_task(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)

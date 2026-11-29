@@ -13,8 +13,8 @@ use devcroft_next_protocol::v1::{
     EventEnvelope, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
     GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse, RefreshRepoIndexRequest,
     RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink,
-    TaskDiffMode, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskStateRequest, Workspace,
-    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    TaskDiffMode, TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskDescriptionRequest,
+    UpdateTaskStateRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ use crate::{
     inbox::{resolve_for_task_in_tx, resolve_for_workspace_in_tx},
     profiles::ProfileManager,
     terminal::TerminalManager,
-    threads::load_workspace_conversation_summaries,
+    threads::{append_system_timeline_item_in_tx, load_workspace_conversation_summaries},
 };
 
 struct WorkspaceDirGuard {
@@ -2090,6 +2090,62 @@ impl WorkspaceManager {
         Ok(false)
     }
 
+    pub(crate) fn draft_task(
+        &self,
+        req: CreateTaskRequest,
+    ) -> Result<serde_json::Value, HostError> {
+        let ws_db = self.registry.open(&req.workspace_id)?;
+        let metadata = json!({
+            "draft_id": req.command_id,
+            "base_pins": req.base_pins.iter().map(|pin| json!({
+                "workspace_repo_id": pin.workspace_repo_id,
+                "base_ref": pin.base_ref,
+            })).collect::<Vec<_>>(),
+            "artifact_ids": req.artifact_ids,
+            "description": req.description,
+        });
+        let payload_hash = hash_payload(&json!({
+            "conversation_id": req.source_chat_id,
+            "attempt_id": req.source_attempt_id,
+            "title": req.title,
+            "draft": metadata,
+        }));
+        let reply = json!({ "draft_id": req.command_id, "title": req.title });
+        let (result, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if let Some(stored) = lookup_receipt(tx, &req.command_id, "draft_task", &payload_hash)? {
+                    return Ok((serde_json::from_str(&stored)?, None));
+                }
+                let belongs_to_chat: bool = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM attempts a
+                        JOIN work_requests w ON w.request_id = a.request_id
+                        JOIN conversations c ON c.conversation_id = w.conversation_id
+                        WHERE a.attempt_id = ?1 AND c.conversation_id = ?2 AND c.kind = 'workspace_chat'
+                    )",
+                    params![req.source_attempt_id, req.source_chat_id],
+                    |row| row.get(0),
+                )?;
+                if !belongs_to_chat {
+                    return Err(invalid("Task drafts require a Workspace Chat attempt"));
+                }
+                let evt = append_system_timeline_item_in_tx(
+                    tx, &req.source_chat_id, "task_draft", &req.title, Some(&req.source_attempt_id),
+                    &metadata, now_ms(),
+                )?;
+                insert_receipt(tx, &req.command_id, "draft_task", &payload_hash, &reply.to_string())?;
+                Ok((reply, Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(&req.workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(result)
+    }
+
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<Task, HostError> {
         self.create_task_with_meta(req).map(|(task, _)| task)
     }
@@ -2123,7 +2179,7 @@ impl WorkspaceManager {
                 "base_ref": p.base_ref,
             })).collect::<Vec<_>>(),
             "artifact_ids": req.artifact_ids,
-            "initial_prompt": req.initial_prompt,
+            "description": req.description,
         }));
 
         // Fast-path idempotent replay before resolving refs.
@@ -2390,7 +2446,7 @@ impl WorkspaceManager {
                     .iter()
                     .map(StoredRepoDriftDisclosure::from)
                     .collect();
-                let initial_prompt_trimmed = req.initial_prompt.trim();
+                let description = req.description.trim();
 
                 let (task_id, deduplicated, final_disclosures, _) = ws_db.with_tx_post_commit(
                     |tx| {
@@ -2426,14 +2482,13 @@ impl WorkspaceManager {
                         let task_rel_path = format!("tasks/{task_id}");
                         let main_conv_id = format!("conv-{}", Uuid::new_v4());
                         let now = now_ms();
-                        let initial_revision = if initial_prompt_trimmed.is_empty() { 0 } else { 1 };
 
                         tx.execute(
                             "INSERT INTO tasks (
                                  task_id, title, user_state, source_chat_id, task_rel_path,
-                                 cleanup_op, cleanup_phase, created_at_ms, updated_at_ms
-                             ) VALUES (?1, ?2, 'todo', ?3, ?4, NULL, 'active', ?5, ?5)",
-                            params![task_id, title, source_chat_id, task_rel_path, now],
+                                 cleanup_op, cleanup_phase, created_at_ms, updated_at_ms, description
+                             ) VALUES (?1, ?2, 'todo', ?3, ?4, NULL, 'active', ?5, ?5, ?6)",
+                            params![task_id, title, source_chat_id, task_rel_path, now, description],
                         )?;
 
                         tx.execute(
@@ -2441,25 +2496,9 @@ impl WorkspaceManager {
                                  conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
                                  title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
                                  revision, created_at_ms, updated_at_ms
-                             ) VALUES (?1, 'task_main', ?2, NULL, NULL, ?3, '', '{}', NULL, ?4, ?5, ?5)",
-                            params![main_conv_id, task_id, title, initial_revision, now],
+                             ) VALUES (?1, 'task_main', ?2, NULL, NULL, ?3, '', '{}', NULL, 0, ?4, ?4)",
+                            params![main_conv_id, task_id, title, now],
                         )?;
-
-                        if !initial_prompt_trimmed.is_empty() {
-                            let item_id = format!("item-{}", Uuid::new_v4());
-                            let meta = json!({
-                                "source_chat_id": source_chat_id,
-                                "source_attempt_id": resolved_source_attempt_id,
-                            })
-                            .to_string();
-                            tx.execute(
-                                "INSERT INTO timeline_items (
-                                     item_id, conversation_id, item_seq, role, kind, content,
-                                     anchors_json, attempt_id, metadata_json, created_at_ms
-                                 ) VALUES (?1, ?2, 1, 'system', 'task_seed', ?3, '[]', NULL, ?4, ?5)",
-                                params![item_id, main_conv_id, initial_prompt_trimmed, meta, now],
-                            )?;
-                        }
 
                         for (repo_id, repo_name, _) in &live_active_repos {
                             let (base_ref, base_oid) = resolved_pins
@@ -3309,6 +3348,62 @@ impl WorkspaceManager {
         })
     }
 
+    pub fn update_task_description(
+        &self,
+        req: UpdateTaskDescriptionRequest,
+    ) -> Result<Task, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let description = req.description.trim();
+        let ws_db = self.registry.open(workspace_id)?;
+        let payload_hash = hash_payload(&json!({ "task_id": task_id, "description": description }));
+        ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, "update_task_description", &payload_hash)?
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+                let updated = tx.execute(
+                    "UPDATE tasks SET description = ?1, updated_at_ms = ?2
+                     WHERE task_id = ?3 AND cleanup_phase = 'active'",
+                    params![description, now_ms(), task_id],
+                )?;
+                if updated == 0 {
+                    load_task_summary(tx, workspace_id, task_id)?;
+                    return Err(HostError::FailedPrecondition(
+                        "Task description can only be edited while the task is active".to_owned(),
+                    ));
+                }
+                let evt = append_stream_event(
+                    tx,
+                    &format!("workspace:{workspace_id}"),
+                    "task_description_updated",
+                    &json!({ "task_id": task_id }),
+                )?;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    "update_task_description",
+                    &payload_hash,
+                    "{}",
+                )?;
+                Ok(Some(evt))
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        self.get_task(&GetTaskRequest {
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+        })
+    }
+
     pub fn archive_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
         self.cleanup_task(req, "archive")
     }
@@ -4060,10 +4155,10 @@ fn load_task_summary(
 
 fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Task, HostError> {
     let summary = load_task_summary(conn, workspace_id, task_id)?;
-    let task_rel_path: String = conn.query_row(
-        "SELECT task_rel_path FROM tasks WHERE task_id = ?1",
+    let (task_rel_path, description) = conn.query_row(
+        "SELECT task_rel_path, description FROM tasks WHERE task_id = ?1",
         params![task_id],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let main_conversation_id: String = conn
         .query_row(
@@ -4188,6 +4283,7 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
         artifacts,
         pull_requests,
         drift_disclosures: Vec::new(),
+        description,
     })
 }
 

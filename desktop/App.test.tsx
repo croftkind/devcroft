@@ -172,6 +172,7 @@ function createFixtureState(): MockState {
 
   const task1: TaskDto = {
     summary: ws.tasks[0],
+    description: "",
     taskRelPath: "tasks/task-1",
     mainConversationId: "conv-task-1",
     childConversations: [],
@@ -320,6 +321,7 @@ function createFixtureState(): MockState {
         resolvedAtMs: 0,
       },
     ],
+    artifactPublications: [],
     delegations: [],
   };
 
@@ -343,6 +345,7 @@ function createFixtureState(): MockState {
     workRequests: [],
     attempts: [],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
 
@@ -456,6 +459,61 @@ function buildNativeMocks(state: MockState) {
   resetModelCatalogCache();
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
   const record = (name: string, args: unknown[]) => state.calls.push({ name, args });
+  const enqueueWork = async (args: unknown[]) => {
+  const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos, anchorsJson] = args as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string[],
+    string,
+  ];
+  const conv = state.conversations[convId];
+  if (conv) {
+    conv.summary.providerInstanceId = providerInstanceId;
+    conv.items = [
+      ...conv.items,
+      {
+        itemId: `item-${conv.items.length + 1}`,
+        conversationId: convId,
+        itemSeq: conv.items.length + 1,
+        role: "user",
+        kind: "message",
+        content: prompt,
+        anchorsJson,
+        attemptId: "att-new",
+        metadataJson: "{}",
+        createdAtMs: Date.now(),
+      },
+    ];
+    conv.workRequests = [
+      ...conv.workRequests,
+      {
+        requestId: `req-${conv.workRequests.length + 1}`,
+        commandId: "cmd",
+        conversationId: convId,
+        sourceKind: "user",
+        providerInstanceId,
+        model,
+        effort,
+        optionsJson: "{}",
+        targetRepos: targetRepos ?? [],
+        anchorsJson,
+        prompt,
+        wakeDepth: 0,
+        status: "running",
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      },
+    ];
+  }
+  return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
+  };
   return {
     "HostBridge.connect": async () => {
       record("HostBridge.connect", []);
@@ -732,6 +790,7 @@ function buildNativeMocks(state: MockState) {
       };
       const taskDto: TaskDto = {
         summary,
+        description: String(args[7] ?? ""),
         taskRelPath: `tasks/${newTaskId}`,
         mainConversationId: mainConvId,
         childConversations: [],
@@ -781,6 +840,7 @@ function buildNativeMocks(state: MockState) {
         workRequests: [],
         attempts: [],
         pendingRequests: [],
+        artifactPublications: [],
         delegations: [],
       };
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
@@ -789,6 +849,11 @@ function buildNativeMocks(state: MockState) {
     },
     "WorkspaceHost.getTask": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
     "WorkspaceHost.retryTaskCheckouts": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
+    "WorkspaceHost.updateTaskDescription": async (command: string, wsId: string, taskId: string, description: string) => {
+      record("WorkspaceHost.updateTaskDescription", [command, wsId, taskId, description]);
+      state.tasks[taskId].description = description.trim();
+      return clone(state.tasks[taskId]);
+    },
     "WorkspaceHost.updateTaskState": async (_cmd: string, _wsId: string, taskId: string, userState: string) => {
       record("WorkspaceHost.updateTaskState", [taskId, userState]);
       state.tasks[taskId].summary.userState = userState;
@@ -878,6 +943,7 @@ function buildNativeMocks(state: MockState) {
         workRequests: [],
         attempts: [],
         pendingRequests: [],
+        artifactPublications: [],
         delegations: [],
       };
       state.conversations[convId] = snap;
@@ -888,59 +954,14 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.enqueueWork": async (...args: unknown[]) => {
       record("ThreadHost.enqueueWork", args);
-      const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos, anchorsJson] = args as [
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string[],
-        string,
-      ];
-      const conv = state.conversations[convId];
-      if (conv) {
-        conv.summary.providerInstanceId = providerInstanceId;
-        conv.items = [
-          ...conv.items,
-          {
-            itemId: `item-${conv.items.length + 1}`,
-            conversationId: convId,
-            itemSeq: conv.items.length + 1,
-            role: "user",
-            kind: "message",
-            content: prompt,
-            anchorsJson,
-            attemptId: "att-new",
-            metadataJson: "{}",
-            createdAtMs: Date.now(),
-          },
-        ];
-        conv.workRequests = [
-          ...conv.workRequests,
-          {
-            requestId: `req-${conv.workRequests.length + 1}`,
-            commandId: "cmd",
-            conversationId: convId,
-            sourceKind: "user",
-            providerInstanceId,
-            model,
-            effort,
-            optionsJson: "{}",
-            targetRepos: targetRepos ?? [],
-            anchorsJson,
-            prompt,
-            wakeDepth: 0,
-            status: "running",
-            createdAtMs: Date.now(),
-            updatedAtMs: Date.now(),
-          },
-        ];
-      }
-      return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
+      return enqueueWork(args);
+    },
+    "ThreadHost.startTask": async (...args: unknown[]) => {
+      record("ThreadHost.startTask", args);
+      const [command, wsId, convId, provider, model, effort] = args as string[];
+      const task = state.tasks[state.conversations[convId].summary.taskId];
+      task.summary.userState = "in_progress";
+      return enqueueWork([command, wsId, "", convId, provider, model, effort, "{}", task.description || task.summary.title, [], "{}"]);
     },
     "ThreadHost.delegateChild": async (...args: unknown[]) => {
       record("ThreadHost.delegateChild", args);
@@ -1036,6 +1057,7 @@ function buildNativeMocks(state: MockState) {
           },
         ],
         pendingRequests: [],
+        artifactPublications: [],
         delegations: [
           {
             delegationId: delId,
@@ -1173,6 +1195,7 @@ function buildNativeMocks(state: MockState) {
           },
         ],
         pendingRequests: [],
+        artifactPublications: [],
         delegations: [],
       };
       state.conversations[convId] = reviewSnap;
@@ -1331,33 +1354,68 @@ test("connects to host, renders task main with fixed provider pill, approval car
   expect(state.calls.some((c) => c.name === "ThreadHost.cancelAttempt")).toBe(true);
 });
 
-test("shows workspace_chat drift banner and spawns a task carrying source_chat_id and drift disclosures", async () => {
+test("creates a task from a chat draft card and reopens it with source and drift disclosures", async () => {
   const state = createFixtureState();
+  state.workspaces[0].tasks[0].updatedAtMs = Date.now() - 2000;
+  state.workspaces[0].workspaceChats[0].updatedAtMs = Date.now() - 1000;
+  const chat = state.conversations["conv-chat-1"];
+  const draftMetadata = {
+    draft_id: "draft-1",
+    description: "Implement the API follow-up.",
+    base_pins: [{ workspace_repo_id: "repo-api", base_ref: "main" }],
+    artifact_ids: ["art-example"],
+  };
+  const draft = {
+    ...chat.items[0],
+    itemId: "item-draft",
+    itemSeq: 3,
+    role: "system",
+    kind: "task_draft",
+    content: "Follow-up from chat",
+    attemptId: "att-original-draft",
+    metadataJson: JSON.stringify(draftMetadata),
+  };
+  const native = buildNativeMocks(state);
+  const createTask = native["WorkspaceHost.createTask"];
+  native["WorkspaceHost.createTask"] = async (...args: unknown[]) => {
+    const created = await createTask(...args) as TaskDto;
+    draft.metadataJson = JSON.stringify({ ...draftMetadata, task_id: created.summary.taskId });
+    return created;
+  };
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
     platform: "macos",
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
+    modules: { "devcroft-next/native": native },
   });
 
-  await app.waitFor("Architecture exploration");
-  await app.press("label:Architecture exploration");
   await app.waitFor("label:Workspace chat status bar");
   await app.waitFor(
     "Repository 'api' HEAD on main moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
   );
 
-  await app.press("label:Create Task from Chat");
-  await app.waitFor("label:New Task");
-  await app.type("label:Task Name", "Follow-up from chat");
-  await app.press("label:New Task >> label:Create Task");
-
+  expect(app.shows("label:Create Task from Chat")).toBe(false);
+  chat.items.push(draft);
+  await app.host.send("devcroft:event", {
+    seq: 15, scope: "conversation:conv-chat-1", kind: "timeline_item_added", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("Implement the API follow-up.");
+  expect(state.calls.some((call) => call.name === "WorkspaceHost.createTask")).toBe(false);
+  await app.press("label:Create task: Follow-up from chat");
+  await app.waitFor("label:Open task: Follow-up from chat");
+  expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
+  expect(app.shows("Where should rate limiting live?")).toBe(true);
+  await app.press("label:Open task: Follow-up from chat");
+  await app.waitFor("label:Start task");
+  await app.waitFor("Implement the API follow-up.");
   await app.waitFor("label:Task drift disclosure");
-  expect(
-    state.calls.some(
-      (c) => c.name === "WorkspaceHost.createTask" && c.args[2] === "Follow-up from chat" && c.args[3] === "conv-chat-1",
-    ),
-  ).toBe(true);
+  expect(state.calls.filter((call) => call.name === "WorkspaceHost.createTask").map((call) => call.args))
+    .toEqual([[
+      "accept-task-draft:draft-1", "ws-1", "Follow-up from chat", "conv-chat-1", "att-original-draft",
+      [{ workspaceRepoId: "repo-api", baseRef: "main" }], ["art-example"], "Implement the API follow-up.",
+    ]]);
+  await app.press("label:Architecture exploration");
+  await app.waitFor("label:Open task: Follow-up from chat");
 });
 
 test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
@@ -1939,18 +1997,18 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
   expect(app.shows("Start exploring payments-platform or create a task.")).toBe(true);
 });
 
-test("preserves created task and reuses enqueue command_id when initial enqueue fails in CreateTaskDialog", async () => {
+test("saves edits before Start and reuses the command on retry", async () => {
   const state = createFixtureState();
-  let failEnqueueOnce = true;
+  let failStartOnce = true;
   const mocks = buildNativeMocks(state);
-  const origEnqueue = mocks["ThreadHost.enqueueWork"];
-  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
-    if (failEnqueueOnce) {
-      failEnqueueOnce = false;
-      state.calls.push({ name: "ThreadHost.enqueueWork", args });
+  const startTask = mocks["ThreadHost.startTask"];
+  mocks["ThreadHost.startTask"] = async (...args: unknown[]) => {
+    if (failStartOnce) {
+      failStartOnce = false;
+      state.calls.push({ name: "ThreadHost.startTask", args });
       throw new Error("transient host timeout");
     }
-    return origEnqueue(...args);
+    return startTask(...args);
   };
 
   const app = await open("./App.tsx", {
@@ -1965,20 +2023,30 @@ test("preserves created task and reuses enqueue command_id when initial enqueue 
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
   await app.type("label:Task Name", "Idempotent Task");
-  await app.type("label:Initial Prompt", "Implement feature safely");
+  await app.type("label:Task Description", "Implement feature safely");
   await app.press("label:New Task >> label:Create Task");
-  await app.waitFor("transient host timeout");
-  await app.waitFor("Retry Initial Prompt");
+  await app.waitFor("Implement feature safely");
+  await app.waitFor("label:Start task");
+  expect(state.tasks["task-2"].summary.userState).toBe("todo");
+  expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
 
-  // Retry: must NOT call createTask a second time and must reuse the same enqueue command_id!
-  await app.press("label:New Task >> label:Create Task");
-  await app.waitFor("Idempotent Task");
+  await app.press("label:Edit task description");
+  await app.type("label:Task description editor", " and verify behavior");
+  await app.press("label:Save task description");
+  expect(state.tasks["task-2"].description).toBe("Implement feature safely and verify behavior");
+
+  await app.press("label:Start task");
+  await app.waitFor("Error: transient host timeout");
+  await app.press("label:Start task");
+  await app.waitFor("Implement feature safely and verify behavior");
 
   const createCalls = state.calls.filter((c) => c.name === "WorkspaceHost.createTask");
-  const enqueueCalls = state.calls.filter((c) => c.name === "ThreadHost.enqueueWork");
+  const startCalls = state.calls.filter((c) => c.name === "ThreadHost.startTask");
   expect(createCalls.length).toBe(1);
-  expect(enqueueCalls.length).toBe(2);
-  expect(enqueueCalls[0].args[0]).toBe(enqueueCalls[1].args[0]);
+  expect(startCalls.length).toBe(2);
+  expect(startCalls[0].args[0]).toBe(startCalls[1].args[0]);
+  expect(state.tasks["task-2"].summary.userState).toBe("in_progress");
+  expect(state.conversations["conv-task-2"].workRequests[0].prompt).toBe("Implement feature safely and verify behavior");
 });
 
 test("encodes question answers as JSON strings matching Codex adapter expectations", async () => {
@@ -2178,6 +2246,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     mimeType: "text/markdown",
     latestRev: 1,
     archived: false,
+    createdByConversationId: "conv-task-1",
   };
   state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
   const revisions: ArtifactRevisionDto[] = [
@@ -2237,14 +2306,14 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
 test("keeps an artifact selection scoped to its revision and retries the first chat prompt", async () => {
   const state = createFixtureState();
   const first: ArtifactSummaryDto = {
-    artifactId: `art-${"a".repeat(32)}`, title: "First artifact", mimeType: "text/markdown", latestRev: 1, archived: false,
+    artifactId: `art-${"a".repeat(32)}`, title: "First artifact", mimeType: "text/markdown", latestRev: 1, archived: false, createdByConversationId: "",
   };
   const second: ArtifactSummaryDto = {
     ...first, artifactId: `art-${"b".repeat(32)}`, title: "Second artifact",
   };
   const firstBody = "First passage about release timing";
   const secondBody = "Second passage about canary results";
-  state.tasks["task-1"].artifacts = [{ ...first, relation: "produced" }];
+  state.tasks["task-1"].artifacts = [{ ...first, relation: "consumed" }];
   const mocks = {
     ...buildNativeMocks(state),
     "ContentHost.listArtifacts": async () => [first, second],
@@ -2283,6 +2352,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   await app.waitFor("Waiting for your approval or answer…");
   await app.press("label:First artifact");
   await app.waitFor(firstBody);
+  await app.waitFor("label:Open conversation: Main");
   await selectSource(firstBody);
   await app.waitFor("Attach selection");
   await app.press("label:Second artifact");
@@ -2323,6 +2393,65 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   expect(app.shows(secondBody)).toBe(true);
 });
 
+test("shows chat-scoped artifacts in the sidebar and revision cards in the transcript", async () => {
+  const state = createFixtureState();
+  const chat = state.conversations["conv-chat-1"];
+  const other: ArtifactSummaryDto = {
+    artifactId: "art-unrelated", title: "Unrelated artifact", mimeType: "text/html",
+    latestRev: 1, createdByConversationId: "conv-task-1", archived: false,
+  };
+  const artifact: ArtifactSummaryDto = {
+    artifactId: "art-chat-notes", title: "Exploration notes", mimeType: "text/markdown",
+    latestRev: 1, createdByConversationId: chat.summary.conversationId, archived: false,
+  };
+  const published = {
+    artifactId: artifact.artifactId, rev: 1, title: artifact.title, mimeType: artifact.mimeType,
+    summary: "Initial research", createdAtMs: chat.items[0].createdAtMs + 1,
+  };
+  chat.artifactPublications = [published];
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listArtifacts": async () => [{ ...artifact }, other],
+      "ContentHost.listArtifactRevisions": async () => [],
+      "ContentHost.getArtifact": async (_ws: string, _id: string, rev: number): Promise<ArtifactBodyDto> => ({
+        artifact: { ...artifact }, rev, content: rev === 1 ? "# Original notes" : "# Updated notes", assetPaths: [],
+      }),
+    } },
+  });
+  await app.press("label:Architecture exploration");
+  await app.waitFor("label:Workspace Chat artifacts");
+  await app.waitFor("label:Exploration notes");
+  await app.waitFor("label:Open artifact: Exploration notes, revision 1");
+  expect(app.shows("label:Unrelated artifact")).toBe(false);
+  const sidebar = app.layout("label:Workspace Chat artifacts")!;
+  const composer = app.layout("label:Message")!;
+  expect(sidebar.x >= composer.x + composer.width - 1).toBe(true);
+  await app.press("label:Toggle chat artifacts");
+  expect(app.shows("label:Workspace Chat artifacts")).toBe(false);
+  await app.press("label:Toggle chat artifacts");
+  await app.waitFor("label:Workspace Chat artifacts");
+
+  artifact.latestRev = 2;
+  chat.artifactPublications.push({ ...published, rev: 2, summary: "Follow-up research", createdAtMs: published.createdAtMs + 1 });
+  await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
+  await app.waitFor("label:Open artifact: Exploration notes, revision 2");
+  await app.waitFor("r2 · Markdown");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Open artifact: Exploration notes, revision 1");
+  await app.waitFor("Original notes");
+  await app.waitFor("label:Artifact Workspace Chat");
+  await app.press("label:Back to chat");
+  await app.waitFor("label:Workspace Chat artifacts");
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  await app.press("label:Exploration notes");
+  await app.waitFor("Updated notes");
+});
+
 test("keeps the selected task thread and its draft beside an artifact", async () => {
   const state = createFixtureState();
   const main = state.conversations["conv-task-1"];
@@ -2342,12 +2471,14 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
     workRequests: [],
     attempts: [],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
   state.tasks["task-1"].childConversations = [child.summary];
   state.conversations[child.summary.conversationId] = child;
   const artifact: ArtifactSummaryDto = {
     artifactId: `art-${"a".repeat(32)}`, title: "Canary notes", mimeType: "text/markdown", latestRev: 1, archived: false,
+    createdByConversationId: child.summary.conversationId,
   };
   const content = "Canary passed in both regions.";
   state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
@@ -2398,6 +2529,83 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   expect(app.shows("label:Artifact task thread")).toBe(false);
   expect(app.shows("label:Remove artifact selection")).toBe(true);
   expect(app.value("label:Message")).toBe("Compare both regions before release");
+});
+
+test("follows each artifact's producing chat or task thread across viewer switches", async () => {
+  const state = createFixtureState();
+  const task = state.tasks["task-1"];
+  const main = state.conversations[task.mainConversationId];
+  const chat = state.conversations["conv-chat-1"];
+  const otherTask = { ...task.summary, taskId: "task-2", title: "Prepare canary rollout" };
+  const otherMain = { ...main.summary, taskId: otherTask.taskId, conversationId: "conv-task-2" };
+  const child = {
+    ...main.summary, taskId: otherTask.taskId, conversationId: "conv-canary",
+    parentConversationId: otherMain.conversationId, kind: "task_child", title: "Canary checks",
+  };
+  state.workspaces[0].tasks.push(otherTask);
+  state.tasks[otherTask.taskId] = {
+    ...task, summary: otherTask, mainConversationId: otherMain.conversationId, childConversations: [child],
+  };
+  state.conversations[otherMain.conversationId] = { ...main, summary: otherMain };
+  state.conversations[child.conversationId] = {
+    ...chat, summary: child,
+    items: [{ ...chat.items[0], conversationId: child.conversationId, content: "Check the canary across regions." }],
+  };
+
+  const shared = { mimeType: "text/markdown", latestRev: 1, archived: false };
+  const artifacts: ArtifactSummaryDto[] = [
+    { ...shared, artifactId: "art-main", title: "Implementation notes", createdByConversationId: main.summary.conversationId },
+    { ...shared, artifactId: "art-child", title: "Canary report", createdByConversationId: child.conversationId },
+    { ...shared, artifactId: "art-chat", title: "Exploration notes", createdByConversationId: chat.summary.conversationId },
+  ];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listArtifacts": async () => artifacts,
+      "ContentHost.listArtifactRevisions": async () => [],
+      "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> => {
+        const artifact = artifacts.find((item) => item.artifactId === id)!;
+        return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
+      },
+    } },
+  });
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.press("label:Workspace Artifacts");
+  await app.press("label:Implementation notes");
+  await app.waitFor("label:Open originating thread: Main");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.type("label:Message", "Main draft");
+
+  await app.press("label:Canary report");
+  await app.waitFor("label:Open originating thread: Canary checks");
+  await app.waitFor("Check the canary across regions.");
+  expect(app.shows("Prepare canary rollout")).toBe(true);
+  await app.press("label:Exploration notes");
+  await app.waitFor("label:Open originating thread: Architecture exploration");
+  await app.waitFor("Where should rate limiting live?");
+  await app.type("label:Message", "Chat draft");
+  await app.host.send("devcroft:event", { seq: 21, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
+  await app.waitFor("label:Open originating thread: Architecture exploration");
+  expect(app.shows("label:Artifact task thread")).toBe(false);
+  expect(app.value("label:Message")).toBe("Chat draft");
+
+  await app.press("label:Canary report");
+  await app.waitFor("label:Open originating thread: Canary checks");
+  await app.waitFor("Check the canary across regions.");
+  await app.press("label:Open originating thread: Canary checks");
+  await app.waitFor("label:Pinned child thread header");
+  expect(app.shows("Check the canary across regions.")).toBe(true);
+  expect(app.shows("label:Artifact viewer")).toBe(false);
+
+  await app.press("label:Workspace Artifacts");
+  await app.press("label:Implementation notes");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  expect(app.value("label:Message")).toBe("Main draft");
+  await app.press("label:Exploration notes");
+  await app.waitFor("Where should rate limiting live?");
+  await app.press("label:Back to chat");
+  expect(app.value("label:Message")).toBe("Chat draft");
 });
 
 test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {
@@ -2457,7 +2665,7 @@ test("SettingsView uses effort dropdown and folder picker for CODEX_HOME", async
   expect(savedInstances[0].homeDir).toBe("/Users/dev/.codex-work");
 });
 
-test("reconciles CreateTaskDialog model and single-supported effort after delayed discovery", async () => {
+test("starts a task with the model and single-supported effort discovered on its thread", async () => {
   const state = createFixtureState();
   state.profiles[0].providerInstances[0].defaultModel = "";
   state.profiles[0].providerInstances[0].defaultEffort = "";
@@ -2472,7 +2680,6 @@ test("reconciles CreateTaskDialog model and single-supported effort after delaye
   mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
     state.calls.push({ name: "HostBridge.listProviderModels", args });
     callCount += 1;
-    // Initial prefetch returns empty so CreateTaskDialog opens with fallback model="" / effort="Low".
     if (callCount === 1) {
       return {
         provider: "codex",
@@ -2507,29 +2714,24 @@ test("reconciles CreateTaskDialog model and single-supported effort after delaye
   });
 
   await app.waitFor("Add rate limiting");
-  // Open New Task dialog while catalog is empty (snapshot captures fallback model="" / effort="Low").
   await app.press("label:New conversation");
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
-  expect(app.shows("Codex default")).toBe(true);
+  await app.type("label:Task Name", "Delayed discovery task");
+  await app.press("label:New Task >> label:Create Task");
+  await app.waitFor("label:Start task");
 
-  // Trigger live discovery from the picker without manually changing model or effort.
-  await app.press("label:New Task >> label:Model");
+  await app.press("label:Model");
   await app.waitFor("label:Refresh Codex Work models");
   await app.press("label:Refresh Codex Work models");
-
-  // Reconciled model + single-supported effort ("High", not "Low" or "Fixed") should appear and submit.
   await app.waitFor("GPT-6.2-High-Only");
-  await app.waitFor("label:New Task >> label:Reasoning effort: High");
+  await app.waitFor("label:Reasoning effort: High");
+  await app.press("label:Start task");
 
-  await app.type("label:Task Name", "Delayed discovery task");
-  await app.type("label:Initial Prompt", "Run with discovered high-only model");
-  await app.press("label:New Task >> label:Create Task");
-
-  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
-  expect(enqueueCall).toBeDefined();
-  expect(enqueueCall?.args[5]).toBe("gpt-6.2-high-only");
-  expect(enqueueCall?.args[6]).toBe("high");
+  const startCall = state.calls.find((c) => c.name === "ThreadHost.startTask");
+  expect(startCall).toBeDefined();
+  expect(startCall?.args[4]).toBe("gpt-6.2-high-only");
+  expect(startCall?.args[5]).toBe("high");
 });
 
 test("ignores stale out-of-order model discovery response after forced refresh", async () => {
@@ -2809,6 +3011,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
       },
     ],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
 
@@ -2851,6 +3054,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
       },
     ],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
 
@@ -3004,6 +3208,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   state.workspaces[0].tasks.push(task2Summary);
   state.tasks["task-2"] = {
     summary: task2Summary,
+    description: "",
     taskRelPath: "tasks/task-2",
     mainConversationId: "conv-task-2",
     childConversations: [],
@@ -3035,6 +3240,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     workRequests: [],
     attempts: [],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
   state.files["task_repo:task-2:repo-api:src/auth.rs"] = {
@@ -3121,6 +3327,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     workRequests: [],
     attempts: [],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
 
@@ -3256,6 +3463,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
       },
     ],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
   state.conversations["conv-task-1"].items.push({
@@ -3379,6 +3587,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     workRequests: [],
     attempts: [],
     pendingRequests: [],
+    artifactPublications: [],
     delegations: [],
   };
 

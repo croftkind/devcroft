@@ -24,7 +24,7 @@ use devcroft_next_protocol::v1::{
     EnqueueWorkResponse, EventEnvelope, Profile, ProviderInstance, ProviderKind,
     ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
     RetryAttemptResponse, RuntimeRequestRecord, StartReviewRequest, StartReviewResponse,
-    TimelineItem, WorkRequestRecord,
+    StartTaskRequest, TimelineItem, WorkRequestRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -53,8 +53,9 @@ use crate::{
     mcp::{DEFAULT_MCP_DRAIN_TIMEOUT, McpAttemptContext, McpServer},
     profiles::ProfileManager,
     threads::{
-        load_attempt_record, load_delegation_record, load_runtime_request_record,
-        load_timeline_item_record, load_work_request_record, load_workspace_conversation_snapshot,
+        append_system_timeline_item_in_tx, load_attempt_record, load_delegation_record,
+        load_runtime_request_record, load_timeline_item_record, load_work_request_record,
+        load_workspace_conversation_snapshot,
     },
     workspaces::WorkspaceManager,
 };
@@ -594,10 +595,44 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
+        self.enqueue_work_with_mode(req, false).await
+    }
+
+    pub async fn start_task(
+        self: &Arc<Self>,
+        req: StartTaskRequest,
+    ) -> Result<EnqueueWorkResponse, HostError> {
+        self.enqueue_work_with_mode(
+            EnqueueWorkRequest {
+                command_id: req.command_id,
+                workspace_id: req.workspace_id,
+                conversation_id: req.conversation_id,
+                provider_instance_id: req.provider_instance_id,
+                model: req.model,
+                effort: req.effort,
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+    }
+
+    async fn enqueue_work_with_mode(
+        self: &Arc<Self>,
+        req: EnqueueWorkRequest,
+        start_task: bool,
+    ) -> Result<EnqueueWorkResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
             require_text(&req.conversation_id, "conversation_id is required")?.to_owned();
-        let prompt = require_text(&req.prompt, "prompt is required")?.to_owned();
+        let (command_kind, requested_prompt) = if start_task {
+            ("start_task", "")
+        } else {
+            (
+                "enqueue_work",
+                require_text(&req.prompt, "prompt is required")?,
+            )
+        };
         let ws_id = req.workspace_id.trim().to_owned();
         if ws_id.is_empty() {
             return Err(HostError::Unimplemented(
@@ -620,7 +655,7 @@ impl Orchestrator {
             "model": requested_model,
             "effort": requested_effort,
             "options_json": options_json,
-            "prompt": prompt,
+            "prompt": requested_prompt,
             "target_repos": req.target_repos,
             "anchors_json": anchors_json,
             "expected_revision": req.expected_revision,
@@ -630,7 +665,7 @@ impl Orchestrator {
 
         // Fast-path idempotent receipt check.
         if let Some(receipt_json) = ws_db
-            .with_conn(|conn| lookup_receipt(conn, &command_id, "enqueue_work", &payload_hash))?
+            .with_conn(|conn| lookup_receipt(conn, &command_id, command_kind, &payload_hash))?
         {
             return load_enqueue_receipt_response(&ws_db, &receipt_json);
         }
@@ -653,7 +688,7 @@ impl Orchestrator {
             ws_db.with_tx_post_commit(
                 |tx| {
                     if let Some(receipt_json) =
-                        lookup_receipt(tx, &command_id, "enqueue_work", &payload_hash)?
+                        lookup_receipt(tx, &command_id, command_kind, &payload_hash)?
                     {
                         let parsed: Value = serde_json::from_str(&receipt_json)?;
                         let req_id = parsed
@@ -854,6 +889,38 @@ impl Orchestrator {
                     };
 
                     let now = now_ms();
+                    let prompt = if start_task {
+                        let Some(tid) = task_id.as_deref().filter(|_| conv_kind == "task_main") else {
+                            return Err(HostError::InvalidArgument("Only a task's Main thread can start it".to_owned()));
+                        };
+                        let already_started: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM work_requests WHERE conversation_id = ?1)",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )?;
+                        if already_started {
+                            return Err(HostError::FailedPrecondition("This task has already started".to_owned()));
+                        }
+                        let (title, description, user_state): (String, String, String) = tx.query_row(
+                            "SELECT title, description, user_state FROM tasks WHERE task_id = ?1",
+                            params![tid],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )?;
+                        if user_state == "done" {
+                            return Err(HostError::FailedPrecondition("Reopen the completed task before starting it".to_owned()));
+                        }
+                        if description.is_empty() { title } else { description }
+                    } else {
+                        requested_prompt.to_owned()
+                    };
+                    if let Some(tid) = task_id.as_deref().filter(|_| conv_kind == "task_main") {
+                        tx.execute(
+                            "UPDATE tasks SET user_state = 'in_progress', updated_at_ms = ?1
+                             WHERE task_id = ?2 AND user_state = 'todo'
+                               AND NOT EXISTS (SELECT 1 FROM work_requests WHERE conversation_id = ?3)",
+                            params![now, tid, conversation_id],
+                        )?;
+                    }
                     let new_revision = current_revision + 1;
                     let request_id = format!("req-{}", Uuid::new_v4());
                     let user_item_id = format!("item-{}", Uuid::new_v4());
@@ -954,7 +1021,7 @@ impl Orchestrator {
                     insert_receipt(
                         tx,
                         &command_id,
-                        "enqueue_work",
+                        command_kind,
                         &payload_hash,
                         &json!({
                             "request_id": request_id,
@@ -7525,9 +7592,17 @@ fn admit_conversation_locked(
                 "You are running in a read-only Devcroft Workspace Chat rooted at `<workspace>/repos`. \
                  Do not attempt to edit repository files directly. Use the `devcroft` MCP server tools \
                  (`query_repo_index`, `refresh_repo_index`, `git_status`, `sync_repo`, `checkout_ref`, \
-                 `create_task`) to inspect or refresh the Repository Index, check Git status, pull or \
-                 switch branches safely without disturbing active Tasks, and spawn one or more isolated \
-                 Tasks while keeping this chat open."
+                 `draft_task`, `create_task`) to inspect or refresh the Repository Index, check Git status, \
+                 and pull or switch branches safely without disturbing active Tasks.\n\n
+                 Use `draft_task` for each suggested task or whenever the user wants to review a task \
+                 before creating it. Include a concise title and a self-contained description. \
+                 Devcroft shows each draft as a card with a Create Task button in this chat. Use \
+                 `create_task` only if the user explicitly asks you to create tasks directly.\n\n
+                 When the user asks to create or revise an artifact, use the `devcroft` MCP tool \
+                 `publish_artifact`. Publish Markdown (`text/markdown`) or interactive HTML (`text/html`) \
+                 directly to the workspace's Artifacts gallery. Use `list_artifacts` and `read_artifact` \
+                 to find existing artifacts and their current revisions. After publication succeeds, \
+                 tell the user the artifact's title and where to open it."
                     .to_owned(),
             )
         } else {
@@ -9517,59 +9592,6 @@ fn is_delegated_parent_attempt_active(
         )
         .optional()?;
     Ok(active.is_some())
-}
-
-fn append_system_timeline_item_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    conversation_id: &str,
-    kind: &str,
-    content: &str,
-    attempt_id: Option<&str>,
-    metadata: &Value,
-    now: i64,
-) -> Result<EventEnvelope, HostError> {
-    let next_seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(item_seq), 0) + 1
-         FROM timeline_items WHERE conversation_id = ?1",
-        params![conversation_id],
-        |r| r.get(0),
-    )?;
-    let item_id = format!("item-{}", Uuid::new_v4());
-    tx.execute(
-        "INSERT INTO timeline_items (
-             item_id, conversation_id, item_seq, role, kind, content,
-             anchors_json, attempt_id, metadata_json, created_at_ms
-         ) VALUES (?1, ?2, ?3, 'system', ?4, ?5, '[]', ?6, ?7, ?8)",
-        params![
-            item_id,
-            conversation_id,
-            next_seq,
-            kind,
-            content,
-            attempt_id,
-            metadata.to_string(),
-            now
-        ],
-    )?;
-    tx.execute(
-        "UPDATE conversations
-         SET revision = revision + 1, updated_at_ms = ?1
-         WHERE conversation_id = ?2",
-        params![now, conversation_id],
-    )?;
-    append_stream_event(
-        tx,
-        &format!("conversation:{conversation_id}"),
-        "timeline_item_added",
-        &json!({
-            "conversation_id": conversation_id,
-            "item_id": item_id,
-            "item_seq": next_seq,
-            "role": "system",
-            "kind": kind,
-            "attempt_id": attempt_id,
-        }),
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

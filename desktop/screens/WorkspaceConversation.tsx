@@ -1,10 +1,12 @@
 import { Scroll, Text, View, computed, effect, signal, untracked, type InputRef, type ScrollRef } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type {
+  ArtifactPublicationDto,
   AttemptDto,
   ConversationSnapshotDto,
   ConversationSummaryDto,
   ProviderInstanceDto,
+  RepoBasePinInputDto,
   RepoDriftDisclosureDto,
   RuntimeRequestDto,
   TaskRepoDto,
@@ -13,6 +15,7 @@ import type {
   WorkspaceChatDriftResultDto,
 } from "devcroft-next/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
+import { artifactFormat } from "./ArtifactView";
 import { parseArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime, shortSha } from "./hostUtils";
 import {
@@ -37,6 +40,155 @@ export type AddressReviewRequest = {
   fullFindings?: string;
   fallbackSummary?: string;
 };
+
+export type TaskDraft = {
+  id: string;
+  title: string;
+  description: string;
+  attemptId: string;
+  basePins: RepoBasePinInputDto[];
+  artifactIds: string[];
+  taskId?: string;
+};
+
+function parseTaskDraft(item: TimelineItemDto): TaskDraft | undefined {
+  if (item.kind !== "task_draft") return;
+  try {
+    const draft = JSON.parse(item.metadataJson) as {
+      draft_id: string;
+      description: string;
+      base_pins: { workspace_repo_id: string; base_ref: string }[];
+      artifact_ids: string[];
+      task_id?: string;
+    };
+    if (!draft.draft_id || !item.attemptId) return;
+    return {
+      id: draft.draft_id,
+      title: item.content,
+      description: draft.description,
+      attemptId: item.attemptId,
+      basePins: draft.base_pins.map((pin) => ({ workspaceRepoId: pin.workspace_repo_id, baseRef: pin.base_ref })),
+      artifactIds: draft.artifact_ids,
+      taskId: draft.task_id,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function TaskDraftCard(props: {
+  draft: TaskDraft;
+  onCreate: () => Promise<string>;
+  onOpen: (taskId: string) => Promise<void>;
+}) {
+  const createdTaskId = signal("");
+  const busy = signal(false);
+  const error = signal("");
+  const taskId = () => props.draft.taskId || createdTaskId();
+  const activate = async () => {
+    if (busy()) return;
+    busy.set(true);
+    error.set("");
+    try {
+      const existing = taskId();
+      if (existing) await props.onOpen(existing);
+      else createdTaskId.set(await props.onCreate());
+    } catch (err) {
+      error.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      busy.set(false);
+    }
+  };
+  return (
+    <View class={`my-1.5 gap-2 rounded-xl border p-3 ${taskId() ? "border-[#2f5144] bg-[#111a17]" : "border-[#2d3333] bg-[#151719]"}`}>
+      <View class="flex-row items-center gap-2">
+        <Icon name="checkCircle" size={14} color="#82c9a9" />
+        <Text class="min-w-0 flex-1 text-[13px] font-semibold text-[#ededf1]">{props.draft.title}</Text>
+        <Button
+          accessibilityLabel={`${taskId() ? "Open task" : "Create task"}: ${props.draft.title}`}
+          class={`h-6 shrink-0 items-center justify-center rounded-md px-2.5 ${taskId() ? "border border-[#383f3d] bg-[#202624] hover:bg-[#2d3531]" : "bg-[#e3ebe6] hover:bg-white"}`}
+          disabled={busy()}
+          onPress={() => void activate()}
+        >
+          <Text class={`text-[11px] font-semibold ${taskId() ? "text-[#dce9e1]" : "text-[#17211b]"}`}>
+            {busy() ? (taskId() ? "Opening…" : "Creating…") : taskId() ? "Open Task" : "Create Task"}
+          </Text>
+        </Button>
+      </View>
+      {!!props.draft.description && <Text class="pl-5 text-[12px] leading-[19px] text-[#c5c7cb]">{props.draft.description}</Text>}
+      {!!error() && <Text role="alert" class="pl-5 text-[12px] text-[#f2a8ac]">{error()}</Text>}
+    </View>
+  );
+}
+
+function TaskDescription(props: {
+  conversationId: string;
+  description: string;
+  onSave?: (description: string) => Promise<void>;
+  onStart?: () => void;
+  starting: boolean;
+}) {
+  const editingFor = signal("");
+  const editing = () => editingFor() === props.conversationId;
+  const draft = signal("");
+  const saving = signal(false);
+  const error = signal("");
+  const save = async () => {
+    const description = draft();
+    if (!props.onSave || saving()) return;
+    saving.set(true);
+    error.set("");
+    try {
+      await props.onSave(description);
+      editingFor.set("");
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      saving.set(false);
+    }
+  };
+  return (
+    <View accessibilityLabel="Task brief" class="shrink-0 gap-2 border-b border-[#242428] bg-[#111115] px-4 py-2.5">
+      <View class="flex-row items-center gap-2">
+        <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#dedee7]">Description</Text>
+        {props.onSave && !editing() && (
+          <Button accessibilityLabel="Edit task description" class="h-6 items-center justify-center rounded-md px-2 hover:bg-[#222229]"
+            onPress={() => { draft.set(props.description); error.set(""); editingFor.set(props.conversationId); }}>
+            <Text class="text-[11px] text-[#b6b6c4]">Edit</Text>
+          </Button>
+        )}
+        {props.onStart && (
+          <Button accessibilityLabel="Start task" class="h-6 flex-row items-center justify-center gap-1.5 rounded-md bg-[#dfece3] px-2.5 hover:bg-white disabled:opacity-45"
+            disabled={props.starting || editing()} onPress={props.onStart}>
+            <Text class="text-[11px] font-semibold text-[#17251d]">{props.starting ? "Starting…" : "Start"}</Text>
+          </Button>
+        )}
+      </View>
+      {!editing() ? (
+        <Text class="line-clamp-4 text-[12px] leading-[18px] text-[#bfc0ca]">{props.description || "No description provided."}</Text>
+      ) : (
+        <>
+          <Input
+            accessibilityLabel="Task description editor"
+            multiline autoFocus readonly={saving()}
+            value={draft()}
+            onChange={({ value }) => draft.set(value)}
+            class="h-[104px] rounded-lg border border-[#33333d] bg-[#0b0b0e] p-2 text-[12px] leading-[18px] text-[#ededf2]"
+          />
+          {error() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>}
+          <View class="flex-row justify-end gap-2">
+            <Button disabled={saving()} onPress={() => editingFor.set("")} class="rounded-md px-2 py-1 hover:bg-[#222229]">
+              <Text class="text-[11px] text-[#c2c2cd]">Cancel</Text>
+            </Button>
+            <Button accessibilityLabel="Save task description" disabled={saving()} onPress={() => void save()} class="rounded-md bg-[#dedee7] px-2 py-1 hover:bg-white">
+              <Text class="text-[11px] font-semibold text-[#16161c]">{saving() ? "Saving…" : "Save"}</Text>
+            </Button>
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
 
 function RuntimeRequestCard(props: {
   request: RuntimeRequestDto;
@@ -132,6 +284,29 @@ function RuntimeRequestCard(props: {
         </View>
       )}
     </View>
+  );
+}
+
+function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOpen: () => void }) {
+  const { artifact } = props;
+  return (
+    <Button
+      accessibilityLabel={`Open artifact: ${artifact.title}, revision ${artifact.rev}`}
+      class="my-1.5 gap-2 rounded-xl border border-[#39304e] bg-[#191522] p-3 hover:bg-[#211a2e] focus-visible:border-[#ae93eb]"
+      onPress={props.onOpen}
+    >
+      <View class="w-full flex-row items-center gap-2">
+        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#2a203b]">
+          <Icon name="layers" size={13} color="#b89bf5" />
+        </View>
+        <View class="min-w-0 flex-1 gap-0.5">
+          <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">{artifact.title}</Text>
+          <Text class="text-[11px] text-[#a99cbd]">{artifactFormat(artifact.mimeType)} · Revision {artifact.rev}</Text>
+        </View>
+        <Text class="shrink-0 rounded-md border border-[#483963] px-2 py-1 text-[10.5px] font-medium text-[#dac7ff]">Open artifact</Text>
+      </View>
+      {!!artifact.summary && <Text class="self-start pl-8 text-[12px] text-[#c6c6d2]">{artifact.summary}</Text>}
+    </Button>
   );
 }
 
@@ -570,6 +745,7 @@ export function WorkspaceConversation(props: {
   draftAnchors: ArtifactAnchor[];
   onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onRemoveArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  onOpenArtifact: (artifact: ArtifactPublicationDto) => void;
   compact: boolean;
   streamingText: string;
   toolActivity: string;
@@ -577,6 +753,9 @@ export function WorkspaceConversation(props: {
   actionError: string;
   chatDrift?: WorkspaceChatDriftResultDto | null;
   taskRepos?: TaskRepoDto[];
+  taskDescription?: string;
+  onSaveTaskDescription?: (description: string) => Promise<void>;
+  onStartTask?: () => void;
   childConversations?: ConversationSummaryDto[];
   reviewConversations?: ConversationSummaryDto[];
   driftDisclosures?: RepoDriftDisclosureDto[];
@@ -588,7 +767,8 @@ export function WorkspaceConversation(props: {
   onRetryRequest: (requestId: string) => void;
   onResolveUncertain: (attemptId: string, resolution: string) => void;
   onAnswerRequest: (requestId: string, decision: string, answerJson: string) => void;
-  onCreateTaskFromChat?: () => void;
+  onCreateTaskFromDraft: (draft: TaskDraft) => Promise<string>;
+  onOpenDraftTask: (taskId: string) => Promise<void>;
   onRetryCheckouts?: () => void;
   onBackToMain?: () => void;
   onOpenThread?: (conversationId: string) => void;
@@ -611,6 +791,18 @@ export function WorkspaceConversation(props: {
 
   const kind = () => props.snapshot.summary.kind;
   const isWorkspaceChat = () => kind() === "workspace_chat";
+  const transcript = computed(() => {
+    const entries: Array<TimelineItemDto | ArtifactPublicationDto> = [];
+    const publications = props.snapshot.artifactPublications;
+    let next = 0;
+    for (const item of props.snapshot.items) {
+      while (next < publications.length && publications[next].createdAtMs < item.createdAtMs) {
+        entries.push(publications[next++]);
+      }
+      entries.push(item);
+    }
+    return entries.concat(publications.slice(next));
+  });
   const isTaskChild = () => kind() === "task_child";
   const isTaskReview = () => kind() === "task_review";
   const activeAttempt = computed(() =>
@@ -824,7 +1016,7 @@ export function WorkspaceConversation(props: {
         </View>
       )}
 
-      {isWorkspaceChat() && (props.chatDrift || props.onCreateTaskFromChat) && (
+      {isWorkspaceChat() && (
         <View
           accessibilityLabel="Workspace chat status bar"
           class={`shrink-0 flex-row flex-wrap items-center gap-2 border-b px-4 py-2 ${
@@ -850,16 +1042,6 @@ export function WorkspaceConversation(props: {
                 </Text>
               ))}
             </View>
-          )}
-          {props.onCreateTaskFromChat && (
-            <Button
-              accessibilityLabel="Create Task from Chat"
-              onPress={props.onCreateTaskFromChat}
-              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2f5b46] bg-[#142a1f] px-2.5 hover:bg-[#1a3829]"
-            >
-              <Icon name="plus" size={11} color="#6cd09d" />
-              <Text class="text-[11px] font-medium text-[#82dfb0]">Create Task</Text>
-            </Button>
           )}
         </View>
       )}
@@ -929,6 +1111,10 @@ export function WorkspaceConversation(props: {
         </View>
       ))}
 
+      {props.taskDescription !== undefined && (
+        <TaskDescription conversationId={props.snapshot.summary.conversationId} description={props.taskDescription} onSave={props.onSaveTaskDescription}
+          onStart={props.onStartTask} starting={props.actionBusy} />
+      )}
       <Scroll
         ref={(node) => { timeline = node; }}
         class="min-h-0 flex-1"
@@ -943,8 +1129,21 @@ export function WorkspaceConversation(props: {
             if (followingLatest) timeline?.scrollToEnd({ animated: false });
           }}
         >
-          {() => props.snapshot.items.length > 0 ? (
-            props.snapshot.items.map((item) => {
+          {() => transcript().length > 0 ? (
+            transcript().map((item) => {
+              if ("artifactId" in item) {
+                return <ArtifactPublicationCard artifact={item} onOpen={() => props.onOpenArtifact(item)} />;
+              }
+              const draft = parseTaskDraft(item);
+              if (draft) {
+                return (
+                  <TaskDraftCard
+                    draft={draft}
+                    onCreate={() => props.onCreateTaskFromDraft(draft)}
+                    onOpen={props.onOpenDraftTask}
+                  />
+                );
+              }
               const att = item.attemptId ? attemptById().get(item.attemptId) : undefined;
               const req = att ? requestById().get(att.requestId) : undefined;
               return (

@@ -22,9 +22,10 @@ use devcroft_next_protocol::{
         ListWorkspacesRequest, MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput,
         ProviderKind, ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
         RepoBasePin, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
-        SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode,
-        TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpdateTaskStateRequest,
-        UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+        SetDataDirectoryRequest, StartTaskRequest, SubscribeEventsRequest, SubscribeInboxRequest,
+        TaskDiffMode, TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope,
+        UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpsertArtifactRequest,
+        UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
         artifact_upload_part::Part as UploadPart, terminal_input::Payload as InputPayload,
         terminal_output::Payload as OutputPayload,
     },
@@ -712,7 +713,7 @@ async fn workspace_lifecycle_repo_add_remove_task_checkouts_and_resumable_delete
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -904,7 +905,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -1401,7 +1402,7 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
                 base_ref: "no-such-branch".to_owned(),
             }],
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap_err();
@@ -1420,7 +1421,7 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
                 base_ref: bases[0].clone(),
             }],
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -1712,7 +1713,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -1772,6 +1773,16 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     let req1_id = enq1.work_request.unwrap().request_id;
     let att1 = enq1.attempt.expect("turn 1 admitted immediately");
     assert_eq!(att1.attempt_no, 1);
+    let started_task = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(started_task.summary.unwrap().user_state, "in_progress");
 
     // Wait until Turn 1 pauses in WaitingForInput (meaning `api` edits are written and locks are held).
     let paused = wait_grpc_attempt_status(
@@ -2156,7 +2167,7 @@ async fn grpc_orchestrator_add_workspace_repo_deferred_during_live_root_writable
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -2462,7 +2473,7 @@ for raw in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -2765,7 +2776,7 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -2784,7 +2795,7 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -3151,7 +3162,7 @@ for raw in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -3459,10 +3470,22 @@ def mcp_call(url, auth_header, payload):
         raw = e.read().decode("utf-8")
         return e.code, (json.loads(raw) if raw else None)
 
+def publish_artifact(url, auth_header, rpc_id, content, **revision):
+    status, body = mcp_call(url, auth_header, {{
+        "jsonrpc": "2.0", "id": rpc_id, "method": "tools/call",
+        "params": {{"name": "publish_artifact", "arguments": {{
+            "title": "Workspace exploration notes", "mime_type": "text/markdown",
+            "content": content, **revision,
+        }}}},
+    }})
+    assert status == 200 and not body["result"]["isError"], body
+    return body["result"]["structuredContent"]["artifact"]["artifact_id"]
+
 mcp_url = ""
 mcp_auth = ""
 sandbox = ""
 cwd = ""
+instructions = ""
 
 for line in sys.stdin:
     line = line.strip()
@@ -3479,6 +3502,7 @@ for line in sys.stdin:
     elif method in ("thread/start", "thread/resume"):
         cwd = params.get("cwd", "")
         sandbox = params.get("sandbox", "")
+        instructions = params.get("developerInstructions", "")
         cfg = params.get("config") or {{}}
         devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
         mcp_url = devcroft.get("url", "")
@@ -3491,15 +3515,22 @@ for line in sys.stdin:
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
 
         if prompt_text == "TURN_1_EXPLORE":
-            with open(STATE_PATH, "w") as f:
-                json.dump({{"attempt1_url": mcp_url, "attempt1_auth": mcp_auth}}, f)
             s_init, b_init = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocolVersion": "2025-03-26"}}}})
             s_notif, _ = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "method": "notifications/initialized"}})
             s_list, b_list = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {{}}}})
+            artifact_id = publish_artifact(mcp_url, mcp_auth, 7, '# Exploration notes\n')
+            with open(STATE_PATH, "w") as f:
+                json.dump({{"attempt1_url": mcp_url, "attempt1_auth": mcp_auth, "artifact_id": artifact_id}}, f)
             s_ref, b_ref = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {{"name": "refresh_repo_index", "arguments": {{"tool_call_id": "codex-idx-1"}}}}}})
             s_co, b_co = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {{"name": "checkout_ref", "arguments": {{"repo": "api", "ref": "feature-mcp", "tool_call_id": "codex-co-1"}}}}}})
-            s_ct1, b_ct1 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "initial_prompt": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
-            s_ct1_dup, b_ct1_dup = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "initial_prompt": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
+            draft_call = {{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {{"name": "draft_task", "arguments": {{
+                "title": "Suggested telemetry", "description": "Record issuance metrics.",
+                "artifact_ids": [artifact_id], "tool_call_id": "codex-draft-1",
+            }}}}}}
+            _, draft = mcp_call(mcp_url, mcp_auth, draft_call)
+            _, replay = mcp_call(mcp_url, mcp_auth, draft_call)
+            s_ct1, b_ct1 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "description": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
+            s_ct1_dup, b_ct1_dup = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "From Codex MCP", "description": "Implement MCP task", "tool_call_id": "codex-ct-1"}}}}}})
             log_entry({{
                 "turn": 1,
                 "cwd": cwd,
@@ -3507,6 +3538,11 @@ for line in sys.stdin:
                 "init_status": s_init,
                 "notif_status": s_notif,
                 "tool_count": len(b_list["result"]["tools"]),
+                "artifact_guidance": "`publish_artifact`" in instructions,
+                "draft_guidance": "`draft_task`" in instructions,
+                "draft_id": draft["result"]["structuredContent"]["draft_id"],
+                "draft_retry_id": replay["result"]["structuredContent"]["draft_id"],
+                "artifact_id": artifact_id,
                 "refresh_stale": b_ref["result"]["structuredContent"]["stale"],
                 "checkout_oid": b_co["result"]["structuredContent"]["head_oid"],
                 "task_id": b_ct1["result"]["structuredContent"]["task_id"],
@@ -3521,8 +3557,12 @@ for line in sys.stdin:
             s_old_ct, b_old_ct = mcp_call(saved["attempt1_url"], saved["attempt1_auth"], {{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {{"name": "create_task", "arguments": {{"title": "Stale attempt task"}}}}}})
             # Attempt 2's own fresh token MUST succeed!
             s_cur_q, b_cur_q = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {{"name": "query_repo_index", "arguments": {{}}}}}})
+            artifact_id = publish_artifact(mcp_url, mcp_auth, 13, '# Updated notes\n',
+                                           artifact_id=saved["artifact_id"], expected_rev=1)
             log_entry({{
                 "turn": 2,
+                "artifact_guidance": "`publish_artifact`" in instructions,
+                "artifact_id": artifact_id,
                 "old_co_status": s_old_co,
                 "old_co_code": b_old_co["error"]["code"],
                 "old_ct_status": s_old_ct,
@@ -3548,7 +3588,7 @@ for line in sys.stdin:
     let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
     let _guard = ChildGuard(Some(child));
 
-    let (profile_id, _scripted_pi, codex_pi) =
+    let (profile_id, scripted_pi, codex_pi) =
         create_scripted_and_codex_profile(&client, &codex_home).await;
     let ws = client
         .workspace_service()
@@ -3671,7 +3711,9 @@ for line in sys.stdin:
     assert_eq!(logs[0]["sandbox"], "read-only");
     assert_eq!(logs[0]["init_status"], 200);
     assert_eq!(logs[0]["notif_status"], 202);
-    assert_eq!(logs[0]["tool_count"], 10);
+    assert_eq!(logs[0]["tool_count"], 11);
+    assert_eq!(logs[0]["draft_guidance"], true);
+    assert_eq!(logs[0]["draft_id"], logs[0]["draft_retry_id"]);
     assert_eq!(logs[0]["refresh_stale"], false);
     assert_eq!(logs[0]["checkout_oid"], feature_mcp_oid);
     assert_eq!(logs[0]["task_id"], logs[0]["task_dup_id"]);
@@ -3685,23 +3727,141 @@ for line in sys.stdin:
     assert_eq!(logs[1]["cur_q_status"], 200);
     assert_eq!(logs[1]["cur_q_error"], false);
 
-    // Spawn a 2nd task over gRPC referencing Turn 1's `source_attempt_id` -> receives live
-    // drift disclosure over protobuf while pinning `api` to `feature_mcp_oid`!
-    let grpc_task = client
-        .workspace_service()
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-grpc-mcp-create-t2".to_owned(),
+    // The independently published artifact is visible in the workspace gallery after revision.
+    assert_eq!(logs[0]["artifact_guidance"], true);
+    assert_eq!(logs[1]["artifact_guidance"], true);
+    let mut content = client.content_service();
+    let artifacts = content
+        .list_artifacts(ListArtifactsRequest {
             workspace_id: ws_id.clone(),
-            title: "From gRPC Turn 1 ref".to_owned(),
-            source_chat_id: chat_id.clone(),
-            source_attempt_id: att1_id,
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            initial_prompt: "Follow up on feature-mcp".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .artifacts;
+    assert_eq!(artifacts.len(), 1);
+    let artifact = &artifacts[0];
+    assert_eq!(logs[0]["artifact_id"], artifact.artifact_id);
+    assert_eq!(logs[1]["artifact_id"], artifact.artifact_id);
+    assert_eq!(artifact.title, "Workspace exploration notes");
+    assert_eq!(artifact.created_by_conversation_id, chat_id);
+    assert_eq!(artifact.latest_rev, 2);
+    let latest = content
+        .get_artifact(GetArtifactRequest {
+            workspace_id: ws_id.clone(),
+            artifact_id: artifact.artifact_id.clone(),
+            rev: 2,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .revision
+        .unwrap();
+    assert_eq!(latest.content, b"# Updated notes\n");
+    assert_eq!(latest.author.unwrap().conversation_id, chat_id);
+
+    let snapshot = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            conversation_id: chat_id.clone(),
+            ..Default::default()
         })
         .await
         .unwrap()
         .into_inner();
+    let publication_history = snapshot.artifact_publications;
+    assert_eq!(publication_history.len(), 2);
+    for (publication, rev) in publication_history.iter().zip([1, 2]) {
+        assert_eq!(publication.artifact_id, artifact.artifact_id);
+        assert_eq!(publication.rev, rev);
+        assert_eq!(publication.title, artifact.title);
+        assert_eq!(publication.mime_type, artifact.mime_type);
+    }
+    let drafts: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter(|item| item.kind == "task_draft")
+        .collect();
+    assert_eq!(drafts.len(), 1);
+    let draft = drafts[0];
+    let draft_meta: serde_json::Value = serde_json::from_str(&draft.metadata_json).unwrap();
+    assert_eq!(draft.content, "Suggested telemetry");
+    assert!(draft_meta.get("task_id").is_none());
+    assert_eq!(draft_meta["artifact_ids"][0], artifact.artifact_id);
+    assert_eq!(draft_meta["draft_id"], logs[0]["draft_id"]);
+    assert_eq!(draft_meta["description"], "Record issuance metrics.");
+
+    let mut threads = client.thread_service();
+    let page_request = GetConversationRequest {
+        workspace_id: ws_id.clone(),
+        conversation_id: chat_id.clone(),
+        limit: 2,
+        ..Default::default()
+    };
+    let recent = threads
+        .get_conversation(page_request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let earlier = threads
+        .get_conversation(GetConversationRequest {
+            before_item_seq: recent.items[0].item_seq,
+            limit: 3,
+            ..page_request
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(earlier.artifact_publications, publication_history[..1]);
+    assert_eq!(recent.artifact_publications, publication_history[1..]);
+
+    // Accept the draft using its original turn, even after another turn has completed.
+    assert_eq!(draft.attempt_id, att1_id);
+    let accept = CreateTaskRequest {
+        command_id: format!(
+            "accept-task-draft:{}",
+            draft_meta["draft_id"].as_str().unwrap()
+        ),
+        workspace_id: ws_id.clone(),
+        title: draft.content.clone(),
+        source_chat_id: chat_id.clone(),
+        source_attempt_id: draft.attempt_id.clone(),
+        base_pins: Vec::new(),
+        artifact_ids: vec![artifact.artifact_id.clone()],
+        description: draft_meta["description"].as_str().unwrap().to_owned(),
+    };
+    let grpc_task = client
+        .workspace_service()
+        .create_task(accept.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let created_id = &grpc_task.summary.as_ref().unwrap().task_id;
+    let replayed = client
+        .workspace_service()
+        .create_task(accept)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(&replayed.summary.unwrap().task_id, created_id);
+    let refreshed = threads
+        .get_conversation(GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            conversation_id: chat_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let accepted = refreshed
+        .items
+        .iter()
+        .find(|item| item.item_id == draft.item_id)
+        .unwrap();
+    let accepted_meta: serde_json::Value = serde_json::from_str(&accepted.metadata_json).unwrap();
+    assert_eq!(accepted_meta["task_id"], *created_id);
     let api_repo = grpc_task
         .repos
         .iter()
@@ -3716,6 +3876,84 @@ for line in sys.stdin:
     assert_eq!(d.live_oid, live_main_oid);
     assert!(d.head_moved);
     assert!(d.has_uncommitted_changes);
+
+    assert_eq!(grpc_task.description, draft_meta["description"]);
+    assert_eq!(grpc_task.summary.as_ref().unwrap().user_state, "todo");
+    let get_main = GetConversationRequest {
+        workspace_id: ws_id.clone(),
+        conversation_id: grpc_task.main_conversation_id.clone(),
+        ..Default::default()
+    };
+    let main = threads
+        .get_conversation(get_main.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(main.items.is_empty());
+    assert!(main.work_requests.is_empty());
+
+    let edited = client
+        .workspace_service()
+        .update_task_description(UpdateTaskDescriptionRequest {
+            command_id: "edit-draft-description".to_owned(),
+            workspace_id: ws_id.clone(),
+            task_id: created_id.clone(),
+            description: "  Implement the revised API  ".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(edited.description, "Implement the revised API");
+    let start = StartTaskRequest {
+        command_id: "start-drafted-task".to_owned(),
+        workspace_id: ws_id.clone(),
+        conversation_id: grpc_task.main_conversation_id.clone(),
+        provider_instance_id: scripted_pi,
+        ..Default::default()
+    };
+    let started = threads
+        .start_task(start.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(started.work_request.unwrap().prompt, edited.description);
+    assert_eq!(started.user_item.unwrap().content, edited.description);
+    assert!(
+        threads
+            .start_task(start.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .deduplicated
+    );
+    assert_eq!(
+        threads
+            .start_task(StartTaskRequest {
+                command_id: "start-drafted-task-again".to_owned(),
+                ..start
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition,
+    );
+    let main = threads
+        .get_conversation(get_main)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(main.work_requests.len(), 1);
+    let task_after_start = client
+        .workspace_service()
+        .get_task(GetTaskRequest {
+            workspace_id: ws_id.clone(),
+            task_id: created_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task_after_start.summary.unwrap().user_state, "in_progress");
+    assert_eq!(task_after_start.description, edited.description);
 
     // Confirm workspace now has exactly 2 tasks (neither delayed call nor idempotent replay
     // created an extra task) and workspace_chat remains open!
@@ -4779,7 +5017,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -4797,7 +5035,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -5547,7 +5785,7 @@ async fn grpc_list_files_and_workspace_chat_drift_for_slice1_ui() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -5609,7 +5847,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -6230,7 +6468,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -6609,7 +6847,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -7094,7 +7332,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -7119,7 +7357,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -7614,7 +7852,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: "Keep this archive record".to_owned(),
+            description: "Keep this archive record".to_owned(),
         })
         .await
         .unwrap()
@@ -7630,7 +7868,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()
@@ -8005,7 +8243,7 @@ for line in sys.stdin:
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .await
         .unwrap()

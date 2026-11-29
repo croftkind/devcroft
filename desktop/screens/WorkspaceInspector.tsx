@@ -2,12 +2,14 @@ import { Scroll, Text, View, signal } from "nsh";
 import { Button, Collapsible } from "nsh/base";
 import {
   HostBridge,
+  type ArtifactSummaryDto,
   type ConversationSummaryDto,
   type TaskArtifactLinkDto,
   type ProviderInstanceDto,
   type TaskDto,
   type TaskRepoDto,
 } from "devcroft-next/native";
+import { artifactFormat } from "./ArtifactView";
 import { shortSha } from "./hostUtils";
 import {
   buildReviewRepoPills,
@@ -24,6 +26,72 @@ const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ececf0]";
 const mono = "font-mono text-[10px]";
 const card = "min-w-0 rounded-xl border border-[#25252b] bg-[#111114]";
 const rowFocus = "focus-visible:border-[#729ce3] hover:bg-[#1c1c22]";
+
+function ArtifactInspectorRow(props: {
+  artifact: Pick<ArtifactSummaryDto, "title" | "latestRev">;
+  detail: string;
+  onOpen: () => void;
+}) {
+  return (
+    <Button
+      accessibilityLabel={props.artifact.title}
+      accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
+      class={`${card} flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
+      onPress={props.onOpen}
+    >
+      <Icon name="layers" size={11} color="#b89bf5" />
+      <View class="min-w-0 flex-1">
+        <Text class={rowText}>{props.artifact.title}</Text>
+        <Text class={`${mono} text-[#9b9baa]`}>r{props.artifact.latestRev} · {props.detail}</Text>
+      </View>
+    </Button>
+  );
+}
+
+export function WorkspaceChatArtifactSidebar(props: {
+  artifacts: ArtifactSummaryDto[];
+  loading: boolean;
+  error: string;
+  overlay: boolean;
+  onOpen: (artifact: ArtifactSummaryDto) => void;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <View
+      accessibilityLabel="Workspace Chat artifacts"
+      class={`w-[296px] shrink-0 px-2.5 py-3 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
+    >
+      <View class="min-h-0 shrink overflow-hidden rounded-xl border border-[#29292f] bg-[#151518]">
+        <View class="h-9 shrink-0 flex-row items-center gap-2 border-b border-[#29292f] px-3">
+          <Icon name="layers" size={12} color="#b89bf5" />
+          <Text class="flex-1 text-[12px] font-semibold text-[#e7e7ed]">Chat artifacts</Text>
+          <Text class={`${mono} text-[#a1a1ad]`}>{props.artifacts.length}</Text>
+          {props.overlay && <IconButton label="Close chat artifacts" icon="close" size={12} onPress={props.onClose} />}
+        </View>
+        <Scroll class="min-h-0 shrink" scrollbar={false}>
+          <View class="gap-1.5 p-2">
+            {props.artifacts.map((artifact) => (
+              <ArtifactInspectorRow artifact={artifact} detail={artifactFormat(artifact.mimeType)} onOpen={() => props.onOpen(artifact)} />
+            ))}
+            {props.error ? (
+              <View class="items-start gap-1.5 p-1">
+                <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not load artifacts. {props.error}</Text>
+                <Button accessibilityLabel="Retry loading chat artifacts" class={`${card} px-2 py-1`} onPress={props.onRetry}>
+                  <Text class="text-[11px] text-[#d6d6e0]">Retry</Text>
+                </Button>
+              </View>
+            ) : !props.artifacts.length && (
+              <Text class="p-1 text-[12px] text-[#9b9baa]">
+                {props.loading ? "Loading artifacts…" : "No artifacts published in this chat yet."}
+              </Text>
+            )}
+          </View>
+        </Scroll>
+      </View>
+    </View>
+  );
+}
 
 function RepoRow(props: {
   workspaceId: string;
@@ -385,20 +453,7 @@ export function WorkspaceInspector(props: {
             content={
               <View class="gap-1.5 pb-1.5">
                 {props.task.artifacts.map((art) => (
-                  <Button
-                    accessibilityLabel={art.title}
-                    accessibilityHint={`Open revision ${art.latestRev} · ${art.relation}`}
-                    class={`${card} flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
-                    onPress={() => props.onOpenArtifact(art)}
-                  >
-                    <Icon name="layers" size={11} color="#7ea9f4" />
-                    <View class="min-w-0 flex-1">
-                      <Text class={rowText}>{art.title}</Text>
-                      <Text class={`${mono} text-[#7c7c8a]`}>
-                        r{art.latestRev} · {art.relation}
-                      </Text>
-                    </View>
-                  </Button>
+                  <ArtifactInspectorRow artifact={art} detail={art.relation} onOpen={() => props.onOpenArtifact(art)} />
                 ))}
               </View>
             }

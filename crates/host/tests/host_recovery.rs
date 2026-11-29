@@ -467,7 +467,7 @@ fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() 
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let main_conv_id = task.main_conversation_id;
@@ -652,7 +652,7 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -939,7 +939,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let arch_id = task_arch.summary.unwrap().task_id;
@@ -1173,7 +1173,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let del_id = task_del.summary.unwrap().task_id;
@@ -1296,7 +1296,7 @@ fn m2_2_add_workspace_repo_remove_readd_isolation_and_root_writable_deferral() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let t1_id = task1.summary.unwrap().task_id;
@@ -1330,7 +1330,7 @@ fn m2_2_add_workspace_repo_remove_readd_isolation_and_root_writable_deferral() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap()
         .summary
@@ -1346,7 +1346,7 @@ fn m2_2_add_workspace_repo_remove_readd_isolation_and_root_writable_deferral() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let t3_id = task3.summary.unwrap().task_id;
@@ -1621,7 +1621,7 @@ fn m2_2_refresh_repo_index_and_strict_create_task_base_ref() {
                 base_ref: "branch-does-not-exist".to_owned(),
             }],
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap_err();
     assert!(matches!(err, HostError::InvalidArgument(_)));
@@ -1682,7 +1682,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -1905,7 +1905,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -2018,7 +2018,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
                 source_attempt_id: String::new(),
                 base_pins: Vec::new(),
                 artifact_ids: Vec::new(),
-                initial_prompt: String::new(),
+                description: String::new(),
             })
             .unwrap();
         let race_task_id = race_task.summary.unwrap().task_id;
@@ -2113,7 +2113,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -2729,7 +2729,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -3048,7 +3048,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -3321,7 +3321,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -3636,7 +3636,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 source_attempt_id: String::new(),
                 base_pins: Vec::new(),
                 artifact_ids: Vec::new(),
-                initial_prompt: String::new(),
+                description: String::new(),
             })
             .unwrap();
         tasks.push((t.summary.unwrap().task_id, t.main_conversation_id));
@@ -4030,7 +4030,7 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -4194,7 +4194,7 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -4368,7 +4368,7 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -4706,7 +4706,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -5068,7 +5068,7 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let main_conv = task.main_conversation_id;
@@ -5673,7 +5673,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let existing_task_id = existing_task.summary.unwrap().task_id;
@@ -5842,6 +5842,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             "git_status",
             "sync_repo",
             "checkout_ref",
+            "draft_task",
             "create_task",
             "list_artifacts",
             "read_artifact",
@@ -6224,7 +6225,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
                 "name": "create_task",
                 "arguments": {
                     "title": "Auth Task 1",
-                    "initial_prompt": "Wire OAuth flow",
+                    "description": "Wire OAuth flow",
                     "tool_call_id": "tc-task-1"
                 }
             }
@@ -6257,7 +6258,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
                 "name": "create_task",
                 "arguments": {
                     "title": "Auth Task 1",
-                    "initial_prompt": "Wire OAuth flow",
+                    "description": "Wire OAuth flow",
                     "tool_call_id": "tc-task-1"
                 }
             }
@@ -7000,7 +7001,7 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
     .await;
 
     // Spawn Task 1 from Turn 1 explicitly -> must pin `api` to `feat_a_oid`, disclose BOTH
-    // `head_moved = true` AND `has_uncommitted_changes = true`, carry `initial_prompt`, and
+    // `head_moved = true` AND `has_uncommitted_changes = true`, carry `description`, and
     // replay identically!
     let req_t1 = CreateTaskRequest {
         command_id: "cmd-drift-create-t1".to_owned(),
@@ -7010,7 +7011,7 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
         source_attempt_id: att1_id.clone(),
         base_pins: Vec::new(),
         artifact_ids: Vec::new(),
-        initial_prompt: "Carry feature-a context into main thread".to_owned(),
+        description: "Carry feature-a context into main thread".to_owned(),
     };
     let task1 = harness.workspaces.create_task(req_t1.clone()).unwrap();
     let task1_id = task1.summary.as_ref().unwrap().task_id.clone();
@@ -7049,7 +7050,10 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
     assert_eq!(task1_replay.drift_disclosures[0].discussed_oid, feat_a_oid);
     assert_eq!(task1_replay.drift_disclosures[0].live_oid, main_oid_2);
 
-    // Verify `initial_prompt` was seeded cleanly into `task_main`.
+    assert_eq!(
+        task1.description,
+        "Carry feature-a context into main thread"
+    );
     let main_snap = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -7060,12 +7064,8 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
             limit: 10,
         })
         .unwrap();
-    assert_eq!(main_snap.items.len(), 1);
-    assert_eq!(main_snap.items[0].kind, "task_seed");
-    assert_eq!(
-        main_snap.items[0].content,
-        "Carry feature-a context into main thread"
-    );
+    assert!(main_snap.items.is_empty());
+    assert!(main_snap.work_requests.is_empty());
 
     // Spawn Task 2 with empty `source_attempt_id` (UI "Create Task" referencing latest completed
     // Turn 2) -> pins `api` to `main_oid_2`, discloses dirty working tree (`head_moved == false`),
@@ -7080,7 +7080,7 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task2_api = task2.repos.iter().find(|r| r.repo_name == "api").unwrap();
@@ -7104,7 +7104,7 @@ async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
                 base_ref: "nonexistent-branch-xyz".to_owned(),
             }],
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap_err();
     assert!(matches!(err, HostError::InvalidArgument(_)));
@@ -7535,7 +7535,7 @@ async fn m2_5_review_create_task_reads_discussed_refs_under_repo_locks() {
                     source_attempt_id: att_id,
                     base_pins: Vec::new(),
                     artifact_ids: Vec::new(),
-                    initial_prompt: String::new(),
+                    description: String::new(),
                 })
                 .unwrap()
         }
@@ -8247,7 +8247,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -8561,7 +8561,7 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -8915,7 +8915,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -8931,7 +8931,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task2_id = task2.summary.unwrap().task_id;
@@ -9312,7 +9312,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -9879,7 +9879,7 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10080,7 +10080,7 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10175,7 +10175,7 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10288,7 +10288,7 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10628,7 +10628,7 @@ fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10727,7 +10727,7 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -10843,7 +10843,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -11705,7 +11705,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -12602,7 +12602,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let _task_id = task.summary.unwrap().task_id;
@@ -12852,7 +12852,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let t2_id = task2.summary.unwrap().task_id;
@@ -13057,7 +13057,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -13345,7 +13345,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -13718,7 +13718,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -14223,7 +14223,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task2_id = task2.summary.unwrap().task_id;
@@ -14405,7 +14405,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -14649,7 +14649,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -14835,7 +14835,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let main_conv_id = task.main_conversation_id;
@@ -15058,7 +15058,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;
@@ -15423,7 +15423,7 @@ async fn m2_9_review_pending_sibling_from_add_workspace_repo_during_root_writabl
             source_attempt_id: String::new(),
             base_pins: Vec::new(),
             artifact_ids: Vec::new(),
-            initial_prompt: String::new(),
+            description: String::new(),
         })
         .unwrap();
     let task_id = task.summary.unwrap().task_id;

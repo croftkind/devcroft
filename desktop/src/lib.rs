@@ -7,11 +7,11 @@ mod workspaces;
 use nsh_core::prelude::*;
 
 pub use bridge::{
-    ArtifactBodyDto, ArtifactPreviewAssetDto, ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto,
-    CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
-    ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto,
-    EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge,
-    ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto,
+    ArtifactBodyDto, ArtifactPreviewAssetDto, ArtifactPublicationDto, ArtifactRevisionDto,
+    ArtifactSummaryDto, AttemptDto, CancelAttemptResultDto, ConnectionDto, ContentHost,
+    ConversationSnapshotDto, ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto,
+    EnqueueWorkResultDto, EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto,
+    HostBridge, ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto,
     ReadFileResultDto, ResolveUncertainResultDto, RetryAttemptResultDto, RuntimeRequestDto,
     SaveFileResultDto, TerminalHost, TerminalInfoDto, ThreadHost, TimelineItemDto, WorkRequestDto,
 };

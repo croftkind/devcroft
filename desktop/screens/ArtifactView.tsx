@@ -19,7 +19,8 @@ export function ArtifactView(props: {
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
-  attachesToTask: () => boolean;
+  attachesToConversation: () => boolean;
+  onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
   onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
 }) {
@@ -69,7 +70,13 @@ export function ArtifactView(props: {
       bodyError.set("");
     });
     void ContentHost.getArtifact(workspaceId, id, revision).then(
-      (value) => { if (current) body.set(value); },
+      (value) => {
+        if (!current) return;
+        batch(() => {
+          body.set(value);
+          props.onMetadataLoaded(value.artifact);
+        });
+      },
       (error) => { if (current) bodyError.set(String(error)); },
     );
     return () => { current = false; };
@@ -168,7 +175,7 @@ export function ArtifactView(props: {
         {selected() && (
           <Button class={controlClass} onPress={attach}>
             <Text class="text-[11px] font-semibold text-[#c8d7ff]">
-              {props.attachesToTask() ? "Attach selection" : "New chat with selection"}
+              {props.attachesToConversation() ? "Attach selection" : "New chat with selection"}
             </Text>
           </Button>
         )}

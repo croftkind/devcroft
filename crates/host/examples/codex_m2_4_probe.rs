@@ -158,7 +158,7 @@ async fn main() -> Result<()> {
         source_attempt_id: String::new(),
         base_pins: Vec::new(),
         artifact_ids: Vec::new(),
-        initial_prompt: String::new(),
+        description: String::new(),
     })?;
     let task_id = task.summary.context("task summary")?.task_id;
     let main_conv = task.main_conversation_id;
