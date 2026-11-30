@@ -14,6 +14,10 @@ launch, mise downloads the toolchain for your platform. You can run
 mise run dev
 ```
 
+Each launch builds the preview host, stops the host for the configured preview
+data directory, and starts the rebuilt helper before opening the desktop.
+Restarting the host interrupts any agent runs and terminals it owns.
+
 ## Stage or install
 
 Run `mise run package-preview` to stage the desktop and its matching host in a

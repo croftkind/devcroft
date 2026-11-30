@@ -1,10 +1,12 @@
-import { Scroll, Text, View, computed, effect, signal, untracked, type InputRef, type ScrollRef } from "nsh";
+import { Scroll, Text, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
+import type { JSX } from "nsh/jsx-runtime";
 import type {
   ArtifactPublicationDto,
   AttemptDto,
   ConversationSnapshotDto,
   ConversationSummaryDto,
+  InboxItemDto,
   ProviderInstanceDto,
   RepoBasePinInputDto,
   RepoDriftDisclosureDto,
@@ -35,6 +37,33 @@ import { Icon, StatusDot } from "./workspaceUI";
 const chatColumnClass = "w-full max-w-[752px] self-center";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
+
+type InboxFocus = { item: InboxItemDto };
+
+function inboxTargetRef(target: () => InboxFocus | undefined) {
+  let node: ViewRef | undefined;
+  let frame = 0;
+  effect(() => {
+    cancelAnimationFrame(frame);
+    if (!target()) return;
+    frame = requestAnimationFrame(() => {
+      node?.reveal({ vertical: "nearest", animated: false });
+      node?.focus();
+    });
+  });
+  cleanup(() => cancelAnimationFrame(frame));
+  return (view: ViewRef) => { node = view; };
+}
+
+function InboxTargetView(props: { target: InboxFocus; children: JSX.Element }) {
+  return (
+    <View ref={inboxTargetRef(() => props.target)} focusable testID="inbox-conversation-target"
+      accessibilityLabel={props.target.item.title}
+      class="rounded-lg border border-[#6499fc]">
+      {props.children}
+    </View>
+  );
+}
 
 export type AddressReviewRequest = {
   reviewConversationId: string;
@@ -620,6 +649,7 @@ function CoordinationCard(props: {
 
 function TimelineEntry(props: {
   item: TimelineItemDto;
+  inboxFocus?: InboxFocus;
   workspaceId: string;
   compact: boolean;
   attempt?: AttemptDto;
@@ -662,9 +692,13 @@ function TimelineEntry(props: {
     !!props.request &&
     !!props.onRetry &&
     ["failed", "interrupted", "cancelled"].includes(props.request.status);
+  const isFocused = () => !!props.inboxFocus;
 
   return (
-    <View class={`gap-2 border-b border-[#242428] last:border-transparent ${props.compact ? "py-2.5" : "py-4"}`}>
+    <View ref={inboxTargetRef(() => props.inboxFocus)} focusable={isFocused()}
+      testID={isFocused() ? "inbox-conversation-target" : undefined}
+      accessibilityLabel={props.inboxFocus?.item.title}
+      class={`gap-2 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2" : "border-b border-[#242428] last:border-transparent"} ${props.compact ? "py-2.5" : "py-4"}`}>
       <View class={`${isUser ? "flex-row-reverse" : "flex-row"} items-center gap-2`}>
         <View
           class={`h-6 w-6 shrink-0 items-center justify-center border ${
@@ -743,6 +777,7 @@ function TimelineEntry(props: {
 
 export function WorkspaceConversation(props: {
   snapshot: ConversationSnapshotDto;
+  inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
   instances: ProviderInstanceDto[];
@@ -804,6 +839,9 @@ export function WorkspaceConversation(props: {
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
     if (untracked(() => props.snapshot.items.length === 0)) input?.focus();
+  });
+  effect(() => {
+    if (props.inboxFocus) followingLatest = false;
   });
 
   const loadEarlier = async () => {
@@ -902,6 +940,33 @@ export function WorkspaceConversation(props: {
 
   const attemptById = computed(() => new Map(props.snapshot.attempts.map((a) => [a.attemptId, a])));
   const requestById = computed(() => new Map(props.snapshot.workRequests.map((r) => [r.requestId, r])));
+  const inboxItem = () => props.inboxFocus?.item;
+  const focusedRequestId = () => inboxItem()?.sourceKind === "runtime_request" ? inboxItem()?.sourceId : undefined;
+  const focusedUncertainId = () => inboxItem()?.sourceKind === "uncertain_attempt" ? inboxItem()?.sourceId : undefined;
+  const focusedTimelineId = computed(() => {
+    const item = inboxItem();
+    if (!item) return undefined;
+    const findLast = (match: (entry: TimelineItemDto) => boolean) => props.snapshot.items.findLast(match)?.itemId;
+    switch (item.sourceKind) {
+      case "attempt_completion":
+        return findLast((entry) => entry.attemptId === item.sourceId && entry.role === "assistant" && entry.kind === "message");
+      case "child_blocker":
+        return findLast((entry) => entry.kind === "blocker" && entry.attemptId === item.sourceId);
+      case "delegation_blocker": {
+        const request = props.snapshot.delegations.find((entry) => entry.delegationId === item.sourceId)?.childRequestId;
+        return request ? findLast((entry) => entry.kind === "blocker" && attemptById().get(entry.attemptId)?.requestId === request) : undefined;
+      }
+      default:
+        return undefined;
+    }
+  });
+  const fallbackInboxFocus = () => props.inboxFocus
+    && !focusedTimelineId()
+    && !props.snapshot.pendingRequests.some((entry) => entry.runtimeRequestId === focusedRequestId())
+    && !uncertainAttempts().some((entry) => entry.attemptId === focusedUncertainId());
+
+  const revealInboxTarget = (matches: boolean, content: JSX.Element) =>
+    matches && props.inboxFocus ? <InboxTargetView target={props.inboxFocus}>{content}</InboxTargetView> : content;
 
   const providerDisplayName = (providerInstanceId: string) => {
     const inst = props.instances.find((i) => i.providerInstanceId === providerInstanceId);
@@ -1078,7 +1143,7 @@ export function WorkspaceConversation(props: {
         </View>
       )}
 
-      {uncertainAttempts().map((att) => (
+      {uncertainAttempts().map((att) => revealInboxTarget(att.attemptId === focusedUncertainId(), (
         <View
           accessibilityLabel="Uncertain attempt warning"
           class="shrink-0 gap-2 border-b border-[#72363a] bg-[#261417] px-4 py-2.5"
@@ -1112,7 +1177,7 @@ export function WorkspaceConversation(props: {
             </Button>
           </View>
         </View>
-      ))}
+      )))}
 
       {props.taskDescription !== undefined && (
         <View class={`${chatColumnClass} ${chatGutterClass()} max-h-[40%] shrink-0`}>
@@ -1149,6 +1214,14 @@ export function WorkspaceConversation(props: {
             }
           }}
         >
+          {fallbackInboxFocus() && (
+            <InboxTargetView target={props.inboxFocus!}>
+              <View class="gap-1 p-3">
+                <Text class="text-[12px] font-semibold text-[#eeeef1]">{inboxItem()!.title}</Text>
+                {inboxItem()!.body && <Text class="text-[12px] text-[#b5b5c0]">{inboxItem()!.body}</Text>}
+              </View>
+            </InboxTargetView>
+          )}
           {firstSeq() > 1 && (
             <View class="items-center gap-1 py-2">
               <Button
@@ -1181,9 +1254,11 @@ export function WorkspaceConversation(props: {
               }
               const attempt = () => attemptById().get(timelineItem().attemptId);
               const request = () => requestById().get(attempt()?.requestId ?? "");
+              const focus = computed(() => item.itemId === focusedTimelineId() ? props.inboxFocus : undefined);
               return (
                 <TimelineEntry
                   item={timelineItem()}
+                  inboxFocus={focus()}
                   workspaceId={props.workspaceId}
                   compact={props.compact}
                   attempt={attempt()}
@@ -1276,13 +1351,13 @@ export function WorkspaceConversation(props: {
             </View>
           )}
 
-          {props.snapshot.pendingRequests.map((req) => (
+          {props.snapshot.pendingRequests.map((req) => revealInboxTarget(req.runtimeRequestId === focusedRequestId(), (
             <RuntimeRequestCard
               request={req}
               busy={props.actionBusy}
               onAnswer={props.onAnswerRequest}
             />
-          ))}
+          )))}
         </View>
       </Scroll>
 

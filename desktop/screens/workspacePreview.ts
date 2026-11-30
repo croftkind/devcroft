@@ -184,48 +184,6 @@ export const previewPullRequests: InspectorItem[] = [
   { id: "pr-69", section: "pull-requests", title: "#69 · cluster-service", subtitle: "Fix AES-GCM cookie padding mismatch", meta: "Merged", time: "1d", watched: false, repository: "cluster-service", branch: "fix/aes-gcm-padding → main", checkpoint: "7a19c04", checks: "Passing", checksDetail: "CI Passing · 14 tests", additions: "+28", deletions: "−9", detail: "Ships unpadded RawURLEncoding compatibility for Traefik middleware." },
 ];
 
-export type InboxNotification = {
-  id: string;
-  workspace: string;
-  category: PreviewWorkspace["category"];
-  time: string;
-  title: string;
-  detail: string;
-  unread?: boolean;
-  pullRequestId?: string;
-};
-
-export const previewInbox: InboxNotification[] = [
-  { id: "pr-74-ci", category: "Work", workspace: "cluster-service", time: "12m", unread: true, pullRequestId: "pr-74",
-    title: "PR #74 · 2 draft comments ready & CI green", detail: "Watched PR in cluster-service passed all 14 unit tests; ready for review submission." },
-  { id: "pr-74-comment", category: "Work", workspace: "cluster-service", time: "34m", unread: true, pullRequestId: "pr-74",
-    title: "PR #74 · alex-k left a review comment", detail: "Asked to distinguish IAM upstream failure from explicit PermissionDenied." },
-  { id: "chromatic", category: "Work", workspace: "qdrant-web-ui", time: "48m", unread: true,
-    title: "qdrant-web-ui · Storybook Chromatic build passed", detail: "Visual regression check completed with 0 unexpected snapshots on main." },
-  { id: "main-advanced", category: "Work", workspace: "cluster-service", time: "1h", unread: true,
-    title: "origin/main advanced +2 commits in cluster-service", detail: "New commits landed on internal/iam/client.go since your last fetch." },
-  { id: "shared-proto-release", category: "Work", workspace: "cluster-service", time: "2h", unread: true,
-    title: "shared-proto · v1.18.4 release published", detail: "Buf schema registry published updated EphemeralDashboardToken definitions." },
-  { id: "surface-rfc", category: "Work", workspace: "qdrant-web-ui", time: "3h", unread: true,
-    title: "cloud-design-system · dark surface token RFC approved", detail: "Design systems team signed off on the new monospace syntax color palette." },
-  { id: "pr-19-checks", category: "Work", workspace: "cluster-service", time: "4h", pullRequestId: "pr-19",
-    title: "PR #19 · staging checks started", detail: "The routing update is running through the staging validation suite." },
-  { id: "share-link", category: "Work", workspace: "cluster-service", time: "6h", pullRequestId: "pr-69",
-    title: "PR #69 · read-only share links merged", detail: "The draft sharing flow is now on the main branch." },
-  { id: "ui-tokens", category: "Work", workspace: "qdrant-web-ui", time: "8h",
-    title: "qdrant-web-ui · theme token tests passed", detail: "The theme snapshot suite passed on both light and dark surfaces." },
-  { id: "workspace-index", category: "Personal", workspace: "devcroft", time: "12h",
-    title: "devcroft · workspace index refreshed", detail: "The index picked up the updated desktop package layout." },
-  { id: "dotfiles", category: "Personal", workspace: "chezmoi", time: "1d",
-    title: "chezmoi · dotfiles sync completed", detail: "The local workspace is up to date with its remote branch." },
-  { id: "contract", category: "Work", workspace: "cluster-service", time: "1d",
-    title: "Token service contract review completed", detail: "The review verified the RPC request and response schemas." },
-  { id: "helm", category: "Work", workspace: "cluster-service", time: "2d",
-    title: "qdrant-cloud-config · Helm templates validated", detail: "The staging overlay renders the updated service route." },
-  { id: "design-release", category: "Work", workspace: "qdrant-web-ui", time: "2d",
-    title: "cloud-design-system · component release published", detail: "The release includes updates to the input and tooltip primitives." },
-];
-
 export const previewConversations: Conversation[] = [
   {
     id: "rpc-migration", kind: "task", number: 74, title: "Migrate “CreateEphemeralDashboardToken” RPC",

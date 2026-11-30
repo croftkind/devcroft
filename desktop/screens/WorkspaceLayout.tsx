@@ -6,6 +6,7 @@ import {
   HostBridge,
   ThreadHost,
   WorkspaceHost,
+  type AgentSessionDto,
   type ArtifactSummaryDto,
   type ConnectionDto,
   type ConversationSnapshotDto,
@@ -13,6 +14,7 @@ import {
   type DataDirectoryInfoDto,
   type EventEnvelopeDto,
   type EventSubscription,
+  type InboxItemDto,
   type ProfileDto,
   type RepoDriftDisclosureDto,
   type TaskDto,
@@ -30,6 +32,7 @@ import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { OnboardingView } from "./OnboardingView";
 import { createEditorStore } from "./editorStore";
+import { createInboxStore } from "./inboxStore";
 import {
   formatRelativeTime,
   labelToTaskState,
@@ -61,6 +64,8 @@ import {
 } from "./threadUiHelpers";
 import { WorkspaceConversation, type AddressReviewRequest, type TaskDraft } from "./WorkspaceConversation";
 import { WorkspaceChatStatusBar } from "./WorkspaceChatStatusBar";
+import { AgentSessions } from "./AgentSessions";
+import { WorkspaceInbox } from "./WorkspaceInbox";
 import { WorkspaceChatInspector, WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./WorkspaceInspector";
 import {
   defaultSelectionForInstances,
@@ -72,10 +77,10 @@ import {
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
-import { Icon, IconButton, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
 type Page = "threads" | "repositories" | "artifacts" | "workspace-settings" | "settings";
-type HeaderDialog = "terminal" | "switcher";
+type HeaderDialog = "terminal" | "switcher" | "agents" | "inbox";
 const timelinePageSize = 100;
 
 function mergeTimeline(older: ConversationSnapshotDto, newer: ConversationSnapshotDto): ConversationSnapshotDto {
@@ -106,7 +111,6 @@ type SidebarEntry =
 
 const shortcutClass = "rounded border border-[#303037] bg-[#202026] px-1 py-0.5 font-mono text-[10px] text-[#9595a1]";
 const sidebarRow = "min-w-0 gap-1 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-[#17171c] selected:border-[#36363f] selected:bg-[#19191f] focus-visible:border-[#729ce3]";
-const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#141418] px-2 hover:bg-[#232329] selected:bg-[#292632] focus-visible:border-[#819bf6]";
 const actionMenuClass = `${workspaceSurfaceClass} w-[166px] gap-0.5 rounded-xl p-1 shadow-2xl`;
 const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
 
@@ -304,6 +308,7 @@ export function WorkspaceLayout() {
   let convGen = 0;
   let driftGen = 0;
   let subGen = 0;
+  let inboxNavigationGen = 0;
   let disposed = false;
 
   const closeSubscription = (sub: EventSubscription | null) => {
@@ -320,6 +325,10 @@ export function WorkspaceLayout() {
   };
 
   const editorStore = createEditorStore();
+  const inbox = createInboxStore(true);
+  const agentActivity = createInboxStore(false);
+  const workspaceName = (id: string) => workspaces().find((workspace) => workspace.workspaceId === id)?.name ?? "Unavailable workspace";
+  const inboxFocus = signal<{ item: InboxItemDto } | undefined>(undefined);
 
   const terminalHeightKey = "workspace.taskTerminalHeight";
   void Storage.getItem(terminalHeightKey)
@@ -822,7 +831,7 @@ export function WorkspaceLayout() {
     void subscribeWorkspaceEvents(ws.summary.workspaceId, 0);
   };
 
-  const openWorkspace = async (workspaceId: string) => {
+  const openWorkspace = async (workspaceId: string, loaded?: WorkspaceDto) => {
     clearReconnectTimer();
     closeSubscription(workspaceSub);
     workspaceSub = null;
@@ -855,7 +864,7 @@ export function WorkspaceLayout() {
       actionError.set("");
     });
     try {
-      const ws = await WorkspaceHost.get(workspaceId);
+      const ws = loaded ?? await WorkspaceHost.get(workspaceId);
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== workspaceId) return;
       activeWorkspace.set(ws);
       void subscribeWorkspaceEvents(workspaceId, 0);
@@ -896,6 +905,8 @@ export function WorkspaceLayout() {
       const conn = await HostBridge.connect();
       if (disposed) return;
       connection.set(conn);
+      void inbox.refresh();
+      void agentActivity.refresh();
       const dd = await HostBridge.getDataDirectory();
       if (disposed) return;
       dataDir.set(dd);
@@ -955,11 +966,13 @@ export function WorkspaceLayout() {
   });
 
   // --- User actions ---
-  const chooseEntry = (entry: SidebarEntry) => {
+  const chooseEntry = (entry: Pick<SidebarEntry, "id">) => {
+    inboxNavigationGen += 1;
     taskGen += 1;
     convGen += 1;
     driftGen += 1;
     batch(() => {
+      inboxFocus.set(undefined);
       selectedEntryId.set(entry.id);
       activeTaskThreadId.set("");
       taskMainSummary.set(null);
@@ -976,7 +989,9 @@ export function WorkspaceLayout() {
     const ws = activeWorkspace();
     const t = activeTask();
     if (!ws || !t || !conversationId) return;
+    inboxNavigationGen += 1;
     batch(() => {
+      inboxFocus.set(undefined);
       activeTaskThreadId.set(conversationId);
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
@@ -985,6 +1000,42 @@ export function WorkspaceLayout() {
       actionError.set("");
     });
     void loadConversationSnapshot(ws.summary.workspaceId, conversationId);
+  };
+
+  const openAgentConversation = async (item: InboxItemDto | AgentSessionDto) => {
+    const { workspaceId, taskId, conversationId } = item;
+    const startedIn = workspaceGen;
+    const navigation = ++inboxNavigationGen;
+    const unavailable = "This agent conversation is no longer available.";
+    if (!conversationId) throw new Error(unavailable);
+
+    const [workspace, task, snapshot, main] = await Promise.all([
+      WorkspaceHost.get(workspaceId),
+      taskId ? WorkspaceHost.getTask(workspaceId, taskId) : Promise.resolve(null),
+      ThreadHost.getConversation(workspaceId, "", conversationId, timelinePageSize, 0),
+      taskId ? ThreadHost.listConversations(workspaceId, "", taskId, "task_main").catch(() => []) : Promise.resolve([]),
+    ]).catch(() => { throw new Error(unavailable); });
+    if (disposed || workspaceGen !== startedIn || inboxNavigationGen !== navigation) return;
+    if (task
+      ? task.summary.cleanupPhase === "archived" || !taskContainsConversation(task, conversationId)
+        || !workspace.tasks.some((entry) => entry.taskId === taskId)
+      : !workspace.workspaceChats.some((chat) => chat.conversationId === conversationId)) {
+      throw new Error(unavailable);
+    }
+
+    batch(() => {
+      if (activeWorkspaceIdRef !== workspaceId) void openWorkspace(workspaceId, workspace);
+      else activeWorkspace.set(workspace);
+      chooseEntry({ id: taskId ? `task:${taskId}` : `chat:${conversationId}` });
+      activeTask.set(task);
+      if (task) {
+        activeTaskThreadId.set(conversationId);
+        taskMainSummary.set(main.find((conversation) => conversation.conversationId === task.mainConversationId) ?? null);
+      }
+      headerDialog.set(undefined);
+      inboxFocus.set("inboxItemId" in item ? { item } : undefined);
+      void loadConversationSnapshot(workspaceId, conversationId, snapshot);
+    });
   };
 
   const openCheckpointDiff = (attemptId: string, repoName?: string) => {
@@ -1091,6 +1142,8 @@ export function WorkspaceLayout() {
   };
 
   const navigate = (next: Page) => batch(() => {
+    inboxNavigationGen += 1;
+    inboxFocus.set(undefined);
     if (page() !== "artifacts" && next === "artifacts") {
       sidebarBeforeArtifact = sidebarOverride();
       artifactOrigin.set(null);
@@ -1643,7 +1696,7 @@ export function WorkspaceLayout() {
   };
 
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
-  const headerDialogBlur = () => (headerDialog() ? "blur(3px)" : undefined);
+  const headerDialogBlur = () => headerDialog() === "terminal" || headerDialog() === "switcher" ? "blur(3px)" : undefined;
 
   const ConversationSurface = (props: {
     workspaceId: string;
@@ -1658,6 +1711,7 @@ export function WorkspaceLayout() {
     return (
       <WorkspaceConversation
         snapshot={props.snapshot}
+        inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
         workspaceId={props.workspaceId}
         onLoadEarlier={() => loadEarlierTimeline(props.workspaceId, convId())}
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
@@ -1797,11 +1851,6 @@ export function WorkspaceLayout() {
         )}
         <View class="flex-1" />
         <View desktop={{ windowDrag: false }} class="shrink-0 flex-row items-center gap-1.5">
-          {connection() && (
-            <Text class="hidden font-mono text-[10px] text-[#7c7c8a]">
-              {connection()!.hostId.slice(0, 8)}
-            </Text>
-          )}
           <Button
             accessibilityLabel="Open terminal"
             accessibilityHint={keymap.label(terminalShortcut)}
@@ -1820,6 +1869,13 @@ export function WorkspaceLayout() {
             <Icon name="command" size={12} />
             <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(quickSwitcherShortcut)}</Text>
           </Button>
+          {connection() && (
+            <AgentSessions store={agentActivity} workspaceName={workspaceName} onOpen={openAgentConversation}
+              open={headerDialog() === "agents"} onOpenChange={(open) => open ? headerDialog.set("agents") : closeHeaderDialog("agents")}
+              onStop={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)} />
+          )}
+          {connection() && <WorkspaceInbox store={inbox} workspaceName={workspaceName}
+            open={headerDialog() === "inbox"} onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")} />}
         </View>
       </View>
 

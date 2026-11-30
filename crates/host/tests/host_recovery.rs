@@ -36,8 +36,9 @@ use devcroft_next_protocol::v1::{
     OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
     ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
-    SubscribeEventsRequest, TaskDiffMode, TerminalScope, UpdateTaskStateRequest,
-    UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+    SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode, TerminalScope,
+    UpdateTaskStateRequest, UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus,
+    WorkspaceFileRef,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -442,6 +443,81 @@ fn p2_profile_deletion_coordinated_with_concurrent_workspace_creation() {
     }
 }
 
+#[tokio::test]
+async fn agent_activity_and_global_notifications_are_isolated() {
+    let harness = HostHarness::new();
+    let mut agent_events = harness
+        .inbox
+        .subscribe(SubscribeInboxRequest::default())
+        .unwrap();
+    let mut global_events = harness
+        .inbox
+        .subscribe(SubscribeInboxRequest {
+            global_notifications: true,
+            ..Default::default()
+        })
+        .unwrap();
+    harness
+        .inbox
+        .upsert_live_item(
+            "ws",
+            "task",
+            "conv",
+            "runtime_request",
+            "request",
+            "attention",
+            "Approve run",
+            "",
+        )
+        .unwrap();
+    harness
+        .inbox
+        .upsert_live_item(
+            "ws",
+            "",
+            "",
+            "pull_request_check",
+            "pr",
+            "info",
+            "PR checks passed",
+            "",
+        )
+        .unwrap();
+
+    for (global_notifications, expected, stream) in [
+        (false, "runtime_request", &mut agent_events),
+        (true, "pull_request_check", &mut global_events),
+    ] {
+        let page = harness
+            .inbox
+            .list(&ListInboxRequest {
+                global_notifications,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.unread_count, 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].source_kind, expected);
+        let event = tokio::time::timeout(Duration::from_secs(1), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
+        assert_eq!(payload["item"]["sourceKind"], expected);
+        assert_eq!(payload["unreadCount"], 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), stream.next())
+                .await
+                .is_err()
+        );
+    }
+
+    let sessions = harness.inbox.list_agent_sessions().unwrap();
+    assert_eq!(sessions.attention.len(), 1);
+    assert_eq!(sessions.attention[0].source_kind, "runtime_request");
+}
+
 #[test]
 fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() {
     let harness = HostHarness::new();
@@ -514,6 +590,8 @@ fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() 
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 20,
+            before: None,
+            global_notifications: false,
         })
         .unwrap();
     assert_eq!(initial_inbox.items.len(), 1);
@@ -546,6 +624,8 @@ fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() 
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 20,
+            before: None,
+            global_notifications: false,
         })
         .unwrap();
     assert_eq!(preserved.items.len(), 1);
@@ -3136,6 +3216,8 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 20,
+            before: None,
+            global_notifications: false,
         })
         .unwrap();
     assert!(
@@ -3297,9 +3379,16 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             include_resolved: false,
             workspace_id: ws_id,
             limit: 20,
+            before: None,
+            global_notifications: false,
         })
         .unwrap();
-    assert!(inbox_after.items.is_empty());
+    assert!(
+        inbox_after
+            .items
+            .iter()
+            .all(|item| item.source_kind != "uncertain_attempt")
+    );
 }
 
 #[tokio::test]
@@ -12479,6 +12568,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -12623,6 +12714,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
                 unread_only: false,
                 include_resolved: false,
                 limit: 50,
+                before: None,
+                global_notifications: false,
             })
             .unwrap()
             .items;
@@ -12711,6 +12804,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -12733,6 +12828,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -12792,6 +12889,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -13114,6 +13213,8 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -13821,6 +13922,8 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;
@@ -13957,6 +14060,8 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
             unread_only: false,
             include_resolved: false,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .unwrap()
         .items;

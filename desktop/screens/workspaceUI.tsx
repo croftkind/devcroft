@@ -2,6 +2,7 @@ import { Canvas, Path2D, Text, View, createMotion } from "nsh";
 import { Button } from "nsh/base";
 
 export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
+export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#141418] px-2 hover:bg-[#232329] selected:bg-[#292632] focus-visible:border-[#819bf6]";
 
 const iconPaths = {
   agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",

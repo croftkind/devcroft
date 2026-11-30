@@ -934,7 +934,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
 
     stop_async(&fixture.paths()).await.unwrap();
 
-    // Seed pending runtime_request, blocked delegation, and uncertain attempt directly into workspace.db
+    // Seed runtime requests, a blocked delegation, and settled/uncertain attempts in workspace.db
     // (simulating a crash after workspace.db committed but before host.db.inbox_items was updated).
     let ws_db_path = fixture
         .root
@@ -984,24 +984,34 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         rusqlite::params![task_id, main_conv_id, child_conv_id],
     )
     .unwrap();
+    conn.execute(
+        "INSERT INTO attempts (
+             attempt_id, request_id, attempt_no, status, cwd, summary, created_at_ms, completed_at_ms
+         ) VALUES ('att-completed', 'req-child-blocked', 1, 'completed', '/tmp', 'Finished review', 102, 104)",
+        [],
+    )
+    .unwrap();
     drop(conn);
 
-    // Restart host -> startup reconciliation must populate all 3 items in host.db.inbox_items.
+    // Startup reconciliation must fill the Inbox from each durable source.
     let (child, client) = fixture.start_and_connect().await;
     let _restarted1 = ChildGuard(Some(child));
 
     let mut inbox = client.inbox_service();
     let listed = inbox
-        .list_inbox(ListInboxRequest {
+        .list_inbox_feed(ListInboxRequest {
             unread_only: false,
             include_resolved: false,
             workspace_id: String::new(),
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(listed.items.len(), 3);
+    assert_eq!(listed.items.len(), 4);
+    assert_eq!(listed.unread_count, 4);
 
     let rr_item = listed
         .items
@@ -1027,14 +1037,60 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .expect("uncertain attempt reconciled");
     assert_eq!(uncertain_item.severity, "error");
 
-    // Subscribe to inbox events and mark an item read.
-    let mut stream = inbox
-        .subscribe_inbox(SubscribeInboxRequest {
-            after_seq: listed.high_water_seq,
+    let completion = listed
+        .items
+        .iter()
+        .find(|item| item.source_kind == "attempt_completion")
+        .expect("missing crashed completion write must be reconciled");
+    assert_eq!(completion.source_id, "att-completed");
+    assert_eq!(completion.conversation_id, child_conv_id);
+    assert_eq!(completion.created_at_ms, 104);
+    let newest = inbox
+        .list_inbox_feed(ListInboxRequest {
+            include_resolved: true,
+            limit: 2,
+            ..Default::default()
         })
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(newest.unread_count, 4);
+    assert_eq!(newest.high_water_seq, listed.high_water_seq);
+
+    let completion_read = inbox
+        .mark_inbox_read(MarkInboxReadRequest {
+            command_id: "cmd-mark-completion-read".to_owned(),
+            inbox_item_id: completion.inbox_item_id.clone(),
+            read: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let older = inbox
+        .list_inbox_feed(ListInboxRequest {
+            include_resolved: true,
+            limit: 2,
+            before: newest.next_page,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(older.unread_count, 3);
+    assert!(older.next_page.is_none());
+    assert_eq!(
+        [newest.items, older.items]
+            .concat()
+            .iter()
+            .map(|i| &i.inbox_item_id)
+            .collect::<Vec<_>>(),
+        listed
+            .items
+            .iter()
+            .map(|i| &i.inbox_item_id)
+            .collect::<Vec<_>>()
+    );
+
     let marked = inbox
         .mark_inbox_read(MarkInboxReadRequest {
             command_id: "cmd-mark-read-1".to_owned(),
@@ -1045,12 +1101,27 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .unwrap()
         .into_inner();
     assert!(marked.read_at_ms > 0);
-    let evt = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    // The changes between snapshot and subscribe must replay in commit order as full rows.
+    let mut stream = inbox
+        .subscribe_inbox_feed(SubscribeInboxRequest {
+            after_seq: listed.high_water_seq,
+            global_notifications: false,
+        })
         .await
         .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(evt.kind, "inbox_item_updated");
+        .into_inner();
+    for (item, unread) in [(&completion_read, 3), (&marked, 2)] {
+        let evt = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(evt.kind, "inbox_item_updated");
+        let payload: serde_json::Value = serde_json::from_str(&evt.payload_json).unwrap();
+        assert_eq!(payload["item"]["inboxItemId"], item.inbox_item_id);
+        assert_eq!(payload["item"]["readAtMs"], item.read_at_ms);
+        assert_eq!(payload["unreadCount"], unread);
+    }
 
     // DeleteWorkspace must be blocked while uncertain attempt exists.
     let blocked_ws_del = client
@@ -1078,16 +1149,19 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
 
     let open_after = client
         .inbox_service()
-        .list_inbox(ListInboxRequest {
+        .list_inbox_feed(ListInboxRequest {
             unread_only: false,
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(open_after.items.len(), 2);
+    assert_eq!(open_after.items.len(), 3);
+    assert_eq!(open_after.unread_count, 1);
     let blocker_reloaded = open_after
         .items
         .iter()
@@ -1095,14 +1169,24 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .unwrap();
     assert_eq!(blocker_reloaded.inbox_item_id, blocker_item.inbox_item_id);
     assert_eq!(blocker_reloaded.read_at_ms, marked.read_at_ms);
+    assert_eq!(
+        open_after
+            .items
+            .iter()
+            .filter(|item| item.source_kind == "attempt_completion")
+            .collect::<Vec<_>>(),
+        vec![&completion_read]
+    );
 
     let all_after = client
         .inbox_service()
-        .list_inbox(ListInboxRequest {
+        .list_inbox_feed(ListInboxRequest {
             unread_only: false,
             include_resolved: true,
             workspace_id: ws_id,
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .await
         .unwrap()
@@ -1907,11 +1991,13 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     // Inbox must contain an open `uncertain_attempt` item for att1.
     let inbox_open = client
         .inbox_service()
-        .list_inbox(ListInboxRequest {
+        .list_inbox_feed(ListInboxRequest {
             unread_only: false,
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .await
         .unwrap()
@@ -2045,16 +2131,23 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     // Inbox uncertain_attempt item must now be resolved.
     let inbox_after = client
         .inbox_service()
-        .list_inbox(ListInboxRequest {
+        .list_inbox_feed(ListInboxRequest {
             unread_only: false,
             include_resolved: false,
             workspace_id: ws_id.clone(),
             limit: 50,
+            before: None,
+            global_notifications: false,
         })
         .await
         .unwrap()
         .into_inner();
-    assert!(inbox_after.items.is_empty());
+    assert!(
+        inbox_after
+            .items
+            .iter()
+            .all(|item| item.source_kind != "uncertain_attempt")
+    );
 
     // RetryAttempt on the interrupted attempt allocates attempt_no = 2 with a fresh attempt_id.
     let retried = client
@@ -2727,17 +2820,20 @@ for raw in sys.stdin:
     assert!(
         client
             .inbox_service()
-            .list_inbox(ListInboxRequest {
+            .list_inbox_feed(ListInboxRequest {
                 unread_only: false,
                 include_resolved: false,
                 workspace_id: ws_id,
                 limit: 50,
+                before: None,
+                global_notifications: false,
             })
             .await
             .unwrap()
             .into_inner()
             .items
-            .is_empty()
+            .iter()
+            .all(|item| item.source_kind != "uncertain_attempt")
     );
 
     stop_async(&fixture.paths()).await.unwrap();

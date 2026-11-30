@@ -29,16 +29,17 @@ use devcroft_next_protocol::{
         GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
         GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
         GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
-        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactRevisionsRequest,
-        ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
-        ListConversationsRequest, ListConversationsResponse, ListFilesRequest, ListFilesResponse,
-        ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
-        ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
-        ListProviderModelsRequest, ListProviderModelsResponse, ListPullRequestsRequest,
-        ListPullRequestsResponse, ListTerminalsRequest, ListTerminalsResponse,
-        ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest, OpenTerminalRequest,
-        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
-        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
+        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListAgentSessionsRequest,
+        ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
+        ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
+        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
+        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
+        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
+        ListProviderModelsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
+        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
+        MarkInboxReadRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
+        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
+        RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
         ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
         SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
         StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
@@ -595,10 +596,10 @@ struct InboxServiceImpl {
 
 #[tonic::async_trait]
 impl InboxService for InboxServiceImpl {
-    type SubscribeInboxStream =
+    type SubscribeInboxFeedStream =
         Pin<Box<dyn Stream<Item = Result<EventEnvelope, Status>> + Send + 'static>>;
 
-    async fn list_inbox(
+    async fn list_inbox_feed(
         &self,
         request: Request<ListInboxRequest>,
     ) -> Result<Response<ListInboxResponse>, Status> {
@@ -618,13 +619,25 @@ impl InboxService for InboxServiceImpl {
             .map_err(Status::from)
     }
 
-    async fn subscribe_inbox(
+    async fn list_agent_sessions(
+        &self,
+        _request: Request<ListAgentSessionsRequest>,
+    ) -> Result<Response<ListAgentSessionsResponse>, Status> {
+        let manager = Arc::clone(&self.manager);
+        tokio::task::spawn_blocking(move || manager.list_agent_sessions())
+            .await
+            .map_err(|error| Status::internal(format!("Agent sessions worker: {error}")))?
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn subscribe_inbox_feed(
         &self,
         request: Request<SubscribeInboxRequest>,
-    ) -> Result<Response<Self::SubscribeInboxStream>, Status> {
+    ) -> Result<Response<Self::SubscribeInboxFeedStream>, Status> {
         let stream = self
             .manager
-            .subscribe(request.into_inner().after_seq)
+            .subscribe(request.into_inner())
             .map_err(Status::from)?;
         Ok(Response::new(Box::pin(stream)))
     }

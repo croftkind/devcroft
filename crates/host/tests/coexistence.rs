@@ -138,6 +138,29 @@ fn independent_roots_and_stale_socket_recovery_leave_stable_data_intact() {
 }
 
 #[test]
+fn restart_replaces_the_host_for_the_selected_preview_root() {
+    let fixture = Fixture::new();
+    let root = &fixture.preview;
+    let mut previous = fixture.start(root);
+    let host_id = fixture.wait_until_online(root);
+    let other_root = fixture.temporary.path().join("another-preview");
+    let mut other = fixture.start(&other_root);
+    let other_id = fixture.wait_until_online(&other_root);
+
+    let output = fixture.command(root).arg("restart").output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(previous.0.wait().unwrap().success());
+    assert_eq!(fixture.status(root)["host_id"], host_id);
+    assert_eq!(fixture.status(&other_root)["host_id"], other_id);
+    assert!(other.0.try_wait().unwrap().is_none());
+    fixture.stop(root);
+}
+
+#[test]
 fn concurrent_launch_and_overlapping_alias() {
     let fixture = Fixture::new();
     let root = &fixture.preview;

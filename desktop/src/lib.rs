@@ -16,6 +16,7 @@ pub use bridge::{
     ReadFileResultDto, ResolveUncertainResultDto, RetryAttemptResultDto, RuntimeRequestDto,
     SaveFileResultDto, TerminalHost, TerminalInfoDto, ThreadHost, TimelineItemDto, WorkRequestDto,
 };
+pub use bridge::{AgentSessionDto, AgentSessionsDto, InboxCursorDto, InboxHost, InboxItemDto, InboxPageDto};
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};
 pub use workspaces::{
     CleanupArtifactDto, CleanupDirtyRepoWarningDto, CleanupTaskResultDto, RepoBasePinInputDto,
@@ -27,6 +28,7 @@ pub use workspaces::{
 #[native_module("devcroft-next/native")]
 fn native(registry: &mut Registry) {
     registry.module::<HostBridge>();
+    registry.module::<InboxHost>();
     registry.module::<WorkspaceHost>();
     registry.module::<ThreadHost>();
     registry.module::<ContentHost>();

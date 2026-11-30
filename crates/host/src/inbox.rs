@@ -1,7 +1,8 @@
 use std::{collections::HashSet, sync::Arc};
 
 use devcroft_next_protocol::v1::{
-    EventEnvelope, InboxItem, ListInboxRequest, ListInboxResponse, MarkInboxReadRequest,
+    AgentSession, EventEnvelope, InboxItem, InboxPageCursor, ListAgentSessionsResponse,
+    ListInboxRequest, ListInboxResponse, MarkInboxReadRequest, SubscribeInboxRequest,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -12,13 +13,33 @@ use uuid::Uuid;
 
 use crate::{
     db::{
-        EventBus, HostDb, WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
-        scope_matches,
+        AGENT_INBOX_SCOPE, EventBus, HostDb, WorkspaceRegistry, append_stream_event,
+        insert_receipt, lookup_receipt, query_high_water_seq, scope_matches,
     },
     error::{HostError, hash_payload, now_ms, require_text},
 };
 
-const INBOX_SCOPE: &str = "inbox";
+const GLOBAL_INBOX_SCOPE: &str = "global-inbox";
+// The same source names classify persisted rows and determine the stream that carries their updates.
+const AGENT_SOURCES: &[&str] = &[
+    "runtime_request",
+    "delegation_blocker",
+    "child_blocker",
+    "delegation_failed",
+    "wake_limit_reached",
+    "uncertain_attempt",
+    COMPLETION_SOURCE,
+];
+pub(crate) const COMPLETION_SOURCE: &str = "attempt_completion";
+pub(crate) const COMPLETION_TITLE: &str = "Turn completed";
+
+fn inbox_scope(global_notifications: bool) -> &'static str {
+    if global_notifications {
+        GLOBAL_INBOX_SCOPE
+    } else {
+        AGENT_INBOX_SCOPE
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileInboxSummary {
@@ -37,6 +58,7 @@ struct ReconciledSignal {
     severity: &'static str,
     title: String,
     body: String,
+    created_at_ms: Option<i64>,
 }
 
 pub struct InboxManager {
@@ -104,14 +126,16 @@ impl InboxManager {
                         severity: "attention",
                         title,
                         body: row.get(5)?,
+                        created_at_ms: None,
                     });
                 }
 
                 // 2. Unresolved blocked delegations
                 let mut del_stmt = conn.prepare(
-                    "SELECT delegation_id, task_id, child_conversation_id, result_summary
-                     FROM delegations
-                     WHERE status = 'blocked'",
+                    "SELECT d.delegation_id, d.task_id, d.child_conversation_id, d.result_summary
+                     FROM delegations d
+                     JOIN tasks t ON t.task_id = d.task_id
+                     WHERE d.status = 'blocked' AND t.cleanup_phase != 'archived'",
                 )?;
                 let mut rows = del_stmt.query([])?;
                 while let Some(row) = rows.next()? {
@@ -125,6 +149,38 @@ impl InboxManager {
                         severity: "attention",
                         title: "Child thread blocked".to_owned(),
                         body,
+                        created_at_ms: None,
+                    });
+                }
+
+                let mut child_blockers = conn.prepare(
+                    "SELECT a.attempt_id, ti.conversation_id, c.task_id, ti.content, ti.created_at_ms
+                     FROM timeline_items ti
+                     JOIN attempts a ON a.attempt_id = ti.attempt_id
+                     JOIN conversations c ON c.conversation_id = ti.conversation_id
+                     JOIN tasks t ON t.task_id = c.task_id
+                     WHERE ti.kind = 'blocker'
+                       AND t.cleanup_phase != 'archived'
+                       AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.child_request_id = a.request_id)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM timeline_items later
+                           WHERE later.conversation_id = ti.conversation_id
+                             AND later.item_seq > ti.item_seq
+                             AND (later.role = 'user' OR (later.kind = 'blocker' AND later.attempt_id = ti.attempt_id))
+                       )",
+                )?;
+                let mut rows = child_blockers.query([])?;
+                while let Some(row) = rows.next()? {
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(2)?,
+                        conversation_id: row.get(1)?,
+                        source_kind: "child_blocker",
+                        source_id: row.get(0)?,
+                        severity: "attention",
+                        title: "Child thread blocked".to_owned(),
+                        body: row.get(3)?,
+                        created_at_ms: row.get(4)?,
                     });
                 }
 
@@ -162,6 +218,7 @@ impl InboxManager {
                         severity: "attention",
                         title: "Child thread failed".to_owned(),
                         body,
+                        created_at_ms: None,
                     });
                 }
 
@@ -217,6 +274,7 @@ impl InboxManager {
                         severity: "attention",
                         title,
                         body,
+                        created_at_ms: None,
                     });
                 }
 
@@ -247,6 +305,30 @@ impl InboxManager {
                         severity: "error",
                         title: "Uncertain attempt requires resolution".to_owned(),
                         body,
+                        created_at_ms: None,
+                    });
+                }
+
+                let mut completed = conn.prepare(
+                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.task_id, ''),
+                            a.summary, a.completed_at_ms
+                     FROM attempts a
+                     JOIN work_requests wr ON wr.request_id = a.request_id
+                     JOIN conversations c ON c.conversation_id = wr.conversation_id
+                     WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL",
+                )?;
+                let mut rows = completed.query([])?;
+                while let Some(row) = rows.next()? {
+                    collected.push(ReconciledSignal {
+                        workspace_id: workspace_id.clone(),
+                        task_id: row.get(2)?,
+                        conversation_id: row.get(1)?,
+                        source_kind: COMPLETION_SOURCE,
+                        source_id: row.get(0)?,
+                        severity: "info",
+                        title: COMPLETION_TITLE.to_owned(),
+                        body: row.get(3)?,
+                        created_at_ms: row.get(4)?,
                     });
                 }
 
@@ -287,7 +369,7 @@ impl InboxManager {
 
                 for sig in &live_signals {
                     let inbox_item_id = format!("inb-{}", Uuid::new_v4());
-                    tx.execute(
+                    summary.upserted += tx.execute(
                         "INSERT INTO inbox_items (
                              inbox_item_id, workspace_id, task_id, conversation_id,
                              source_kind, source_id, severity, title, body,
@@ -300,7 +382,14 @@ impl InboxManager {
                              title = excluded.title,
                              body = excluded.body,
                              resolved_at_ms = NULL,
-                             updated_at_ms = excluded.updated_at_ms",
+                             updated_at_ms = excluded.updated_at_ms
+                         WHERE excluded.source_kind != 'attempt_completion'
+                           AND (inbox_items.task_id != excluded.task_id
+                             OR inbox_items.conversation_id != excluded.conversation_id
+                             OR inbox_items.severity != excluded.severity
+                             OR inbox_items.title != excluded.title
+                             OR inbox_items.body != excluded.body
+                             OR inbox_items.resolved_at_ms IS NOT NULL)",
                         params![
                             inbox_item_id,
                             sig.workspace_id,
@@ -311,10 +400,9 @@ impl InboxManager {
                             sig.severity,
                             sig.title,
                             sig.body,
-                            now
+                            sig.created_at_ms.unwrap_or(now)
                         ],
                     )?;
-                    summary.upserted += 1;
                 }
 
                 let mut existing_stmt = tx.prepare(
@@ -324,6 +412,7 @@ impl InboxManager {
                        AND source_kind IN (
                            'runtime_request',
                            'delegation_blocker',
+                           'child_blocker',
                            'delegation_failed',
                            'uncertain_attempt',
                            'wake_limit_reached'
@@ -359,7 +448,7 @@ impl InboxManager {
                 let event = if summary.upserted > 0 || summary.resolved > 0 {
                     Some(append_stream_event(
                         tx,
-                        INBOX_SCOPE,
+                        AGENT_INBOX_SCOPE,
                         "inbox_reconciled",
                         &json!({
                             "upserted": summary.upserted,
@@ -390,10 +479,20 @@ impl InboxManager {
         } else {
             req.limit.min(1000)
         };
-        let workspace_filter = req.workspace_id.trim().to_owned();
-        let high_water_seq = self.host_db.high_water_seq()?;
-
-        let items = self.host_db.with_conn(|conn| {
+        let workspace_filter = req.workspace_id.trim();
+        let before_date = req.before.as_ref().map(|cursor| cursor.created_at_ms);
+        let before_id = req
+            .before
+            .as_ref()
+            .map(|cursor| cursor.inbox_item_id.as_str());
+        self.host_db.with_tx(|conn| {
+            let high_water_seq = query_high_water_seq(conn)?;
+            let unread_count = unread_count(
+                conn,
+                workspace_filter,
+                req.include_resolved,
+                req.global_notifications,
+            )?;
             let mut stmt = conn.prepare(
                 "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
                         source_kind, source_id, severity, title, body,
@@ -402,25 +501,105 @@ impl InboxManager {
                  WHERE (?1 = 1 OR resolved_at_ms IS NULL)
                    AND (?2 = 0 OR read_at_ms IS NULL)
                    AND (?3 = '' OR workspace_id = ?3)
-                 ORDER BY updated_at_ms DESC, created_at_ms DESC
-                 LIMIT ?4",
+                   AND (?4 IS NULL OR (created_at_ms, inbox_item_id) < (?4, ?5))
+                   AND (source_kind IN (SELECT value FROM json_each(?7))) != ?8
+                 ORDER BY created_at_ms DESC, inbox_item_id DESC
+                 LIMIT ?6",
             )?;
             let mut rows = stmt.query(params![
                 i64::from(req.include_resolved),
                 i64::from(req.unread_only),
                 workspace_filter,
-                limit
+                before_date,
+                before_id,
+                limit + 1,
+                serde_json::to_string(AGENT_SOURCES)?,
+                req.global_notifications,
             ])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
                 out.push(row_to_inbox_item(row)?);
             }
-            Ok(out)
-        })?;
+            let next_page = if out.len() > limit as usize {
+                out.pop();
+                out.last().map(|item| InboxPageCursor {
+                    created_at_ms: item.created_at_ms,
+                    inbox_item_id: item.inbox_item_id.clone(),
+                })
+            } else {
+                None
+            };
+            Ok(ListInboxResponse {
+                items: out,
+                high_water_seq,
+                unread_count,
+                next_page,
+            })
+        })
+    }
 
-        Ok(ListInboxResponse {
-            items,
-            high_water_seq,
+    pub fn list_agent_sessions(&self) -> Result<ListAgentSessionsResponse, HostError> {
+        let mut sessions = Vec::new();
+        for workspace in self.workspaces.scan_workspaces()?.opened {
+            let workspace_id = workspace.workspace_id();
+            let rows = workspace.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT COALESCE(c.task_id, ''), c.conversation_id, c.title, a.attempt_id,
+                            a.status, wr.provider_instance_id, wr.model, a.locked_repos_json,
+                            a.created_at_ms
+                     FROM attempts a
+                     JOIN work_requests wr ON wr.request_id = a.request_id
+                     JOIN conversations c ON c.conversation_id = wr.conversation_id
+                     WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+                )?;
+                Ok(stmt.query_map([], |row| {
+                    let repos: String = row.get(7)?;
+                    Ok(AgentSession {
+                        workspace_id: workspace_id.to_owned(),
+                        task_id: row.get(0)?,
+                        conversation_id: row.get(1)?,
+                        title: row.get(2)?,
+                        attempt_id: row.get(3)?,
+                        status: row.get(4)?,
+                        provider_instance_id: row.get(5)?,
+                        model: row.get(6)?,
+                        locked_repos: serde_json::from_str(&repos).unwrap_or_default(),
+                        created_at_ms: row.get(8)?,
+                    })
+                })?.collect::<Result<Vec<_>, _>>()?)
+            });
+            match rows {
+                Ok(mut rows) => sessions.append(&mut rows),
+                Err(error) => {
+                    eprintln!("Agent sessions query skipped workspace '{workspace_id}': {error}")
+                }
+            }
+        }
+        sessions.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then(a.attempt_id.cmp(&b.attempt_id))
+        });
+        let attention = self.host_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                        source_kind, source_id, severity, title, body,
+                        read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+                 FROM inbox_items
+                 WHERE resolved_at_ms IS NULL AND source_kind != ?1
+                   AND source_kind IN (SELECT value FROM json_each(?2))
+                 ORDER BY created_at_ms DESC, inbox_item_id DESC",
+            )?;
+            Ok(stmt
+                .query_map(
+                    params![COMPLETION_SOURCE, serde_json::to_string(AGENT_SOURCES)?],
+                    row_to_inbox_item,
+                )?
+                .collect::<Result<Vec<_>, _>>()?)
+        })?;
+        Ok(ListAgentSessionsResponse {
+            sessions,
+            attention,
         })
     }
 
@@ -455,12 +634,6 @@ impl InboxManager {
                      WHERE inbox_item_id = ?3",
                     params![read_at, now, inbox_item_id],
                 )?;
-                let evt = append_stream_event(
-                    tx,
-                    INBOX_SCOPE,
-                    "inbox_item_updated",
-                    &json!({ "inbox_item_id": inbox_item_id, "read": req.read }),
-                )?;
                 insert_receipt(
                     tx,
                     command_id,
@@ -471,6 +644,7 @@ impl InboxManager {
                 let item = load_inbox_item(tx, inbox_item_id)?.ok_or_else(|| {
                     HostError::NotFound(format!("inbox item '{inbox_item_id}' was not found"))
                 })?;
+                let evt = append_item_event(tx, "inbox_item_updated", &item)?;
                 Ok((item, Some(evt)))
             },
             |(_, evt)| {
@@ -502,7 +676,7 @@ impl InboxManager {
             |tx| {
                 let now = now_ms();
                 let inbox_item_id = format!("inb-{}", Uuid::new_v4());
-                tx.execute(
+                let changed = tx.execute(
                     "INSERT INTO inbox_items (
                          inbox_item_id, workspace_id, task_id, conversation_id,
                          source_kind, source_id, severity, title, body,
@@ -515,7 +689,8 @@ impl InboxManager {
                          title = excluded.title,
                          body = excluded.body,
                          resolved_at_ms = NULL,
-                         updated_at_ms = excluded.updated_at_ms",
+                         updated_at_ms = excluded.updated_at_ms
+                     WHERE excluded.source_kind != 'attempt_completion'",
                     params![
                         inbox_item_id,
                         workspace_id,
@@ -529,24 +704,16 @@ impl InboxManager {
                         now
                     ],
                 )?;
-                let evt = append_stream_event(
-                    tx,
-                    INBOX_SCOPE,
-                    "inbox_item_upserted",
-                    &json!({
-                        "workspace_id": workspace_id,
-                        "task_id": task_id,
-                        "conversation_id": conversation_id,
-                        "source_kind": source_kind,
-                        "source_id": source_id,
-                        "severity": severity,
-                        "title": title,
-                    }),
-                )?;
-                Ok(evt)
+                if changed == 0 {
+                    return Ok(None);
+                }
+                let item = load_inbox_source(tx, workspace_id, source_kind, source_id)?;
+                Ok(Some(append_item_event(tx, "inbox_item_upserted", &item)?))
             },
             |evt| {
-                self.events.publish_host(evt.clone());
+                if let Some(evt) = evt {
+                    self.events.publish_host(evt.clone());
+                }
                 Ok(())
             },
         )?;
@@ -573,16 +740,8 @@ impl InboxManager {
                     params![now, workspace_id, source_kind, source_id],
                 )?;
                 if updated > 0 {
-                    Ok(Some(append_stream_event(
-                        tx,
-                        INBOX_SCOPE,
-                        "inbox_item_resolved",
-                        &json!({
-                            "workspace_id": workspace_id,
-                            "source_kind": source_kind,
-                            "source_id": source_id,
-                        }),
-                    )?))
+                    let item = load_inbox_source(tx, workspace_id, source_kind, source_id)?;
+                    Ok(Some(append_item_event(tx, "inbox_item_resolved", &item)?))
                 } else {
                     Ok(None)
                 }
@@ -619,8 +778,8 @@ impl InboxManager {
                 if updated > 0 {
                     Ok(Some(append_stream_event(
                         tx,
-                        INBOX_SCOPE,
-                        "inbox_item_resolved",
+                        inbox_scope(!AGENT_SOURCES.contains(&source_kind)),
+                        "inbox_conversation_resolved",
                         &json!({
                             "workspace_id": workspace_id,
                             "conversation_id": conversation_id,
@@ -644,10 +803,12 @@ impl InboxManager {
 
     pub fn subscribe(
         &self,
-        after_seq: i64,
+        request: SubscribeInboxRequest,
     ) -> Result<ReceiverStream<Result<EventEnvelope, Status>>, HostError> {
+        let after_seq = request.after_seq;
+        let scope = inbox_scope(request.global_notifications);
         let mut live_rx = self.events.subscribe_host();
-        let (resnapshot_required, replay) = self.host_db.replay_events(INBOX_SCOPE, after_seq)?;
+        let (resnapshot_required, replay) = self.host_db.replay_events(scope, after_seq)?;
         let (tx, rx) = mpsc::channel(256);
 
         tokio::spawn(async move {
@@ -655,7 +816,7 @@ impl InboxManager {
                 let _ = tx
                     .send(Ok(EventEnvelope {
                         seq: 0,
-                        scope: INBOX_SCOPE.to_owned(),
+                        scope: scope.to_owned(),
                         kind: "resnapshot".to_owned(),
                         payload_json: "{\"reason\":\"cursor_pruned\"}".to_owned(),
                         resnapshot_required: true,
@@ -675,9 +836,13 @@ impl InboxManager {
             }
 
             loop {
-                match live_rx.recv().await {
+                let incoming = tokio::select! {
+                    incoming = live_rx.recv() => incoming,
+                    () = tx.closed() => break,
+                };
+                match incoming {
                     Ok(evt) => {
-                        if !scope_matches(INBOX_SCOPE, &evt.scope) {
+                        if !scope_matches(scope, &evt.scope) {
                             continue;
                         }
                         if evt.seq > 0 {
@@ -694,7 +859,7 @@ impl InboxManager {
                         let _ = tx
                             .send(Ok(EventEnvelope {
                                 seq: 0,
-                                scope: INBOX_SCOPE.to_owned(),
+                                scope: scope.to_owned(),
                                 kind: "resnapshot".to_owned(),
                                 payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
                                 resnapshot_required: true,
@@ -711,6 +876,75 @@ impl InboxManager {
     }
 }
 
+fn unread_count(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    include_resolved: bool,
+    global_notifications: bool,
+) -> Result<i64, HostError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM inbox_items
+         WHERE read_at_ms IS NULL
+           AND (?1 OR resolved_at_ms IS NULL)
+           AND (?2 = '' OR workspace_id = ?2)
+           AND (source_kind IN (SELECT value FROM json_each(?3))) != ?4",
+        params![
+            include_resolved,
+            workspace_id,
+            serde_json::to_string(AGENT_SOURCES)?,
+            global_notifications
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+fn load_inbox_source(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    source_kind: &str,
+    source_id: &str,
+) -> Result<InboxItem, HostError> {
+    Ok(tx.query_row(
+        "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                source_kind, source_id, severity, title, body,
+                read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+         FROM inbox_items WHERE workspace_id = ?1 AND source_kind = ?2 AND source_id = ?3",
+        params![workspace_id, source_kind, source_id],
+        row_to_inbox_item,
+    )?)
+}
+
+fn append_item_event(
+    tx: &Transaction<'_>,
+    kind: &str,
+    item: &InboxItem,
+) -> Result<EventEnvelope, HostError> {
+    let global_notifications = !AGENT_SOURCES.contains(&item.source_kind.as_str());
+    append_stream_event(
+        tx,
+        inbox_scope(global_notifications),
+        kind,
+        &json!({
+            "unreadCount": unread_count(tx, "", true, global_notifications)?,
+            "item": {
+                "inboxItemId": item.inbox_item_id,
+                "workspaceId": item.workspace_id,
+                "taskId": item.task_id,
+                "conversationId": item.conversation_id,
+                "sourceKind": item.source_kind,
+                "sourceId": item.source_id,
+                "severity": item.severity,
+                "title": item.title,
+                "body": item.body,
+                "readAtMs": item.read_at_ms,
+                "resolvedAtMs": item.resolved_at_ms,
+                "createdAtMs": item.created_at_ms,
+                "updatedAtMs": item.updated_at_ms,
+            },
+        }),
+    )
+}
+
 pub fn resolve_for_workspace_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -719,13 +953,14 @@ pub fn resolve_for_workspace_in_tx(
     let updated = tx.execute(
         "UPDATE inbox_items
          SET resolved_at_ms = ?1, updated_at_ms = ?1
-         WHERE workspace_id = ?2 AND resolved_at_ms IS NULL",
-        params![now, workspace_id],
+         WHERE workspace_id = ?2 AND resolved_at_ms IS NULL
+           AND source_kind IN (SELECT value FROM json_each(?3))",
+        params![now, workspace_id, serde_json::to_string(AGENT_SOURCES)?],
     )?;
     if updated > 0 {
         Ok(Some(append_stream_event(
             tx,
-            INBOX_SCOPE,
+            AGENT_INBOX_SCOPE,
             "inbox_workspace_resolved",
             &json!({ "workspace_id": workspace_id, "count": updated }),
         )?))
@@ -743,13 +978,19 @@ pub fn resolve_for_task_in_tx(
     let updated = tx.execute(
         "UPDATE inbox_items
          SET resolved_at_ms = ?1, updated_at_ms = ?1
-         WHERE workspace_id = ?2 AND task_id = ?3 AND resolved_at_ms IS NULL",
-        params![now, workspace_id, task_id],
+         WHERE workspace_id = ?2 AND task_id = ?3 AND resolved_at_ms IS NULL
+           AND source_kind IN (SELECT value FROM json_each(?4))",
+        params![
+            now,
+            workspace_id,
+            task_id,
+            serde_json::to_string(AGENT_SOURCES)?
+        ],
     )?;
     if updated > 0 {
         Ok(Some(append_stream_event(
             tx,
-            INBOX_SCOPE,
+            AGENT_INBOX_SCOPE,
             "inbox_task_resolved",
             &json!({ "workspace_id": workspace_id, "task_id": task_id, "count": updated }),
         )?))

@@ -56,7 +56,7 @@ This document specifies how workspace conversations (`workspace_chat`, `task_mai
 ### 4.1 Inside `task_main`
 1. **Delegated Child Card:** Shows child title/prompt summary, target repo lock(s) (if any), provider/model badge, live status dot, and 1-click **Open thread**.
 2. **Child Completion Card:** Compact summary returned by a finished `task_child`, linked to the child conversation and its checkpoint diff (`+142 -18`).
-3. **Blocker / Approval Card (Amber Accent):** Surfaces child blockers or pending approvals inline with **Jump to child thread** (and mirrors to the Inbox).
+3. **Blocker / Approval Card (Amber Accent):** Surfaces child blockers or pending approvals inline with **Jump to child thread** (and mirrors to the header’s **Agents** menu).
 4. **Review Summary Card:** Links to a `task_review` thread with pinned commit short SHA (`@ a1b2c3d`) and a 1-click **Address findings in Main** action.
 
 ### 4.2 Inside `task_child`

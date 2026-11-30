@@ -31,7 +31,9 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    LinkTaskPullRequestRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
+    InboxItem, InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest,
+    ListInboxRequest, MarkInboxReadRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+    UnlinkTaskPullRequestRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -451,6 +453,31 @@ pub struct EventSubscription {
     task: Option<Spawned<()>>,
 }
 
+impl EventSubscription {
+    fn from_stream(
+        mut stream: impl tokio_stream::Stream<Item = Result<EventEnvelope, String>>
+        + Unpin
+        + Send
+        + 'static,
+        on_event: Callback<EventEnvelopeDto>,
+        on_error: Callback<String>,
+    ) -> Self {
+        let task = spawn(async move {
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(env) => on_event.post(event_to_dto(env)),
+                    Err(error) => {
+                        on_error.post(error);
+                        return;
+                    }
+                }
+            }
+            on_error.post("stream_closed".to_owned());
+        });
+        Self { task: Some(task) }
+    }
+}
+
 #[class]
 impl EventSubscription {
     /// Cancels the active host event stream subscription.
@@ -458,6 +485,212 @@ impl EventSubscription {
         if let Some(task) = self.task.take() {
             task.cancel();
         }
+    }
+}
+
+#[derive(JsObject)]
+pub struct InboxItemDto {
+    pub inbox_item_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub conversation_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub read_at_ms: i64,
+    pub resolved_at_ms: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<InboxItem> for InboxItemDto {
+    fn from(item: InboxItem) -> Self {
+        Self {
+            inbox_item_id: item.inbox_item_id,
+            workspace_id: item.workspace_id,
+            task_id: item.task_id,
+            conversation_id: item.conversation_id,
+            source_kind: item.source_kind,
+            source_id: item.source_id,
+            severity: item.severity,
+            title: item.title,
+            body: item.body,
+            read_at_ms: item.read_at_ms,
+            resolved_at_ms: item.resolved_at_ms,
+            created_at_ms: item.created_at_ms,
+            updated_at_ms: item.updated_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct InboxCursorDto {
+    pub created_at_ms: i64,
+    pub inbox_item_id: String,
+}
+
+#[derive(JsObject)]
+pub struct InboxPageDto {
+    pub items: Vec<InboxItemDto>,
+    pub unread_count: i64,
+    pub high_water_seq: i64,
+    pub next_page: Option<InboxCursorDto>,
+}
+
+#[derive(JsObject)]
+pub struct AgentSessionDto {
+    pub workspace_id: String,
+    pub task_id: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub attempt_id: String,
+    pub status: String,
+    pub provider_instance_id: String,
+    pub model: String,
+    pub locked_repos: Vec<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct AgentSessionsDto {
+    pub sessions: Vec<AgentSessionDto>,
+    pub attention: Vec<InboxItemDto>,
+}
+
+fn inbox_rpc_error(error: tonic::Status) -> String {
+    if error.code() == tonic::Code::Unimplemented {
+        return "This Devcroft Next host is out of date. Restart the host and reopen the app."
+            .to_owned();
+    }
+    if error.message().is_empty() {
+        return error.code().description().to_owned();
+    }
+    error.message().to_owned()
+}
+
+/// Global notifications and workspace-independent agent activity.
+#[module]
+pub struct InboxHost;
+
+#[module]
+impl InboxHost {
+    /// Reads a page of Inbox history together with the unread count and replay cursor.
+    pub async fn list(
+        global_notifications: bool,
+        before: Option<InboxCursorDto>,
+    ) -> Result<InboxPageDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .inbox_service()
+                .list_inbox_feed(ListInboxRequest {
+                    include_resolved: true,
+                    limit: 40,
+                    global_notifications,
+                    before: before.map(|cursor| InboxPageCursor {
+                        created_at_ms: cursor.created_at_ms,
+                        inbox_item_id: cursor.inbox_item_id,
+                    }),
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(inbox_rpc_error)
+        })
+        .await?;
+        Ok(InboxPageDto {
+            items: response.items.into_iter().map(InboxItemDto::from).collect(),
+            unread_count: response.unread_count,
+            high_water_seq: response.high_water_seq,
+            next_page: response.next_page.map(|cursor| InboxCursorDto {
+                created_at_ms: cursor.created_at_ms,
+                inbox_item_id: cursor.inbox_item_id,
+            }),
+        })
+    }
+
+    /// Loads in-flight attempts and unresolved attention across all workspaces.
+    pub async fn list_agent_sessions() -> Result<AgentSessionsDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .inbox_service()
+                .list_agent_sessions(ListAgentSessionsRequest {})
+                .await
+                .map(|r| r.into_inner())
+                .map_err(inbox_rpc_error)
+        })
+        .await?;
+        Ok(AgentSessionsDto {
+            sessions: response
+                .sessions
+                .into_iter()
+                .map(|session| AgentSessionDto {
+                    workspace_id: session.workspace_id,
+                    task_id: session.task_id,
+                    conversation_id: session.conversation_id,
+                    title: session.title,
+                    attempt_id: session.attempt_id,
+                    status: session.status,
+                    provider_instance_id: session.provider_instance_id,
+                    model: session.model,
+                    locked_repos: session.locked_repos,
+                    created_at_ms: session.created_at_ms,
+                })
+                .collect(),
+            attention: response
+                .attention
+                .into_iter()
+                .map(InboxItemDto::from)
+                .collect(),
+        })
+    }
+
+    /// Persists the read flag independently of the item's resolution state.
+    pub async fn mark_read(
+        command_id: String,
+        inbox_item_id: String,
+        read: bool,
+    ) -> Result<InboxItemDto, String> {
+        call_host(move |client| async move {
+            client
+                .inbox_service()
+                .mark_inbox_read(MarkInboxReadRequest {
+                    command_id,
+                    inbox_item_id,
+                    read,
+                })
+                .await
+                .map(|r| r.into_inner().into())
+                .map_err(inbox_rpc_error)
+        })
+        .await
+    }
+
+    /// Replays changes after the snapshot cursor and continues streaming live updates.
+    pub async fn subscribe(
+        global_notifications: bool,
+        after_seq: i64,
+        on_event: Callback<EventEnvelopeDto>,
+        on_error: Callback<String>,
+    ) -> Result<EventSubscription, String> {
+        let stream = call_host(move |client| async move {
+            client
+                .inbox_service()
+                .subscribe_inbox_feed(SubscribeInboxRequest {
+                    global_notifications,
+                    after_seq,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(inbox_rpc_error)
+        })
+        .await?;
+        Ok(EventSubscription::from_stream(
+            stream.map(|event| event.map_err(inbox_rpc_error)),
+            on_event,
+            on_error,
+        ))
     }
 }
 
@@ -1260,7 +1493,7 @@ impl ThreadHost {
         on_event: Callback<EventEnvelopeDto>,
         on_error: Callback<String>,
     ) -> Result<EventSubscription, String> {
-        let mut stream = background(async move {
+        let stream = background(async move {
             let client = client_async().await?;
             client
                 .thread_service()
@@ -1277,24 +1510,11 @@ impl ThreadHost {
         .await
         .map_err(|e| format!("worker: {e}"))??;
 
-        let task = spawn(async move {
-            let mut reported_error = false;
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(env) => on_event.post(event_to_dto(env)),
-                    Err(status) => {
-                        reported_error = true;
-                        on_error.post(status.message().to_owned());
-                        break;
-                    }
-                }
-            }
-            if !reported_error {
-                on_error.post("stream_closed".to_owned());
-            }
-        });
-
-        Ok(EventSubscription { task: Some(task) })
+        Ok(EventSubscription::from_stream(
+            stream.map(|event| event.map_err(|e| e.message().to_owned())),
+            on_event,
+            on_error,
+        ))
     }
 }
 

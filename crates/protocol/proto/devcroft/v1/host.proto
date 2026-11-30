@@ -196,11 +196,20 @@ message ListInboxRequest {
   bool include_resolved = 2;
   string workspace_id = 3;
   int32 limit = 4;
+  InboxPageCursor before = 5;
+  bool global_notifications = 6;
+}
+
+message InboxPageCursor {
+  int64 created_at_ms = 1;
+  string inbox_item_id = 2;
 }
 
 message ListInboxResponse {
   repeated InboxItem items = 1;
   int64 high_water_seq = 2;
+  int64 unread_count = 3;
+  InboxPageCursor next_page = 4;
 }
 
 message MarkInboxReadRequest {
@@ -211,6 +220,27 @@ message MarkInboxReadRequest {
 
 message SubscribeInboxRequest {
   int64 after_seq = 1;
+  bool global_notifications = 2;
+}
+
+message ListAgentSessionsRequest {}
+
+message AgentSession {
+  string workspace_id = 1;
+  string task_id = 2;
+  string conversation_id = 3;
+  string title = 4;
+  string attempt_id = 5;
+  string status = 6;
+  string provider_instance_id = 7;
+  string model = 8;
+  repeated string locked_repos = 9;
+  int64 created_at_ms = 10;
+}
+
+message ListAgentSessionsResponse {
+  repeated AgentSession sessions = 1;
+  repeated InboxItem attention = 2;
 }
 
 service HostService {
@@ -231,7 +261,9 @@ service ProfileService {
 }
 
 service InboxService {
-  rpc ListInbox(ListInboxRequest) returns (ListInboxResponse);
+  // Use scoped RPC names so a client never reads an older host’s unfiltered Inbox.
+  rpc ListInboxFeed(ListInboxRequest) returns (ListInboxResponse);
   rpc MarkInboxRead(MarkInboxReadRequest) returns (InboxItem);
-  rpc SubscribeInbox(SubscribeInboxRequest) returns (stream EventEnvelope);
+  rpc SubscribeInboxFeed(SubscribeInboxRequest) returns (stream EventEnvelope);
+  rpc ListAgentSessions(ListAgentSessionsRequest) returns (ListAgentSessionsResponse);
 }

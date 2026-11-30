@@ -31,7 +31,8 @@ Global (Not workspace-scoped)
  ├── General Chats (Lightweight standalone chats scoped to a profile)
  ├── Wiki (Versioned personal knowledge base edited by both human and agents)
  ├── Tools (Everyday utilities: JSON formatter, diff viewer, Base64, etc.)
- └── Inbox (Unified attention & notification center)
+ ├── Agents (Cross-workspace agent sessions and attention)
+ └── Inbox (Cross-workspace notifications)
 ```
 
 ---
@@ -74,7 +75,7 @@ A **Task** is a first-class deliverable scoped to one workspace:
 - **Direct execution by default:** The main thread can explore and implement changes directly with zero coordination overhead—ideal for straightforward single-repo or quick cross-repo work.
 - **On-demand child threads:** When parallel work, specialization, or a different provider/model is helpful (for example, delegating backend work to Codex while Claude works on frontend), either the developer or the main thread can spawn **child threads** with a focused instruction.
 - **Directly interactive & cross-provider capable:** Every child thread is a full conversation—the developer can open it at any time, chat or steer it directly, answer its approvals/questions, and pick any provider, model, or effort level within the workspace's Profile when creating it (model and effort remain adjustable per turn; switching providers in-place on an existing thread follows as a later enhancement).
-- **Async reporting with optional wake-up:** Child threads run asynchronously and post completion summaries or blockers back into the main thread. When the main thread delegates child work for a shared goal, it can automatically wake up once its children finish to verify or continue (bounded so runaway loops never occur), while approvals and blockers always pause for the developer in the UI and Inbox.
+- **Async reporting with optional wake-up:** Child threads run asynchronously and post completion summaries or blockers back into the main thread. When the main thread delegates child work for a shared goal, it can automatically wake up once its children finish to verify or continue (bounded so runaway loops never occur), while approvals and blockers always pause for the developer in the conversation and appear under **Agents**.
 
 #### Per-Repo Write Locking
 - **Parallel across repos, serialized within a repo:** Within a task, only one active thread holds the write lock on a given repository at a time. Different repositories can be edited concurrently; a second write request targeting a busy repository queues visibly and starts once the lock is released.
@@ -141,8 +142,10 @@ Devcroft provides two clear terminal scopes, both backed by persistent host PTYs
 ### Tools
 - Dedicated, easy-to-discover destination for everyday developer utilities (JSON formatter, diff checker, Base64 encoder/decoder, etc.).
 
-### Inbox
-- Centralized notification feed alerting the developer when agent work finishes, an approval or question is waiting, a child thread hits a blocker, or a watched PR changes state.
+### Header activity
+- The right side of the header shows **Terminal**, **Quick Switcher**, **Agents**, and **Inbox** in that order.
+- **Agents** shows running and completed sessions across workspaces, with blocked and live counts in the header. It surfaces approvals, questions, and blockers and links directly to the conversation that needs attention.
+- **Global Inbox** shows non-agent notifications across workspaces, such as activity on watched PRs. Its unread count covers those notifications.
 
 ---
 

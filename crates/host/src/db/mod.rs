@@ -21,6 +21,8 @@ pub use workspace_db::{AttemptCheckpointRow, TaskRepoRow, WorkspaceDb};
 
 pub const WORKSPACE_CREATION_MARKER: &str = ".devcroft-workspace-creation";
 pub const WORKSPACE_DB_FILE: &str = "workspace.db";
+pub(crate) const AGENT_SESSIONS_CHANGED: &str = "agent_sessions_changed";
+pub(crate) const AGENT_INBOX_SCOPE: &str = "inbox";
 
 pub fn open_sqlite(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -189,7 +191,7 @@ pub fn scope_matches(subscribed_scope: &str, event_scope: &str) -> bool {
 
 /// Shared live event bus connecting every durable `stream_events` producer
 /// (`ProfileManager`, `WorkspaceManager`, `InboxManager`, `ThreadManager`)
-/// to active `SubscribeEvents` and `SubscribeInbox` subscribers.
+/// to active `SubscribeEvents` and `SubscribeInboxFeed` subscribers.
 pub struct EventBus {
     host_tx: broadcast::Sender<EventEnvelope>,
     workspace_txs: Mutex<HashMap<String, broadcast::Sender<EventEnvelope>>>,
@@ -209,6 +211,25 @@ impl EventBus {
     }
 
     pub fn publish_workspace(&self, workspace_id: &str, event: EventEnvelope) {
+        if matches!(
+            event.kind.as_str(),
+            "attempt_started"
+                | "attempt_acknowledged"
+                | "attempt_cancelling"
+                | "attempt_uncertain"
+                | "attempt_settled"
+                | "runtime_request_created"
+                | "runtime_request_answered"
+                | "task_repo_locks_changed"
+        ) {
+            self.publish_host(EventEnvelope {
+                seq: 0,
+                scope: AGENT_INBOX_SCOPE.to_owned(),
+                kind: AGENT_SESSIONS_CHANGED.to_owned(),
+                payload_json: "{}".to_owned(),
+                resnapshot_required: false,
+            });
+        }
         let sender = self.workspace_sender(workspace_id);
         let _ = sender.send(event);
     }

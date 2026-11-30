@@ -9,6 +9,8 @@ import type {
   TimelineItemDto,
   DataDirectoryInfoDto,
   EventEnvelopeDto,
+  InboxCursorDto,
+  InboxItemDto,
   ProfileDto,
   ProviderModelsResultDto,
   TaskDiffResultDto,
@@ -518,6 +520,9 @@ function buildNativeMocks(state: MockState) {
   return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
   };
   return {
+    "InboxHost.list": async () => ({ items: [], unreadCount: 0, highWaterSeq: 0 }),
+    "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
+    "InboxHost.subscribe": async () => ({ close: () => {} }),
     "HostBridge.connect": async () => {
       record("HostBridge.connect", []);
       return {
@@ -1375,6 +1380,133 @@ test("connects to host, renders task main with fixed provider pill, approval car
 
   await app.press("label:Cancel active run");
   expect(state.calls.some((c) => c.name === "ThreadHost.cancelAttempt")).toBe(true);
+});
+
+test("shows the host restart message when either Inbox feed is unavailable", async () => {
+  const state = createFixtureState();
+  const message = "This Devcroft Next host is out of date. Restart the host and reopen the app.";
+  const mocks = {
+    ...buildNativeMocks(state),
+    "InboxHost.list": async () => { throw new Error(message); },
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
+  });
+  await app.waitFor("Architecture exploration");
+  await app.press("label:Agents");
+  await app.waitFor(message);
+  expect(app.shows("No agent sessions")).toBe(false);
+  await app.press("label:Inbox");
+  await app.waitFor("Global Inbox");
+  await app.waitFor(message);
+  expect(app.shows("No notifications")).toBe(false);
+});
+
+test("separates global notifications and agent sessions, orders the header, and routes agent actions", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  const task = state.tasks["task-1"];
+  const taskSnapshot = state.conversations["conv-task-1"];
+  const request = taskSnapshot.pendingRequests[0];
+  const second = {
+    ...first,
+    summary: { ...first.summary, workspaceId: "ws-inbox", name: "Inbox destination" },
+    tasks: [{ ...task.summary, workspaceId: "ws-inbox" }],
+    workspaceChats: [],
+  };
+  first.tasks = [];
+  state.workspaces.push(second);
+  task.summary = second.tasks[0];
+  taskSnapshot.summary.workspaceId = "ws-inbox";
+  taskSnapshot.pendingRequests.unshift({ ...request, runtimeRequestId: "rr-other", title: "Other approval" });
+  const approval: InboxItemDto = {
+    inboxItemId: "inb-approval", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    sourceKind: "runtime_request", sourceId: request.runtimeRequestId, severity: "attention",
+    title: "Approve workspace test run", body: request.detail, readAtMs: 0, resolvedAtMs: 0,
+    createdAtMs: 20, updatedAtMs: 20,
+  };
+  const history: InboxItemDto = {
+    ...approval, inboxItemId: "inb-history", sourceKind: "attempt_completion", conversationId: "removed", title: "Previous run",
+    readAtMs: 12, resolvedAtMs: 12, createdAtMs: 10, updatedAtMs: 12,
+  };
+  const older = { createdAtMs: 20, inboxItemId: "inb-approval" };
+  let committed = approval;
+  const completion: InboxItemDto = {
+    ...approval, inboxItemId: "inb-completion", sourceKind: "attempt_completion", sourceId: "att-1",
+    title: "Turn completed", body: "The result is ready.", createdAtMs: 19, updatedAtMs: 19, readAtMs: 19,
+  };
+  const notification = {
+    ...approval, inboxItemId: "inb-pr", sourceKind: "pull_request_check", conversationId: "",
+    title: "PR checks passed",
+  };
+  const running = {
+    workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1", title: "Run workspace checks",
+    attemptId: "att-other", status: "running", providerInstanceId: "codex", model: "gpt-6",
+    lockedRepos: ["api"], createdAtMs: 25,
+  };
+  let agentSubscriptions = 0;
+  const mocks = {
+    ...buildNativeMocks(state),
+    "InboxHost.list": async (global: boolean, before?: InboxCursorDto) => global
+      ? { items: [notification], unreadCount: 1, highWaterSeq: 5 }
+      : { items: before ? [history] : [committed, completion], unreadCount: committed.readAtMs ? 0 : 1,
+        highWaterSeq: 5, nextPage: before ? undefined : older },
+    "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed] }),
+    "InboxHost.subscribe": async (global: boolean, cursor: number) => {
+      state.calls.push({ name: "InboxHost.subscribe", args: [global, cursor] });
+      if (!global && ++agentSubscriptions === 1) throw new Error("Fixture host disconnected");
+      return { close: () => {} };
+    },
+    "InboxHost.markRead": async (_command: string, id: string, read: boolean) => {
+      expect(id).toBe(approval.inboxItemId);
+      expect(read).toBe(true);
+      committed = { ...approval, readAtMs: 30, updatedAtMs: 30 };
+      return committed;
+    },
+    "ContentHost.listArtifacts": async () => [],
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
+  });
+  await app.waitFor("Architecture exploration");
+  await app.waitFor("label:Agents");
+  const positions = ["Open terminal", "Quick Switcher", "Agents", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  await app.press("label:Inbox");
+  await app.waitFor("PR checks passed");
+  expect(app.shows("Approve workspace test run")).toBe(false);
+  expect(app.shows("Run workspace checks")).toBe(false);
+  expect(app.shows("Turn completed")).toBe(false);
+
+  await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
+  expect(state.calls.filter((call) => call.name === "InboxHost.subscribe" && call.args[0] === false)
+    .map((call) => call.args[1])).toEqual([5, 5]);
+  await app.press("label:Agents");
+  await app.waitFor("label:Jump to thread: Approve workspace test run");
+  expect(app.shows("PR checks passed")).toBe(false);
+  await app.press("label:Inbox");
+  await app.waitFor("PR checks passed");
+  expect(app.shows("Approve workspace test run")).toBe(false);
+  await app.press("label:Agents");
+  await app.press("label:Running agent sessions");
+  await app.waitFor("label:Stop Run workspace checks");
+  expect(app.shows("Approve workspace test run")).toBe(false);
+  await app.press("label:Stop Run workspace checks");
+  await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.cancelAttempt" &&
+    call.args[1] === "ws-inbox" && call.args[3] === "att-other"));
+  await app.press("label:Completed agent sessions");
+  await app.press("label:Load older agent sessions");
+  await app.waitFor("label:Jump to thread: Previous run");
+  await app.press("label:Blocked agent sessions");
+  await app.press("label:Jump to thread: Approve workspace test run");
+  await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
+  expect(committed.readAtMs).toBe(30);
+
+  await app.press("label:Agents");
+  await app.press("label:Completed agent sessions");
+  await app.press("label:Jump to thread: Turn completed");
+  await app.waitFor("id:inbox-conversation-target >> text:Adding token bucket limiter in src/limiter.rs.");
+  expect(app.shows("The result is ready.")).toBe(false);
 });
 
 test("creates a task from a chat draft card and reopens it with source and drift disclosures", async () => {

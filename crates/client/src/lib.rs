@@ -242,6 +242,14 @@ pub fn stop(paths: &Paths) -> Result<Option<HostInfo>> {
     run_blocking(stop_async(paths))
 }
 
+pub fn restart(paths: &Paths) -> Result<HostInfo> {
+    run_blocking(async {
+        stop_async(paths).await?;
+        let (_, info) = connect_or_start_async(paths).await?;
+        Ok(info)
+    })
+}
+
 pub fn connect_or_start() -> Result<HostInfo> {
     let paths = Paths::from_environment()?;
     let (_, info) = run_blocking(connect_or_start_async(&paths))?;

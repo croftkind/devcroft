@@ -49,7 +49,7 @@ use crate::{
         append_stream_event, insert_receipt, lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
-    inbox::InboxManager,
+    inbox::{COMPLETION_SOURCE, COMPLETION_TITLE, InboxManager},
     mcp::{DEFAULT_MCP_DRAIN_TIMEOUT, McpAttemptContext, McpServer},
     profiles::ProfileManager,
     threads::{
@@ -1054,13 +1054,11 @@ impl Orchestrator {
             return load_enqueue_receipt_response(&ws_db, &receipt_json);
         }
 
-        // A direct user prompt in a conversation resolves any prior `wake_limit_reached` Inbox
-        // notices for that conversation (matching startup Inbox reconciliation).
-        let _ = self.inbox.resolve_conversation_source_kind(
-            &ws_id,
-            &conversation_id,
-            "wake_limit_reached",
-        );
+        for source_kind in ["wake_limit_reached", "child_blocker"] {
+            let _ =
+                self.inbox
+                    .resolve_conversation_source_kind(&ws_id, &conversation_id, source_kind);
+        }
 
         // Immediately attempt admission for this conversation (progressing older queued work if
         // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
@@ -8600,7 +8598,7 @@ fn finalize_and_commit_attempt_settlement(
                     params![outcome.status_str(), now, request_id],
                 )?;
 
-                let inbox_upserts = settle_delegation_in_tx(
+                let mut inbox_upserts = settle_delegation_in_tx(
                     tx,
                     ws_id,
                     task_id,
@@ -8613,6 +8611,18 @@ fn finalize_and_commit_attempt_settlement(
                     true,
                     &mut evts,
                 )?;
+                if outcome.is_clean_completion() {
+                    inbox_upserts.push(PendingInboxUpsert {
+                        workspace_id: ws_id.to_owned(),
+                        task_id: task_id.unwrap_or_default().to_owned(),
+                        conversation_id: conversation_id.to_owned(),
+                        source_kind: COMPLETION_SOURCE,
+                        source_id: attempt_id.to_owned(),
+                        severity: "info",
+                        title: COMPLETION_TITLE.to_owned(),
+                        body: summary_text.clone(),
+                    });
+                }
 
                 if let Some((_, Some(parent_conv_id), review_title, pinned_refs_json)) = &review_meta
                 {

@@ -15,7 +15,7 @@ linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:011
 linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3" }
 
 [tasks.dev]
-description = "Run the Devcroft Next desktop demo"
+description = "Build and restart the preview host, then run the desktop"
 run = "./scripts/preview.sh dev"
 
 [tasks.package-preview]

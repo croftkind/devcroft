@@ -26,6 +26,8 @@ case "${1:-}" in
   dev)
     cargo build --locked -p devcroft-next-host
     cd desktop
+    export DEVCROFT_NEXT_HOST="$root/target/debug/devcroft-next-host"
+    "$DEVCROFT_NEXT_HOST" restart
     exec "$nsh" run --target "$platform"
     ;;
   package)

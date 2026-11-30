@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use devcroft_next_client::{Paths, probe, stop};
+use devcroft_next_client::{Paths, probe, restart, stop};
 use devcroft_next_host::server;
 
 fn main() {
@@ -38,6 +38,11 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("usage: devcroft-next-host serve | status --json | stop"),
+        [command] if command == "restart" => {
+            let info = restart(&Paths::from_environment()?)?;
+            println!("Started preview host {}", info.host_id);
+            Ok(())
+        }
+        _ => bail!("usage: devcroft-next-host serve | status --json | stop | restart"),
     }
 }
