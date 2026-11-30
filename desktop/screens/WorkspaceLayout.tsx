@@ -76,6 +76,20 @@ import { Icon, IconButton, StatusDot, WorkspaceMark, workspaceSurfaceClass } fro
 
 type Page = "threads" | "repositories" | "artifacts" | "workspace-settings" | "settings";
 type HeaderDialog = "terminal" | "switcher";
+const timelinePageSize = 100;
+
+function mergeTimeline(older: ConversationSnapshotDto, newer: ConversationSnapshotDto): ConversationSnapshotDto {
+  const items = new Map(older.items.map((item) => [item.itemSeq, item]));
+  for (const item of newer.items) items.set(item.itemSeq, item);
+  const publications = new Map(older.artifactPublications.map((item) => [`${item.artifactId}/${item.rev}`, item]));
+  for (const item of newer.artifactPublications) publications.set(`${item.artifactId}/${item.rev}`, item);
+  return {
+    ...newer,
+    items: [...items.values()].sort((a, b) => a.itemSeq - b.itemSeq),
+    artifactPublications: [...publications.values()].sort((a, b) => a.createdAtMs - b.createdAtMs),
+  };
+}
+
 type ArtifactChatDraft = {
   workspaceId: string;
   profileId: string;
@@ -205,6 +219,7 @@ export function WorkspaceLayout() {
   const activeTaskThreadId = signal<string>("");
   const taskMainSummary = signal<ConversationSummaryDto | null>(null);
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
+  const conversationLoaded = computed(() => activeSnapshot() !== null);
   const chatDrift = signal<WorkspaceChatDriftResultDto | null>(null);
   const taskDriftById = signal<Record<string, RepoDriftDisclosureDto[]>>({});
   const tool = signal<Exclude<TaskTool, "terminal"> | undefined>();
@@ -219,10 +234,20 @@ export function WorkspaceLayout() {
   const enqueueReceipts = new Map<string, { key: string; commandId: string }>();
   const modelSelections = signal<Record<string, ThreadModelSelection>>({});
   const streamingByConv = signal<Record<string, string>>({});
+  const pendingText = new Map<string, string>();
+  let textFrame: number | undefined;
   const toolActivityByConv = signal<Record<string, string>>({});
   const actionBusy = signal(false);
   const actionError = signal("");
   const compact = signal(false);
+
+  const resetStreaming = () => {
+    cancelAnimationFrame(textFrame);
+    textFrame = undefined;
+    pendingText.clear();
+    streamingByConv.set({});
+    toolActivityByConv.set({});
+  };
 
   // --- Shell layout state ---
   const query = signal("");
@@ -427,10 +452,18 @@ export function WorkspaceLayout() {
     const myWsGen = workspaceGen;
     const myConvGen = ++convGen;
     try {
-      const snap = loaded ?? await ThreadHost.getConversation(wsId, "", conversationId, 100, 0);
+      const latest = loaded ?? await ThreadHost.getConversation(wsId, "", conversationId, timelinePageSize, 0);
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId || myConvGen !== convGen) {
         return;
       }
+      const previous = activeSnapshot();
+      const firstLatest = latest.items[0]?.itemSeq;
+      const firstPrevious = previous?.items[0]?.itemSeq;
+      const lastPrevious = previous?.items.at(-1)?.itemSeq;
+      const snap = previous?.summary.conversationId === conversationId && firstLatest !== undefined
+        && firstPrevious !== undefined && lastPrevious !== undefined
+        && firstPrevious < firstLatest && firstLatest <= lastPrevious + 1
+        ? mergeTimeline(previous, latest) : latest;
       activeSnapshot.set(snap);
       if (snap.summary.kind === "task_main") {
         taskMainSummary.set(snap.summary);
@@ -460,6 +493,19 @@ export function WorkspaceLayout() {
         actionError.set(err instanceof Error ? err.message : String(err));
       }
     }
+  };
+
+  const loadEarlierTimeline = async (wsId: string, conversationId: string) => {
+    const current = activeSnapshot();
+    if (activeWorkspaceIdRef !== wsId || current?.summary.conversationId !== conversationId) return;
+    const before = current.items[0]?.itemSeq;
+    if (!before || before <= 1) return;
+    const generation = workspaceGen;
+    const earlier = await ThreadHost.getConversation(wsId, "", conversationId, timelinePageSize, before);
+    const latest = activeSnapshot();
+    if (disposed || generation !== workspaceGen || latest?.summary.conversationId !== conversationId
+      || latest.items[0]?.itemSeq !== before) return;
+    activeSnapshot.set(mergeTimeline(earlier, latest));
   };
 
   const taskContainsConversation = (t: TaskDto, convId: string): boolean => {
@@ -600,6 +646,7 @@ export function WorkspaceLayout() {
     if (env.resnapshotRequired) {
       lastEventSeq = 0;
       reconnectAttempt = 0;
+      resetStreaming();
       resnapshotWorkspace(wsId);
       void subscribeWorkspaceEvents(wsId, 0);
       return;
@@ -621,12 +668,19 @@ export function WorkspaceLayout() {
 
     if (env.kind === "text_delta") {
       try {
-        const payload = JSON.parse(env.payloadJson) as { conversation_id?: string; text?: string };
-        if (payload.conversation_id && payload.text) {
-          streamingByConv.update((prev) => ({
-            ...prev,
-            [payload.conversation_id!]: (prev[payload.conversation_id!] ?? "") + payload.text!,
-          }));
+        const { conversation_id: id, text } = JSON.parse(env.payloadJson);
+        if (typeof id === "string" && id && typeof text === "string" && text) {
+          pendingText.set(id, (pendingText.get(id) ?? "") + text);
+          textFrame ??= requestAnimationFrame(() => {
+            textFrame = undefined;
+            if (!pendingText.size) return;
+            streamingByConv.update((previous) => {
+              const next = { ...previous };
+              for (const [id, delta] of pendingText) next[id] = (previous[id] ?? "") + delta;
+              return next;
+            });
+            pendingText.clear();
+          });
         }
       } catch {
         // Ignore malformed delta payload.
@@ -653,6 +707,7 @@ export function WorkspaceLayout() {
       try {
         const payload = JSON.parse(env.payloadJson) as { conversation_id?: string };
         if (payload.conversation_id) {
+          pendingText.delete(payload.conversation_id);
           batch(() => {
             streamingByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
             toolActivityByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
@@ -742,6 +797,7 @@ export function WorkspaceLayout() {
     reconnectAttempt = 0;
     activeWorkspaceIdRef = ws.summary.workspaceId;
     batch(() => {
+      resetStreaming();
       workspaces.update((list) => [ws.summary, ...list.filter((w) => w.workspaceId !== ws.summary.workspaceId)]);
       activeWorkspace.set(ws);
       activeTask.set(null);
@@ -779,6 +835,7 @@ export function WorkspaceLayout() {
     reconnectAttempt = 0;
     activeWorkspaceIdRef = workspaceId;
     batch(() => {
+      resetStreaming();
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
       diffInitialMode.set(undefined);
@@ -873,6 +930,7 @@ export function WorkspaceLayout() {
   }
   cleanup(() => {
     disposed = true;
+    cancelAnimationFrame(textFrame);
     clearReconnectTimer();
     stopHostEvents?.();
     stopHostStreamError?.();
@@ -1587,76 +1645,79 @@ export function WorkspaceLayout() {
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
   const headerDialogBlur = () => (headerDialog() ? "blur(3px)" : undefined);
 
-  const renderConversation = (
-    workspaceId: string,
-    snap: ConversationSnapshotDto,
-    currentTask: TaskDto | null,
-    sidePane = false,
-  ) => {
-    const convId = snap.summary.conversationId;
-    const profileInstances = activeProfile()?.providerInstances ?? [];
-    const mainTask = currentTask?.mainConversationId === convId ? currentTask : null;
-    const editableTask = mainTask?.summary.cleanupPhase === "active" ? mainTask : null;
+  const ConversationSurface = (props: {
+    workspaceId: string;
+    snapshot: ConversationSnapshotDto;
+    task: TaskDto | null;
+    sidePane?: boolean;
+  }) => {
+    const convId = () => props.snapshot.summary.conversationId;
+    const profileInstances = () => activeProfile()?.providerInstances ?? [];
+    const mainTask = () => props.task?.mainConversationId === convId() ? props.task : null;
+    const editableTask = () => mainTask()?.summary.cleanupPhase === "active" ? mainTask() : null;
     return (
       <WorkspaceConversation
-        snapshot={snap}
-        sidePane={sidePane}
-        instances={profileInstances}
-        selection={currentSelectionForConversation(snap)}
-        draft={drafts()[convId] ?? ""}
-        draftAnchors={draftAnchors()[convId] ?? []}
-        onOpenArtifactAnchor={(anchor) => openArtifact(workspaceId, anchor.artifact_id, anchor.rev, anchor, convId)}
-        onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.rev, undefined, convId)}
+        snapshot={props.snapshot}
+        workspaceId={props.workspaceId}
+        onLoadEarlier={() => loadEarlierTimeline(props.workspaceId, convId())}
+        onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
+        sidePane={props.sidePane}
+        instances={profileInstances()}
+        selection={currentSelectionForConversation(props.snapshot)}
+        draft={drafts()[convId()] ?? ""}
+        draftAnchors={draftAnchors()[convId()] ?? []}
+        onOpenArtifactAnchor={(anchor) => openArtifact(props.workspaceId, anchor.artifact_id, anchor.rev, anchor, convId())}
+        onOpenArtifact={(artifact) => openArtifact(props.workspaceId, artifact.artifactId, artifact.rev, undefined, convId())}
         onRemoveArtifactAnchor={(anchor) => draftAnchors.update((all) => ({
           ...all,
-          [convId]: (all[convId] ?? []).filter((item) => item !== anchor),
+          [convId()]: (all[convId()] ?? []).filter((item) => item !== anchor),
         }))}
         compact={compact()}
-        streamingText={streamingByConv()[convId] ?? ""}
-        toolActivity={toolActivityByConv()[convId] ?? ""}
+        streamingText={streamingByConv()[convId()] ?? ""}
+        toolActivity={toolActivityByConv()[convId()] ?? ""}
         actionBusy={actionBusy()}
         actionError={actionError()}
-        taskRepos={currentTask?.repos}
-        taskDescription={mainTask?.description}
-        onSaveTaskDescription={editableTask ? (value) => saveTaskDescription(workspaceId, editableTask.summary.taskId, value) : undefined}
-        onStartTask={editableTask && editableTask.summary.userState !== "done" && snap.workRequests.length === 0
-          ? () => void startTask(workspaceId, editableTask.summary.taskId, snap)
+        taskRepos={props.task?.repos}
+        taskDescription={mainTask()?.description}
+        onSaveTaskDescription={editableTask() ? (value) => saveTaskDescription(props.workspaceId, editableTask()!.summary.taskId, value) : undefined}
+        onStartTask={editableTask() && editableTask()?.summary.userState !== "done" && props.snapshot.workRequests.length === 0
+          ? () => void startTask(props.workspaceId, editableTask()!.summary.taskId, props.snapshot)
           : undefined}
-        childConversations={currentTask?.childConversations}
-        reviewConversations={currentTask?.reviewConversations}
-        driftDisclosures={currentTask ? taskDriftById()[currentTask.summary.taskId] : undefined}
-        onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId]: value }))}
+        childConversations={props.task?.childConversations}
+        reviewConversations={props.task?.reviewConversations}
+        driftDisclosures={props.task ? taskDriftById()[props.task.summary.taskId] : undefined}
+        onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
         onSubmit={(text) => void sendMessage(text)}
         onCompact={() => compact.update((v) => !v)}
-        onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId]: sel }))}
+        onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
         onCancelAttempt={(attId) => void cancelAttempt(attId)}
         onRetryRequest={(reqId) => void retryRequest(reqId)}
         onResolveUncertain={(attId, res) => void resolveUncertain(attId, res)}
         onAnswerRequest={(reqId, dec, ans) => void answerRequest(reqId, dec, ans)}
-        onCreateTaskFromDraft={(draft) => createTaskFromDraft(workspaceId, convId, draft)}
-        onOpenDraftTask={(taskId) => openDraftTask(workspaceId, taskId)}
-        onRetryCheckouts={currentTask ? () => void retryTaskCheckouts() : undefined}
+        onCreateTaskFromDraft={(draft) => createTaskFromDraft(props.workspaceId, convId(), draft)}
+        onOpenDraftTask={(taskId) => openDraftTask(props.workspaceId, taskId)}
+        onRetryCheckouts={props.task ? () => void retryTaskCheckouts() : undefined}
         onBackToMain={
-          currentTask && snap.summary.kind !== "task_main"
-            ? () => selectTaskConversation(currentTask.mainConversationId)
+          props.task && props.snapshot.summary.kind !== "task_main"
+            ? () => selectTaskConversation(props.task!.mainConversationId)
             : undefined
         }
-        onOpenThread={currentTask ? (targetId) => selectTaskConversation(targetId) : undefined}
-        onOpenCheckpointDiff={currentTask ? (attemptId, repoName) => {
-          if (sidePane) returnToArtifactConversation(true);
+        onOpenThread={props.task ? (targetId) => selectTaskConversation(targetId) : undefined}
+        onOpenCheckpointDiff={props.task ? (attemptId, repoName) => {
+          if (props.sidePane) returnToArtifactConversation(true);
           openCheckpointDiff(attemptId, repoName);
         } : undefined}
         onStartReview={
-          currentTask
+          props.task
             ? (targetRepos) => startReviewDialog.set({ targetRepos })
             : undefined
         }
-        onAddressReviewInMain={currentTask ? (req) => void addressReviewInMain(req) : undefined}
+        onAddressReviewInMain={props.task ? (req) => void addressReviewInMain(req) : undefined}
         onNewChildWithOtherProvider={
-          currentTask && profileInstances.length > 1
+          props.task && profileInstances().length > 1
             ? () =>
                 createChildDialog.set({
-                  preferAlternateProviderId: snap.summary.providerInstanceId || undefined,
+                  preferAlternateProviderId: props.snapshot.summary.providerInstanceId || undefined,
                 })
             : undefined
         }
@@ -1664,45 +1725,47 @@ export function WorkspaceLayout() {
     );
   };
 
-  const renderArtifactThread = () => {
-    const origin = artifactOrigin();
-    const task = artifactTask();
-    const snap = activeSnapshot();
-    if (!origin) return null;
-    const chat = origin.kind === "workspace_chat";
-    const conversationId = chat ? origin.conversationId : activeTaskThreadId() || origin.conversationId;
-    const threads = task ? [
-      { id: task.mainConversationId, label: "Main" },
-      ...task.childConversations.map((conversation) => ({ id: conversation.conversationId, label: conversationTitle(conversation) })),
-      ...task.reviewConversations.map((conversation) => ({ id: conversation.conversationId, label: conversationTitle(conversation) })),
-    ] : [];
-    const selected = threads.find(({ id }) => id === conversationId);
+  const ArtifactThread = () => {
+    const origin = () => artifactOrigin()!;
+    const chat = () => origin().kind === "workspace_chat";
+    const conversationId = () => chat() ? origin().conversationId : activeTaskThreadId() || origin().conversationId;
+    const threads = computed(() => {
+      const task = artifactTask();
+      return task ? [
+        { id: task.mainConversationId, label: "Main" },
+        ...task.childConversations.map((conversation) => ({ id: conversation.conversationId, label: conversationTitle(conversation) })),
+        ...task.reviewConversations.map((conversation) => ({ id: conversation.conversationId, label: conversationTitle(conversation) })),
+      ] : [];
+    });
+    const selected = () => threads().find(({ id }) => id === conversationId());
+    const ready = () => activeConversationId() === conversationId()
+      && (chat() || activeSnapshot()?.summary.taskId === artifactTask()?.summary.taskId);
 
     return (
       <View
-        accessibilityLabel={chat ? "Artifact Workspace Chat" : "Artifact task thread"}
+        accessibilityLabel={chat() ? "Artifact Workspace Chat" : "Artifact task thread"}
         class="min-h-0 shrink-0 border-l border-[#26262d] bg-[#0f0f13]"
         style={{ width: Math.min(420, Math.max(260, Math.round(windowSize().width * 0.29))) }}
       >
         <View class="h-10 shrink-0 flex-row items-center border-b border-[#26262d] px-2.5">
-          {chat ? (
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold text-[#dedee7]">{conversationTitle(origin)}</Text>
+          {chat() ? (
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold text-[#dedee7]">{conversationTitle(origin())}</Text>
           ) : <MenuButton
             accessibilityLabel="Choose task thread"
             class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`}
-            disabled={threads.length < 2}
-            items={threads.map((thread) => ({ ...thread, checked: thread.id === conversationId }))}
+            disabled={threads().length < 2}
+            items={threads().map((thread) => ({ ...thread, checked: thread.id === conversationId() }))}
             onSelect={({ id }) => selectTaskConversation(id)}
           >
             <Icon name="bubble" size={12} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected?.label ?? conversationTitle(origin)}</Text>
-            {threads.length > 1 && <Icon name="chevron" size={10} />}
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected()?.label ?? conversationTitle(origin())}</Text>
+            {threads().length > 1 && <Icon name="chevron" size={10} />}
           </MenuButton>}
         </View>
-        {snap && snap.summary.conversationId === conversationId && (chat || snap.summary.taskId === task?.summary.taskId) ? (
+        {ready() ? (
           <>
-            {chat && <WorkspaceChatStatusBar drift={chatDrift()} />}
-            {renderConversation(artifactWorkspaceId(), snap, task, true)}
+            {chat() && <WorkspaceChatStatusBar drift={chatDrift()} />}
+            <ConversationSurface workspaceId={artifactWorkspaceId()} snapshot={activeSnapshot()!} task={artifactTask()} sidePane />
           </>
         ) : (
           <Text class="px-3 py-3 text-[12px] text-[#9696a3]">
@@ -2330,13 +2393,13 @@ export function WorkspaceLayout() {
                             <Text class="text-[13px] text-[#9696a3]">Select an artifact to view its contents and history.</Text>
                           </View>
                         )}
-                        {() => artifactConversationOpen() && renderArtifactThread()}
+                        <If when={artifactConversationOpen()}><ArtifactThread /></If>
                       </>
                     );
                   }
 
-                  const ws = activeWorkspace();
-                  if (!ws) {
+                  const workspaceId = artifactWorkspaceId();
+                  if (!workspaceId) {
                     return (
                       <OnboardingView
                         dataDir={dataDir()}
@@ -2353,7 +2416,7 @@ export function WorkspaceLayout() {
                   if (taskEditorOpen() && activeTask()) {
                     return (
                       <TaskEditor
-                        workspaceId={ws.summary.workspaceId}
+                        workspaceId={workspaceId}
                         task={activeTask()!}
                         initialRepoId={toolInitialRepoId()}
                         store={editorStore}
@@ -2365,7 +2428,7 @@ export function WorkspaceLayout() {
                   if (taskDiffOpen() && activeTask()) {
                     return (
                       <TaskDiff
-                        workspaceId={ws.summary.workspaceId}
+                        workspaceId={workspaceId}
                         task={activeTask()!}
                         attempts={activeSnapshot()?.attempts ?? []}
                         initialRepoId={toolInitialRepoId()}
@@ -2395,12 +2458,11 @@ export function WorkspaceLayout() {
                     );
                   }
 
-                  const snap = activeSnapshot();
-                  if (!snap) {
+                  if (!conversationLoaded()) {
                     return (
                       <View class="min-w-0 flex-1 items-center justify-center gap-3 p-6">
                         <Text class="text-sm text-[#a1a1ad]">
-                          Start exploring {ws.summary.name} or create a task.
+                          Start exploring {activeWorkspace()?.summary.name} or create a task.
                         </Text>
                         <View class="flex-row gap-2">
                           <Button
@@ -2424,47 +2486,47 @@ export function WorkspaceLayout() {
                     );
                   }
 
-                  const convId = snap.summary.conversationId;
-                  const currentTask = activeTask();
-                  const profileInstances = activeProfile()?.providerInstances ?? [];
-                  const effectiveMainSummary =
-                    snap.summary.kind === "task_main"
-                      ? snap.summary
-                      : taskMainSummary()?.taskId === currentTask?.summary.taskId
+                  const snap = () => activeSnapshot()!;
+                  const currentTask = activeTask;
+                  const profileInstances = () => activeProfile()?.providerInstances ?? [];
+                  const effectiveMainSummary = () =>
+                    snap().summary.kind === "task_main"
+                      ? snap().summary
+                      : taskMainSummary()?.taskId === currentTask()?.summary.taskId
                         ? taskMainSummary()
                         : null;
 
                   return (
                     <>
                       <View class="min-h-0 min-w-0 flex-1">
-                        {isTaskSelected() && currentTask && (
+                        {isTaskSelected() && currentTask() && (
                           <TaskThreadStrip
-                            task={currentTask}
-                            mainSummary={effectiveMainSummary}
-                            activeConversationId={convId}
-                            instances={profileInstances}
-                            hasAlternateProvider={profileInstances.length > 1}
+                            task={currentTask()!}
+                            mainSummary={effectiveMainSummary()}
+                            activeConversationId={activeConversationId()}
+                            instances={profileInstances()}
+                            hasAlternateProvider={profileInstances().length > 1}
                             onSelectConversation={(targetId) => selectTaskConversation(targetId)}
                             onNewChild={() => createChildDialog.set({})}
                             onNewChildAlternateProvider={() =>
                               createChildDialog.set({
-                                preferAlternateProviderId: snap.summary.providerInstanceId || undefined,
+                                preferAlternateProviderId: snap().summary.providerInstanceId || undefined,
                               })
                             }
                             onStartReview={() => startReviewDialog.set({})}
                           />
                         )}
-                        {renderConversation(ws.summary.workspaceId, snap, currentTask)}
+                        <ConversationSurface workspaceId={workspaceId} snapshot={snap()} task={currentTask()} />
                       </View>
 
-                      {snap.summary.conversationId === selectedChatId() && chatInspectorOpen() && (
+                      {snap().summary.conversationId === selectedChatId() && chatInspectorOpen() && (
                         <WorkspaceChatInspector
                           artifacts={chatArtifacts()}
                           tasks={chatTasks()}
                           loading={!workspaceArtifacts()}
                           error={artifactListError()}
                           overlay={!inspectorDocked()}
-                          onOpenArtifact={(artifact) => openArtifact(ws.summary.workspaceId, artifact.artifactId, artifact.latestRev)}
+                          onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev)}
                           onOpenTask={(taskId) => {
                             const entry = sidebarEntries().find((entry) => entry.id === `task:${taskId}`);
                             if (entry) chooseEntry(entry);
@@ -2473,13 +2535,13 @@ export function WorkspaceLayout() {
                           onRetry={() => artifactVersion.update((n) => n + 1)}
                         />
                       )}
-                      {isTaskSelected() && currentTask && inspectorOpen() && (
+                      {isTaskSelected() && currentTask() && inspectorOpen() && (
                         <WorkspaceInspector
-                          workspaceId={ws.summary.workspaceId}
-                          task={currentTask}
-                          mainSummary={effectiveMainSummary}
-                          activeConversationId={convId}
-                          instances={profileInstances}
+                          workspaceId={workspaceId}
+                          task={currentTask()!}
+                          mainSummary={effectiveMainSummary()}
+                          activeConversationId={activeConversationId()}
+                          instances={profileInstances()}
                           collapsed={collapsedInspectorSections()}
                           overlay={!inspectorDocked()}
                           onToggleSection={(section) =>
@@ -2490,7 +2552,7 @@ export function WorkspaceLayout() {
                             })
                           }
                           onSelectConversation={(targetId) => selectTaskConversation(targetId)}
-                          onOpenArtifact={(artifact) => openArtifact(ws.summary.workspaceId, artifact.artifactId, artifact.latestRev, undefined, convId)}
+                          onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
                           onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
                           onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
                           onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}

@@ -6,6 +6,7 @@ import type {
   CleanupArtifactDto,
   CleanupTaskResultDto,
   ConversationSnapshotDto,
+  TimelineItemDto,
   DataDirectoryInfoDto,
   EventEnvelopeDto,
   ProfileDto,
@@ -931,8 +932,11 @@ function buildNativeMocks(state: MockState) {
               && (!kind || s.kind === kind),
           ),
       ),
-    "ThreadHost.getConversation": async (_wsId: string, _profId: string, convId: string) =>
-      clone(state.conversations[convId]),
+    "ThreadHost.getConversation": async (_wsId: string, _profId: string, convId: string, limit = 100, before = 0) => {
+      const snap = clone(state.conversations[convId]);
+      snap.items = snap.items.filter((item) => !before || item.itemSeq < before).slice(-limit);
+      return snap;
+    },
     "ThreadHost.createConversation": async (...args: unknown[]) => {
       record("ThreadHost.createConversation", args);
       const [, wsId, , taskId, parentConversationId, kind, title, providerInstanceId] = args as string[];
@@ -1579,6 +1583,115 @@ test("streams live text_delta events and supports retrying a failed request", as
   });
   await app.waitFor("Streaming live output");
   await app.waitFor("Responding…");
+});
+
+test("renders the same safe rich content in task and workspace transcripts", async () => {
+  const state = createFixtureState();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+  const mermaid = "flowchart LR\n  Queue --> Worker";
+  const markdown = [
+    "**Queue status**",
+    "",
+    "| Repo | Result |",
+    "| --- | --- |",
+    "| api | Checks passed |",
+    "",
+    "![Release chart](devcroft:artifact/art-rich/2/img/chart.png)",
+    "",
+    "![Remote image blocked](https://example.test/tracker.png)",
+    "",
+    "[External docs](https://example.test/docs)",
+    "",
+    "[Blocked file](file:///private/tmp/test.txt)",
+    "",
+    "<b>Literal provider HTML</b>",
+    "",
+    "```mermaid",
+    mermaid,
+    "```",
+  ].join("\n");
+  const task = state.conversations["conv-task-1"];
+  const chatId = state.workspaces[0].workspaceChats[0].conversationId;
+  const chat = state.conversations[chatId];
+  for (const snap of [task, chat]) {
+    const id = snap.summary.conversationId;
+    snap.items = [{ ...task.items[0], itemId: `${id}-rich`, role: "assistant", conversationId: id, content: markdown }];
+  }
+  let diagramRenders = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1000,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "DiagramRenderer.renderMermaid": async (source: string) => {
+        expect(source.trim()).toBe(mermaid);
+        diagramRenders += 1;
+        return `data:image/png;base64,${png}`;
+      },
+      "ContentHost.getArtifactAssets": async (workspaceId: string, artifactId: string, rev: number, paths: string[]) => {
+        expect([workspaceId, artifactId, rev, paths]).toEqual(["ws-1", "art-rich", 2, ["img/chart.png"]]);
+        return [{ path: paths[0], mimeType: "image/png", contentBase64: png }];
+      },
+    } },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Checks passed");
+  await app.waitFor("label:Mermaid diagram");
+  await app.waitFor("label:Release chart");
+  await app.waitFor("<b>Literal provider HTML</b>");
+  await app.press("External docs");
+  await app.press("Blocked file");
+  expect(app.openedUrls()).toEqual(["https://example.test/docs"]);
+  expect(app.requests().some(({ url }) => url.includes("tracker.png"))).toBe(false);
+
+  await app.host.send("devcroft:event", {
+    seq: 0, scope: "workspace:ws-1", kind: "attempt_started", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("label:Mermaid diagram");
+  expect(diagramRenders).toBe(1);
+
+  await app.press(chat.summary.title);
+  await app.waitFor("label:Mermaid diagram");
+  await app.waitFor("Checks passed");
+  expect(diagramRenders).toBe(2);
+});
+
+test("loads historical messages and keeps them when the live tail refreshes", async () => {
+  const state = createFixtureState();
+  const snap = state.conversations["conv-task-1"];
+  snap.pendingRequests = [];
+  snap.items = Array.from({ length: 103 }, (_, index): TimelineItemDto => ({
+    ...snap.items[0],
+    itemId: `history-${index + 1}`,
+    itemSeq: index + 1,
+    kind: "message",
+    content: `Fixture entry ${index + 1}`,
+  }));
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Load earlier messages");
+  await app.scroll("label:Conversation messages", -10000);
+  const before = app.layout("text:Fixture entry 4")!.y;
+  await app.press("Load earlier messages");
+  await app.waitFor("Fixture entry 1");
+  const after = app.layout("text:Fixture entry 4")!.y;
+  expect(Math.abs(after - before)).toBeLessThan(2);
+  snap.items.push({ ...snap.items[102], itemId: "history-104", itemSeq: 104, content: "New committed entry" });
+  await app.host.send("devcroft:event", {
+    seq: 2, scope: "conversation:conv-task-1", kind: "attempt_settled", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("New committed entry");
+  await app.waitFor("Fixture entry 1");
 });
 
 test("auto-reloads clean TaskEditor buffer on lock release and shows conflict banner for dirty draft", async () => {

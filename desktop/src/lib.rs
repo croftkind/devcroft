@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod artifact_webview;
 mod bridge;
+mod mermaid;
 mod terminal;
 mod workspaces;
 
@@ -30,6 +31,7 @@ fn native(registry: &mut Registry) {
     registry.module::<ThreadHost>();
     registry.module::<ContentHost>();
     registry.module::<TerminalHost>();
+    registry.module::<mermaid::DiagramRenderer>();
     registry.class::<EventSubscription>();
     registry.register::<GhosttyTerminal>();
 }

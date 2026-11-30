@@ -17,6 +17,7 @@ import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
+import { RichMessage, messageMarkdownClasses } from "./RichMessage";
 import {
   buildReviewRepoPills,
   extractFullReviewFindings,
@@ -32,14 +33,8 @@ import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
 
 const chatColumnClass = "w-full max-w-[752px] self-center";
-const chatMarkdownClasses = {
-  root: "gap-2",
-  paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
-  orderedList: "gap-1",
-  listMarker: "text-[13px] text-[#d5d5dd]",
-  code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
-  blockquote: "border-l-2 border-[#3b3b42] pl-3",
-};
+const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
+  "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
 
 export type AddressReviewRequest = {
   reviewConversationId: string;
@@ -180,7 +175,7 @@ function TaskDescription(props: {
             options={{ html: false, math: false }}
             selectable
             class="text-[13px] text-[#d5d5dd]"
-            classes={chatMarkdownClasses}
+            classes={messageMarkdownClasses}
           />
         </Scroll>
       ) : (
@@ -305,10 +300,9 @@ function RuntimeRequestCard(props: {
 }
 
 function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOpen: () => void }) {
-  const { artifact } = props;
   return (
     <Button
-      accessibilityLabel={`Open artifact: ${artifact.title}, revision ${artifact.rev}`}
+      accessibilityLabel={`Open artifact: ${props.artifact.title}, revision ${props.artifact.rev}`}
       class="my-1.5 gap-2 rounded-xl border border-[#39304e] bg-[#191522] p-3 hover:bg-[#211a2e] focus-visible:border-[#ae93eb]"
       onPress={props.onOpen}
     >
@@ -317,12 +311,12 @@ function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOp
           <Icon name="layers" size={13} color="#b89bf5" />
         </View>
         <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">{artifact.title}</Text>
-          <Text class="text-[11px] text-[#a99cbd]">{artifactFormat(artifact.mimeType)} · Revision {artifact.rev}</Text>
+          <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">{props.artifact.title}</Text>
+          <Text class="text-[11px] text-[#a99cbd]">{artifactFormat(props.artifact.mimeType)} · Revision {props.artifact.rev}</Text>
         </View>
         <Text class="shrink-0 rounded-md border border-[#483963] px-2 py-1 text-[10.5px] font-medium text-[#dac7ff]">Open artifact</Text>
       </View>
-      {!!artifact.summary && <Text class="self-start pl-8 text-[12px] text-[#c6c6d2]">{artifact.summary}</Text>}
+      {!!props.artifact.summary && <Text class="self-start pl-8 text-[12px] text-[#c6c6d2]">{props.artifact.summary}</Text>}
     </Button>
   );
 }
@@ -342,9 +336,9 @@ function CoordinationCard(props: {
   const timestamp = formatRelativeTime(props.item.createdAtMs);
 
   if (card.type === "delegation_created") {
-    const liveChild = props.childConversations.find((c) => c.conversationId === card.childConversationId);
-    const status = threadStatusMeta(liveChild);
-    const provider = providerBadgeLabel(card.providerInstanceId || liveChild?.providerInstanceId, props.instances);
+    const liveChild = computed(() => props.childConversations.find((c) => c.conversationId === card.childConversationId));
+    const status = () => threadStatusMeta(liveChild());
+    const provider = computed(() => providerBadgeLabel(card.providerInstanceId || liveChild()?.providerInstanceId, props.instances));
     return (
       <View
         accessibilityLabel={`Delegated child card: ${card.childTitle}`}
@@ -354,11 +348,11 @@ function CoordinationCard(props: {
           <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#1a243b]">
             <Icon name="chip" size={11} color="#7ea9f4" />
           </View>
-          <StatusDot color={status.dotColor} />
+          <StatusDot color={status().dotColor} />
           <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">
             {card.childTitle}
           </Text>
-          <Text class="shrink-0 text-[10.5px] text-[#848494]">{status.label}</Text>
+          <Text class="shrink-0 text-[10.5px] text-[#848494]">{status().label}</Text>
           {card.childConversationId && props.onOpenThread && (
             <Button
               accessibilityLabel={`Open thread: ${card.childTitle}`}
@@ -371,11 +365,11 @@ function CoordinationCard(props: {
         </View>
 
         <View class="flex-row flex-wrap items-center gap-1.5 pl-7">
-          {provider && (
+          {provider() && (
             <View class="flex-row items-center gap-1 rounded border border-[#2b2b36] bg-[#16161e] px-1.5 py-0.5">
-              <StatusDot color={provider.color} />
+              <StatusDot color={provider()!.color} />
               <Text class="font-mono text-[10px] text-[#c8c8d6]">
-                {provider.name}{card.model ? ` · ${card.model}` : ""}{card.effort ? ` · ${card.effort}` : ""}
+                {provider()!.name}{card.model ? ` · ${card.model}` : ""}{card.effort ? ` · ${card.effort}` : ""}
               </Text>
             </View>
           )}
@@ -516,12 +510,11 @@ function CoordinationCard(props: {
   }
 
   if (card.type === "review_started" || card.type === "review_completed" || card.type === "review_failed") {
-    const liveReview = props.reviewConversations.find((r) => r.conversationId === card.reviewConversationId);
-    const pills = buildReviewRepoPills(
-      card.pinnedRefsRaw ?? liveReview?.pinnedRefsJson,
+    const pills = computed(() => buildReviewRepoPills(
+      card.pinnedRefsRaw ?? props.reviewConversations.find((r) => r.conversationId === card.reviewConversationId)?.pinnedRefsJson,
       props.taskRepos,
       true,
-    );
+    ));
     const isFailed = card.type === "review_failed";
     const isCompleted = card.type === "review_completed";
     return (
@@ -549,7 +542,7 @@ function CoordinationCard(props: {
                   reviewConversationId: card.reviewConversationId,
                   reviewAttemptId: card.reviewAttemptId || undefined,
                   reviewTitle: card.title,
-                  pills,
+                  pills: pills(),
                   fallbackSummary: card.summary,
                 })
               }
@@ -569,9 +562,9 @@ function CoordinationCard(props: {
           )}
         </View>
 
-        {pills.length > 0 && (
+        {pills().length > 0 && (
           <View class="flex-row flex-wrap items-center gap-1.5 pl-7">
-            {pills.map((pill) => (
+            {pills().map((pill) => (
               <Text
                 class={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
                   pill.stale
@@ -627,6 +620,7 @@ function CoordinationCard(props: {
 
 function TimelineEntry(props: {
   item: TimelineItemDto;
+  workspaceId: string;
   compact: boolean;
   attempt?: AttemptDto;
   request?: WorkRequestDto;
@@ -637,11 +631,12 @@ function TimelineEntry(props: {
   taskRepos: readonly TaskRepoDto[];
   onRetry?: (requestId: string) => void;
   onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  onOpenArtifactRevision: (artifactId: string, rev: number) => void;
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
 }) {
-  const card = parseCoordinationCard(props.item);
+  const card = untracked(() => parseCoordinationCard(props.item));
   if (card) {
     return (
       <CoordinationCard
@@ -658,11 +653,12 @@ function TimelineEntry(props: {
     );
   }
 
-  const isUser = props.item.role === "user";
-  const anchors = isUser ? parseArtifactAnchors(props.item.anchorsJson) : [];
-  const isSystem = props.item.role === "system";
-  const status = props.attempt?.status;
-  const canRetry =
+  const role = untracked(() => props.item.role);
+  const isUser = role === "user";
+  const hasContent = computed(() => !!props.item.content);
+  const anchors = computed(() => isUser ? parseArtifactAnchors(props.item.anchorsJson) : []);
+  const isSystem = role === "system";
+  const canRetry = () =>
     !!props.request &&
     !!props.onRetry &&
     ["failed", "interrupted", "cancelled"].includes(props.request.status);
@@ -704,22 +700,21 @@ function TimelineEntry(props: {
       </View>
 
       <View class={isUser ? "max-w-[85%] self-end gap-2 pr-8" : "gap-2 pl-8"}>
-        {props.item.content ? (
-          <TextView
+        <If when={hasContent()}>
+          <RichMessage
             markdown={props.item.content}
-            options={{ html: false, math: false }}
-            selectable
+            workspaceId={props.workspaceId}
+            onOpenArtifact={props.onOpenArtifactRevision}
             class={isUser
               ? "rounded-xl border border-[#30313e] bg-[#191b24] px-3 py-2 text-[13px] text-[#d5d5dd]"
               : "text-[13px] text-[#d5d5dd]"}
-            classes={chatMarkdownClasses}
           />
-        ) : null}
-        {anchors.length > 0 && <ArtifactAttachmentChips anchors={anchors} onOpen={props.onOpenArtifactAnchor} />}
+        </If>
+        {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         {props.attempt?.errorMessage && !isUser ? (
           <View class="flex-row items-center justify-between gap-2 rounded-lg border border-[#5f3134] bg-[#241315] px-3 py-2">
             <Text class="min-w-0 flex-1 text-[12px] text-[#f2a8ac]">{props.attempt.errorMessage}</Text>
-            {canRetry && (
+            {canRetry() && (
               <Button
                 accessibilityLabel="Retry request"
                 onPress={() => props.onRetry?.(props.request!.requestId)}
@@ -729,7 +724,7 @@ function TimelineEntry(props: {
               </Button>
             )}
           </View>
-        ) : canRetry && status !== "completed" ? (
+        ) : canRetry() && props.attempt?.status !== "completed" ? (
           <View class="flex-row items-center gap-2">
             <Text class="font-mono text-[11px] text-[#a6a6b4]">Status: {props.request!.status}</Text>
             <Button
@@ -748,6 +743,7 @@ function TimelineEntry(props: {
 
 export function WorkspaceConversation(props: {
   snapshot: ConversationSnapshotDto;
+  workspaceId: string;
   sidePane?: boolean;
   instances: ProviderInstanceDto[];
   selection: ThreadModelSelection;
@@ -756,6 +752,8 @@ export function WorkspaceConversation(props: {
   onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onRemoveArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onOpenArtifact: (artifact: ArtifactPublicationDto) => void;
+  onOpenArtifactRevision: (artifactId: string, rev: number) => void;
+  onLoadEarlier: () => Promise<void>;
   compact: boolean;
   streamingText: string;
   toolActivity: string;
@@ -789,15 +787,43 @@ export function WorkspaceConversation(props: {
   let input: InputRef | undefined;
   let timeline: ScrollRef | undefined;
   let followingLatest = true;
+  let scrollOffset = 0;
+  let transcriptHeight = 0;
+  let historyPosition: { firstSeq: number; height: number } | undefined;
+  const loadingHistory = signal(false);
+  const historyError = signal("");
   const conversationId = computed(() => props.snapshot.summary.conversationId);
+  const firstSeq = computed(() => props.snapshot.items[0]?.itemSeq ?? 0);
   const chatGutterClass = () => props.sidePane ? "px-2.5" : "px-5";
 
   effect(() => {
     conversationId();
     followingLatest = true;
+    historyPosition = undefined;
+    loadingHistory.set(false);
+    historyError.set("");
     timeline?.scrollToEnd({ animated: false });
     if (untracked(() => props.snapshot.items.length === 0)) input?.focus();
   });
+
+  const loadEarlier = async () => {
+    if (loadingHistory()) return;
+    const id = conversationId();
+    const before = firstSeq();
+    historyPosition = { firstSeq: before, height: transcriptHeight };
+    loadingHistory.set(true);
+    historyError.set("");
+    try {
+      await props.onLoadEarlier();
+    } catch (error) {
+      if (conversationId() === id) historyError.set(String(error));
+    } finally {
+      if (conversationId() === id) {
+        if (firstSeq() >= before) historyPosition = undefined;
+        loadingHistory.set(false);
+      }
+    }
+  };
 
   const kind = () => props.snapshot.summary.kind;
   const isWorkspaceChat = () => kind() === "workspace_chat";
@@ -1101,55 +1127,83 @@ export function WorkspaceConversation(props: {
       )}
       <Scroll
         ref={(node) => { timeline = node; }}
+        accessibilityLabel="Conversation messages"
         class="min-h-0 flex-1"
         scrollbar={false}
         onScroll={({ offset, contentSize, size }) => {
+          scrollOffset = offset.y;
           followingLatest = contentSize.height - offset.y - size.height <= 32;
         }}
       >
         <View
           class={`${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 pt-1`}
-          onLayout={() => {
-            if (followingLatest) timeline?.scrollToEnd({ animated: false });
+          onLayout={({ bounds: { size: { height } } }) => {
+            transcriptHeight = height;
+            if (historyPosition && firstSeq() < historyPosition.firstSeq) {
+              const y = scrollOffset + height - historyPosition.height;
+              historyPosition = undefined;
+              followingLatest = false;
+              timeline?.scrollTo({ y: Math.max(0, y), animated: false });
+            } else if (followingLatest) {
+              timeline?.scrollToEnd({ animated: false });
+            }
           }}
         >
-          {() => transcript().length > 0 ? (
-            transcript().map((item) => {
+          {firstSeq() > 1 && (
+            <View class="items-center gap-1 py-2">
+              <Button
+                class="rounded-md border border-[#303037] px-3 py-1 hover:bg-[#222229]"
+                disabled={loadingHistory()}
+                onPress={() => void loadEarlier()}
+              >
+                <Text class="text-[12px] text-[#ccccd5]">{loadingHistory() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
+              </Button>
+              {historyError() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{historyError()}</Text>}
+            </View>
+          )}
+          <Each of={transcript()} key={transcriptKey}>
+            {(entry) => {
+              const item = untracked(entry);
               if ("artifactId" in item) {
-                return <ArtifactPublicationCard artifact={item} onOpen={() => props.onOpenArtifact(item)} />;
+                const artifact = () => entry() as ArtifactPublicationDto;
+                return <ArtifactPublicationCard artifact={artifact()} onOpen={() => props.onOpenArtifact(artifact())} />;
               }
-              const draft = parseTaskDraft(item);
-              if (draft) {
+              const timelineItem = () => entry() as TimelineItemDto;
+              if (item.kind === "task_draft" && parseTaskDraft(item)) {
+                const draft = () => parseTaskDraft(timelineItem())!;
                 return (
                   <TaskDraftCard
-                    draft={draft}
-                    onCreate={() => props.onCreateTaskFromDraft(draft)}
+                    draft={draft()}
+                    onCreate={() => props.onCreateTaskFromDraft(draft())}
                     onOpen={props.onOpenDraftTask}
                   />
                 );
               }
-              const att = item.attemptId ? attemptById().get(item.attemptId) : undefined;
-              const req = att ? requestById().get(att.requestId) : undefined;
+              const attempt = () => attemptById().get(timelineItem().attemptId);
+              const request = () => requestById().get(attempt()?.requestId ?? "");
               return (
                 <TimelineEntry
-                  item={item}
+                  item={timelineItem()}
+                  workspaceId={props.workspaceId}
                   compact={props.compact}
-                  attempt={att}
-                  request={req}
-                  providerName={providerDisplayName(req?.providerInstanceId || props.snapshot.summary.providerInstanceId)}
+                  attempt={attempt()}
+                  request={request()}
+                  providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot.summary.providerInstanceId)}
                   instances={props.instances}
                   childConversations={props.childConversations ?? []}
                   reviewConversations={props.reviewConversations ?? []}
                   taskRepos={props.taskRepos ?? []}
                   onRetry={props.onRetryRequest}
                   onOpenArtifactAnchor={props.onOpenArtifactAnchor}
+                  onOpenArtifactRevision={props.onOpenArtifactRevision}
                   onOpenThread={props.onOpenThread}
                   onOpenCheckpointDiff={props.onOpenCheckpointDiff}
                   onAddressReviewInMain={props.onAddressReviewInMain}
                 />
               );
-            })
-          ) : (
+            }}
+          </Each>
+          {transcript().length === 0 && (
             <Text class="py-5 text-[13px] text-[#9696a1]">
               {isWorkspaceChat()
                 ? "Ask across workspace repositories (read-only exploration) or spawn tasks from here."
@@ -1194,16 +1248,11 @@ export function WorkspaceConversation(props: {
                   </Text>
                 </View>
                 {props.streamingText && (
-                  <TextView
+                  <RichMessage
                     markdown={props.streamingText}
-                    options={{ html: false, math: false }}
-                    selectable
-                    class="text-[13px] text-[#d5d5dd]"
-                    classes={{
-                      root: "gap-2",
-                      paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
-                      code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
-                    }}
+                    workspaceId={props.workspaceId}
+                    onOpenArtifact={props.onOpenArtifactRevision}
+                    streaming
                   />
                 )}
               </View>
