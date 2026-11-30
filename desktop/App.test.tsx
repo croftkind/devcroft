@@ -3900,3 +3900,68 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   await app.waitFor("api · Reviewed @ dddd111 (dirty) · Latest @ ffff999");
   expect(app.shows("web @ eeee222")).toBe(true);
 });
+
+test("links and unlinks task PRs and preserves the last check snapshot when refresh fails", async () => {
+  const state = createFixtureState();
+  const task = state.tasks["task-1"];
+  const pr = {
+    pullRequestId: "pr-api-42", workspaceRepoId: "repo-api", prNumber: 42,
+    title: "Ship rate limiting", author: "octocat", state: "open",
+    baseRef: "main", headRef: "limits", baseOid: "1".repeat(40), headOid: "2".repeat(40),
+    watched: false, checksJson: '[{"name":"Build","status":"pending"}]',
+    syncedAtMs: Date.now(), url: "https://github.com/example/api/pull/42", refreshError: "",
+  };
+  let refreshes = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.linkTaskPullRequest": async (_command: string, workspace: string, taskId: string, repo: string, input: string) => {
+          expect([workspace, taskId, repo, input]).toEqual(["ws-1", "task-1", "repo-api", "42"]);
+          task.pullRequests = [{ ...pr }];
+        },
+        "ContentHost.syncTaskPullRequests": async (_command: string, workspace: string, taskId: string) => {
+          expect([workspace, taskId]).toEqual(["ws-1", "task-1"]);
+          refreshes++;
+          if (refreshes === 1) {
+            task.pullRequests = [{ ...pr, headOid: "3".repeat(40), checksJson: '[{"name":"Tests","status":"failed"}]' }];
+          } else {
+            task.pullRequests = [{ ...task.pullRequests[0], refreshError: "GitHub rate limited this request." }];
+          }
+        },
+        "ContentHost.unlinkTaskPullRequest": async (_command: string, workspace: string, taskId: string, prId: string) => {
+          expect([workspace, taskId, prId]).toEqual(["ws-1", "task-1", "pr-api-42"]);
+          task.pullRequests = [];
+        },
+      },
+    },
+  });
+
+  await app.waitFor("No linked pull requests.");
+  await app.press("Link PR");
+  await app.waitFor("label:PR repository");
+  await app.type("label:GitHub PR URL or number", "42");
+  await app.press("label:Submit PR link");
+  await app.waitFor("CI pending");
+  expect(refreshes).toBe(0);
+
+  await app.press("label:Toggle task inspector");
+  await app.press("label:Toggle task inspector");
+  await app.waitFor("CI failed");
+  await app.press("label:CI check details");
+  await app.waitFor("Tests");
+  await app.press("label:Refresh PR checks");
+  await app.waitFor("Stale · GitHub rate limited this request.");
+  expect(app.shows("CI failed")).toBe(true);
+  expect(app.shows("Tests")).toBe(true);
+  expect(app.shows("label:Open on GitHub")).toBe(true);
+  expect(refreshes).toBe(2);
+
+  await app.press("label:Unlink PR #42");
+  await app.waitFor("No linked pull requests.");
+  expect(app.shows("CI failed")).toBe(false);
+});

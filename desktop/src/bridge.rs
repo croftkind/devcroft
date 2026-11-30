@@ -30,6 +30,9 @@ use nsh_core::prelude::*;
 use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
+use devcroft_next_protocol::v1::{
+    LinkTaskPullRequestRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
+};
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
     let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
@@ -1301,6 +1304,75 @@ pub struct ContentHost;
 
 #[module]
 impl ContentHost {
+    /// Links a GitHub pull request in a registered task repository.
+    pub async fn link_task_pull_request(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        workspace_repo_id: String,
+        pull_request: String,
+    ) -> Result<(), String> {
+        call_host(move |client| async move {
+            client
+                .content_service()
+                .link_task_pull_request(LinkTaskPullRequestRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    workspace_repo_id,
+                    pull_request,
+                })
+                .await
+                .map_err(|error| error.message().to_owned())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes the association between a task and a pull request.
+    pub async fn unlink_task_pull_request(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        pull_request_id: String,
+    ) -> Result<(), String> {
+        call_host(move |client| async move {
+            client
+                .content_service()
+                .unlink_task_pull_request(UnlinkTaskPullRequestRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    pull_request_id,
+                })
+                .await
+                .map_err(|error| error.message().to_owned())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Refreshes the saved GitHub snapshots for pull requests linked to a task.
+    pub async fn sync_task_pull_requests(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+    ) -> Result<(), String> {
+        call_host(move |client| async move {
+            client
+                .content_service()
+                .sync_pull_requests(SyncPullRequestsRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                })
+                .await
+                .map_err(|error| error.message().to_owned())?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Lists workspace artifact metadata, including records that have been archived.
     pub async fn list_artifacts(workspace_id: String) -> Result<Vec<ArtifactSummaryDto>, String> {
         let resp = call_host(move |client| async move {

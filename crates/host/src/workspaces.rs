@@ -4304,7 +4304,8 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
 
     let mut pr_stmt = conn.prepare(
         "SELECT pull_request_id, workspace_repo_id, pr_number, title, author, state,
-                base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms
+                base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms,
+                url, refresh_error
          FROM pull_requests
          WHERE task_id = ?1
          ORDER BY synced_at_ms DESC",
@@ -4326,6 +4327,8 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
             watched: row.get::<_, i64>(10)? != 0,
             checks_json: row.get(11)?,
             synced_at_ms: row.get(12)?,
+            url: row.get(13)?,
+            refresh_error: row.get(14)?,
         });
     }
 

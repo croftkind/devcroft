@@ -96,6 +96,8 @@ message TaskPullRequestSummary {
   bool watched = 11;
   string checks_json = 12;
   int64 synced_at_ms = 13;
+  string url = 14;
+  string refresh_error = 15;
 }
 
 message RepoDriftDisclosure {

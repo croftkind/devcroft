@@ -215,6 +215,8 @@ message PullRequestRecord {
   string task_id = 13;
   string checks_json = 14;
   int64 synced_at_ms = 15;
+  string url = 16;
+  string refresh_error = 17;
 }
 
 message PrDraftCommentRecord {
@@ -235,6 +237,7 @@ message ListPullRequestsRequest {
   string workspace_id = 1;
   string state = 2;
   bool watched_only = 3;
+  string task_id = 4;
 }
 
 message ListPullRequestsResponse {
@@ -244,10 +247,34 @@ message ListPullRequestsResponse {
 message SyncPullRequestsRequest {
   string command_id = 1;
   string workspace_id = 2;
+  string task_id = 3;
 }
 
 message SyncPullRequestsResponse {
   repeated PullRequestRecord pull_requests = 1;
+}
+
+message LinkTaskPullRequestRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string workspace_repo_id = 4;
+  string pull_request = 5;
+}
+
+message LinkTaskPullRequestResponse {
+  string pull_request_id = 1;
+}
+
+message UnlinkTaskPullRequestRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string pull_request_id = 4;
+}
+
+message UnlinkTaskPullRequestResponse {
+  bool unlinked = 1;
 }
 
 message SetPullRequestWatchedRequest {
@@ -307,6 +334,8 @@ service WorkspaceContentService {
   rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
   rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
   rpc SyncPullRequests(SyncPullRequestsRequest) returns (SyncPullRequestsResponse);
+  rpc LinkTaskPullRequest(LinkTaskPullRequestRequest) returns (LinkTaskPullRequestResponse);
+  rpc UnlinkTaskPullRequest(UnlinkTaskPullRequestRequest) returns (UnlinkTaskPullRequestResponse);
   rpc SetPullRequestWatched(SetPullRequestWatchedRequest) returns (PullRequestRecord);
   rpc ListPrDraftComments(ListPrDraftCommentsRequest) returns (ListPrDraftCommentsResponse);
   rpc UpsertPrDraftComment(UpsertPrDraftCommentRequest) returns (PrDraftCommentRecord);

@@ -2535,10 +2535,12 @@ export function WorkspaceLayout() {
                           onRetry={() => artifactVersion.update((n) => n + 1)}
                         />
                       )}
-                      {isTaskSelected() && currentTask() && inspectorOpen() && (
+                      {isTaskSelected() && inspectorOpen() && (
                         <WorkspaceInspector
                           workspaceId={workspaceId}
                           task={currentTask()!}
+                          activeRepos={activeRepos()}
+                          onProjectionChanged={(taskId) => loadTask(workspaceId, taskId)}
                           mainSummary={effectiveMainSummary()}
                           activeConversationId={activeConversationId()}
                           instances={profileInstances()}

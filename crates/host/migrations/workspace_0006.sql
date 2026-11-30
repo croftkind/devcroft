@@ -1,0 +1,2 @@
+ALTER TABLE pull_requests ADD COLUMN url TEXT NOT NULL DEFAULT '';
+ALTER TABLE pull_requests ADD COLUMN refresh_error TEXT NOT NULL DEFAULT '';

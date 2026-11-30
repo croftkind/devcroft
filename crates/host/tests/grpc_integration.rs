@@ -8644,3 +8644,423 @@ for line in sys.stdin:
 
     stop_async(&fixture.paths()).await.unwrap();
 }
+
+#[tokio::test]
+async fn task_pull_requests_use_profile_github_config_and_keep_the_last_successful_head() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use devcroft_next_protocol::v1::{
+        LinkTaskPullRequestRequest, ListPullRequestsRequest, SyncPullRequestsRequest,
+        UnlinkTaskPullRequestRequest,
+    };
+    use serde_json::{Value, json};
+
+    let fixture = GrpcFixture::new(None);
+    let (sources, _) = fixture.seed_git_repos(&["api"]);
+    let origin = "https://github.com/example-org/api.git";
+    let git_config = fixture._temp.path().join("gitconfig");
+    fs::write(
+        &git_config,
+        format!("[url \"{}\"]\n  insteadOf = {origin}\n", sources[0]),
+    )
+    .unwrap();
+
+    let bin = fixture._temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, r#"#!/bin/sh
+set -eu
+[ "$#" = 7 ] && [ "$1 $2 $3 $4 $5 $6" = "pr view 42 --repo github.com/example-org/api --json" ]
+[ "$GH_PROMPT_DISABLED" = 1 ]
+[ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${GH_HOST+x}${GH_REPO+x}${GIT_CONFIG_GLOBAL+x}" ]
+[ -f "$GH_CONFIG_DIR/response" ]
+echo view >> "$GH_CONFIG_DIR/calls"
+if [ -f "$GH_CONFIG_DIR/hold" ]; then
+    rm "$GH_CONFIG_DIR/hold"
+    cp "$GH_CONFIG_DIR/response" "$GH_CONFIG_DIR/held-response"
+    touch "$GH_CONFIG_DIR/started"
+    for i in $(seq 1 100); do
+        [ -f "$GH_CONFIG_DIR/release" ] && break
+        sleep 0.02
+    done
+    cat "$GH_CONFIG_DIR/held-response"
+elif [ -f "$GH_CONFIG_DIR/error" ]; then
+    cat "$GH_CONFIG_DIR/error" >&2
+    exit 1
+else
+    cat "$GH_CONFIG_DIR/response"
+fi
+"#).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[
+            ("PATH", path.to_str().unwrap()),
+            ("GIT_CONFIG_GLOBAL", git_config.to_str().unwrap()),
+            ("GH_CONFIG_DIR", "/ignored-inherited-config"),
+            ("GH_TOKEN", "ignored-test-token"),
+            ("GITHUB_TOKEN", "ignored-test-token"),
+            ("GH_ENTERPRISE_TOKEN", "ignored-test-token"),
+            ("GITHUB_ENTERPRISE_TOKEN", "ignored-test-token"),
+            ("GH_REPO", "other/repo"),
+            ("GH_HOST", "other.example"),
+        ])
+        .await;
+    let _guard = ChildGuard(Some(child));
+
+    let response = |head: &str, checks: Value| {
+        json!({
+            "number": 42, "url": "https://github.com/Example-Org/api/pull/42",
+            "title": "Add CI", "author": {"login": "test-user"}, "state": "OPEN",
+            "baseRefName": "main", "headRefName": "checks",
+            "baseRefOid": "a".repeat(40), "headRefOid": head.repeat(40),
+            "statusCheckRollup": checks,
+        })
+        .to_string()
+    };
+    let passed = response(
+        "b",
+        json!([{
+            "__typename": "CheckRun", "name": "Build", "workflowName": "CI",
+            "status": "COMPLETED", "conclusion": "SUCCESS"
+        }]),
+    );
+    let failed = response(
+        "c",
+        json!([
+            {"__typename": "StatusContext", "context": "integration", "state": "FAILURE"},
+            {"__typename": "CheckRun", "name": "Package", "status": "IN_PROGRESS", "conclusion": ""}
+        ]),
+    );
+    let configs = ["Work", "Personal"].map(|name| fixture._temp.path().join(name));
+    for config in &configs {
+        fs::create_dir(config).unwrap();
+        fs::write(config.join("response"), &passed).unwrap();
+    }
+    let mut workspaces = client.workspace_service();
+    let mut scopes = Vec::new();
+    for (name, config) in ["Work", "Personal"].into_iter().zip(&configs) {
+        let profile = client
+            .profile_service()
+            .upsert_profile(UpsertProfileRequest {
+                command_id: format!("pr-profile-{name}"),
+                name: name.into(),
+                gh_config_dir: config.to_string_lossy().into_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let workspace = workspaces
+            .create_workspace(CreateWorkspaceRequest {
+                command_id: format!("pr-workspace-{name}"),
+                profile_id: profile.profile_id,
+                name: name.into(),
+                clone_urls: vec![origin.into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let workspace_id = workspace.summary.unwrap().workspace_id;
+        let create_task = |suffix: &str| CreateTaskRequest {
+            command_id: format!("pr-task-{name}-{suffix}"),
+            workspace_id: workspace_id.clone(),
+            title: format!("PR task {suffix}"),
+            ..Default::default()
+        };
+        let task = workspaces
+            .create_task(create_task("first"))
+            .await
+            .unwrap()
+            .into_inner();
+        let other = workspaces
+            .create_task(create_task("second"))
+            .await
+            .unwrap()
+            .into_inner();
+        scopes.push((
+            workspace_id,
+            workspace.repos[0].workspace_repo_id.clone(),
+            task.summary.unwrap().task_id,
+            other.summary.unwrap().task_id,
+        ));
+    }
+
+    let (workspace_id, repo_id, task_id, other_task) = &scopes[0];
+    let mut content = client.content_service();
+    let link = LinkTaskPullRequestRequest {
+        command_id: "link-1".into(),
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+        workspace_repo_id: repo_id.clone(),
+        pull_request: "https://github.com/EXAMPLE-ORG/api/pull/42#checks".into(),
+    };
+    for invalid in [
+        LinkTaskPullRequestRequest {
+            pull_request: "https://github.com/example-org/other/pull/42".into(),
+            ..link.clone()
+        },
+        LinkTaskPullRequestRequest {
+            pull_request: "https://github.com.example.net/example-org/api/pull/42".into(),
+            ..link.clone()
+        },
+    ] {
+        assert_eq!(
+            content
+                .link_task_pull_request(invalid)
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+    }
+    assert!(!configs[0].join("calls").exists());
+    let id = content
+        .link_task_pull_request(link.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_request_id;
+    for duplicate in [
+        link.clone(),
+        LinkTaskPullRequestRequest {
+            command_id: "link-duplicate".into(),
+            pull_request: "42".into(),
+            ..link.clone()
+        },
+    ] {
+        assert_eq!(
+            content
+                .link_task_pull_request(duplicate)
+                .await
+                .unwrap()
+                .into_inner()
+                .pull_request_id,
+            id
+        );
+    }
+    let move_link = LinkTaskPullRequestRequest {
+        command_id: "move-pr".into(),
+        task_id: other_task.clone(),
+        ..link
+    };
+    assert_eq!(
+        content
+            .link_task_pull_request(move_link.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    let calls = |config: &Path| {
+        fs::read_to_string(config.join("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(calls(&configs[0]), 1);
+    assert!(!configs[1].join("calls").exists());
+
+    let scope = GetTaskRequest {
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+    };
+    let first = workspaces
+        .get_task(scope.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests
+        .remove(0);
+    assert_eq!(first.head_oid, "b".repeat(40));
+    assert_eq!(first.base_oid, "a".repeat(40));
+    assert_eq!(first.url, "https://github.com/example-org/api/pull/42");
+    assert_eq!(
+        serde_json::from_str::<Value>(&first.checks_json).unwrap(),
+        json!([{"name": "CI / Build", "status": "passed"}])
+    );
+
+    let refresh = SyncPullRequestsRequest {
+        command_id: "refresh-pr".into(),
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+    };
+    fs::write(configs[0].join("hold"), "").unwrap();
+    let mut parallel_client = client.content_service();
+    let slow_refresh = refresh.clone();
+    let slow = tokio::spawn(async move {
+        parallel_client
+            .sync_pull_requests(slow_refresh)
+            .await
+            .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !configs[0].join("started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the held GitHub process did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fs::write(configs[0].join("response"), &failed).unwrap();
+    let mut parallel_client = client.content_service();
+    let fast_refresh = SyncPullRequestsRequest {
+        command_id: "refresh-new-head".into(),
+        ..refresh.clone()
+    };
+    let fast = tokio::spawn(async move {
+        parallel_client
+            .sync_pull_requests(fast_refresh)
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(calls(&configs[0]), 2);
+    fs::write(configs[0].join("release"), "").unwrap();
+    slow.await.unwrap();
+    let second = fast.await.unwrap().into_inner().pull_requests.remove(0);
+    assert_eq!(second.head_oid, "c".repeat(40));
+    assert_eq!(
+        serde_json::from_str::<Value>(&second.checks_json).unwrap(),
+        json!([
+            {"name": "integration", "status": "failed"}, {"name": "Package", "status": "pending"}
+        ])
+    );
+
+    for (failure, expected) in [
+        ("HTTP 401: gh auth login", "not signed in"),
+        ("HTTP 429: API rate limit exceeded", "rate limited"),
+        ("HTTP 404: Not Found", "unavailable"),
+        ("dial tcp: network unavailable", "Check the connection"),
+    ] {
+        fs::write(configs[0].join("error"), failure).unwrap();
+        let stale = content
+            .sync_pull_requests(refresh.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .pull_requests
+            .remove(0);
+        assert!(stale.refresh_error.contains(expected));
+        assert_eq!(stale.head_oid, second.head_oid);
+        assert_eq!(stale.checks_json, second.checks_json);
+        assert_eq!(stale.synced_at_ms, second.synced_at_ms);
+    }
+    let projected = workspaces
+        .get_task(scope.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests
+        .remove(0);
+    assert_eq!(projected.head_oid, second.head_oid);
+    assert!(projected.refresh_error.contains("Check the connection"));
+
+    fs::remove_file(configs[0].join("error")).unwrap();
+    fs::write(configs[0].join("response"), response("d", json!([]))).unwrap();
+    let recovered = content
+        .sync_pull_requests(refresh)
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests
+        .remove(0);
+    assert_eq!(recovered.head_oid, "d".repeat(40));
+    assert_eq!(recovered.checks_json, "[]");
+    assert!(recovered.refresh_error.is_empty());
+
+    let unlink = UnlinkTaskPullRequestRequest {
+        command_id: "unlink-pr".into(),
+        workspace_id: workspace_id.clone(),
+        task_id: task_id.clone(),
+        pull_request_id: id.clone(),
+    };
+    assert!(
+        content
+            .unlink_task_pull_request(unlink.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .unlinked
+    );
+    assert!(
+        workspaces
+            .get_task(scope)
+            .await
+            .unwrap()
+            .into_inner()
+            .pull_requests
+            .is_empty()
+    );
+    assert!(
+        content
+            .list_pull_requests(ListPullRequestsRequest {
+                workspace_id: workspace_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .pull_requests
+            .is_empty()
+    );
+    assert_eq!(
+        content
+            .link_task_pull_request(move_link)
+            .await
+            .unwrap()
+            .into_inner()
+            .pull_request_id,
+        id
+    );
+    assert!(
+        content
+            .unlink_task_pull_request(unlink)
+            .await
+            .unwrap()
+            .into_inner()
+            .unlinked
+    );
+    let linked = content
+        .list_pull_requests(ListPullRequestsRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: other_task.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests
+        .remove(0);
+    assert_eq!(linked.task_id, *other_task);
+
+    let (workspace_id, workspace_repo_id, task_id, _) = &scopes[1];
+    fs::write(configs[1].join("response"), response("e", Value::Null)).unwrap();
+    content
+        .link_task_pull_request(LinkTaskPullRequestRequest {
+            command_id: "pr-personal".into(),
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+            workspace_repo_id: workspace_repo_id.clone(),
+            pull_request: "42".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(calls(&configs[1]), 1);
+    let personal = workspaces
+        .get_task(GetTaskRequest {
+            workspace_id: workspace_id.clone(),
+            task_id: task_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests
+        .remove(0);
+    assert_eq!(personal.head_oid, "e".repeat(40));
+    assert_eq!(personal.checks_json, "[]");
+}

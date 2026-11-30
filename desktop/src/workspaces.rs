@@ -111,6 +111,8 @@ pub struct TaskPullRequestSummaryDto {
     pub watched: bool,
     pub checks_json: String,
     pub synced_at_ms: i64,
+    pub url: String,
+    pub refresh_error: String,
 }
 
 #[derive(JsObject)]
@@ -724,6 +726,8 @@ fn task_pr_dto(pr: TaskPullRequestSummary) -> TaskPullRequestSummaryDto {
         watched: pr.watched,
         checks_json: pr.checks_json,
         synced_at_ms: pr.synced_at_ms,
+        url: pr.url,
+        refresh_error: pr.refresh_error,
     }
 }
 

@@ -79,9 +79,14 @@ use crate::{
     mcp::McpServer,
     orchestrator::Orchestrator,
     profiles::ProfileManager,
+    pull_requests::PullRequestManager,
     terminal::{TerminalManager, broadcast_to_output},
     threads::ThreadManager,
     workspaces::WorkspaceManager,
+};
+use devcroft_next_protocol::v1::{
+    LinkTaskPullRequestRequest, LinkTaskPullRequestResponse, UnlinkTaskPullRequestRequest,
+    UnlinkTaskPullRequestResponse,
 };
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -234,6 +239,11 @@ pub fn serve(paths: &Paths) -> Result<()> {
         };
         let content_svc = WorkspaceContentServiceImpl {
             manager: Arc::clone(&content_manager),
+            pull_requests: Arc::new(PullRequestManager::new(
+                registry,
+                profile_manager,
+                event_bus,
+            )),
         };
 
         let server_shutdown = Arc::clone(&shutdown);
@@ -1104,6 +1114,7 @@ impl TerminalService for TerminalServiceImpl {
 
 struct WorkspaceContentServiceImpl {
     manager: Arc<ContentManager>,
+    pull_requests: Arc<PullRequestManager>,
 }
 
 impl WorkspaceContentServiceImpl {
@@ -1220,20 +1231,45 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
 
     async fn list_pull_requests(
         &self,
-        _request: Request<ListPullRequestsRequest>,
+        request: Request<ListPullRequestsRequest>,
     ) -> Result<Response<ListPullRequestsResponse>, Status> {
-        Err(Status::unimplemented(
-            "Pull requests are scheduled for Milestone 3/4",
-        ))
+        self.pull_requests
+            .list(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn sync_pull_requests(
         &self,
-        _request: Request<SyncPullRequestsRequest>,
+        request: Request<SyncPullRequestsRequest>,
     ) -> Result<Response<SyncPullRequestsResponse>, Status> {
-        Err(Status::unimplemented(
-            "Pull requests are scheduled for Milestone 3/4",
-        ))
+        self.pull_requests
+            .sync(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn link_task_pull_request(
+        &self,
+        request: Request<LinkTaskPullRequestRequest>,
+    ) -> Result<Response<LinkTaskPullRequestResponse>, Status> {
+        self.pull_requests
+            .link(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn unlink_task_pull_request(
+        &self,
+        request: Request<UnlinkTaskPullRequestRequest>,
+    ) -> Result<Response<UnlinkTaskPullRequestResponse>, Status> {
+        self.pull_requests
+            .unlink(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn set_pull_request_watched(

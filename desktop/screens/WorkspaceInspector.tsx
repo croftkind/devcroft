@@ -10,6 +10,7 @@ import {
   type TaskDto,
   type TaskRepoDto,
   type TaskSummaryDto,
+  type WorkspaceRepoDto,
 } from "devcroft-next/native";
 import { artifactFormat } from "./ArtifactView";
 import { shortSha, taskStateToLabel, taskStatusColors } from "./hostUtils";
@@ -19,6 +20,7 @@ import {
   reviewPillText,
   threadStatusMeta,
 } from "./threadUiHelpers";
+import { TaskPullRequests } from "./TaskPullRequests";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
 
 export type TaskInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
@@ -325,6 +327,8 @@ function ThreadRow(props: {
 export function WorkspaceInspector(props: {
   workspaceId: string;
   task: TaskDto;
+  activeRepos: readonly WorkspaceRepoDto[];
+  onProjectionChanged: (taskId: string) => Promise<void>;
   mainSummary?: ConversationSummaryDto | null;
   activeConversationId: string;
   instances: readonly ProviderInstanceDto[];
@@ -509,41 +513,14 @@ export function WorkspaceInspector(props: {
           </Collapsible>
         )}
 
-        {props.task.pullRequests.length > 0 && (
-          <Collapsible
-            open={prsOpen()}
-            class="border-b border-[#29292f] px-2 py-1"
-            content={
-              <View class="gap-1.5 pb-1.5">
-                {props.task.pullRequests.map((pr) => (
-                  <View class={`${card} gap-0.5 px-2.5 py-1.5`}>
-                    <View class="flex-row items-center gap-1.5">
-                      <Icon name="branch" size={11} color="#6cd09d" />
-                      <Text class={rowText}>#{pr.prNumber} {pr.title}</Text>
-                    </View>
-                    <Text class={`ml-4 ${mono} text-[#7c7c8a]`}>
-                      {pr.state} · {pr.headRef}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            }
-          >
-            <View
-              role="button"
-              accessibilityLabel="Pull Requests"
-              accessibilityState={{ expanded: prsOpen() }}
-              class={`${rowFocus} h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1`}
-              onPress={() => props.onToggleSection("prs")}
-            >
-              <Icon name={prsOpen() ? "chevron" : "right"} size={11} color="#818190" />
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">
-                Pull Requests
-              </Text>
-              <Text class={`${mono} shrink-0 text-[#878794]`}>{props.task.pullRequests.length}</Text>
-            </View>
-          </Collapsible>
-        )}
+        <TaskPullRequests
+          workspaceId={props.workspaceId}
+          task={props.task}
+          activeRepos={props.activeRepos}
+          open={prsOpen()}
+          onToggle={() => props.onToggleSection("prs")}
+          onProjectionChanged={props.onProjectionChanged}
+        />
       </Scroll>
     </View>
   );
