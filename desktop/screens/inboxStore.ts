@@ -1,10 +1,16 @@
-import { batch, cleanup, signal } from "nsh";
+import { batch, cleanup, host, signal } from "nsh";
 import { InboxHost, type AgentSessionsDto, type EventEnvelopeDto, type EventSubscription, type InboxCursorDto, type InboxItemDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function createInboxStore(globalNotifications: boolean) {
+export interface InboxStoreOptions {
+  onSnapshot?: (highWaterSeq: number, items: InboxItemDto[]) => void;
+  onLiveItem?: (event: EventEnvelopeDto, item: InboxItemDto) => void;
+  onItemRead?: (inboxItemId: string) => void;
+}
+
+export function createInboxStore(globalNotifications: boolean, options: InboxStoreOptions = {}) {
   const items = signal<InboxItemDto[]>([]);
   const unreadCount = signal(0);
   const nextPage = signal<InboxCursorDto | undefined>(undefined);
@@ -27,7 +33,7 @@ export function createInboxStore(globalNotifications: boolean) {
     retry = undefined;
     if (agentsTimer !== undefined) clearTimeout(agentsTimer);
     agentsTimer = undefined;
-    subscription?.close();
+    if (subscription && typeof subscription.close === "function") subscription.close();
     subscription = undefined;
     loadingOlder.set(false);
   };
@@ -97,6 +103,7 @@ export function createInboxStore(globalNotifications: boolean) {
       unreadCount.set(count);
       merge([item], true);
     });
+    options.onLiveItem?.(event, item);
   };
 
   const refresh = async () => {
@@ -115,6 +122,7 @@ export function createInboxStore(globalNotifications: boolean) {
         loading.set(false);
         error.set("");
       });
+      options.onSnapshot?.(page.highWaterSeq, page.items);
       const stream = await InboxHost.subscribe(
         globalNotifications,
         lastSeq,
@@ -133,7 +141,7 @@ export function createInboxStore(globalNotifications: boolean) {
       if (current === generation) {
         subscription = stream;
         refreshAgents();
-      } else stream.close();
+      } else if (stream && typeof stream.close === "function") stream.close();
     } catch (err) {
       if (current === generation) reconnect(errorMessage(err));
     }
@@ -159,11 +167,38 @@ export function createInboxStore(globalNotifications: boolean) {
     }
   };
 
-  const markRead = (item: InboxItemDto, read: boolean) =>
-    InboxHost.markRead(nextCommandId("inbox-read"), item.inboxItemId, read);
+  const markRead = async (item: InboxItemDto, read: boolean) => {
+    const result = await InboxHost.markRead(nextCommandId("inbox-read"), item.inboxItemId, read);
+    if (read) options.onItemRead?.(item.inboxItemId);
+    return result;
+  };
+
+  const expectedScope = globalNotifications ? "global-inbox" : "agent-inbox";
+  let stopHostInboxEvent: (() => void) | undefined;
+  let stopHostInboxError: (() => void) | undefined;
+  try {
+    stopHostInboxEvent = host.on("devcroft:inbox_event", (payload: unknown) => {
+      if (disposed || !payload || typeof payload !== "object") return;
+      const event = payload as EventEnvelopeDto;
+      if (event.scope && event.scope !== expectedScope) return;
+      try {
+        apply(event);
+      } catch {
+        void refresh();
+      }
+    });
+    stopHostInboxError = host.on("devcroft:inbox_error", (payload: unknown) => {
+      if (disposed || !payload || typeof payload !== "object") return;
+      const err = payload as { scope?: string; message?: string };
+      if (err.scope && err.scope !== expectedScope) return;
+      reconnect(err.message || "Inbox stream disconnected");
+    });
+  } catch {}
 
   cleanup(() => {
     disposed = true;
+    stopHostInboxEvent?.();
+    stopHostInboxError?.();
     stop();
   });
   return { items, unreadCount, nextPage, loading, loadingOlder, error: () => error() || agentError(), agents, refresh, loadOlder, markRead };

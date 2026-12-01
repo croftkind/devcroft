@@ -1396,16 +1396,13 @@ test("shows the host restart message when either Inbox feed is unavailable", asy
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
   });
   await app.waitFor("Architecture exploration");
-  await app.press("label:Agents");
-  await app.waitFor(message);
-  expect(app.shows("No agent sessions")).toBe(false);
+  expect(app.shows("label:Agents")).toBe(false);
   await app.press("label:Inbox");
-  await app.waitFor("Global Inbox");
   await app.waitFor(message);
-  expect(app.shows("No notifications")).toBe(false);
+  expect(app.shows("No unread notifications")).toBe(false);
 });
 
-test("separates global notifications and agent sessions, orders the header, and routes agent actions", async () => {
+test("unifies agent activity and global updates in one Inbox with cross-workspace indicators and safe workspace switching", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
   const task = state.tasks["task-1"];
@@ -1428,15 +1425,19 @@ test("separates global notifications and agent sessions, orders the header, and 
     title: "Approve workspace test run", body: request.detail, readAtMs: 0, resolvedAtMs: 0,
     createdAtMs: 20, updatedAtMs: 20,
   };
+  const currentWsApproval: InboxItemDto = {
+    ...approval, inboxItemId: "inb-current-ws", workspaceId: "ws-1", taskId: "", conversationId: "conv-chat-1",
+    title: "Current workspace approval", createdAtMs: 21, updatedAtMs: 21,
+  };
   const history: InboxItemDto = {
     ...approval, inboxItemId: "inb-history", sourceKind: "attempt_completion", conversationId: "removed", title: "Previous run",
     readAtMs: 12, resolvedAtMs: 12, createdAtMs: 10, updatedAtMs: 12,
   };
   const older = { createdAtMs: 20, inboxItemId: "inb-approval" };
   let committed = approval;
-  const completion: InboxItemDto = {
+  let completion: InboxItemDto = {
     ...approval, inboxItemId: "inb-completion", sourceKind: "attempt_completion", sourceId: "att-1",
-    title: "Turn completed", body: "The result is ready.", createdAtMs: 19, updatedAtMs: 19, readAtMs: 19,
+    title: "Turn completed", body: "The result is ready.", createdAtMs: 19, updatedAtMs: 19, readAtMs: 0,
   };
   const notification = {
     ...approval, inboxItemId: "inb-pr", sourceKind: "pull_request_check", conversationId: "",
@@ -1452,19 +1453,24 @@ test("separates global notifications and agent sessions, orders the header, and 
     ...buildNativeMocks(state),
     "InboxHost.list": async (global: boolean, before?: InboxCursorDto) => global
       ? { items: [notification], unreadCount: 1, highWaterSeq: 5 }
-      : { items: before ? [history] : [committed, completion], unreadCount: committed.readAtMs ? 0 : 1,
+      : { items: before ? [history] : [committed, completion], unreadCount: (committed.readAtMs ? 0 : 1) + (completion.readAtMs ? 0 : 1),
         highWaterSeq: 5, nextPage: before ? undefined : older },
-    "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed] }),
+    "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed, currentWsApproval] }),
     "InboxHost.subscribe": async (global: boolean, cursor: number) => {
       state.calls.push({ name: "InboxHost.subscribe", args: [global, cursor] });
       if (!global && ++agentSubscriptions === 1) throw new Error("Fixture host disconnected");
       return { close: () => {} };
     },
     "InboxHost.markRead": async (_command: string, id: string, read: boolean) => {
-      expect(id).toBe(approval.inboxItemId);
-      expect(read).toBe(true);
-      committed = { ...approval, readAtMs: 30, updatedAtMs: 30 };
-      return committed;
+      if (id === approval.inboxItemId) {
+        committed = { ...approval, readAtMs: read ? 30 : 0, updatedAtMs: 30 };
+        return committed;
+      }
+      if (id === completion.inboxItemId) {
+        completion = { ...completion, readAtMs: read ? 31 : 0, updatedAtMs: 31 };
+        return completion;
+      }
+      return approval;
     },
     "ContentHost.listArtifacts": async () => [],
   };
@@ -1472,41 +1478,46 @@ test("separates global notifications and agent sessions, orders the header, and 
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
   });
   await app.waitFor("Architecture exploration");
-  await app.waitFor("label:Agents");
-  const positions = ["Open terminal", "Quick Switcher", "Agents", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
+  await app.waitFor("label:Inbox");
+  expect(app.shows("label:Agents")).toBe(false);
+  const positions = ["Open terminal", "Quick Switcher", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  await app.press("label:Inbox");
-  await app.waitFor("PR checks passed");
-  expect(app.shows("Approve workspace test run")).toBe(false);
-  expect(app.shows("Run workspace checks")).toBe(false);
-  expect(app.shows("Turn completed")).toBe(false);
 
   await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
   expect(state.calls.filter((call) => call.name === "InboxHost.subscribe" && call.args[0] === false)
     .map((call) => call.args[1])).toEqual([5, 5]);
-  await app.press("label:Agents");
-  await app.waitFor("label:Jump to thread: Approve workspace test run");
-  expect(app.shows("PR checks passed")).toBe(false);
+
   await app.press("label:Inbox");
+  // Default filter shows other-workspace stuck + finished agents and global unread updates, hiding current workspace agent state.
   await app.waitFor("PR checks passed");
-  expect(app.shows("Approve workspace test run")).toBe(false);
-  await app.press("label:Agents");
-  await app.press("label:Running agent sessions");
+  await app.waitFor("Approve workspace test run");
+  await app.waitFor("Turn completed");
+  expect(app.shows("Current workspace approval")).toBe(false);
+
+  // Toggling "Other workspaces only" off reveals current-workspace agent items marked (current).
+  await app.press("label:Other workspaces only");
+  await app.waitFor("Current workspace approval");
+  await app.press("label:Other workspaces only");
+  expect(app.shows("Current workspace approval")).toBe(false);
+
+  // Agents tab shows running sessions with Stop, plus paging older agent history.
+  await app.press("label:Agents tab");
   await app.waitFor("label:Stop Run workspace checks");
-  expect(app.shows("Approve workspace test run")).toBe(false);
+  expect(app.shows("PR checks passed")).toBe(false);
   await app.press("label:Stop Run workspace checks");
   await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.cancelAttempt" &&
     call.args[1] === "ws-inbox" && call.args[3] === "att-other"));
-  await app.press("label:Completed agent sessions");
-  await app.press("label:Load older agent sessions");
+  await app.press("label:Load older Inbox items");
   await app.waitFor("label:Jump to thread: Previous run");
-  await app.press("label:Blocked agent sessions");
-  await app.press("label:Jump to thread: Approve workspace test run");
+
+  // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
+  await app.press("label:Review: Approve workspace test run");
   await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
   expect(committed.readAtMs).toBe(30);
 
-  await app.press("label:Agents");
-  await app.press("label:Completed agent sessions");
+  // Now active workspace is ws-inbox; toggle Other workspaces off to jump to the completion in ws-inbox.
+  await app.press("label:Inbox");
+  await app.press("label:Other workspaces only");
   await app.press("label:Jump to thread: Turn completed");
   await app.waitFor("id:inbox-conversation-target >> text:Adding token bucket limiter in src/limiter.rs.");
   expect(app.shows("The result is ready.")).toBe(false);
@@ -4215,4 +4226,186 @@ test("links and unlinks task PRs and preserves the last check snapshot when refr
   await app.press("label:Unlink PR #42");
   await app.waitFor("No linked pull requests.");
   expect(app.shows("CI failed")).toBe(false);
+});
+
+test("delivers non-sensitive OS notifications, suppresses replay duplicates, and reopens closed macOS window on press", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  const task = state.tasks["task-1"];
+  const taskSnapshot = state.conversations["conv-task-1"];
+  const request = taskSnapshot.pendingRequests[0];
+  const second = {
+    ...first,
+    summary: { ...first.summary, workspaceId: "ws-inbox", name: "Inbox destination" },
+    tasks: [{ ...task.summary, workspaceId: "ws-inbox" }],
+    workspaceChats: [],
+  };
+  first.tasks = [];
+  state.workspaces.push(second);
+  task.summary = second.tasks[0];
+  taskSnapshot.summary.workspaceId = "ws-inbox";
+
+  const historical: InboxItemDto = {
+    inboxItemId: "inb-old", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    sourceKind: "attempt_completion", sourceId: "att-old", severity: "info",
+    title: "Turn completed", body: "Historical completion", readAtMs: 0, resolvedAtMs: 0,
+    createdAtMs: 10, updatedAtMs: 10,
+  };
+  const liveApproval: InboxItemDto = {
+    inboxItemId: "inb-live-approval", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    sourceKind: "runtime_request", sourceId: request.runtimeRequestId, severity: "attention",
+    title: "Approve shell command", body: "SECRET_TOKEN_12345 must never appear in OS banner",
+    readAtMs: 0, resolvedAtMs: 0, createdAtMs: 25, updatedAtMs: 25,
+  };
+
+  let agentItems: InboxItemDto[] = [historical];
+  let agentSeq = 5;
+  let agentSubscribes = 0;
+  const shown: { id: string; title: string; body?: string | null }[] = [];
+  const closedIds: string[] = [];
+  const storageMap = new Map<string, string>();
+  const markedRead: string[] = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Notifications.permission": async () => "granted",
+        "Notifications.requestPermission": async () => "granted",
+        "Notifications.show": async (opts: { id: string; title: string; body?: string | null }) => {
+          shown.push(opts);
+          return true;
+        },
+        "Notifications.close": async (id: string) => {
+          closedIds.push(id);
+        },
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "InboxHost.list": async (global: boolean) => global
+          ? { items: [], unreadCount: 0, highWaterSeq: 5 }
+          : { items: agentItems, unreadCount: agentItems.filter((i) => !i.readAtMs).length, highWaterSeq: agentSeq },
+        "InboxHost.listAgentSessions": async () => ({
+          sessions: [],
+          attention: agentItems.filter((i) => i.sourceKind === "runtime_request" && !i.resolvedAtMs),
+        }),
+        "InboxHost.subscribe": async (global: boolean) => {
+          if (!global) agentSubscribes++;
+          return { close: () => {} };
+        },
+        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+          if (read) markedRead.push(id);
+          agentItems = agentItems.map((i) => i.inboxItemId === id ? { ...i, readAtMs: read ? 50 : 0 } : i);
+          return agentItems.find((i) => i.inboxItemId === id) ?? liveApproval;
+        },
+        "ContentHost.listArtifacts": async () => [],
+      },
+    },
+  });
+
+  await app.waitFor("Architecture exploration");
+  await app.waitUntil(() => agentSubscribes >= 1);
+  // Historical snapshot rows must never trigger OS notifications.
+  expect(shown).toHaveLength(0);
+
+  // Closing the main window on macOS keeps the app alive in platform quit mode.
+  expect(app.windowIds()).toEqual(["main"]);
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.windowIds().length === 0);
+  expect(app.quit()).toBe(false);
+
+  // Deliver a live actionable item while the window is closed.
+  agentItems = [liveApproval, historical];
+  agentSeq = 6;
+  const liveEnvelope: EventEnvelopeDto = {
+    seq: 6,
+    scope: "agent-inbox",
+    kind: "inbox_item_upserted",
+    payloadJson: JSON.stringify({ item: liveApproval, unreadCount: 2 }),
+    resnapshotRequired: false,
+  };
+  await app.host.send("devcroft:inbox_event", liveEnvelope);
+  await app.waitUntil(() => shown.length === 1);
+  expect(shown[0].id).toBe("devcroft:inbox:inb-live-approval");
+  expect(shown[0].title).toBe("Approval required");
+  expect(shown[0].body).toContain("Inbox destination");
+  expect(shown[0].body).not.toContain("SECRET_TOKEN_12345");
+
+  // Replaying the same event or reconnecting after a host drop must not re-alert.
+  await app.host.send("devcroft:inbox_event", liveEnvelope);
+  await app.host.send("devcroft:inbox_error", { scope: "agent-inbox", message: "Host temporarily unavailable" });
+  await app.waitUntil(() => agentSubscribes >= 2, { timeout: 3000 });
+  expect(shown).toHaveLength(1);
+
+  // Pressing the OS notification reopens the window, switches workspace, focuses the target, and marks it read.
+  await app.host.send("devcroft:notification_press", { id: "devcroft:inbox:inb-live-approval" });
+  await app.waitUntil(() => app.windowIds().includes("main"));
+  await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
+  expect(markedRead).toContain("inb-live-approval");
+  expect(closedIds).toContain("devcroft:inbox:inb-live-approval");
+});
+
+test("keeps Agents and Global Inbox usable when OS notifications are denied", async () => {
+  const state = createFixtureState();
+  const prNotice: InboxItemDto = {
+    inboxItemId: "inb-pr-denied", workspaceId: "ws-1", taskId: "task-1", conversationId: "",
+    sourceKind: "pull_request_check", sourceId: "pr-42", severity: "info",
+    title: "PR checks updated", body: "Checks passed on main", readAtMs: 0, resolvedAtMs: 0,
+    createdAtMs: 30, updatedAtMs: 30,
+  };
+  let globalItems: InboxItemDto[] = [];
+  let globalSubscribes = 0;
+  let showCalls = 0;
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Notifications.permission": async () => "denied",
+        "Notifications.requestPermission": async () => "denied",
+        "Notifications.show": async () => { showCalls++; return false; },
+        "Notifications.close": async () => {},
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "InboxHost.list": async (global: boolean) => global
+          ? { items: globalItems, unreadCount: globalItems.filter((i) => !i.readAtMs).length, highWaterSeq: 2 }
+          : { items: [], unreadCount: 0, highWaterSeq: 2 },
+        "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
+        "InboxHost.subscribe": async (global: boolean) => {
+          if (global) globalSubscribes++;
+          return { close: () => {} };
+        },
+        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+          globalItems = globalItems.map((i) => i.inboxItemId === id ? { ...i, readAtMs: read ? 60 : 0 } : i);
+          return globalItems[0] ?? prNotice;
+        },
+        "ContentHost.listArtifacts": async () => [],
+      },
+    },
+  });
+
+  await app.waitFor("label:Inbox");
+  await app.waitUntil(() => globalSubscribes >= 1);
+  globalItems = [prNotice];
+  await app.host.send("devcroft:inbox_event", {
+    seq: 3,
+    scope: "global-inbox",
+    kind: "inbox_item_upserted",
+    payloadJson: JSON.stringify({ item: prNotice, unreadCount: 1 }),
+    resnapshotRequired: false,
+  });
+
+  await app.press("label:Inbox");
+  await app.waitFor("PR checks updated");
+  await app.waitFor("Desktop alerts are off in System Settings. In-app feeds stay active.");
+  expect(showCalls).toBe(0);
 });

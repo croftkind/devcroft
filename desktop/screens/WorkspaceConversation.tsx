@@ -884,8 +884,8 @@ export function WorkspaceConversation(props: {
   let historyPosition: { firstSeq: number; height: number } | undefined;
   const loadingHistory = signal(false);
   const historyError = signal("");
-  const conversationId = computed(() => props.snapshot.summary.conversationId);
-  const firstSeq = computed(() => props.snapshot.items[0]?.itemSeq ?? 0);
+  const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
+  const firstSeq = computed(() => props.snapshot?.items[0]?.itemSeq ?? 0);
   const chatGutterClass = () => props.sidePane ? "px-2.5" : "px-5";
 
   effect(() => {
@@ -895,7 +895,7 @@ export function WorkspaceConversation(props: {
     loadingHistory.set(false);
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
-    if (untracked(() => props.snapshot.items.length === 0)) input?.focus();
+    if (untracked(() => (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
   });
   effect(() => {
     if (props.inboxFocus) followingLatest = false;
@@ -920,13 +920,15 @@ export function WorkspaceConversation(props: {
     }
   };
 
-  const kind = () => props.snapshot.summary.kind;
+  const kind = () => props.snapshot?.summary.kind ?? "workspace_chat";
   const isWorkspaceChat = () => kind() === "workspace_chat";
   const transcript = computed(() => {
+    const snap = props.snapshot;
+    if (!snap) return [];
     const entries: Array<TimelineItemDto | ArtifactPublicationDto> = [];
-    const publications = props.snapshot.artifactPublications;
+    const publications = snap.artifactPublications;
     let next = 0;
-    for (const item of props.snapshot.items) {
+    for (const item of snap.items) {
       while (next < publications.length && publications[next].createdAtMs < item.createdAtMs) {
         entries.push(publications[next++]);
       }
@@ -937,7 +939,7 @@ export function WorkspaceConversation(props: {
   const isTaskChild = () => kind() === "task_child";
   const isTaskReview = () => kind() === "task_review";
   const activeAttempt = computed(() =>
-    [...props.snapshot.attempts]
+    [...(props.snapshot?.attempts ?? [])]
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
@@ -951,10 +953,10 @@ export function WorkspaceConversation(props: {
     }
   };
   const uncertainAttempts = computed(() =>
-    props.snapshot.attempts.filter((att) => att.status === "uncertain"),
+    (props.snapshot?.attempts ?? []).filter((att) => att.status === "uncertain"),
   );
   const retryableRequests = computed(() =>
-    props.snapshot.workRequests.filter((req) => ["failed", "interrupted", "cancelled"].includes(req.status)),
+    (props.snapshot?.workRequests ?? []).filter((req) => ["failed", "interrupted", "cancelled"].includes(req.status)),
   );
   const failedRepos = computed(() =>
     (props.taskRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
@@ -970,7 +972,7 @@ export function WorkspaceConversation(props: {
   });
   const childQueuedRepos = computed(() => {
     const locked = new Set(childLockedRepos());
-    const queued = props.snapshot.workRequests
+    const queued = (props.snapshot?.workRequests ?? [])
       .filter((req) => req.status === "queued")
       .flatMap((req) => req.targetRepos)
       .filter((repo) => !locked.has(repo));
@@ -981,7 +983,7 @@ export function WorkspaceConversation(props: {
     if (locked.length > 0) return locked;
     const queued = childQueuedRepos();
     if (queued.length > 0) return queued;
-    const lastTargets = [...props.snapshot.workRequests]
+    const lastTargets = [...(props.snapshot?.workRequests ?? [])]
       .reverse()
       .find((req) => req.targetRepos.length > 0)?.targetRepos;
     return lastTargets ?? [];
@@ -989,28 +991,29 @@ export function WorkspaceConversation(props: {
 
   // Review header pinned repo pills (comparing reviewed pinned_oid vs canonical latestCheckpointOid)
   const reviewPills = computed(() =>
-    isTaskReview()
+    isTaskReview() && props.snapshot
       ? buildReviewRepoPills(props.snapshot.summary.pinnedRefsJson, props.taskRepos ?? [], true)
       : [],
   );
-  const latestReviewFindings = computed(() => extractFullReviewFindings(props.snapshot));
+  const latestReviewFindings = computed(() => props.snapshot ? extractFullReviewFindings(props.snapshot) : "");
 
-  const attemptById = computed(() => new Map(props.snapshot.attempts.map((a) => [a.attemptId, a])));
-  const requestById = computed(() => new Map(props.snapshot.workRequests.map((r) => [r.requestId, r])));
+  const attemptById = computed(() => new Map((props.snapshot?.attempts ?? []).map((a) => [a.attemptId, a])));
+  const requestById = computed(() => new Map((props.snapshot?.workRequests ?? []).map((r) => [r.requestId, r])));
   const inboxItem = () => props.inboxFocus?.item;
   const focusedRequestId = () => inboxItem()?.sourceKind === "runtime_request" ? inboxItem()?.sourceId : undefined;
   const focusedUncertainId = () => inboxItem()?.sourceKind === "uncertain_attempt" ? inboxItem()?.sourceId : undefined;
   const focusedTimelineId = computed(() => {
     const item = inboxItem();
-    if (!item) return undefined;
-    const findLast = (match: (entry: TimelineItemDto) => boolean) => props.snapshot.items.findLast(match)?.itemId;
+    const snap = props.snapshot;
+    if (!item || !snap) return undefined;
+    const findLast = (match: (entry: TimelineItemDto) => boolean) => snap.items.findLast(match)?.itemId;
     switch (item.sourceKind) {
       case "attempt_completion":
         return findLast((entry) => entry.attemptId === item.sourceId && entry.role === "assistant" && entry.kind === "message");
       case "child_blocker":
         return findLast((entry) => entry.kind === "blocker" && entry.attemptId === item.sourceId);
       case "delegation_blocker": {
-        const request = props.snapshot.delegations.find((entry) => entry.delegationId === item.sourceId)?.childRequestId;
+        const request = snap.delegations.find((entry) => entry.delegationId === item.sourceId)?.childRequestId;
         return request ? findLast((entry) => entry.kind === "blocker" && attemptById().get(entry.attemptId)?.requestId === request) : undefined;
       }
       default:
@@ -1019,7 +1022,7 @@ export function WorkspaceConversation(props: {
   });
   const fallbackInboxFocus = () => props.inboxFocus
     && !focusedTimelineId()
-    && !props.snapshot.pendingRequests.some((entry) => entry.runtimeRequestId === focusedRequestId())
+    && !(props.snapshot?.pendingRequests ?? []).some((entry) => entry.runtimeRequestId === focusedRequestId())
     && !uncertainAttempts().some((entry) => entry.attemptId === focusedUncertainId());
 
   const revealInboxTarget = (matches: boolean, content: JSX.Element) =>

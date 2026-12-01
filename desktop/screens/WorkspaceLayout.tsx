@@ -4,6 +4,7 @@ import { titleBar } from "nsh/desktop";
 import {
   ContentHost,
   HostBridge,
+  InboxHost,
   ThreadHost,
   WorkspaceHost,
   type AgentSessionDto,
@@ -32,7 +33,8 @@ import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { OnboardingView } from "./OnboardingView";
 import { createEditorStore } from "./editorStore";
-import { createInboxStore } from "./inboxStore";
+import { createInboxStore, type InboxStore } from "./inboxStore";
+import type { NotificationCenter } from "./notificationCenter";
 import {
   formatRelativeTime,
   labelToTaskState,
@@ -63,7 +65,6 @@ import {
 } from "./threadUiHelpers";
 import { WorkspaceConversation, type AddressReviewRequest, type TaskDraft } from "./WorkspaceConversation";
 import { WorkspaceChatStatusBar } from "./WorkspaceChatStatusBar";
-import { AgentSessions } from "./AgentSessions";
 import { WorkspaceInbox } from "./WorkspaceInbox";
 import { WorkspaceChatInspector, WorkspaceInspector, type TaskInspectorSection, type TaskTool } from "./WorkspaceInspector";
 import {
@@ -79,7 +80,7 @@ import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTe
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
 type Page = "threads" | "repositories" | "artifacts" | "workspace-settings" | "settings";
-type HeaderDialog = "terminal" | "switcher" | "agents" | "inbox";
+type HeaderDialog = "terminal" | "switcher" | "inbox";
 const timelinePageSize = 100;
 
 function mergeTimeline(older: ConversationSnapshotDto, newer: ConversationSnapshotDto): ConversationSnapshotDto {
@@ -239,9 +240,19 @@ function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean;
   );
 }
 
-export function WorkspaceLayout() {
+export interface WorkspaceLayoutProps {
+  inbox?: InboxStore;
+  agentActivity?: InboxStore;
+  notifications?: NotificationCenter;
+  pendingNotificationItemId?: () => string | null;
+  clearPendingNotificationItemId?: () => void;
+  onWorkspacesLoaded?: (workspaces: WorkspaceSummaryDto[]) => void;
+}
+
+export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // --- Host connection & global metadata ---
   const connection = signal<ConnectionDto | null>(null);
+  const hostReady = signal(false);
   const connectionError = signal("");
   const connecting = signal(true);
   const dataDir = signal<DataDirectoryInfoDto | null>(null);
@@ -372,10 +383,14 @@ export function WorkspaceLayout() {
   };
 
   const editorStore = createEditorStore();
-  const inbox = createInboxStore(true);
-  const agentActivity = createInboxStore(false);
+  const inbox = props.inbox ?? createInboxStore(true);
+  const agentActivity = props.agentActivity ?? createInboxStore(false);
   const readyEntryIds = signal<ReadonlySet<string>>(new Set());
   const workspaceName = (id: string) => workspaces().find((workspace) => workspace.workspaceId === id)?.name ?? "Unavailable workspace";
+  const workspaceProfileName = (id: string) => {
+    const profileId = workspaces().find((workspace) => workspace.workspaceId === id)?.profileId;
+    return profileId ? profiles().find((p) => p.profileId === profileId)?.name ?? "" : "";
+  };
   const inboxFocus = signal<{ item: InboxItemDto } | undefined>(undefined);
 
   const terminalHeightKey = "workspace.taskTerminalHeight";
@@ -984,6 +999,7 @@ export function WorkspaceLayout() {
       profiles.set(profs);
       workspaces.set(wsList);
     });
+    props.onWorkspacesLoaded?.(wsList);
     prefetchModelsForProfiles(profs);
     const currentId = activeWorkspace()?.summary.workspaceId;
     if (currentId && wsList.some((w) => w.workspaceId === currentId)) {
@@ -1010,6 +1026,7 @@ export function WorkspaceLayout() {
       if (disposed) return;
       dataDir.set(dd);
       await reloadProfilesAndWorkspaces();
+      if (!disposed) hostReady.set(true);
     } catch (err) {
       if (!disposed) connectionError.set(String(err));
     } finally {
@@ -1136,6 +1153,71 @@ export function WorkspaceLayout() {
       void loadConversationSnapshot(workspaceId, conversationId, snapshot);
     });
   };
+
+  const openNotificationTarget = async (inboxItemId: string) => {
+    const findCached = (): { item: InboxItemDto; global: boolean } | undefined => {
+      const fromAgents = agentActivity.items().find((entry) => entry.inboxItemId === inboxItemId)
+        ?? agentActivity.agents().attention.find((entry) => entry.inboxItemId === inboxItemId);
+      if (fromAgents) return { item: fromAgents, global: false };
+      const fromGlobal = inbox.items().find((entry) => entry.inboxItemId === inboxItemId);
+      if (fromGlobal) return { item: fromGlobal, global: true };
+      return undefined;
+    };
+
+    let matched = findCached();
+    if (!matched) {
+      const [agentPage, globalPage] = await Promise.all([
+        InboxHost.list(false).catch(() => null),
+        InboxHost.list(true).catch(() => null),
+      ]);
+      const fromAgents = agentPage?.items.find((entry) => entry.inboxItemId === inboxItemId);
+      const fromGlobal = globalPage?.items.find((entry) => entry.inboxItemId === inboxItemId);
+      if (fromAgents) matched = { item: fromAgents, global: false };
+      else if (fromGlobal) matched = { item: fromGlobal, global: true };
+    }
+    if (!matched || disposed) return;
+
+    const { item, global } = matched;
+    const store = global ? inbox : agentActivity;
+    if (!item.readAtMs) {
+      void store.markRead(item, true).catch(() => {});
+    }
+
+    if (item.conversationId) {
+      await openAgentConversation(item).catch((err) => {
+        if (!disposed) actionError.set(String(err));
+      });
+      return;
+    }
+
+    if (item.workspaceId) {
+      const targetWs = await WorkspaceHost.get(item.workspaceId).catch(() => null);
+      if (!targetWs || disposed) return;
+      if (activeWorkspaceIdRef !== item.workspaceId) {
+        await openWorkspace(item.workspaceId, targetWs);
+      } else {
+        activeWorkspace.set(targetWs);
+      }
+      if (item.taskId && targetWs.tasks.some((entry) => entry.taskId === item.taskId)) {
+        chooseEntry({ id: `task:${item.taskId}` });
+        await loadTask(item.workspaceId, item.taskId);
+      } else {
+        headerDialog.set("inbox");
+      }
+    } else {
+      headerDialog.set("inbox");
+    }
+  };
+
+  effect(() => {
+    const ready = hostReady();
+    const itemId = props.pendingNotificationItemId?.();
+    if (!ready || !itemId) return;
+    untracked(() => {
+      props.clearPendingNotificationItemId?.();
+      void openNotificationTarget(itemId);
+    });
+  });
 
   const openCheckpointDiff = (attemptId: string, repoName?: string) => {
     const t = activeTask();
@@ -1968,12 +2050,19 @@ export function WorkspaceLayout() {
             <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(quickSwitcherShortcut)}</Text>
           </Button>
           {connection() && (
-            <AgentSessions store={agentActivity} workspaceName={workspaceName} onOpen={openAgentConversation}
-              open={headerDialog() === "agents"} onOpenChange={(open) => open ? headerDialog.set("agents") : closeHeaderDialog("agents")}
-              onStop={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)} />
+            <WorkspaceInbox
+              store={inbox}
+              agentStore={agentActivity}
+              currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
+              workspaceName={workspaceName}
+              workspaceProfileName={workspaceProfileName}
+              notifications={props.notifications}
+              open={headerDialog() === "inbox"}
+              onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
+              onOpenAgent={openAgentConversation}
+              onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)}
+            />
           )}
-          {connection() && <WorkspaceInbox store={inbox} workspaceName={workspaceName}
-            open={headerDialog() === "inbox"} onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")} />}
         </View>
       </View>
 
