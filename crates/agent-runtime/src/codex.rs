@@ -20,9 +20,9 @@ use crate::process::{
     terminate_process_group, terminate_remaining_process_group,
 };
 use crate::{
-    DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter, ProviderDriver,
-    ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle, RuntimeRequestKind,
-    SandboxMode, ScrubbedEnv, canonical_or_normalized,
+    ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
+    ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
+    RuntimeRequestKind, SandboxMode, ScrubbedEnv, canonical_or_normalized,
 };
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
@@ -821,6 +821,27 @@ async fn run_codex_turn(
                     msg.get("method").and_then(Value::as_str),
                 ) {
                     let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                    if codex_request_violates_boundary(
+                        &req.sandbox,
+                        &effective_cwd,
+                        method,
+                        &params,
+                    ) {
+                        let pending = PendingCodexRequest {
+                            raw_id: raw_id.clone(),
+                            method: method.to_owned(),
+                            params,
+                        };
+                        let decline = build_server_request_response(&pending, "decline", "{}");
+                        let _ = rpc
+                            .send_value(&json!({
+                                "jsonrpc": "2.0",
+                                "id": raw_id,
+                                "result": decline,
+                            }))
+                            .await;
+                        continue;
+                    }
                     if let Some(event) = translate_server_request(&raw_id, method, &params) {
                         let req_id_str = json_id_to_string(&raw_id);
                         pending_requests.insert(
@@ -1092,7 +1113,7 @@ async fn setup_codex_turn(
         SandboxMode::ReadOnly { .. } => "read-only",
         SandboxMode::WorkspaceWrite { .. } => "workspace-write",
     };
-    let approval_str = req.approval_policy.as_codex_str();
+    let approval_policy = build_codex_approval_policy(req.approval_policy);
     let config_obj = build_codex_thread_config(&req.account, &req.mcp_servers);
 
     let resume_candidate = req.resume_session.as_ref().filter(|session| {
@@ -1110,10 +1131,7 @@ async fn setup_codex_turn(
             Value::String(effective_cwd.to_string_lossy().into_owned()),
         );
         params.insert("sandbox".into(), Value::String(sandbox_str.to_owned()));
-        params.insert(
-            "approvalPolicy".into(),
-            Value::String(approval_str.to_owned()),
-        );
+        params.insert("approvalPolicy".into(), approval_policy.clone());
         params.insert("excludeTurns".into(), Value::Bool(true));
         if let Some(model) = non_empty(req.model.as_deref()) {
             params.insert("model".into(), Value::String(model.to_owned()));
@@ -1152,10 +1170,7 @@ async fn setup_codex_turn(
                 Value::String(effective_cwd.to_string_lossy().into_owned()),
             );
             params.insert("sandbox".into(), Value::String(sandbox_str.to_owned()));
-            params.insert(
-                "approvalPolicy".into(),
-                Value::String(approval_str.to_owned()),
-            );
+            params.insert("approvalPolicy".into(), approval_policy.clone());
             params.insert("ephemeral".into(), Value::Bool(req.ephemeral));
             if let Some(model) = non_empty(req.model.as_deref()) {
                 params.insert("model".into(), Value::String(model.to_owned()));
@@ -1195,10 +1210,7 @@ async fn setup_codex_turn(
         "cwd".into(),
         Value::String(effective_cwd.to_string_lossy().into_owned()),
     );
-    turn_params.insert(
-        "approvalPolicy".into(),
-        Value::String(approval_str.to_owned()),
-    );
+    turn_params.insert("approvalPolicy".into(), approval_policy);
     turn_params.insert("sandboxPolicy".into(), sandbox_policy);
     turn_params.insert(
         "input".into(),
@@ -1236,6 +1248,113 @@ async fn setup_codex_turn(
         .to_owned();
 
     Ok((thread_id, turn_id))
+}
+
+/// Maps Devcroft's `ApprovalPolicy` to Codex v2 `AskForApproval`.
+///
+/// For `OnRequest`, uses Codex's `GranularAskForApproval` with `sandbox_approval: false` and
+/// `request_permissions: false` so Codex never escalates outside the host-admitted Seatbelt
+/// writable roots even if an interactive approval is requested, while keeping MCP elicitations
+/// enabled.
+pub fn build_codex_approval_policy(policy: ApprovalPolicy) -> Value {
+    match policy {
+        ApprovalPolicy::OnRequest => json!({
+            "granular": {
+                "sandbox_approval": false,
+                "rules": false,
+                "mcp_elicitations": true,
+                "request_permissions": false,
+                "skill_approval": false,
+            }
+        }),
+        ApprovalPolicy::Untrusted => Value::String("untrusted".to_owned()),
+        ApprovalPolicy::Never => Value::String("never".to_owned()),
+    }
+}
+
+fn codex_path_allowed(sandbox: &SandboxMode, cwd: &Path, raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let SandboxMode::WorkspaceWrite { writable_roots, .. } = sandbox else {
+        return false;
+    };
+    let candidate = if Path::new(trimmed).is_absolute() {
+        PathBuf::from(trimmed)
+    } else {
+        cwd.join(trimmed)
+    };
+    let resolved = canonical_or_normalized(&candidate);
+    if resolved
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(name) if name == ".git"))
+    {
+        return false;
+    }
+    writable_roots.iter().any(|root| {
+        let canon = canonical_or_normalized(root);
+        resolved == canon || resolved.starts_with(&canon)
+    })
+}
+
+fn codex_request_violates_boundary(
+    sandbox: &SandboxMode,
+    cwd: &Path,
+    method: &str,
+    params: &Value,
+) -> bool {
+    match method {
+        "item/permissions/requestApproval" => {
+            if let Some(writes) = params
+                .pointer("/permissions/fileSystem/write")
+                .and_then(Value::as_array)
+            {
+                return writes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|path| !codex_path_allowed(sandbox, cwd, path));
+            }
+            false
+        }
+        "item/fileChange/requestApproval" => {
+            if matches!(sandbox, SandboxMode::ReadOnly { .. }) {
+                return true;
+            }
+            if let Some(grant_root) = params
+                .get("grantRoot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                && !codex_path_allowed(sandbox, cwd, grant_root)
+            {
+                return true;
+            }
+            false
+        }
+        "item/commandExecution/requestApproval" => {
+            if let Some(writes) = params
+                .pointer("/additionalPermissions/fileSystem/write")
+                .and_then(Value::as_array)
+                && writes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|path| !codex_path_allowed(sandbox, cwd, path))
+            {
+                return true;
+            }
+            if matches!(sandbox, SandboxMode::WorkspaceWrite { .. })
+                && let Some(req_cwd) = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                && !codex_path_allowed(sandbox, cwd, req_cwd)
+            {
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 /// Builds the Codex v2 `TurnStartParams.sandboxPolicy` JSON object.
@@ -1929,5 +2048,62 @@ for line in sys.stdin:
         let joined_path = std::env::join_paths([&dir0, &dir1, &dir2]).expect("join PATH");
         let resolved = resolve_codex_binary_in(None, Some(joined_path), None);
         assert_eq!(resolved, real_exec);
+    }
+
+    #[test]
+    fn codex_on_request_disables_sandbox_escalation_and_declines_out_of_scope_approvals() {
+        let policy = build_codex_approval_policy(ApprovalPolicy::OnRequest);
+        assert_eq!(policy["granular"]["sandbox_approval"], false);
+        assert_eq!(policy["granular"]["request_permissions"], false);
+        assert_eq!(policy["granular"]["mcp_elicitations"], true);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let api = tmp.path().join("api");
+        let web = tmp.path().join("web");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+
+        let ws_sandbox = SandboxMode::WorkspaceWrite {
+            writable_roots: vec![api.clone()],
+            network_access: false,
+        };
+        let ro_sandbox = SandboxMode::ReadOnly {
+            network_access: false,
+        };
+
+        // Sibling write permission escalation is blocked.
+        assert!(codex_request_violates_boundary(
+            &ws_sandbox,
+            &api,
+            "item/permissions/requestApproval",
+            &json!({"permissions": {"fileSystem": {"write": [web]}}}),
+        ));
+        // Out-of-scope fileChange grantRoot is blocked, and all fileChanges in ReadOnly are blocked.
+        assert!(codex_request_violates_boundary(
+            &ws_sandbox,
+            &api,
+            "item/fileChange/requestApproval",
+            &json!({"grantRoot": web}),
+        ));
+        assert!(codex_request_violates_boundary(
+            &ro_sandbox,
+            &api,
+            "item/fileChange/requestApproval",
+            &json!({"grantRoot": api}),
+        ));
+        // Command execution requesting additional write permissions outside admitted roots is blocked.
+        assert!(codex_request_violates_boundary(
+            &ws_sandbox,
+            &api,
+            "item/commandExecution/requestApproval",
+            &json!({"cwd": api, "additionalPermissions": {"fileSystem": {"write": [web]}}}),
+        ));
+        // In-scope command execution in api is permitted.
+        assert!(!codex_request_violates_boundary(
+            &ws_sandbox,
+            &api,
+            "item/commandExecution/requestApproval",
+            &json!({"cwd": api, "command": "cargo test"}),
+        ));
     }
 }

@@ -201,3 +201,11 @@ cargo test --locked -p devcroft-next-host --test grpc_integration antigravity_li
 ```
 
 The account evidence covers Personal. Independent Work and Personal accounts and the remaining milestone acceptance runs are open. [Implementation review](devcroft:artifact/art-s9q6ssq8)
+
+## Containment closure (Codex, Claude, Antigravity)
+
+On 2026-12-01, the remaining containment gaps were closed and verified:
+
+- **Codex `on-request` sandbox escalation**: `build_codex_approval_policy(ApprovalPolicy::OnRequest)` now sends Codex v2 `GranularAskForApproval` with `sandbox_approval: false`, `request_permissions: false`, and `mcp_elicitations: true`, preventing out-of-sandbox command or permission escalation. As defense-in-depth, `codex_request_violates_boundary` auto-declines any `item/permissions/requestApproval`, `item/fileChange/requestApproval`, or `item/commandExecution/requestApproval` targeting paths outside admitted writable roots, `.git`, or any write in `ReadOnly`. Re-running `milestone3_fixture --check-codex-policy` confirmed all 13 discovery, task-subset, direct/symlink sentinel, scratch/Git/socket, and review-snapshot checks pass.
+- **Antigravity discovery and review Seatbelt**: Added `seatbelt_confines_discovery_and_review_snapshots` alongside `seatbelt_confines_repository_writes`. Running both real macOS Seatbelt tests (`cargo test --locked -p devcroft-next-agent-runtime --lib seatbelt_confines -- --ignored`) verified read-only discovery (repos readable, scratch writable, repo and `.git` writes denied) and disposable review snapshots (snapshot and scratch writable, canonical direct/symlink writes and `.git` writes denied).
+- **Claude adapter containment**: Added `ClaudeAdapter` (`--print --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --strict-mcp-config`) with `--settings` sandbox/permission deny rules (`allowUnsandboxedCommands: false`) and host-side `can_use_tool` enforcement. Deterministic unit and integration tests verified task-subset, read-only discovery, disposable review snapshot, direct/symlink sibling writes, `.git` writes, `dangerouslyDisableSandbox: true`, and `blocked_path` auto-denial.

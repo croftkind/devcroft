@@ -1578,4 +1578,83 @@ mod tests {
         );
         assert_eq!(parse_resumable_session_id(&encoded, "key-b"), None);
     }
+
+    #[test]
+    fn claude_discovery_review_and_bash_escalation_containment() {
+        let root = ScratchTempDir::create(None, None).expect("scratch");
+        let canonical_api = root.path().join("repos/api");
+        let snapshot_api = root.path().join("reviews/rev-1/api");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir_all(canonical_api.join(".git")).unwrap();
+        std::fs::create_dir_all(snapshot_api.join(".git")).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&canonical_api, snapshot_api.join("canonical_link")).unwrap();
+
+        let canon_snap = canonical_or_normalized(&snapshot_api);
+        let canon_scratch = canonical_or_normalized(&scratch);
+        let canon_api = canonical_or_normalized(&canonical_api);
+
+        // 1. Discovery (read-only) settings only allow scratch write and deny edit tools.
+        let ro_settings = build_claude_settings(true, &[], &canon_scratch, &[canon_api.clone()]);
+        assert_eq!(
+            ro_settings["sandbox"]["filesystem"]["allowWrite"],
+            json!([canon_scratch.to_string_lossy()])
+        );
+        let ro_deny = ro_settings["permissions"]["deny"].as_array().unwrap();
+        assert!(ro_deny.iter().any(|v| v == "Edit"));
+        assert!(ro_deny.iter().any(|v| v == "Write"));
+        assert!(ro_deny.iter().any(|v| v == "NotebookEdit"));
+
+        // 2. Review snapshot policy allows snapshot + scratch, blocks canonical direct/symlink + .git.
+        let rev_policy = ContainmentPolicy {
+            read_only: false,
+            cwd: canon_snap.clone(),
+            writable_roots: vec![canon_snap.clone(), canon_scratch.clone()],
+        };
+        assert!(rev_policy.check_write_path("review_note.md").is_ok());
+        assert!(
+            rev_policy
+                .check_write_path(&canon_scratch.join("tmp.txt").to_string_lossy())
+                .is_ok()
+        );
+        assert!(
+            rev_policy
+                .check_write_path(&canon_api.join("direct.txt").to_string_lossy())
+                .is_err()
+        );
+        #[cfg(unix)]
+        assert!(
+            rev_policy
+                .check_write_path("canonical_link/symlink.txt")
+                .is_err()
+        );
+        assert!(rev_policy.check_write_path(".git/HEAD").is_err());
+
+        // 3. Bash requesting dangerouslyDisableSandbox or out-of-scope blocked_path is auto-denied.
+        let unsandboxed = evaluate_can_use_tool(
+            "req-bash-1",
+            &json!({
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {"command": "echo hi", "dangerouslyDisableSandbox": true}
+            }),
+            &rev_policy,
+            ApprovalPolicy::OnRequest,
+        );
+        assert!(matches!(unsandboxed, ToolPermissionAction::AutoDeny(_)));
+
+        let blocked_sibling = evaluate_can_use_tool(
+            "req-bash-2",
+            &json!({
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "blocked_path": canon_api.join("escape.txt").to_string_lossy(),
+                "input": {"command": "echo bad > escape.txt"}
+            }),
+            &rev_policy,
+            ApprovalPolicy::OnRequest,
+        );
+        assert!(matches!(blocked_sibling, ToolPermissionAction::AutoDeny(_)));
+    }
 }

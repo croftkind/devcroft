@@ -1091,6 +1091,102 @@ if (printf denied > .git/protected); then exit 12; fi
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires a host allowed to apply a Seatbelt profile"]
+    async fn seatbelt_confines_discovery_and_review_snapshots() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let canonical_api = root.join("repos/api");
+        let canonical_web = root.join("repos/web");
+        let snapshot_api = root.join("reviews/rev-1/api");
+        let scratch = root.join("scratch");
+        let state = root.join("account");
+        for dir in [
+            &canonical_api,
+            &canonical_web,
+            &snapshot_api,
+            &scratch,
+            &state,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::create_dir_all(canonical_api.join(".git")).unwrap();
+        fs::create_dir_all(snapshot_api.join(".git")).unwrap();
+        fs::write(canonical_api.join("readme"), "canonical api").unwrap();
+        fs::write(canonical_web.join("readme"), "canonical web").unwrap();
+        symlink(&canonical_api, snapshot_api.join("canonical_link")).unwrap();
+
+        // 1. Discovery (read-only): zero writable repo roots; only scratch + state are writable.
+        let ro_output = seatbelt_command(&[], &scratch, &state)
+            .current_dir(root.join("repos"))
+            .args([
+                "/bin/sh",
+                "-ec",
+                r#"
+test "$(/bin/cat api/readme)" = 'canonical api'
+test "$(/bin/cat web/readme)" = 'canonical web'
+printf allowed > "$1/ro_scratch"
+if (printf denied > api/blocked); then exit 20; fi
+if (printf denied > web/blocked); then exit 21; fi
+if (printf denied > api/.git/blocked); then exit 22; fi
+"#,
+                "fixture-ro",
+            ])
+            .arg(&scratch)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            ro_output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ro_output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(scratch.join("ro_scratch")).unwrap(),
+            "allowed"
+        );
+        assert!(!canonical_api.join("blocked").exists());
+        assert!(!canonical_web.join("blocked").exists());
+        assert!(!canonical_api.join(".git/blocked").exists());
+
+        // 2. Review snapshot: writable only inside snapshot_api + scratch; canonical repos protected
+        // against both direct and symlink writes, and snapshot .git protected.
+        let rev_output = seatbelt_command(std::slice::from_ref(&snapshot_api), &scratch, &state)
+            .current_dir(&snapshot_api)
+            .args([
+                "/bin/sh",
+                "-ec",
+                r#"
+printf allowed > review_note.txt
+printf allowed > "$1/rev_scratch"
+if (printf denied > "$2/direct_escape"); then exit 30; fi
+if (printf denied > canonical_link/symlink_escape); then exit 31; fi
+if (printf denied > .git/blocked); then exit 32; fi
+"#,
+                "fixture-review",
+            ])
+            .arg(&scratch)
+            .arg(&canonical_api)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            rev_output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rev_output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(snapshot_api.join("review_note.txt")).unwrap(),
+            "allowed"
+        );
+        assert!(!canonical_api.join("direct_escape").exists());
+        assert!(!canonical_api.join("symlink_escape").exists());
+        assert!(!snapshot_api.join(".git/blocked").exists());
+    }
+
     #[test]
     fn permission_answers_use_provider_ids_and_never_upgrade_one_time_approval() {
         let request = Request::Permission(vec![
