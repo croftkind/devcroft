@@ -38,9 +38,10 @@ case "${1:-}" in
     helper="$root/target/release/devcroft-next-host"
     if [[ "$platform" == macos ]]; then
       bundle="$out/Devcroft Next.app"
+      sign_id="${DEVCROFT_NEXT_CODESIGN_IDENTITY:--}"
       install -m 755 "$helper" "$bundle/Contents/MacOS/devcroft-next-host"
-      codesign --force --sign - "$bundle/Contents/MacOS/devcroft-next-host"
-      codesign --force --sign - "$bundle"
+      codesign --force --sign "$sign_id" "$bundle/Contents/MacOS/devcroft-next-host"
+      codesign --force --sign "$sign_id" "$bundle"
       codesign --verify --deep --strict "$bundle"
       [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")"         == "com.devcroft.desktop.next" ]]
     else

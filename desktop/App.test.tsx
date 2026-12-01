@@ -4414,3 +4414,65 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   await app.waitFor("Desktop alerts are off in System Settings. In-app feeds stay active.");
   expect(showCalls).toBe(0);
 });
+
+test("switches workspaces on a single click and does not leave a stray empty CreateTaskDialog on workspace refresh", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  const second: WorkspaceDto = {
+    ...first,
+    summary: { ...first.summary, workspaceId: "ws-2", name: "billing-service", activeTaskCount: 0 },
+    tasks: [],
+    workspaceChats: [],
+  };
+  state.workspaces.push(second);
+
+  let createTaskCalls = 0;
+  const native = buildNativeMocks(state);
+  const origCreateTask = native["WorkspaceHost.createTask"];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...native,
+        "WorkspaceHost.createTask": async (...args: unknown[]) => {
+          createTaskCalls++;
+          const created = await origCreateTask(...args) as TaskDto;
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return created;
+        },
+        "ContentHost.listArtifacts": async () => [],
+      },
+    },
+  });
+
+  // Wait until the first workspace conversation is loaded.
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
+
+  // 1. Switch to the second workspace with a single click in WorkspaceSwitcher.
+  await app.press("label:Workspace");
+  await app.waitFor("billing-service");
+  await app.press("label:billing-service");
+  await app.waitFor("Start exploring billing-service or create a task.");
+
+  // 2. Open New Task dialog, trigger a live workspace refresh while open, then create the task.
+  await app.press("label:Start New Task");
+  await app.waitFor("label:Task Name");
+  await app.type("label:Task Name", "Add invoice export");
+  await app.host.send("devcroft:event", {
+    seq: 10,
+    scope: "workspace:ws-2",
+    kind: "task_created",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.press("label:Create Task");
+  await app.waitFor("Add invoice export");
+  expect(createTaskCalls).toBe(1);
+  // No stray empty CreateTaskDialog should remain open.
+  expect(app.shows("label:Task Name")).toBe(false);
+});

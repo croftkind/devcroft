@@ -209,3 +209,25 @@ On 2026-12-01, the remaining containment gaps were closed and verified:
 - **Codex `on-request` sandbox escalation**: `build_codex_approval_policy(ApprovalPolicy::OnRequest)` now sends Codex v2 `GranularAskForApproval` with `sandbox_approval: false`, `request_permissions: false`, and `mcp_elicitations: true`, preventing out-of-sandbox command or permission escalation. As defense-in-depth, `codex_request_violates_boundary` auto-declines any `item/permissions/requestApproval`, `item/fileChange/requestApproval`, or `item/commandExecution/requestApproval` targeting paths outside admitted writable roots, `.git`, or any write in `ReadOnly`. Re-running `milestone3_fixture --check-codex-policy` confirmed all 13 discovery, task-subset, direct/symlink sentinel, scratch/Git/socket, and review-snapshot checks pass.
 - **Antigravity discovery and review Seatbelt**: Added `seatbelt_confines_discovery_and_review_snapshots` alongside `seatbelt_confines_repository_writes`. Running both real macOS Seatbelt tests (`cargo test --locked -p devcroft-next-agent-runtime --lib seatbelt_confines -- --ignored`) verified read-only discovery (repos readable, scratch writable, repo and `.git` writes denied) and disposable review snapshots (snapshot and scratch writable, canonical direct/symlink writes and `.git` writes denied).
 - **Claude adapter containment**: Added `ClaudeAdapter` (`--print --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --strict-mcp-config`) with `--settings` sandbox/permission deny rules (`allowUnsandboxedCommands: false`) and host-side `can_use_tool` enforcement. Deterministic unit and integration tests verified task-subset, read-only discovery, disposable review snapshot, direct/symlink sibling writes, `.git` writes, `dangerouslyDisableSandbox: true`, and `blocked_path` auto-denial.
+
+## Provider capability & control matrix (2026-12-01)
+
+Re-verified empty-store preflight on macOS 27.2.1 (`26B131`, `arm64`) with `nsh 0.7.1 (f78eace)`, `codex-cli 0.172.0`, `Claude Code 2.1.333`, and `Antigravity 1.5.21`:
+- **Codex 0.172.0**: empty store reports `signed out`; app-server reports 11 models (11 with effort options, 1 default).
+- **Claude Code 2.1.333**: empty store reports `signed out`; `stream-json` reports 5 model choices (5 with effort options, default alias present).
+- **Antigravity 1.5.21**: empty store reports `signed out`; ACP v1 advertises `load: true`, `resume: true`.
+
+| Control / Capability | Codex (`0.172.0`) | Claude Code (`2.1.333`) | Antigravity (`1.5.21`) | Scripted |
+| --- | --- | --- | --- | --- |
+| Models | Provider-reported (`model/list`) | Provider-reported (`stream-json`) | Provider-reported (ACP config options when signed in; provider default otherwise) | Fixed (`scripted-v1`) |
+| Effort / reasoning | Provider-reported per model | Provider-reported per model | Provider-reported per model where supported; fixed/unavailable on Orchestrator models | Unavailable (fixed) |
+| Interactive permissions | Provider-reported (`on-request` with `GranularAskForApproval` blocking sandbox escalation) | Provider-reported (`can_use_tool` stdio with host containment guard) | Provider-reported (ACP nested option IDs under host Seatbelt) | Scripted fixture |
+| Structured questions | Provider-reported (`requestUserInput`) | Provider-reported (`AskUserQuestion`) | Provider-reported (`elicitation/create`) | Scripted fixture |
+| Scoped Devcroft MCP | Native HTTP MCP per attempt | Strict `--mcp-config` HTTP MCP per attempt | Session stdio bridge to attempt-scoped HTTP MCP | Native HTTP MCP |
+| Native session resume | `thread/resume` (CWD + account + policy matched) | `--resume` (`reuse_key` matched; bounded handoff fallback) | ACP `session/load` (CWD + account + policy matched) | Bounded handoff |
+| Availability probe | Binary check + file-backed `auth.json` | Binary check + `auth status --json` | macOS Seatbelt + binary + account config + ACP auth check | Always authenticated |
+| Unsupported / gated modes | Dynamic mid-attempt lock expansion (locks fixed at admission) | Dynamic mid-attempt lock expansion (locks fixed at admission) | Non-macOS (`UnsupportedMode`), dynamic mid-attempt lock expansion; `--sandbox` alone insufficient without host Seatbelt | Test-only |
+
+### Remaining manual verification in Step 3.1
+- **Independent Work & Personal account pairs**: Requires two distinct authenticated accounts per provider enrolled locally (without storing credentials in the repo, host DB, or Devcroft artifacts).
+- **Packaged macOS `UNUserNotificationCenter` interactive acceptance**: `scripts/preview.sh` now supports `DEVCROFT_NEXT_CODESIGN_IDENTITY` so the packaged `Devcroft Next.app` can be signed with an `Apple Development` identity (avoiding ad-hoc client validation failures) and interactively authorized via the **Enable** button in Global Inbox to verify live banner delivery and closed-window press-to-reopen.

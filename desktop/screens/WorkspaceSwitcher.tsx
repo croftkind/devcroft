@@ -69,7 +69,10 @@ export function WorkspaceSwitcher(props: {
             accessibilityLabel={ws.name}
             role="menuitemradio"
             checked={props.workspace?.workspaceId === ws.workspaceId}
-            onSelect={() => props.onSelect(ws.workspaceId)}
+            onSelect={() => {
+              open.set(false);
+              props.onSelect(ws.workspaceId);
+            }}
             class="min-w-0 flex-row items-center gap-2 rounded-lg px-2 py-1.5 checked:bg-[#202025] focus:bg-[#27272e] hover:bg-[#27272e]"
           >
             <WorkspaceMark initials={workspaceInitials(ws.name)} color={workspaceAccentColor(ws.workspaceId)} />

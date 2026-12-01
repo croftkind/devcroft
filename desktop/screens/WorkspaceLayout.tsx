@@ -1884,7 +1884,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     task: TaskDto | null;
     sidePane?: boolean;
   }) => {
-    const convId = () => props.snapshot.summary.conversationId;
+    const convId = () => props.snapshot?.summary.conversationId ?? "";
     const profileInstances = () => activeProfile()?.providerInstances ?? [];
     const mainTask = () => props.task?.mainConversationId === convId() ? props.task : null;
     const editableTask = () => mainTask()?.summary.cleanupPhase === "active" ? mainTask() : null;
@@ -1897,7 +1897,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
         sidePane={props.sidePane}
         instances={profileInstances()}
-        selection={currentSelectionForConversation(props.snapshot)}
+        selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : defaultSelectionForInstances(profileInstances())}
         draft={drafts()[convId()] ?? ""}
         draftAnchors={draftAnchors()[convId()] ?? []}
         onOpenArtifactAnchor={(anchor) => openArtifact(props.workspaceId, anchor.artifact_id, anchor.rev, anchor, convId())}
@@ -2729,7 +2729,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     );
                   }
 
-                  const snap = () => activeSnapshot()!;
+                  let lastSnap: ConversationSnapshotDto | null = untracked(activeSnapshot);
+                  const snap = () => {
+                    const current = activeSnapshot();
+                    if (current) lastSnap = current;
+                    return lastSnap!;
+                  };
                   const currentTask = activeTask;
                   const profileInstances = () => activeProfile()?.providerInstances ?? [];
                   const effectiveMainSummary = () =>
@@ -2858,13 +2863,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         />
       )}
 
-      {() => createTaskOpen() && activeWorkspace() && (
+      {() => {
+        if (!createTaskOpen()) return null;
+        const ws = untracked(activeWorkspace);
+        if (!ws) return null;
+        return (
         <CreateTaskDialog
-          workspace={activeWorkspace()!}
+          workspace={ws}
           profile={activeProfile()}
           onClose={() => createTaskOpen.set(false)}
           onCreated={(created) => {
-            const wsId = activeWorkspace()!.summary.workspaceId;
+            const wsId = ws.summary.workspaceId;
             batch(() => {
               createTaskOpen.set(false);
               if (created.driftDisclosures.length > 0) {
@@ -2889,26 +2898,33 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             }
           }}
         />
-      )}
+        );
+      }}
 
-      {() => createChildDialog() && activeWorkspace() && activeTask() && (
+      {() => {
+        const dialog = createChildDialog();
+        if (!dialog) return null;
+        const ws = untracked(activeWorkspace);
+        const task = untracked(activeTask);
+        if (!ws || !task) return null;
+        return (
         <CreateChildThreadDialog
-          workspaceId={activeWorkspace()!.summary.workspaceId}
-          task={activeTask()!}
+          workspaceId={ws.summary.workspaceId}
+          task={task}
           profile={activeProfile()}
-          preferAlternateProviderId={createChildDialog()!.preferAlternateProviderId}
+          preferAlternateProviderId={dialog.preferAlternateProviderId}
           initialSelection={defaultSelectionForInstances(
             activeProfile()?.providerInstances ?? [],
             {
-              providerInstanceId: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultProviderInstanceId,
-              model: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultModel,
-              effort: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
+              providerInstanceId: parseRoutingRules(ws.routingRulesJson).defaultProviderInstanceId,
+              model: parseRoutingRules(ws.routingRulesJson).defaultModel,
+              effort: parseRoutingRules(ws.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
             },
           )}
           onClose={() => createChildDialog.set(null)}
           onCreated={(createdSnap) => {
-            const wsId = activeWorkspace()!.summary.workspaceId;
-            const taskId = activeTask()!.summary.taskId;
+            const wsId = ws.summary.workspaceId;
+            const taskId = task.summary.taskId;
             batch(() => {
               createChildDialog.set(null);
               activeTaskThreadId.set(createdSnap.summary.conversationId);
@@ -2920,26 +2936,33 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             void refreshWorkspace(wsId);
           }}
         />
-      )}
+        );
+      }}
 
-      {() => startReviewDialog() && activeWorkspace() && activeTask() && (
+      {() => {
+        const dialog = startReviewDialog();
+        if (!dialog) return null;
+        const ws = untracked(activeWorkspace);
+        const task = untracked(activeTask);
+        if (!ws || !task) return null;
+        return (
         <StartReviewDialog
-          workspaceId={activeWorkspace()!.summary.workspaceId}
-          task={activeTask()!}
+          workspaceId={ws.summary.workspaceId}
+          task={task}
           profile={activeProfile()}
-          initialTargetRepos={startReviewDialog()!.targetRepos}
+          initialTargetRepos={dialog.targetRepos}
           initialSelection={defaultSelectionForInstances(
             activeProfile()?.providerInstances ?? [],
             {
-              providerInstanceId: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultProviderInstanceId,
-              model: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultModel,
-              effort: parseRoutingRules(activeWorkspace()!.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
+              providerInstanceId: parseRoutingRules(ws.routingRulesJson).defaultProviderInstanceId,
+              model: parseRoutingRules(ws.routingRulesJson).defaultModel,
+              effort: parseRoutingRules(ws.routingRulesJson).defaultEffort as ThreadModelSelection["effort"] | undefined,
             },
           )}
           onClose={() => startReviewDialog.set(null)}
           onStarted={(result) => {
-            const wsId = activeWorkspace()!.summary.workspaceId;
-            const taskId = activeTask()!.summary.taskId;
+            const wsId = ws.summary.workspaceId;
+            const taskId = task.summary.taskId;
             const reviewConv = result.conversation;
             batch(() => {
               startReviewDialog.set(null);
@@ -2954,7 +2977,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             void refreshWorkspace(wsId);
           }}
         />
-      )}
+        );
+      }}
 
       {() => {
         const target = cleanupDialog();
