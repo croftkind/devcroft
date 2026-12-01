@@ -15,7 +15,9 @@ use crate::{
     error::HostError,
 };
 
+const HOST_SCHEMA_V2: &str = include_str!("../../migrations/host_0002.sql");
 const HOST_SCHEMA_V1: &str = include_str!("../../migrations/host_0001.sql");
+const HOST_SCHEMA_V3: &str = include_str!("../../migrations/host_0003.sql");
 
 #[derive(Debug, Clone)]
 pub struct PendingWorkspaceDeletion {
@@ -32,8 +34,19 @@ pub struct HostDb {
 impl HostDb {
     pub fn open(data_root: &Path) -> Result<Self> {
         let path = data_root.join("host.db");
-        let conn = open_sqlite(&path)?;
+        let mut conn = open_sqlite(&path)?;
         apply_migration(&conn, 1, HOST_SCHEMA_V1)?;
+        apply_migration(&conn, 2, HOST_SCHEMA_V2)?;
+        let profile_directories_migrated = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !profile_directories_migrated {
+            conn.execute_batch(HOST_SCHEMA_V3)?;
+            crate::profiles::migrate_profile_directories(&mut conn, data_root)?;
+            apply_migration(&conn, 3, "")?;
+        }
         Ok(Self {
             path,
             conn: Mutex::new(conn),
@@ -184,4 +197,76 @@ pub fn query_committed_creation_workspace_ids(
         }
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    use super::*;
+
+    #[test]
+    fn managed_profile_directory_upgrade_preserves_state_and_can_resume() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let old = root.join("profiles/prof-old/pi-codex/codex/.codex");
+        let old_work = root.join("profiles/prof-work");
+        for directory in [&old, &old_work] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(directory)
+                .unwrap();
+        }
+        fs::write(old.join("fixture-auth"), "existing state").unwrap();
+        fs::write(old_work.join("fixture-settings"), "work settings").unwrap();
+        let conn = open_sqlite(&root.join("host.db")).unwrap();
+        apply_migration(&conn, 1, HOST_SCHEMA_V1).unwrap();
+        apply_migration(&conn, 2, HOST_SCHEMA_V2).unwrap();
+        conn.execute(
+            "INSERT INTO profiles (profile_id, name, created_at_ms, updated_at_ms)
+             VALUES ('prof-old', 'Personal', 0, 0), ('prof-work', 'Foo Bar', 1, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let new = root.join("profiles/personal/pi-codex/codex/.codex");
+        let new_work = root.join("profiles/foo-bar");
+        let upgraded = HostDb::open(root).unwrap();
+        assert!(!old.exists());
+        assert_eq!(
+            fs::read_to_string(new.join("fixture-auth")).unwrap(),
+            "existing state"
+        );
+        assert!(new_work.join("fixture-settings").is_file());
+        // Recreate an interrupted upgrade with one saved directory still to move.
+        fs::rename(&new_work, &old_work).unwrap();
+        upgraded
+            .with_conn(|conn| {
+                conn.execute("DELETE FROM schema_migrations WHERE version = 3", [])?;
+                Ok(())
+            })
+            .unwrap();
+        drop(upgraded);
+
+        let resumed = HostDb::open(root).unwrap();
+        let directory = resumed
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT directory_name FROM profile_directories WHERE profile_id = 'prof-old'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(directory, "personal");
+        assert!(new.join("fixture-auth").is_file());
+        assert!(!old_work.exists());
+        assert_eq!(
+            fs::read_to_string(new_work.join("fixture-settings")).unwrap(),
+            "work settings"
+        );
+        assert!(!root.join("profiles/personal-2").exists());
+    }
 }

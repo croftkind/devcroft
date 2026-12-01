@@ -1,0 +1,89 @@
+import { Text, View, effect, signal, windowSize } from "nsh";
+import { Button, Dialog } from "nsh/base";
+import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft-next/native";
+import { ensureModelsLoadedForInstance } from "./workspaceModels";
+
+export type ProviderLoginTarget = {
+  profileId: string;
+  instance: ProviderInstanceDto;
+};
+
+export function ProviderLoginDialog(props: {
+  target: ProviderLoginTarget | null;
+  onClose: () => void;
+}) {
+  const terminalId = signal("");
+  const error = signal("");
+  const exited = signal(false);
+  let terminalRef: { focus(): void } | undefined;
+
+  effect(() => {
+    const target = props.target;
+    terminalId.set("");
+    error.set("");
+    exited.set(false);
+    if (!target) return;
+    let active = true;
+    let id = "";
+    const closeTerminal = (id: string) => { void TerminalHost.close(id).catch(() => {}); };
+    void TerminalHost.openProviderLogin(target.profileId, target.instance.providerInstanceId).then(
+      (terminal) => {
+        id = terminal.terminalId;
+        if (active) terminalId.set(id);
+        else closeTerminal(id);
+      },
+      (err) => { if (active) error.set(String(err)); },
+    );
+    return () => {
+      active = false;
+      if (id) closeTerminal(id);
+    };
+  });
+
+  const refreshAccount = () => {
+    exited.set(true);
+    const target = props.target;
+    if (target) void ensureModelsLoadedForInstance(target.instance, true);
+  };
+
+  return (
+    <Dialog
+      accessibilityLabel="Provider sign-in"
+      open={!!props.target}
+      class="absolute inset-0 items-center justify-center"
+      backdropClass="bg-[#00000099]"
+      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+    >
+      <View
+        class="overflow-hidden rounded-xl border border-[#33333a] bg-[#0e0e11]"
+        style={{ width: Math.min(800, windowSize().width - 32), height: Math.min(480, windowSize().height - 56) }}
+      >
+        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-[#27272c] bg-[#121215] px-3">
+          <Text class="text-[12px] font-medium text-[#f1f1f4]">Sign in to {props.target?.instance.displayName}</Text>
+          <Button
+            accessibilityLabel="Close provider sign-in"
+            class="h-7 items-center justify-center rounded-md border border-[#30303a] px-2"
+            onPress={props.onClose}
+          >
+            <Text class="text-[11px] text-[#dedee7]">{exited() ? "Done" : "Close"}</Text>
+          </Button>
+        </View>
+        <View class="min-h-0 flex-1">
+          {terminalId() ? (
+            <GhosttyTerminal
+              ref={(node) => { terminalRef = node as { focus(): void } | undefined; }}
+              terminalId={terminalId()}
+              scrollback={400}
+              onStatusChange={({ status }) => { if (status === "attached") terminalRef?.focus(); }}
+              onExit={refreshAccount}
+            />
+          ) : (
+            <Text class="p-4 text-[12px] text-[#a3a3b1]" role={error() ? "alert" : undefined}>
+              {error() || "Opening sign-in terminal…"}
+            </Text>
+          )}
+        </View>
+      </View>
+    </Dialog>
+  );
+}

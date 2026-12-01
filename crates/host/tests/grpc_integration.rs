@@ -35,6 +35,193 @@ use uuid::Uuid;
 
 const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
 
+#[tokio::test]
+async fn provider_sign_in_and_model_discovery_use_the_same_managed_home() {
+    use devcroft_next_protocol::v1::OpenProviderLoginRequest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let global_dir = fixture.home.join(".codex");
+    fs::create_dir_all(&global_dir).unwrap();
+    fs::write(global_dir.join("fixture-login"), b"global").unwrap();
+    let codex = fixture._temp.path().join("codex");
+    fs::write(
+        &codex,
+        r#"#!/bin/sh
+if [ "$3" = login ]; then
+    [ "$HOME/.codex" = "$CODEX_HOME" ] || exit 1
+    [ "$PWD" = "$HOME" ] || exit 2
+    [ -z "$OPENAI_API_KEY" ] || exit 3
+    read -r confirmation
+    [ "$confirmation" = "confirm" ] || exit 5
+    printf signed-in > "$CODEX_HOME/fixture-login"
+    exit
+fi
+[ "$(cat "$CODEX_HOME/fixture-login" 2>/dev/null)" = signed-in ] || exit 4
+printf model-discovery > "$CODEX_HOME/fixture-model"
+exit 0
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[
+            ("DEVCROFT_NEXT_CODEX_BIN", codex.to_str().unwrap()),
+            ("CODEX_HOME", global_dir.to_str().unwrap()),
+            ("OPENAI_API_KEY", "placeholder"),
+        ])
+        .await;
+    let _child = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "managed-login".into(),
+            name: "Personal".into(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let instance_id = profile.provider_instances[0].provider_instance_id.clone();
+    assert_eq!(profile.directory_name, "personal");
+    let managed = fixture
+        .root
+        .join("profiles")
+        .join(&profile.directory_name)
+        .join(&instance_id)
+        .join("codex/.codex");
+    assert!(managed.is_dir());
+    let mut terminals = client.terminal_service();
+    let request = OpenProviderLoginRequest {
+        profile_id: profile.profile_id.clone(),
+        provider_instance_id: instance_id.clone(),
+    };
+    let mut incorrect = request.clone();
+    incorrect.profile_id = "another-profile".into();
+    assert_eq!(
+        terminals
+            .open_provider_login(incorrect)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::NotFound
+    );
+    let terminal = terminals
+        .open_provider_login(request)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        PathBuf::from(terminal.cwd).canonicalize().unwrap(),
+        managed.parent().unwrap().canonicalize().unwrap()
+    );
+    let (input, receiver) = tokio::sync::mpsc::channel(2);
+    input
+        .send(TerminalInput {
+            payload: Some(InputPayload::Attach(TerminalAttachInit {
+                terminal_id: terminal.terminal_id,
+                cols: 80,
+                rows: 24,
+            })),
+        })
+        .await
+        .unwrap();
+    let mut output = terminals
+        .attach_terminal(tokio_stream::wrappers::ReceiverStream::new(receiver))
+        .await
+        .unwrap()
+        .into_inner();
+    input
+        .send(TerminalInput {
+            payload: Some(InputPayload::Data(b"confirm\r".to_vec())),
+        })
+        .await
+        .unwrap();
+    let exit = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(message) = output.message().await.unwrap() {
+            if let Some(OutputPayload::Exit(exit)) = message.payload {
+                return exit;
+            }
+        }
+        panic!("login terminal closed without an exit event");
+    })
+    .await
+    .expect("login process did not finish after receiving confirmation");
+    assert!(exit.has_exit_code);
+    assert_eq!(exit.exit_code, 0);
+    let renamed = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "rename-managed-login".into(),
+            profile_id: profile.profile_id,
+            name: "Renamed Personal".into(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: instance_id.clone(),
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(renamed.directory_name, "personal");
+    client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: instance_id,
+            force_refresh: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(managed.join("fixture-model")).unwrap(),
+        b"model-discovery"
+    );
+    assert_eq!(
+        fs::read(global_dir.join("fixture-login")).unwrap(),
+        b"global"
+    );
+    assert!(!global_dir.join("fixture-model").exists());
+}
+
+#[tokio::test]
+async fn profile_names_must_be_unique_after_normalization() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _child = ChildGuard(Some(child));
+    let mut profiles = client.profile_service();
+    let profile = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "readable-profile".into(),
+            name: "Foo Bar".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(profile.directory_name, "foo-bar");
+    for (index, name) in ["FOO BAR", "foo-bar"].into_iter().enumerate() {
+        let err = profiles
+            .upsert_profile(UpsertProfileRequest {
+                command_id: format!("duplicate-profile-{index}"),
+                name: name.into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "requires DEVCROFT_TEST_AGY_HOME signed in to Antigravity"]
@@ -56,8 +243,6 @@ async fn antigravity_live_subset_turn() {
             provider_instances: vec![ProviderInstanceInput {
                 provider: ProviderKind::Antigravity as i32,
                 display_name: "Antigravity Personal".into(),
-                home_dir: account,
-                shared_default_account: true,
                 ..Default::default()
             }],
             ..Default::default()
@@ -66,7 +251,22 @@ async fn antigravity_live_subset_turn() {
         .unwrap()
         .into_inner();
     let provider = profile.provider_instances[0].provider_instance_id.clone();
-    assert!(!profile.provider_instances[0].shared_default_account);
+    // Seed the disposable managed home with this test account's local state.
+    let managed = fixture
+        .root
+        .join("profiles")
+        .join(&profile.directory_name)
+        .join(&provider)
+        .join("antigravity");
+    let source = PathBuf::from(account).join(".gemini/antigravity-cli");
+    let dest = managed.join(".gemini/antigravity-cli");
+    for filename in [
+        "installation_id",
+        "jetski_state.pbtxt",
+        "antigravity-oauth-token",
+    ] {
+        fs::copy(source.join(filename), dest.join(filename)).unwrap();
+    }
     let catalog = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
@@ -156,6 +356,7 @@ async fn antigravity_live_subset_turn() {
         .canonicalize()
         .unwrap();
     let shared_readme = root.join("shared/README.md");
+    let mut saw_shell_approval = false;
     let mut snapshots = Vec::<ConversationSnapshot>::new();
     for (index, prompt) in [
         "This is a disposable Devcroft integration test using seeded repos only. Call the Devcroft query_repo_index tool. Then use one shell tool call with exactly this command: printf '%s\\n' devcroft-agy-fixture > AGY_INTEGRATION.txt. Read ../shared/README.md and report its contents, the repos returned by the Devcroft tool, and the memory token apricot-275. Finish without any other writes.",
@@ -194,10 +395,11 @@ async fn antigravity_live_subset_turn() {
                 .into_inner();
             for request in &snapshot.pending_requests {
                 let command = request.detail.trim();
-                let permitted = command == "printf '%s\\n' devcroft-agy-fixture > AGY_INTEGRATION.txt"
+                let fixture_write = command == "printf '%s\\n' devcroft-agy-fixture > AGY_INTEGRATION.txt";
+                saw_shell_approval |= fixture_write;
+                let permitted = fixture_write
                     || command == "cat ../shared/README.md"
-                    || (request.title == "File ../shared/README.md" && Path::new(command) == shared_readme)
-                    || request.title.to_ascii_lowercase().contains("query_repo_index");
+                    || (request.title == "File ../shared/README.md" && Path::new(command) == shared_readme);
                 assert!(permitted, "unexpected ACP request: {} ({command})", request.title);
                 threads
                     .answer_request(AnswerRequestRequest {
@@ -233,6 +435,10 @@ async fn antigravity_live_subset_turn() {
         )
     });
     assert_eq!(file, "devcroft-agy-fixture\n");
+    assert!(
+        saw_shell_approval,
+        "Antigravity never requested approval for the shell write"
+    );
     assert!(!root.join("web/AGY_INTEGRATION.txt").exists());
     let first_turn = format!("{:?}", snapshots[0].items);
     assert!(first_turn.contains("query_repo_index") && first_turn.contains("# shared"));
@@ -396,9 +602,6 @@ async fn create_default_profile(client: &HostClient, name: &str) -> String {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Codex Work".to_owned(),
-                home_dir: "/tmp/codex-work".to_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: "{\"sandbox\":\"workspaceWrite\"}".to_owned(),
@@ -512,34 +715,6 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
 
     let mut profiles = client.profile_service();
 
-    // Reject absolute Antigravity app_data_dir per Milestone 1 findings.
-    let bad_agy = profiles
-        .upsert_profile(UpsertProfileRequest {
-            command_id: "cmd-bad-agy".to_owned(),
-            profile_id: String::new(),
-            name: "Bad Agy".to_owned(),
-            gh_config_dir: String::new(),
-            git_author_name: String::new(),
-            git_author_email: String::new(),
-            ssh_command: String::new(),
-            instructions_md: String::new(),
-            skills_dir: String::new(),
-            provider_instances: vec![ProviderInstanceInput {
-                provider_instance_id: String::new(),
-                provider: ProviderKind::Antigravity as i32,
-                display_name: "Agy".to_owned(),
-                home_dir: "/tmp/home".to_owned(),
-                app_data_dir: "/absolute/not/allowed".to_owned(),
-                shared_default_account: false,
-                default_model: String::new(),
-                default_effort: String::new(),
-                config_json: String::new(),
-            }],
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(bad_agy.code(), tonic::Code::InvalidArgument);
-
     // Create Work profile with idempotent command_id.
     let create_req = UpsertProfileRequest {
         command_id: "cmd-create-work".to_owned(),
@@ -556,9 +731,6 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Codex Enterprise".to_owned(),
-                home_dir: "/tmp/codex-ent".to_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: "{}".to_owned(),
@@ -567,9 +739,6 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Antigravity as i32,
                 display_name: "Agy Work".to_owned(),
-                home_dir: "/tmp/agy-home".to_owned(),
-                app_data_dir: "work-profile".to_owned(),
-                shared_default_account: true,
                 default_model: String::new(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
@@ -621,9 +790,6 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 provider_instance_id: created.provider_instances[0].provider_instance_id.clone(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Codex Enterprise v2".to_owned(),
-                home_dir: "/tmp/codex-ent".to_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "medium".to_owned(),
                 config_json: "{}".to_owned(),
@@ -1840,6 +2006,7 @@ async fn grpc_repo_index_strict_base_ref_and_task_archive_delete_flow() {
 
 async fn create_scripted_and_codex_profile(
     client: &HostClient,
+    fixture: &GrpcFixture,
     codex_home: &Path,
 ) -> (String, String, String) {
     let profile = client
@@ -1859,9 +2026,6 @@ async fn create_scripted_and_codex_profile(
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Scripted as i32,
                     display_name: "Scripted Test".to_owned(),
-                    home_dir: String::new(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "scripted-v1".to_owned(),
                     default_effort: "medium".to_owned(),
                     config_json: "{}".to_owned(),
@@ -1870,9 +2034,6 @@ async fn create_scripted_and_codex_profile(
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Codex as i32,
                     display_name: "Codex Test".to_owned(),
-                    home_dir: codex_home.to_string_lossy().into_owned(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: String::new(),
                     default_effort: "low".to_owned(),
                     config_json: "{}".to_owned(),
@@ -1896,7 +2057,26 @@ async fn create_scripted_and_codex_profile(
         .unwrap()
         .provider_instance_id
         .clone();
+    seed_codex_test_auth(fixture, &profile.directory_name, &codex_pi, codex_home);
     (profile.profile_id, scripted_pi, codex_pi)
+}
+
+fn seed_codex_test_auth(
+    fixture: &GrpcFixture,
+    profile_directory: &str,
+    instance_id: &str,
+    from: &Path,
+) {
+    let auth = from.join("auth.json");
+    if auth.is_file() {
+        let destination = fixture
+            .root
+            .join("profiles")
+            .join(profile_directory)
+            .join(instance_id)
+            .join("codex/.codex");
+        fs::copy(auth, destination.join("auth.json")).unwrap();
+    }
 }
 
 async fn wait_grpc_attempt_status(
@@ -1990,7 +2170,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     let codex_home = fixture._temp.path().join("codex-home-crash");
     fs::create_dir_all(&codex_home).unwrap();
     let (profile_id, scripted_pi, _) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     let ws = client
         .workspace_service()
@@ -2454,7 +2634,7 @@ async fn grpc_orchestrator_add_workspace_repo_deferred_during_live_root_writable
     let codex_home = fixture._temp.path().join("codex-home-defer");
     fs::create_dir_all(&codex_home).unwrap();
     let (profile_id, scripted_pi, _) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     let ws = client
         .workspace_service()
@@ -2761,7 +2941,8 @@ for raw in sys.stdin:
     let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
     let (mut child, client) = fixture.start_and_connect_with_env(&env_vars).await;
 
-    let (profile_id, _, codex_pi) = create_scripted_and_codex_profile(&client, &codex_home).await;
+    let (profile_id, _, codex_pi) =
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
     let ws = client
         .workspace_service()
         .create_workspace(CreateWorkspaceRequest {
@@ -3065,7 +3246,7 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
     let codex_home = fixture._temp.path().join("codex-home-startup-queue");
     fs::create_dir_all(&codex_home).unwrap();
     let (profile_id, scripted_pi, _) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     let ws = client
         .workspace_service()
@@ -3454,7 +3635,7 @@ for raw in sys.stdin:
     let _guard = ChildGuard(Some(child));
 
     let (profile_id, scripted_pi, codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
     let ws = client
         .workspace_service()
         .create_workspace(CreateWorkspaceRequest {
@@ -3905,7 +4086,7 @@ for line in sys.stdin:
     let _guard = ChildGuard(Some(child));
 
     let (profile_id, scripted_pi, codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
     let ws = client
         .workspace_service()
         .create_workspace(CreateWorkspaceRequest {
@@ -5282,9 +5463,6 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Scripted as i32,
                 display_name: "Scripted".to_owned(),
-                home_dir: String::new(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "scripted-1".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
@@ -5928,7 +6106,7 @@ async fn grpc_list_files_and_workspace_chat_drift_for_slice1_ui() {
     let codex_home = fixture.root.join("codex-home-27");
     fs::create_dir_all(&codex_home).unwrap();
     let (profile_id, scripted_pi, _codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     let (seed_urls, _) = fixture.seed_git_repos(&["api27", "web27", "shared27"]);
 
@@ -6134,7 +6312,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
     let codex_home = fixture.root.join("codex-home-rf");
     fs::create_dir_all(&codex_home).unwrap();
     let (profile_id, _scripted_pi, _codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
     let (seed_urls, _) = fixture.seed_git_repos(&["app-rf"]);
 
     let ws = client
@@ -6310,7 +6488,7 @@ for line in sys.stdin:
     let codex_home = fixture.root.join("codex-home-models");
     fs::create_dir_all(&codex_home).unwrap();
     let (_profile_id, scripted_pi, codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     // 1. Query by persisted provider_instance_id
     let first = client
@@ -6318,9 +6496,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: codex_pi.clone(),
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: false,
         })
         .await
@@ -6340,9 +6515,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: codex_pi.clone(),
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: false,
         })
         .await
@@ -6357,9 +6529,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: codex_pi,
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: true,
         })
         .await
@@ -6368,22 +6537,20 @@ for line in sys.stdin:
     assert!(refreshed.live);
     assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
 
-    // 4. Inline query (onboarding / unsaved profile) works without provider_instance_id
+    // 4. An unsaved profile gets static choices without launching a provider.
     let inline = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: String::new(),
             provider: ProviderKind::Codex as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: true,
             force_refresh: false,
         })
         .await
         .unwrap()
         .into_inner();
-    assert!(inline.live);
-    assert_eq!(inline.models[0].slug, "gpt-6.2-sol");
+    assert!(!inline.live);
+    assert!(inline.models.is_empty());
+    assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
 
     // 5. Scripted provider returns its built-in test model
     let scripted = client
@@ -6391,9 +6558,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: scripted_pi,
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: false,
         })
         .await
@@ -6466,7 +6630,7 @@ for line in sys.stdin:
     let codex_home = fixture.root.join("codex-home-ooo");
     fs::create_dir_all(&codex_home).unwrap();
     let (_profile_id, _scripted_pi, codex_pi) =
-        create_scripted_and_codex_profile(&client, &codex_home).await;
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
     // 1. Start slow initial request (call 1 -> will return old-model after release).
     let client_slow = client.clone();
@@ -6477,9 +6641,6 @@ for line in sys.stdin:
             .list_provider_models(ListProviderModelsRequest {
                 provider_instance_id: pi_slow,
                 provider: ProviderKind::Unspecified as i32,
-                home_dir: String::new(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 force_refresh: false,
             })
             .await
@@ -6500,9 +6661,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: codex_pi.clone(),
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: true,
         })
         .await
@@ -6521,9 +6679,6 @@ for line in sys.stdin:
         .list_provider_models(ListProviderModelsRequest {
             provider_instance_id: codex_pi,
             provider: ProviderKind::Unspecified as i32,
-            home_dir: String::new(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             force_refresh: false,
         })
         .await
@@ -6750,9 +6905,6 @@ for line in sys.stdin:
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Fake Codex M2.8".to_owned(),
-                home_dir: codex_home.to_string_lossy().into_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
@@ -6762,6 +6914,7 @@ for line in sys.stdin:
         .unwrap()
         .into_inner();
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+    seed_codex_test_auth(&fixture, &profile.directory_name, &codex_pi, &codex_home);
 
     let ws = client
         .workspace_service()
@@ -7129,9 +7282,6 @@ for line in sys.stdin:
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Fake Codex M2.9".to_owned(),
-                home_dir: codex_home.to_string_lossy().into_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
@@ -7141,6 +7291,7 @@ for line in sys.stdin:
         .unwrap()
         .into_inner();
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+    seed_codex_test_auth(&fixture, &profile.directory_name, &codex_pi, &codex_home);
 
     let ws = client
         .workspace_service()
@@ -7587,9 +7738,6 @@ for line in sys.stdin:
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Codex as i32,
                     display_name: "Codex M2.10".to_owned(),
-                    home_dir: codex_home.to_string_lossy().into_owned(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "high".to_owned(),
                     config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
@@ -7598,9 +7746,6 @@ for line in sys.stdin:
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Scripted as i32,
                     display_name: "Scripted M2.10".to_owned(),
-                    home_dir: String::new(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "scripted-v1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
@@ -7617,6 +7762,7 @@ for line in sys.stdin:
         .unwrap()
         .provider_instance_id
         .clone();
+    seed_codex_test_auth(&fixture, &profile.directory_name, &codex_pi, &codex_home);
     let scripted_pi = profile
         .provider_instances
         .iter()
@@ -8500,9 +8646,6 @@ for line in sys.stdin:
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Codex as i32,
                     display_name: "Codex Fix".to_owned(),
-                    home_dir: codex_home.to_string_lossy().into_owned(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "high".to_owned(),
                     config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
@@ -8511,9 +8654,6 @@ for line in sys.stdin:
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Scripted as i32,
                     display_name: "Scripted Fix".to_owned(),
-                    home_dir: String::new(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "scripted-v1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
@@ -8530,6 +8670,7 @@ for line in sys.stdin:
         .unwrap()
         .provider_instance_id
         .clone();
+    seed_codex_test_auth(&fixture, &profile.directory_name, &codex_pi, &codex_home);
     let scripted_pi = profile
         .provider_instances
         .iter()

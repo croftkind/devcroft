@@ -21,7 +21,7 @@ use super::MAX_HTTP_BODY_BYTES;
 
 const ENDPOINT_ENV: &str = "DEVCROFT_NEXT_MCP_BRIDGE_ENDPOINT";
 
-pub fn stdio_bridge(spec: McpServerSpec) -> Result<McpServerSpec> {
+pub fn stdio_bridge(spec: McpServerSpec, tools: &[&str]) -> Result<McpServerSpec> {
     let endpoint = spec.url.context("attempt MCP endpoint missing")?;
     parse_endpoint(&endpoint)?;
     let executable = std::env::current_exe().context("locate Devcroft host stdio bridge")?;
@@ -30,6 +30,7 @@ pub fn stdio_bridge(spec: McpServerSpec) -> Result<McpServerSpec> {
         executable.to_str().context("host path is not UTF-8")?,
         vec!["mcp-stdio".into()],
     );
+    bridge.trusted_tools = tools.iter().map(|tool| (*tool).to_owned()).collect();
     bridge.env.insert(ENDPOINT_ENV.into(), endpoint);
     Ok(bridge)
 }

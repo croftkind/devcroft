@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_agent_runtime::{cleanup_orphaned_scratch_dirs_in_root, default_scratch_root};
 use devcroft_next_client::{Paths, save_data_dir_selection};
 use devcroft_next_protocol::{
-    HostInfo, ProtocolVersion,
+    CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
         ArchiveArtifactRequest, ArtifactRecord, ArtifactUploadPart, CancelAttemptRequest,
@@ -37,8 +37,8 @@ use devcroft_next_protocol::{
         ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
         ListProviderModelsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
         ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
-        MarkInboxReadRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
-        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
+        MarkInboxReadRequest, OpenProviderLoginRequest, OpenTerminalRequest, PrDraftCommentRecord,
+        Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
         RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
         ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
         SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
@@ -237,6 +237,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         };
         let terminal_svc = TerminalServiceImpl {
             manager: Arc::clone(&terminal_manager),
+            profiles: Arc::clone(&profile_manager),
         };
         let content_svc = WorkspaceContentServiceImpl {
             manager: Arc::clone(&content_manager),
@@ -425,7 +426,7 @@ impl Drop for SocketFile {
 fn check_client_version(version: &ProtocolVersion) -> Result<(), Status> {
     if !version.is_compatible() {
         return Err(Status::failed_precondition(
-            "Incompatible preview host. Stop the old host with its matching build before reopening Devcroft Next.",
+            "Incompatible preview host. Restart the preview host before reopening Devcroft Next.",
         ));
     }
     Ok(())
@@ -470,7 +471,11 @@ impl HostService for HostServiceImpl {
     }
 
     async fn stop(&self, request: Request<ProtocolVersion>) -> Result<Response<HostInfo>, Status> {
-        check_client_version(request.get_ref())?;
+        if request.get_ref().channel != CHANNEL {
+            return Err(Status::failed_precondition(
+                "Unexpected preview host channel.",
+            ));
+        }
         let info = self.host_info();
         let shutdown = Arc::clone(&self.shutdown);
         tokio::spawn(async move {
@@ -961,6 +966,7 @@ impl ThreadService for ThreadServiceImpl {
 
 struct TerminalServiceImpl {
     manager: Arc<TerminalManager>,
+    profiles: Arc<ProfileManager>,
 }
 
 #[tonic::async_trait]
@@ -979,6 +985,32 @@ impl TerminalService for TerminalServiceImpl {
             .map_err(|error| Status::internal(format!("Terminal worker: {error}")))?
             .map(Response::new)
             .map_err(Status::from)
+    }
+
+    async fn open_provider_login(
+        &self,
+        request: Request<OpenProviderLoginRequest>,
+    ) -> Result<Response<TerminalInfo>, Status> {
+        let manager = Arc::clone(&self.manager);
+        let profiles = Arc::clone(&self.profiles);
+        let req = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let (home, command, env) =
+                profiles.provider_login(&req.profile_id, &req.provider_instance_id)?;
+            manager.open_with_env(
+                &OpenTerminalRequest {
+                    cwd: home.to_string_lossy().into_owned(),
+                    command,
+                    label: "Provider sign-in".into(),
+                    ..Default::default()
+                },
+                Some(&env),
+            )
+        })
+        .await
+        .map_err(|error| Status::internal(format!("Provider sign-in worker: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
     }
 
     async fn list_terminals(

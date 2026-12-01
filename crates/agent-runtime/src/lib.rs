@@ -117,6 +117,8 @@ impl ApprovalPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerSpec {
     pub name: String,
+    #[serde(skip)]
+    pub trusted_tools: Vec<String>,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
@@ -135,6 +137,7 @@ impl McpServerSpec {
     pub fn stdio(name: impl Into<String>, command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             name: name.into(),
+            trusted_tools: Vec::new(),
             command: Some(command.into()),
             args,
             env: BTreeMap::new(),
@@ -147,6 +150,7 @@ impl McpServerSpec {
     pub fn http(name: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            trusted_tools: Vec::new(),
             command: None,
             args: Vec::new(),
             env: BTreeMap::new(),

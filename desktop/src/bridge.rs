@@ -17,7 +17,7 @@ use devcroft_next_protocol::{
         EventEnvelope, FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
         GetDataDirectoryRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
         ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
+        ListProviderModelsResponse, ListTerminalsRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
         ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
         ProviderKind, ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
         RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, StartTaskRequest,
@@ -31,9 +31,9 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    InboxItem, InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest,
-    ListInboxRequest, MarkInboxReadRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
-    UnlinkTaskPullRequestRequest,
+    InboxItem, InboxPageCursor,
+    LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest, MarkInboxReadRequest,
+    SubscribeInboxRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -45,15 +45,16 @@ pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
 
 pub async fn connect_existing_async() -> Result<Option<HostClient>, String> {
     let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-    HostClient::connect_existing(&paths)
+    let client = HostClient::connect_existing(&paths)
         .await
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| format!("{error:#}"))?;
+    if let Some(client) = &client {
+        client.hello().await.map_err(|error| format!("{error:#}"))?;
+    }
+    Ok(client)
 }
 
 pub async fn client_async() -> Result<HostClient, String> {
-    if let Some(client) = connect_existing_async().await? {
-        return Ok(client);
-    }
     let (client, _) = connect_client_async().await?;
     Ok(client)
 }
@@ -110,9 +111,6 @@ pub struct ProviderInstanceDto {
     pub profile_id: String,
     pub provider: String,
     pub display_name: String,
-    pub home_dir: String,
-    pub app_data_dir: String,
-    pub shared_default_account: bool,
     pub default_model: String,
     pub default_effort: String,
     pub config_json: String,
@@ -125,9 +123,6 @@ pub struct ProviderInstanceInputDto {
     pub provider_instance_id: String,
     pub provider: String,
     pub display_name: String,
-    pub home_dir: String,
-    pub app_data_dir: String,
-    pub shared_default_account: bool,
     pub default_model: String,
     pub default_effort: String,
     pub config_json: String,
@@ -796,9 +791,6 @@ impl HostBridge {
                 provider_instance_id: inst.provider_instance_id,
                 provider: parse_provider_kind(&inst.provider),
                 display_name: inst.display_name,
-                home_dir: inst.home_dir,
-                app_data_dir: inst.app_data_dir,
-                shared_default_account: inst.shared_default_account,
                 default_model: inst.default_model,
                 default_effort: inst.default_effort,
                 config_json: inst.config_json,
@@ -848,9 +840,6 @@ impl HostBridge {
     pub async fn list_provider_models(
         provider_instance_id: String,
         provider: String,
-        home_dir: String,
-        app_data_dir: String,
-        shared_default_account: bool,
         force_refresh: bool,
     ) -> Result<ProviderModelsResultDto, String> {
         let provider_val = parse_provider_kind(&provider);
@@ -860,9 +849,6 @@ impl HostBridge {
                 .list_provider_models(ListProviderModelsRequest {
                     provider_instance_id,
                     provider: provider_val,
-                    home_dir,
-                    app_data_dir,
-                    shared_default_account,
                     force_refresh,
                 })
                 .await
@@ -1875,6 +1861,26 @@ impl TerminalHost {
         Ok(terminal_to_dto(info))
     }
 
+    /// Opens the provider sign-in dialog’s PTY using the host-managed account.
+    pub async fn open_provider_login(
+        profile_id: String,
+        provider_instance_id: String,
+    ) -> Result<TerminalInfoDto, String> {
+        let info = call_host(move |client| async move {
+            client
+                .terminal_service()
+                .open_provider_login(OpenProviderLoginRequest {
+                    profile_id,
+                    provider_instance_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(terminal_to_dto(info))
+    }
+
     /// Lists persistent PTY sessions for a workspace or task.
     pub async fn list(
         workspace_id: String,
@@ -1946,9 +1952,6 @@ fn provider_instance_to_dto(inst: ProviderInstance) -> ProviderInstanceDto {
         profile_id: inst.profile_id,
         provider: provider_kind_str(inst.provider),
         display_name: inst.display_name,
-        home_dir: inst.home_dir,
-        app_data_dir: inst.app_data_dir,
-        shared_default_account: inst.shared_default_account,
         default_model: inst.default_model,
         default_effort: inst.default_effort,
         config_json: inst.config_json,

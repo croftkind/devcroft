@@ -49,7 +49,7 @@ impl ClaudeAdapter {
         }
     }
 
-    fn resolve_binary(&self) -> Result<PathBuf> {
+    pub fn resolve_binary(&self) -> Result<PathBuf> {
         if let Some(path) = &self.binary_override {
             return Ok(path.clone());
         }
@@ -515,7 +515,6 @@ fn build_turn_command(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&json!([
             req.account.home_dir,
-            req.account.shared_default_account,
             read_only,
             repo_roots,
             network_access,

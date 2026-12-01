@@ -173,7 +173,9 @@ Every durable local mutation carries a client-generated `command_id` stored in t
 ## 7. Cross-Cutting Execution Patterns
 
 ### 7.1 Profiles, Accounts & Launch Context Materializer
-- Each Profile owns isolated provider account environments (`CODEX_HOME` with `cli_auth_credentials_store = "file"`, `CLAUDE_CONFIG_DIR` leveraging macOS per-path Keychain hashing, Antigravity per-profile `(HOME, --app-data-dir)` with explicit shared-account banner when using default `~/.gemini/antigravity-cli`, and `GH_CONFIG_DIR` for GitHub).
+- The host provisions a private home for each enabled provider under `<data-root>/profiles/<profile-folder>/<provider-instance-id>/<provider>/`. The folder name comes from the profile name when the folder is first assigned, for example `personal` or `foo-bar`. Renaming a profile keeps its existing folder and account state. Sign-in, model discovery, and agent runs resolve the same managed home. Codex uses file-backed credentials in `.codex`, Claude uses `.claude`, and Antigravity uses `.gemini/antigravity-cli`. GitHub account paths are configured separately.
+- Devcroft answers Antigravity ACP permission requests for the tools on the Devcroft MCP bridge registered for that attempt. The host still checks each MCP call against the active attempt and conversation scope. Other Antigravity tools follow the normal approval policy.
+- **Sign in** in Profiles & Providers and `/login` in the thread composer open the provider’s native login command in a dedicated PTY. The workspace command selects the thread’s provider and keeps auth interaction out of the conversation.
 - Before launching any attempt, the **Launch Context Materializer** in `crates/agent-runtime` scrubs ambient provider credentials and composes Profile + Workspace instructions (`AGENTS.md`), workspace provider-routing defaults, and skills into the active provider's native format without dirtying any Git checkout.
 
 ### 7.2 Embedded Local MCP Server (`crates/host/src/mcp.rs`)

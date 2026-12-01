@@ -1,3 +1,4 @@
+use devcroft_next_agent_runtime::ScrubbedEnv;
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -204,6 +205,14 @@ impl TerminalManager {
     }
 
     pub fn open(&self, req: &OpenTerminalRequest) -> Result<TerminalInfo, HostError> {
+        self.open_with_env(req, None)
+    }
+
+    pub(crate) fn open_with_env(
+        &self,
+        req: &OpenTerminalRequest,
+        env: Option<&ScrubbedEnv>,
+    ) -> Result<TerminalInfo, HostError> {
         let cols = if req.cols == 0 {
             DEFAULT_COLS
         } else {
@@ -308,6 +317,14 @@ impl TerminalManager {
             cmd
         };
         command.cwd(&cwd);
+        if let Some(env) = env {
+            for key in &env.unset {
+                command.env_remove(key);
+            }
+            for (key, value) in &env.set {
+                command.env(key, value);
+            }
+        }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
 

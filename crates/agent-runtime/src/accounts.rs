@@ -110,11 +110,9 @@ const GITHUB_CREDENTIAL_UNSET: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTER
 pub struct ProfileAccountConfig {
     pub provider: ProviderDriver,
     #[serde(default)]
+    pub managed_home: Option<PathBuf>,
+    #[serde(default)]
     pub home_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub app_data_dir: Option<String>,
-    #[serde(default)]
-    pub shared_default_account: bool,
     #[serde(default)]
     pub gh_config_dir: Option<PathBuf>,
     #[serde(default)]
@@ -132,9 +130,8 @@ impl ProfileAccountConfig {
     pub fn for_driver(provider: ProviderDriver) -> Self {
         Self {
             provider,
+            managed_home: None,
             home_dir: None,
-            app_data_dir: None,
-            shared_default_account: false,
             gh_config_dir: None,
             git_author_name: None,
             git_author_email: None,
@@ -145,7 +142,6 @@ impl ProfileAccountConfig {
 
     pub fn uses_isolated_codex_home(&self) -> bool {
         self.provider == ProviderDriver::Codex
-            && !self.shared_default_account
             && self
                 .home_dir
                 .as_ref()
@@ -192,18 +188,6 @@ impl ScrubbedEnv {
             }
         }
 
-        if !account.shared_default_account
-            && let Some(home) = account
-                .home_dir
-                .as_ref()
-                .filter(|p| !p.as_os_str().is_empty())
-        {
-            for (k, v) in account.provider.home_env_vars(home) {
-                unset.remove(&k);
-                set.insert(k, v);
-            }
-        }
-
         if let Some(gh_dir) = account
             .gh_config_dir
             .as_ref()
@@ -243,6 +227,31 @@ impl ScrubbedEnv {
         for (k, v) in extra_env {
             unset.remove(k);
             set.insert(k.clone(), v.clone());
+        }
+
+        if let Some(home) = account
+            .home_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            for (k, v) in account.provider.home_env_vars(home) {
+                unset.remove(&k);
+                set.insert(k, v);
+            }
+        }
+
+        if let Some(home) = &account.managed_home {
+            let home = home.to_string_lossy();
+            for (key, value) in [
+                ("HOME", home.to_string()),
+                ("XDG_CONFIG_HOME", format!("{home}/.config")),
+                ("XDG_CACHE_HOME", format!("{home}/.cache")),
+                ("XDG_DATA_HOME", format!("{home}/.local/share")),
+                ("XDG_STATE_HOME", format!("{home}/.local/state")),
+            ] {
+                unset.remove(key);
+                set.insert(key.to_owned(), value);
+            }
         }
 
         Self { unset, set }

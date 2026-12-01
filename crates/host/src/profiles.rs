@@ -1,14 +1,13 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProfileAccountConfig,
-    ProviderAvailabilityReport, ProviderAvailabilityState, ProviderDriver,
-    ProviderModelInfo as RuntimeModelInfo,
+    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProviderAvailabilityReport,
+    ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
 };
 use devcroft_next_protocol::v1::{
     DeleteProfileRequest, DeleteProfileResponse, ListProviderModelsRequest,
@@ -16,6 +15,9 @@ use devcroft_next_protocol::v1::{
     ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, UpsertProfileRequest,
     UsageSummaryResponse,
 };
+
+mod managed_account;
+pub(crate) use managed_account::{managed_account, migrate_profile_directories};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use uuid::Uuid;
@@ -34,10 +36,20 @@ const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ModelCacheKey {
     provider: i32,
-    home_dir: String,
-    app_data_dir: String,
-    shared_default_account: bool,
-    config_json: Option<String>,
+    profile_id: String,
+    instance_id: String,
+    config_json: String,
+}
+
+impl From<&ProviderInstance> for ModelCacheKey {
+    fn from(instance: &ProviderInstance) -> Self {
+        Self {
+            provider: instance.provider,
+            profile_id: instance.profile_id.clone(),
+            instance_id: instance.provider_instance_id.clone(),
+            config_json: instance.config_json.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -97,6 +109,68 @@ impl ProfileManager {
         })
     }
 
+    pub(crate) fn provider_login(
+        &self,
+        profile_id: &str,
+        provider_instance_id: &str,
+    ) -> Result<(PathBuf, Vec<String>, ScrubbedEnv), HostError> {
+        let (profile, instance) = self
+            .host_db
+            .with_conn(|conn| find_provider(conn, provider_instance_id))?;
+        if profile.profile_id != profile_id {
+            return Err(HostError::NotFound(
+                "Provider instance not found in this profile.".into(),
+            ));
+        }
+        let data_root = self.workspaces.data_root();
+        let (driver, binary, args) = match ProviderKind::try_from(instance.provider).ok() {
+            Some(ProviderKind::Codex) => (
+                ProviderDriver::Codex,
+                CodexAdapter::new().binary().to_path_buf(),
+                &["-c", "cli_auth_credentials_store=\"file\"", "login"][..],
+            ),
+            Some(ProviderKind::Claude) => (
+                ProviderDriver::Claude,
+                ClaudeAdapter::new()
+                    .resolve_binary()
+                    .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))?,
+                &["auth", "login"][..],
+            ),
+            Some(ProviderKind::Antigravity) => (
+                ProviderDriver::Antigravity,
+                AntigravityAdapter::new(data_root.to_path_buf())
+                    .sign_in_binary()
+                    .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))?,
+                &[
+                    "acp",
+                    "--login",
+                    "--disable-telemetry",
+                    "--include-default-customizations=false",
+                ][..],
+            ),
+            _ => {
+                return Err(HostError::InvalidArgument(
+                    "This provider does not require sign-in.".into(),
+                ));
+            }
+        };
+        let mut account = managed_account(data_root, &profile, &instance, driver)?;
+        // Authentication uses provider credentials only. Git identity and hooks are for agent runs.
+        account.gh_config_dir = None;
+        account.git_author_name = None;
+        account.git_author_email = None;
+        account.ssh_command = None;
+        let home = account
+            .managed_home
+            .clone()
+            .expect("sign-in provider must have a managed home");
+        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        let command = std::iter::once(binary.to_string_lossy().into_owned())
+            .chain(args.iter().map(|arg| (*arg).to_owned()))
+            .collect();
+        Ok((home, command, env))
+    }
+
     pub fn upsert(&self, req: UpsertProfileRequest) -> Result<Profile, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let name = require_text(&req.name, "profile name is required")?;
@@ -115,9 +189,7 @@ impl ProfileManager {
                 "provider_instance_id": inst.provider_instance_id,
                 "provider": inst.provider_db,
                 "display_name": inst.display_name,
-                "home_dir": inst.home_dir,
-                "app_data_dir": inst.app_data_dir,
-                "shared_default_account": inst.shared_default_account,
+
                 "default_model": inst.default_model,
                 "default_effort": inst.default_effort,
                 "config_json": inst.config_json,
@@ -143,11 +215,12 @@ impl ProfileManager {
                     requested_id.to_owned()
                 };
 
-                let existing: Option<i64> = tx
+                let existing: Option<(String, String)> = tx
                     .query_row(
-                        "SELECT created_at_ms FROM profiles WHERE profile_id = ?1",
+                        "SELECT name, directory_name FROM profiles
+                         JOIN profile_directories USING (profile_id) WHERE profile_id = ?1",
                         params![profile_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
 
@@ -163,8 +236,20 @@ impl ProfileManager {
                         "a profile named '{name}' already exists"
                     )));
                 }
+                if existing.as_ref().is_none_or(|(current, _)| current != name) {
+                    let slug = managed_account::profile_slug(name);
+                    let mut stmt = tx.prepare("SELECT name FROM profiles WHERE profile_id != ?1")?;
+                    for other_name in stmt.query_map([&profile_id], |row| row.get::<_, String>(0))? {
+                        let other_name = other_name?;
+                        if managed_account::profile_slug(&other_name) == slug {
+                            return Err(HostError::InvalidArgument(format!(
+                                "profile names '{name}' and '{other_name}' both use the folder name '{slug}'"
+                            )));
+                        }
+                    }
+                }
 
-                if existing.is_some() {
+                let profile_directory = if let Some((_, directory)) = existing {
                     tx.execute(
                         "UPDATE profiles
                          SET name = ?1, gh_config_dir = ?2, git_author_name = ?3,
@@ -183,6 +268,7 @@ impl ProfileManager {
                             profile_id
                         ],
                     )?;
+                    directory
                 } else {
                     if !requested_id.is_empty() {
                         return Err(HostError::NotFound(format!(
@@ -207,7 +293,10 @@ impl ProfileManager {
                             now
                         ],
                     )?;
-                }
+                    managed_account::reserve_profile_directory(
+                        tx, self.workspaces.data_root(), &profile_id, name,
+                    )?
+                };
 
                 let mut keep_ids = HashSet::new();
                 for instance in &validated_instances {
@@ -217,7 +306,6 @@ impl ProfileManager {
                         instance.provider_instance_id.clone()
                     };
                     keep_ids.insert(instance_id.clone());
-
                     let owner: Option<String> = tx
                         .query_row(
                             "SELECT profile_id FROM provider_instances WHERE provider_instance_id = ?1",
@@ -225,24 +313,28 @@ impl ProfileManager {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    if let Some(owner_profile_id) = owner {
-                        if owner_profile_id != profile_id {
-                            return Err(HostError::InvalidArgument(format!(
-                                "provider_instance_id '{instance_id}' belongs to another profile"
-                            )));
-                        }
+                    if owner.as_ref().is_some_and(|id| id != &profile_id) {
+                        return Err(HostError::InvalidArgument(format!(
+                            "provider_instance_id '{instance_id}' belongs to another profile"
+                        )));
+                    }
+                    managed_account::provider_home(
+                        self.workspaces.data_root(),
+                        &profile_directory,
+                        &instance_id,
+                        instance.provider_db,
+                    )?;
+
+                    if owner.is_some() {
                         tx.execute(
                             "UPDATE provider_instances
-                             SET provider = ?1, display_name = ?2, home_dir = ?3, app_data_dir = ?4,
-                                 shared_default_account = ?5, default_model = ?6, default_effort = ?7,
-                                 config_json = ?8, updated_at_ms = ?9
-                             WHERE provider_instance_id = ?10",
+                             SET provider = ?1, display_name = ?2, default_model = ?3, default_effort = ?4,
+                                 config_json = ?5, updated_at_ms = ?6
+                             WHERE provider_instance_id = ?7",
                             params![
                                 instance.provider_db,
                                 instance.display_name,
-                                instance.home_dir,
-                                instance.app_data_dir,
-                                i64::from(instance.shared_default_account),
+
                                 instance.default_model,
                                 instance.default_effort,
                                 instance.config_json,
@@ -253,18 +345,15 @@ impl ProfileManager {
                     } else {
                         tx.execute(
                             "INSERT INTO provider_instances (
-                                 provider_instance_id, profile_id, provider, display_name, home_dir,
-                                 app_data_dir, shared_default_account, default_model, default_effort,
-                                 config_json, created_at_ms, updated_at_ms
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                 provider_instance_id, profile_id, provider, display_name, default_model,
+                                 default_effort, config_json, created_at_ms, updated_at_ms
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             params![
                                 instance_id,
                                 profile_id,
                                 instance.provider_db,
                                 instance.display_name,
-                                instance.home_dir,
-                                instance.app_data_dir,
-                                i64::from(instance.shared_default_account),
+
                                 instance.default_model,
                                 instance.default_effort,
                                 instance.config_json,
@@ -438,79 +527,37 @@ impl ProfileManager {
         &self,
         req: ListProviderModelsRequest,
     ) -> Result<ListProviderModelsResponse, HostError> {
-        let (provider_kind, home_dir, app_data_dir, shared_default_account, config_json) =
-            if !req.provider_instance_id.trim().is_empty() {
-                let pi_id = req.provider_instance_id.trim().to_owned();
-                let found = self.host_db.with_conn(|conn| {
-                    conn.query_row(
-                    "SELECT provider, home_dir, app_data_dir, shared_default_account, config_json
-                         FROM provider_instances
-                         WHERE provider_instance_id = ?1",
-                    params![pi_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)? != 0,
-                            row.get::<_, String>(4)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(HostError::from)
-                })?;
-                let Some((provider_str, home_dir, app_data_dir, shared, config_json)) = found
-                else {
-                    return Err(HostError::NotFound(format!(
-                        "provider_instance '{}' was not found",
-                        req.provider_instance_id.trim()
-                    )));
-                };
-                let kind = match provider_str.as_str() {
-                    "codex" => ProviderKind::Codex,
-                    "claude" => ProviderKind::Claude,
-                    "antigravity" => ProviderKind::Antigravity,
-                    "scripted" => ProviderKind::Scripted,
-                    _ => ProviderKind::Unspecified,
-                };
-                (kind, home_dir, app_data_dir, shared, Some(config_json))
-            } else {
-                let kind =
-                    ProviderKind::try_from(req.provider).unwrap_or(ProviderKind::Unspecified);
-                if kind == ProviderKind::Unspecified {
-                    return Err(HostError::InvalidArgument(
-                        "provider or provider_instance_id is required".to_owned(),
-                    ));
-                }
-                (
-                    kind,
-                    req.home_dir.trim().to_owned(),
-                    req.app_data_dir.trim().to_owned(),
-                    req.shared_default_account,
-                    None,
-                )
-            };
-
+        let instance_id = req.provider_instance_id.trim();
+        let saved = if instance_id.is_empty() {
+            None
+        } else {
+            Some(
+                self.host_db
+                    .with_conn(|conn| find_provider(conn, instance_id))?,
+            )
+        };
+        let kind = saved
+            .as_ref()
+            .map_or(req.provider, |(_, instance)| instance.provider);
+        let provider_kind = ProviderKind::try_from(kind).unwrap_or(ProviderKind::Unspecified);
         match provider_kind {
             ProviderKind::Codex | ProviderKind::Claude | ProviderKind::Antigravity => {
+                let Some((profile, instance)) = saved else {
+                    return Ok(ListProviderModelsResponse {
+                        provider: kind,
+                        availability_detail:
+                            "Save the profile to sign in and discover available models.".into(),
+                        ..Default::default()
+                    });
+                };
                 let driver = match provider_kind {
                     ProviderKind::Antigravity => ProviderDriver::Antigravity,
                     ProviderKind::Claude => ProviderDriver::Claude,
                     _ => ProviderDriver::Codex,
                 };
-                let mut account = ProfileAccountConfig::for_driver(driver);
-                account.home_dir = (!home_dir.is_empty()).then(|| PathBuf::from(&home_dir));
-                account.app_data_dir = (!app_data_dir.is_empty()).then(|| app_data_dir.clone());
-                account.shared_default_account = shared_default_account;
-                account.config_json = config_json.clone();
-                let cache_key = ModelCacheKey {
-                    provider: provider_kind as i32,
-                    home_dir,
-                    app_data_dir,
-                    shared_default_account,
-                    config_json,
-                };
+                let account =
+                    managed_account(self.workspaces.data_root(), &profile, &instance, driver)?;
+                let cache_key = ModelCacheKey::from(&instance);
                 let request_gen = {
                     let mut guard = self.model_cache.lock().expect("model cache lock");
                     if !req.force_refresh
@@ -673,13 +720,7 @@ impl ProfileManager {
         if requested_model.is_empty() && requested_effort.is_empty() {
             return Ok(());
         }
-        let key = ModelCacheKey {
-            provider: instance.provider,
-            home_dir: instance.home_dir.clone(),
-            app_data_dir: instance.app_data_dir.clone(),
-            shared_default_account: instance.shared_default_account,
-            config_json: Some(instance.config_json.clone()),
-        };
+        let key = ModelCacheKey::from(instance);
         let cached = {
             let guard = self.model_cache.lock().expect("model cache lock");
             guard
@@ -787,9 +828,6 @@ struct ValidatedInstance {
     provider_instance_id: String,
     provider_db: &'static str,
     display_name: String,
-    home_dir: String,
-    app_data_dir: String,
-    shared_default_account: bool,
     default_model: String,
     default_effort: String,
     config_json: String,
@@ -825,11 +863,6 @@ fn validate_provider_instances(
                 "duplicate provider_instance_id '{instance_id}'"
             )));
         }
-        let app_data_dir = input.app_data_dir.trim().to_owned();
-        if provider_kind == ProviderKind::Antigravity && !app_data_dir.is_empty() {
-            AntigravityAdapter::validate_app_data_dir(&app_data_dir)
-                .map_err(|err| HostError::InvalidArgument(err.to_string()))?;
-        }
         let config_json = if input.config_json.trim().is_empty() {
             "{}".to_owned()
         } else {
@@ -844,16 +877,10 @@ fn validate_provider_instances(
             }
             parsed.to_string()
         };
-        let home_dir = input.home_dir.trim().to_owned();
-        let shared_default_account = input.shared_default_account
-            && (provider_kind != ProviderKind::Antigravity || home_dir.is_empty());
         out.push(ValidatedInstance {
             provider_instance_id: instance_id,
             provider_db,
             display_name,
-            home_dir,
-            app_data_dir,
-            shared_default_account,
             default_model: input.default_model.trim().to_owned(),
             default_effort: input.default_effort.trim().to_owned(),
             config_json,
@@ -878,12 +905,41 @@ fn load_all_profiles(conn: &Connection) -> Result<Vec<Profile>, HostError> {
     Ok(profiles)
 }
 
+fn find_provider(
+    conn: &Connection,
+    instance_id: &str,
+) -> Result<(Profile, ProviderInstance), HostError> {
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT profile_id FROM provider_instances WHERE provider_instance_id = ?1",
+            params![instance_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let profile = owner
+        .as_deref()
+        .map(|id| load_profile(conn, id))
+        .transpose()?
+        .flatten();
+    profile
+        .and_then(|profile| {
+            let instance = profile
+                .provider_instances
+                .iter()
+                .find(|p| p.provider_instance_id == instance_id)?
+                .clone();
+            Some((profile, instance))
+        })
+        .ok_or_else(|| HostError::NotFound("Provider instance was not found.".into()))
+}
+
 fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, HostError> {
     let profile = conn
         .query_row(
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
-                    ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms
+                    ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms, directory_name
              FROM profiles
+             JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
             params![profile_id],
             |row| {
@@ -899,6 +955,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     provider_instances: Vec::new(),
                     created_at_ms: row.get(8)?,
                     updated_at_ms: row.get(9)?,
+                    directory_name: row.get(10)?,
                 })
             },
         )
@@ -908,9 +965,8 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
     };
 
     let mut stmt = conn.prepare(
-        "SELECT provider_instance_id, profile_id, provider, display_name, home_dir,
-                app_data_dir, shared_default_account, default_model, default_effort,
-                config_json, created_at_ms, updated_at_ms
+        "SELECT provider_instance_id, profile_id, provider, display_name, default_model,
+                default_effort, config_json, created_at_ms, updated_at_ms
          FROM provider_instances
          WHERE profile_id = ?1
          ORDER BY created_at_ms ASC, display_name ASC",
@@ -930,14 +986,11 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             profile_id: row.get(1)?,
             provider: provider as i32,
             display_name: row.get(3)?,
-            home_dir: row.get(4)?,
-            app_data_dir: row.get(5)?,
-            shared_default_account: row.get::<_, i64>(6)? != 0,
-            default_model: row.get(7)?,
-            default_effort: row.get(8)?,
-            config_json: row.get(9)?,
-            created_at_ms: row.get(10)?,
-            updated_at_ms: row.get(11)?,
+            default_model: row.get(4)?,
+            default_effort: row.get(5)?,
+            config_json: row.get(6)?,
+            created_at_ms: row.get(7)?,
+            updated_at_ms: row.get(8)?,
         });
     }
     Ok(Some(profile))
@@ -963,9 +1016,6 @@ mod tests {
             profile_id: "prof-1".to_owned(),
             provider: ProviderKind::Antigravity as i32,
             display_name: "Antigravity".to_owned(),
-            home_dir: "/tmp/agy-home".to_owned(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             default_model: "gemini-4-neon".to_owned(),
             default_effort: "high".to_owned(),
             config_json: "{}".to_owned(),
@@ -981,13 +1031,7 @@ mod tests {
         );
 
         // Populate cached catalog with one configurable model and one fixed-effort model.
-        let key = ModelCacheKey {
-            provider: instance.provider,
-            home_dir: instance.home_dir.clone(),
-            app_data_dir: instance.app_data_dir.clone(),
-            shared_default_account: instance.shared_default_account,
-            config_json: Some(instance.config_json.clone()),
-        };
+        let key = ModelCacheKey::from(&instance);
         manager.model_cache.lock().unwrap().entries.insert(
             key,
             (

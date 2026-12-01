@@ -243,9 +243,6 @@ impl HostHarness {
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Scripted as i32,
                     display_name: "Scripted".to_owned(),
-                    home_dir: String::new(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "scripted-1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
@@ -2928,9 +2925,6 @@ fn create_scripted_and_codex_profile(
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Scripted as i32,
                     display_name: "Scripted Default".to_owned(),
-                    home_dir: String::new(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "scripted-v1".to_owned(),
                     default_effort: "low".to_owned(),
                     config_json: "{}".to_owned(),
@@ -2939,9 +2933,6 @@ fn create_scripted_and_codex_profile(
                     provider_instance_id: String::new(),
                     provider: ProviderKind::Codex as i32,
                     display_name: "Codex Alt".to_owned(),
-                    home_dir: "/tmp/codex-alt".to_owned(),
-                    app_data_dir: String::new(),
-                    shared_default_account: false,
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "medium".to_owned(),
                     config_json: "{}".to_owned(),
@@ -6022,9 +6013,6 @@ fn create_scripted_profile(harness: &HostHarness) -> (String, String) {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Scripted as i32,
                 display_name: "Scripted".to_owned(),
-                home_dir: String::new(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: "scripted".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
@@ -8499,9 +8487,6 @@ async fn live_codex_workspace_chat_mcp_smoke() {
                 provider_instance_id: String::new(),
                 provider: ProviderKind::Codex as i32,
                 display_name: "Codex Live".to_owned(),
-                home_dir: codex_home.to_string_lossy().into_owned(),
-                app_data_dir: String::new(),
-                shared_default_account: false,
                 default_model: String::new(),
                 default_effort: "low".to_owned(),
                 config_json: r#"{"approval_policy":"never"}"#.to_owned(),
@@ -8509,6 +8494,13 @@ async fn live_codex_workspace_chat_mcp_smoke() {
         })
         .unwrap();
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+    let managed = harness
+        .data_root
+        .join("profiles")
+        .join(&profile.directory_name)
+        .join(&codex_pi)
+        .join("codex/.codex");
+    fs::copy(codex_home.join("auth.json"), managed.join("auth.json")).unwrap();
 
     let ws = harness
         .workspaces

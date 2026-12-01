@@ -10,6 +10,7 @@ import {
   type WorkspaceDto,
 } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
+import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import {
   availabilityBadge,
   ensureModelsLoadedForConfig,
@@ -28,7 +29,7 @@ import { Icon, IconButton, StatusDot, WorkspaceBadge, workspaceSurfaceClass } fr
 
 export const globalSettingsSectionMeta = [
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
-  { id: "Profiles & Providers", subtitle: "Credentials, Codex / Claude / Scripted", icon: "agents" },
+  { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
@@ -55,9 +56,6 @@ type EditableInstance = {
   providerInstanceId: string;
   provider: ProviderKindId;
   displayName: string;
-  homeDir: string;
-  appDataDir: string;
-  sharedDefaultAccount: boolean;
   defaultModel: string;
   defaultEffort: string;
 };
@@ -72,9 +70,6 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
     providerInstanceId: "",
     provider: kind,
     displayName: providers[kind].name,
-    homeDir: "",
-    appDataDir: "",
-    sharedDefaultAccount: false,
     defaultModel: firstModel.slug,
     defaultEffort,
   };
@@ -162,6 +157,7 @@ export function SettingsView(props: {
   const instructionsMd = signal("");
   const instances = signal<EditableInstance[]>([makeInstance("codex")]);
   const profilePending = signal(false);
+  const providerLogin = signal<ProviderLoginTarget | null>(null);
   const profileError = signal("");
   const profileSuccess = signal("");
 
@@ -199,9 +195,6 @@ export function SettingsView(props: {
               providerInstanceId: inst.providerInstanceId,
               provider: (inst.provider in providers ? inst.provider : "codex") as ProviderKindId,
               displayName: inst.displayName,
-              homeDir: inst.homeDir,
-              appDataDir: inst.appDataDir,
-              sharedDefaultAccount: inst.sharedDefaultAccount,
               defaultModel: inst.defaultModel,
               defaultEffort: inst.defaultEffort,
             }))
@@ -241,9 +234,7 @@ export function SettingsView(props: {
       if (inst.provider !== "codex") continue;
       void ensureModelsLoadedForConfig({
         provider: inst.provider,
-        homeDir: inst.homeDir,
-        appDataDir: inst.appDataDir,
-        sharedDefaultAccount: inst.sharedDefaultAccount,
+        providerInstanceId: inst.providerInstanceId,
       });
     }
   });
@@ -258,9 +249,6 @@ export function SettingsView(props: {
         providerInstanceId: inst.providerInstanceId,
         provider: inst.provider,
         displayName: inst.displayName.trim() || providers[inst.provider].name,
-        homeDir: inst.homeDir.trim(),
-        appDataDir: inst.appDataDir.trim(),
-        sharedDefaultAccount: inst.sharedDefaultAccount,
         defaultModel: inst.defaultModel.trim(),
         defaultEffort: inst.defaultEffort.trim(),
         configJson: "{}",
@@ -386,7 +374,9 @@ export function SettingsView(props: {
   const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
 
   return (
-    <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
+    <>
+      <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
+      <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
       <View class="w-full max-w-[780px] gap-5">
         <View class="gap-1">
           <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
@@ -635,12 +625,11 @@ export function SettingsView(props: {
                 </View>
 
                 {instances().map((inst, index) => {
-                  const modelCfg = {
-                    provider: inst.provider,
-                    homeDir: inst.homeDir,
-                    appDataDir: inst.appDataDir,
-                    sharedDefaultAccount: inst.sharedDefaultAccount,
-                  };
+                  const profileId = selectedProfileId();
+                  const savedAccount = props.profiles.find((profile) => profile.profileId === profileId)
+                    ?.providerInstances.find((saved) => saved.providerInstanceId === inst.providerInstanceId);
+                  const savedInstance = savedAccount?.provider === inst.provider ? savedAccount : undefined;
+                  const modelCfg = { provider: inst.provider, providerInstanceId: savedInstance?.providerInstanceId };
                   const modelCacheEntry = getCachedModelsForConfig(modelCfg);
                   const availBadge = availabilityBadge(modelCacheEntry);
                   const supportsModelDiscovery =
@@ -655,12 +644,6 @@ export function SettingsView(props: {
                     effortOptions.find((e) => e.value === normalizedEffortVal)
                     ?? effortOptions.find((e) => e.value === activeModelForEfforts.defaultEffort)
                     ?? effortOptions[0];
-                  const homeDirLabel =
-                    inst.provider === "codex"
-                      ? "CODEX_HOME"
-                      : inst.provider === "claude"
-                        ? "CLAUDE_CONFIG_DIR"
-                        : "Isolated Home Dir";
                   return (
                   <View class="gap-2.5 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
                     <View class="flex-row items-center gap-2">
@@ -677,7 +660,7 @@ export function SettingsView(props: {
                             displayName: providers[nextKind].name,
                             defaultModel: firstModel.slug,
                             defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
-                            sharedDefaultAccount: false,
+
                           });
                         }}
                         cover={false}
@@ -730,7 +713,7 @@ export function SettingsView(props: {
                           {supportsModelDiscovery && (
                             <Button
                               accessibilityLabel={`Refresh models for provider ${index + 1}`}
-                              disabled={modelCacheEntry?.status === "loading"}
+                              disabled={!savedInstance || modelCacheEntry?.status === "loading"}
                               onPress={() => void ensureModelsLoadedForConfig(modelCfg, true)}
                               class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#20202a] disabled:opacity-50"
                             >
@@ -838,101 +821,17 @@ export function SettingsView(props: {
                       </View>
                     </View>
 
-                    <View class="flex-row gap-2">
-                      <View class="min-w-0 flex-1 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">{homeDirLabel}</Text>
-                        <View class="flex-row items-center gap-1.5">
-                          <Input
-                            accessibilityLabel={`Provider home dir ${index + 1}`}
-                            value={inst.homeDir}
-                            onChange={({ value }) =>
-                              updateInstance(index, {
-                                homeDir: value,
-                                ...(inst.provider === "antigravity" && value.trim()
-                                  ? { sharedDefaultAccount: false }
-                                  : {}),
-                              })
-                            }
-                            placeholder="Optional absolute path"
-                            autoCorrect={false}
-                            autoCapitalize="none"
-                            class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
-                          />
-                          <Button
-                            accessibilityLabel={`Browse ${homeDirLabel} ${index + 1}`}
-                            onPress={() =>
-                              void browseProfileDir(
-                                `Choose ${homeDirLabel}`,
-                                inst.homeDir,
-                                (dir) =>
-                                  updateInstance(index, {
-                                    homeDir: dir,
-                                    ...(inst.provider === "antigravity" && dir.trim()
-                                      ? { sharedDefaultAccount: false }
-                                      : {}),
-                                  }),
-                              )
-                            }
-                            class={secondaryBtnClass}
-                          >
-                            <Icon name="folder" size={12} color="#8ab4fb" />
-                            <Text class="text-[11.5px] font-medium text-[#e4e4ec]">Browse…</Text>
-                          </Button>
-                        </View>
-                      </View>
-                      {inst.provider === "antigravity" && (
-                        <View class="min-w-0 flex-1 gap-1">
-                          <Text class="text-[10.5px] text-[#858594]">App Data Dir (--app-data-dir)</Text>
-                          <Input
-                            accessibilityLabel={`Provider app data dir ${index + 1}`}
-                            value={inst.appDataDir}
-                            onChange={({ value }) => updateInstance(index, { appDataDir: value })}
-                            placeholder="Optional relative dir name"
-                            autoCorrect={false}
-                            autoCapitalize="none"
-                            class="h-8 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
-                          />
-                        </View>
-                      )}
-                    </View>
-
-                    {inst.provider === "antigravity" && (
-                      <View class="gap-1">
-                        <Button
-                          accessibilityLabel={`Use shared Antigravity account ${index + 1}`}
-                          disabled={inst.homeDir.trim().length > 0}
-                          selected={inst.sharedDefaultAccount && inst.homeDir.trim().length === 0}
-                          onPress={() =>
-                            updateInstance(index, {
-                              sharedDefaultAccount: !inst.sharedDefaultAccount,
-                            })
-                          }
-                          class="flex-row items-center gap-2 self-start rounded-md py-0.5 disabled:opacity-50"
-                        >
-                          <View
-                            class={`h-3.5 w-3.5 items-center justify-center rounded border ${
-                              inst.sharedDefaultAccount && inst.homeDir.trim().length === 0
-                                ? "border-[#d6a954] bg-[#3a2d14]"
-                                : "border-[#3a3a46] bg-[#14141a]"
-                            }`}
-                          >
-                            {inst.sharedDefaultAccount && inst.homeDir.trim().length === 0 && (
-                              <Icon name="check" size={9} color="#f5d287" />
-                            )}
-                          </View>
-                          <Text class="text-[10.5px] text-[#d9d9e3]">
-                            Use shared host Antigravity account (not isolated)
-                          </Text>
-                        </Button>
-                        <Text class="text-[10.5px] text-[#e8be6c]">
-                          {inst.homeDir.trim().length > 0
-                            ? "Using isolated Antigravity home directory above."
-                            : inst.sharedDefaultAccount
-                              ? "Explicitly sharing the host Antigravity login. Configure an isolated home dir for independent accounts."
-                              : "Configure an isolated home directory above, or explicitly enable the shared host account."}
-                        </Text>
-                      </View>
-                    )}
+                    {supportsModelDiscovery && (savedInstance ? (
+                      <Button
+                        accessibilityLabel={`Sign in to ${inst.displayName}`}
+                        onPress={() => providerLogin.set({ profileId, instance: savedInstance })}
+                        class="h-8 self-start items-center justify-center rounded-md border border-[#353540] bg-[#1c1c24] px-3 hover:bg-[#272733]"
+                      >
+                        <Text class="text-[11px] font-medium text-[#ededf2]">Sign in</Text>
+                      </Button>
+                    ) : (
+                      <Text class="text-[11px] text-[#a3a3b1]">Save the profile to sign in.</Text>
+                    ))}
                   </View>
                   );
                 })}
@@ -1113,6 +1012,7 @@ export function SettingsView(props: {
           </View>
         )}
       </View>
-    </Scroll>
+      </Scroll>
+    </>
   );
 }

@@ -76,6 +76,7 @@ import {
 } from "./workspaceModels";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
@@ -258,6 +259,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const dataDir = signal<DataDirectoryInfoDto | null>(null);
   const profiles = signal<ProfileDto[]>([]);
   const workspaces = signal<WorkspaceSummaryDto[]>([]);
+  const providerLogin = signal<ProviderLoginTarget | null>(null);
   const activeWorkspace = signal<WorkspaceDto | null>(null);
 
   // --- Navigation & selection ---
@@ -1575,6 +1577,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       actionError.set("Configure a provider instance on this workspace's profile first.");
       return;
     }
+    if (text.trim() === "/login") {
+      const profile = profiles().find((item) => item.profileId === ws.summary.profileId);
+      const instance = profile?.providerInstances.find((item) => item.providerInstanceId === sel.providerInstanceId);
+      if (!profile || !instance || instance.provider === "scripted") {
+        actionError.set("Select a provider that supports sign-in on this workspace’s profile.");
+        return;
+      }
+      batch(() => {
+        actionError.set("");
+        drafts.update((current) => ({ ...current, [snap.summary.conversationId]: "" }));
+        providerLogin.set({ profileId: profile.profileId, instance });
+      });
+      return;
+    }
     actionBusy.set(true);
     actionError.set("");
     try {
@@ -2816,6 +2832,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       )}
 
+      <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       <WorkspaceTerminal
         open={headerDialog() === "terminal"}
         workspace={activeWorkspace()?.summary ?? null}

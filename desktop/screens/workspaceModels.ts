@@ -92,9 +92,7 @@ export function availabilityBadge(entry: ProviderModelsCacheEntry | undefined): 
 
 export type InlineProviderConfig = {
   provider: ProviderKindId;
-  homeDir?: string;
-  appDataDir?: string;
-  sharedDefaultAccount?: boolean;
+  providerInstanceId?: string;
 };
 
 const FIXED_EFFORT: EffortOption = {
@@ -210,20 +208,15 @@ function setCacheEntry(key: string, entry: ProviderModelsCacheEntry) {
   modelCache.update((prev) => ({ ...prev, [key]: entry }));
 }
 
-export function instanceModelCacheKey(inst: Pick<ProviderInstanceDto, "providerInstanceId" | "provider" | "homeDir" | "appDataDir" | "sharedDefaultAccount">): string {
-  if (inst.providerInstanceId) {
-    return `pi:${inst.providerInstanceId}:${inst.provider}:${inst.homeDir}:${inst.appDataDir}:${inst.sharedDefaultAccount ? "1" : "0"}`;
-  }
+export function instanceModelCacheKey(inst: Pick<ProviderInstanceDto, "providerInstanceId" | "provider">): string {
   return inlineModelCacheKey({
     provider: (inst.provider in providers ? inst.provider : "codex") as ProviderKindId,
-    homeDir: inst.homeDir,
-    appDataDir: inst.appDataDir,
-    sharedDefaultAccount: inst.sharedDefaultAccount,
+    providerInstanceId: inst.providerInstanceId,
   });
 }
 
 export function inlineModelCacheKey(cfg: InlineProviderConfig): string {
-  return `inline:${cfg.provider}:${(cfg.homeDir ?? "").trim()}:${(cfg.appDataDir ?? "").trim()}:${cfg.sharedDefaultAccount ? "1" : "0"}`;
+  return cfg.providerInstanceId ? `pi:${cfg.providerInstanceId}:${cfg.provider}` : `inline:${cfg.provider}`;
 }
 
 function dtoToModelOption(provider: ProviderKindId, dto: ProviderModelInfoDto): ModelOption {
@@ -350,9 +343,6 @@ export function ensureModelsLoadedForInstance(
       HostBridge.listProviderModels(
         inst.providerInstanceId,
         provider,
-        inst.homeDir,
-        inst.appDataDir,
-        inst.sharedDefaultAccount,
         forceRefresh,
       ),
     forceRefresh,
@@ -365,9 +355,6 @@ export function ensureModelsLoadedForConfig(
   fetcher?: (
     providerInstanceId: string,
     provider: string,
-    homeDir: string,
-    appDataDir: string,
-    sharedDefaultAccount: boolean,
     forceRefresh: boolean,
   ) => Promise<ProviderModelsResultDto>,
 ): Promise<ProviderModelsCacheEntry> {
@@ -390,11 +377,8 @@ export function ensureModelsLoadedForConfig(
     cfg.provider,
     () =>
       runFetch(
-        "",
+        cfg.providerInstanceId ?? "",
         cfg.provider,
-        (cfg.homeDir ?? "").trim(),
-        (cfg.appDataDir ?? "").trim(),
-        !!cfg.sharedDefaultAccount,
         forceRefresh,
       ),
     forceRefresh,

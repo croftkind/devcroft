@@ -58,9 +58,9 @@ message ProviderInstance {
   string profile_id = 2;
   ProviderKind provider = 3;
   string display_name = 4;
-  string home_dir = 5;
-  string app_data_dir = 6;
-  bool shared_default_account = 7;
+  reserved 5;
+  reserved 6;
+  reserved 7;
   string default_model = 8;
   string default_effort = 9;
   string config_json = 10;
@@ -72,9 +72,9 @@ message ProviderInstanceInput {
   string provider_instance_id = 1;
   ProviderKind provider = 2;
   string display_name = 3;
-  string home_dir = 4;
-  string app_data_dir = 5;
-  bool shared_default_account = 6;
+  reserved 4;
+  reserved 5;
+  reserved 6;
   string default_model = 7;
   string default_effort = 8;
   string config_json = 9;
@@ -92,6 +92,7 @@ message Profile {
   repeated ProviderInstance provider_instances = 9;
   int64 created_at_ms = 10;
   int64 updated_at_ms = 11;
+  string directory_name = 12;
 }
 
 message ListProfilesRequest {}
@@ -162,9 +163,9 @@ message ListProviderModelsRequest {
   string provider_instance_id = 1;
   // Used when provider_instance_id is empty (e.g. onboarding or unsaved profile edits).
   ProviderKind provider = 2;
-  string home_dir = 3;
-  string app_data_dir = 4;
-  bool shared_default_account = 5;
+  reserved 3;
+  reserved 4;
+  reserved 5;
   bool force_refresh = 6;
 }
 
@@ -257,6 +258,7 @@ message ListAgentSessionsResponse {
 service HostService {
   rpc Hello(ProtocolVersion) returns (HostInfo);
   rpc Health(HealthRequest) returns (HealthResponse);
+  // Stable lifecycle call across protocol majors. Only the channel is checked.
   rpc Stop(ProtocolVersion) returns (HostInfo);
   rpc GetDataDirectory(GetDataDirectoryRequest) returns (DataDirectoryInfo);
   rpc SetDataDirectory(SetDataDirectoryRequest) returns (DataDirectoryInfo);

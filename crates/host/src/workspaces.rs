@@ -72,7 +72,7 @@ impl Drop for WorkspaceDirGuard {
     }
 }
 
-fn workspace_slug(name: &str) -> String {
+pub(crate) fn directory_slug(name: &str, fallback: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
     for ch in name.trim().chars() {
@@ -89,7 +89,7 @@ fn workspace_slug(name: &str) -> String {
     }
     let trimmed = slug.trim_matches('-').to_owned();
     if trimmed.is_empty() {
-        "workspace".to_owned()
+        fallback.to_owned()
     } else {
         trimmed
     }
@@ -99,7 +99,7 @@ fn allocate_workspace_directory(
     workspaces_root: &Path,
     name: &str,
 ) -> anyhow::Result<(WorkspaceDirGuard, String)> {
-    let base = workspace_slug(name);
+    let base = directory_slug(name, "workspace");
     for attempt in 0..100u32 {
         let candidate_id = if attempt == 0 {
             base.clone()
@@ -4528,9 +4528,9 @@ mod tests {
 
     #[test]
     fn workspace_slug_and_collision_allocation_are_readable_and_atomic() {
-        assert_eq!(workspace_slug("Hugo Themes"), "hugo-themes");
-        assert_eq!(workspace_slug("  My App (v2)!  "), "my-app-v2");
-        assert_eq!(workspace_slug("___"), "workspace");
+        assert_eq!(directory_slug("Hugo Themes", "workspace"), "hugo-themes");
+        assert_eq!(directory_slug("  My App (v2)!  ", "workspace"), "my-app-v2");
+        assert_eq!(directory_slug("___", "workspace"), "workspace");
 
         let temp = tempfile::tempdir().unwrap();
         let (first, first_id) = allocate_workspace_directory(temp.path(), "Hugo Themes").unwrap();

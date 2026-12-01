@@ -63,9 +63,6 @@ function createFixtureState(): MockState {
         profileId: "prof-work",
         provider: "codex",
         displayName: "Codex Work",
-        homeDir: "/tmp/codex-work",
-        appDataDir: "",
-        sharedDefaultAccount: false,
         defaultModel: "gpt-6.2-sol",
         defaultEffort: "high",
         configJson: "{}",
@@ -77,9 +74,6 @@ function createFixtureState(): MockState {
         profileId: "prof-work",
         provider: "scripted",
         displayName: "Scripted Local",
-        homeDir: "",
-        appDataDir: "",
-        sharedDefaultAccount: false,
         defaultModel: "scripted-v1",
         defaultEffort: "",
         configJson: "{}",
@@ -528,7 +522,7 @@ function buildNativeMocks(state: MockState) {
       return {
         hostId: "host-test-1",
         channel: "next",
-        protocolMajor: 2,
+        protocolMajor: 4,
         checkoutStrategy: "cow_clone",
         dataDir: state.dataDir.activeDir,
         dataDirOverriddenByEnv: state.dataDir.overriddenByEnv,
@@ -573,9 +567,6 @@ function buildNativeMocks(state: MockState) {
           providerInstanceId: string;
           provider: string;
           displayName: string;
-          homeDir: string;
-          appDataDir: string;
-          sharedDefaultAccount: boolean;
           defaultModel: string;
           defaultEffort: string;
           configJson: string;
@@ -598,9 +589,6 @@ function buildNativeMocks(state: MockState) {
           profileId: id,
           provider: inst.provider,
           displayName: inst.displayName,
-          homeDir: inst.homeDir,
-          appDataDir: inst.appDataDir,
-          sharedDefaultAccount: inst.sharedDefaultAccount,
           defaultModel: inst.defaultModel,
           defaultEffort: inst.defaultEffort,
           configJson: inst.configJson || "{}",
@@ -1350,6 +1338,13 @@ function buildNativeMocks(state: MockState) {
       };
       state.terminals = [...state.terminals, info];
       return info;
+    },
+    "TerminalHost.openProviderLogin": async (profileId: string, instanceId: string) => {
+      record("TerminalHost.openProviderLogin", [profileId, instanceId]);
+      return {
+        terminalId: "provider-login", scope: "", workspaceId: "", taskId: "", repoName: "",
+        cwd: "/tmp/ws/profiles", cols: 100, rows: 28, label: "Provider sign-in", alive: true,
+      };
     },
     "TerminalHost.list": async (workspaceId: string, taskId: string) =>
       state.terminals.filter(
@@ -3033,7 +3028,6 @@ test("new workspace chat can send a selected live Antigravity model", async () =
     providerInstanceId: "pi-antigravity-1",
     provider: "antigravity",
     displayName: "Antigravity Personal",
-    homeDir: "/tmp/antigravity-personal",
     defaultModel: "",
     defaultEffort: "",
   });
@@ -3102,7 +3096,6 @@ test("new workspace chat can send a selected live Claude model", async () => {
     providerInstanceId: "pi-claude-1",
     provider: "claude",
     displayName: "Claude Personal",
-    homeDir: "/tmp/claude-personal",
     defaultModel: "",
     defaultEffort: "",
   });
@@ -3178,7 +3171,34 @@ test("loads live Codex models from host and sends chosen model and Ultra effort"
   expect(enqueueCall?.args[6]).toBe("ultra");
 });
 
-test("SettingsView uses effort dropdown and folder picker for CODEX_HOME", async () => {
+test("opens provider sign-in from a thread and from Profile settings", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  const profile = state.profiles[0];
+  const codex = profile.providerInstances[0];
+  await app.waitFor("Add rate limiting");
+  await app.type("label:Message", "/login");
+  await app.press("label:Send message");
+  await app.waitFor("label:Close provider sign-in");
+  expect(state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")).toEqual([]);
+  await app.press("label:Close provider sign-in");
+  expect(app.value("label:Message")).toBe("");
+
+  await app.press("label:Settings");
+  await app.press("Profiles & Providers");
+  await app.press(`label:Sign in to ${codex.displayName}`);
+  await app.waitFor("label:Close provider sign-in");
+  expect(state.calls.filter((call) => call.name === "TerminalHost.openProviderLogin").map((call) => call.args)).toEqual([
+    [profile.profileId, codex.providerInstanceId],
+    [profile.profileId, codex.providerInstanceId],
+  ]);
+  await app.press("label:Close provider sign-in");
+});
+
+test("Settings saves the selected effort for a managed provider", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -3197,14 +3217,35 @@ test("SettingsView uses effort dropdown and folder picker for CODEX_HOME", async
   await app.waitFor("Ultra");
   await app.press("Ultra");
 
-  await app.press("label:Browse CODEX_HOME 1");
   await app.press("label:Save Profile");
 
   const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile");
   expect(upsertCall).toBeDefined();
-  const savedInstances = upsertCall?.args[9] as Array<{ homeDir: string; defaultEffort: string }>;
+  const savedInstances = upsertCall?.args[9] as Array<{ defaultEffort: string }>;
   expect(savedInstances[0].defaultEffort).toBe("ultra");
-  expect(savedInstances[0].homeDir).toBe("/Users/dev/.codex-work");
+});
+
+test("Settings shows Antigravity sign-in without per-tool permission controls", async () => {
+  const state = createFixtureState();
+  const profile = state.profiles[0];
+  profile.providerInstances.push({
+    ...profile.providerInstances[0],
+    provider: "antigravity",
+    providerInstanceId: "pi-antigravity-managed",
+    displayName: "Antigravity Personal",
+  });
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("Profiles & Providers");
+  await app.waitFor("label:Sign in to Antigravity Personal");
+  expect(app.shows("Antigravity permissions")).toBe(false);
+  expect(app.shows("label:Apply permissions")).toBe(false);
 });
 
 test("starts a task with the model and single-supported effort discovered on its thread", async () => {
@@ -3284,7 +3325,7 @@ test("ignores stale out-of-order model discovery response after forced refresh",
       resolvers.push(resolve);
     });
 
-  const cfg = { provider: "codex" as const, homeDir: "/tmp/ooo-test", sharedDefaultAccount: false };
+  const cfg = { provider: "codex" as const, providerInstanceId: "pi-ordering-test" };
   const initialPromise = ensureModelsLoadedForConfig(cfg, false, deferredFetcher);
   const refreshPromise = ensureModelsLoadedForConfig(cfg, true, deferredFetcher);
 

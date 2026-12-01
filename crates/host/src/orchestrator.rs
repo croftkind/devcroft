@@ -2270,6 +2270,7 @@ impl Orchestrator {
         let host_id = self.host_id.clone();
         let ws_id_owned = workspace_id.to_owned();
         let conv_id_owned = conversation_id.to_owned();
+        let data_root = self.workspaces.data_root().to_path_buf();
         let workspace_manager = Arc::clone(&self.workspace_manager);
         let checkout_locks = Arc::clone(&self.checkout_io_locks);
         let events = Arc::clone(&self.events);
@@ -2288,6 +2289,7 @@ impl Orchestrator {
                     &conv_id_owned,
                     &ws_db,
                     &workspace_manager,
+                    &data_root,
                     &profile,
                     &routing_rules_json,
                     &repo_index_md,
@@ -2621,7 +2623,10 @@ impl Orchestrator {
                 .into_iter()
                 .map(|spec| {
                     if dispatch.driver == ProviderDriver::Antigravity {
-                        crate::mcp::stdio_bridge(spec)
+                        crate::mcp::stdio_bridge(
+                            spec,
+                            crate::mcp::allowed_tool_names(&dispatch.conversation_kind),
+                        )
                     } else {
                         Ok(spec)
                     }
@@ -7476,6 +7481,7 @@ fn admit_conversation_locked(
     conversation_id: &str,
     ws_db: &WorkspaceDb,
     workspace_manager: &WorkspaceManager,
+    data_root: &Path,
     profile: &Profile,
     routing_rules_json: &str,
     repo_index_md: &str,
@@ -7499,7 +7505,7 @@ fn admit_conversation_locked(
             ))
         })?;
     let driver = provider_kind_to_driver(instance.provider)?;
-    let account = build_profile_account(profile, instance, driver);
+    let account = crate::profiles::managed_account(data_root, profile, instance, driver)?;
     let approval_policy = resolve_approval_policy(&candidate.options_json, instance);
     let network_access = resolve_network_access(&candidate.options_json, instance, driver);
     let cancel_grace_ms = resolve_cancel_grace_ms(&candidate.options_json, driver);
@@ -9386,24 +9392,6 @@ fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostError> {
         ProviderKind::Unspecified => Err(HostError::InvalidArgument(
             "provider instance has unspecified provider kind".to_owned(),
         )),
-    }
-}
-
-fn build_profile_account(
-    profile: &Profile,
-    instance: &ProviderInstance,
-    driver: ProviderDriver,
-) -> ProfileAccountConfig {
-    ProfileAccountConfig {
-        provider: driver,
-        home_dir: non_empty(&instance.home_dir).map(PathBuf::from),
-        app_data_dir: non_empty(&instance.app_data_dir).map(str::to_owned),
-        shared_default_account: instance.shared_default_account,
-        gh_config_dir: non_empty(&profile.gh_config_dir).map(PathBuf::from),
-        git_author_name: non_empty(&profile.git_author_name).map(str::to_owned),
-        git_author_email: non_empty(&profile.git_author_email).map(str::to_owned),
-        ssh_command: non_empty(&profile.ssh_command).map(str::to_owned),
-        config_json: non_empty(&instance.config_json).map(str::to_owned),
     }
 }
 

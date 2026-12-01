@@ -245,13 +245,16 @@ fn credential_scrubbing_isolates_profile_and_scrubs_ambient_secrets() {
     );
     assert!(account.uses_isolated_codex_home());
 
-    // Shared default account should NOT force CODEX_HOME override.
-    let mut shared = account.clone();
-    shared.shared_default_account = true;
-    assert!(!shared.uses_isolated_codex_home());
-    let shared_env = ScrubbedEnv::build(&shared, None, &BTreeMap::new());
-    assert!(!shared_env.set.contains_key("CODEX_HOME"));
-    assert!(shared_env.unset.contains("CODEX_HOME"));
+    // A managed account keeps provider and XDG homes inside its own directory.
+    let mut managed = account.clone();
+    managed.managed_home = Some("/tmp/profile-work".into());
+    let managed_env = ScrubbedEnv::build(&managed, None, &BTreeMap::new());
+    assert_eq!(managed_env.set["HOME"], "/tmp/profile-work");
+    assert_eq!(
+        managed_env.set["XDG_CONFIG_HOME"],
+        "/tmp/profile-work/.config"
+    );
+    assert_eq!(managed_env.set["CODEX_HOME"], "/tmp/profile-work/codex");
 
     // Prove real OS subprocess env scrubbing strips ambient secrets even if seeded before apply.
     let mut cmd = Command::new("/usr/bin/env");

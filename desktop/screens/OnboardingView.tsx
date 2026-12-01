@@ -36,9 +36,6 @@ type SelectedProviderConfig = {
   displayName: string;
   defaultModel: string;
   defaultEffort: string;
-  homeDir: string;
-  appDataDir: string;
-  sharedDefaultAccount: boolean;
 };
 
 const presetProfiles = ["Personal", "Work", "Open Source"] as const;
@@ -71,9 +68,6 @@ function defaultProviderConfig(kind: ProviderKindId): SelectedProviderConfig {
     displayName: providers[kind].name,
     defaultModel: firstModel.slug,
     defaultEffort,
-    homeDir: "",
-    appDataDir: "",
-    sharedDefaultAccount: false,
   };
 }
 
@@ -197,9 +191,6 @@ export function OnboardingView(props: {
       if (inst.kind !== "codex") continue;
       void ensureModelsLoadedForConfig({
         provider: inst.kind,
-        homeDir: inst.homeDir,
-        appDataDir: inst.appDataDir,
-        sharedDefaultAccount: inst.sharedDefaultAccount,
       }).then((entry) => {
         if (entry.models.length === 0) return;
         const liveDefault = entry.models.find((m) => m.isDefault) ?? entry.models[0];
@@ -345,9 +336,6 @@ export function OnboardingView(props: {
         providerInstanceId: "",
         provider: inst.kind,
         displayName: inst.displayName.trim() || providers[inst.kind].name,
-        homeDir: inst.homeDir.trim(),
-        appDataDir: inst.appDataDir.trim(),
-        sharedDefaultAccount: inst.sharedDefaultAccount,
         defaultModel: inst.defaultModel.trim(),
         defaultEffort: inst.defaultEffort.trim(),
         configJson: "{}",
@@ -580,7 +568,7 @@ export function OnboardingView(props: {
                 <View class="gap-0.5">
                   <Text class="text-[13px] font-semibold text-[#ededf2]">AI Providers</Text>
                   <Text class="text-[11.5px] text-[#7c7c8a]">
-                    Pick the coding agent(s) you want available in this profile. Existing CLI logins work automatically.
+                    Choose agents for this profile. After saving, sign in from Profiles & Providers or type /login in a workspace thread.
                   </Text>
                 </View>
 
@@ -633,9 +621,6 @@ export function OnboardingView(props: {
                     {selectedProviders().map((inst) => {
                       const cfg = {
                         provider: inst.kind,
-                        homeDir: inst.homeDir,
-                        appDataDir: inst.appDataDir,
-                        sharedDefaultAccount: inst.sharedDefaultAccount,
                       };
                       const cacheEntry = getCachedModelsForConfig(cfg);
                       const availBadge = availabilityBadge(cacheEntry);
@@ -716,31 +701,7 @@ export function OnboardingView(props: {
                               )}
                             />
                           )}
-                          {inst.kind === "antigravity" && (
-                            <Button
-                              accessibilityLabel="Use shared host Antigravity account"
-                              selected={inst.sharedDefaultAccount}
-                              onPress={() =>
-                                updateSelectedProvider("antigravity", {
-                                  sharedDefaultAccount: !inst.sharedDefaultAccount,
-                                })
-                              }
-                              class="w-full flex-row items-center gap-2 pt-1"
-                            >
-                              <View
-                                class={`h-3.5 w-3.5 items-center justify-center rounded border ${
-                                  inst.sharedDefaultAccount
-                                    ? "border-[#d6a954] bg-[#3a2d14]"
-                                    : "border-[#3a3a46] bg-[#14141a]"
-                                }`}
-                              >
-                                {inst.sharedDefaultAccount && <Icon name="check" size={9} color="#f5d287" />}
-                              </View>
-                              <Text class="text-[10.5px] text-[#e8be6c]">
-                                Use shared host Antigravity account (configure an isolated home in Settings for independent accounts)
-                              </Text>
-                            </Button>
-                          )}
+
                         </View>
                       );
                     })}
@@ -752,7 +713,7 @@ export function OnboardingView(props: {
                 <View class="gap-0.5">
                   <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
                   <Text class="text-[11.5px] text-[#7c7c8a]">
-                    Stores your workspaces, cloned repositories, isolated task checkouts, and local databases.
+                    Stores your workspaces, cloned repositories, isolated task checkouts, provider accounts, and local databases.
                   </Text>
                 </View>
 

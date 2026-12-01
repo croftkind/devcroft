@@ -131,15 +131,20 @@ async fn main() -> Result<()> {
             provider_instance_id: String::new(),
             provider: ProviderKind::Codex as i32,
             display_name: "Codex Live".to_owned(),
-            home_dir: codex_home.to_string_lossy().into_owned(),
-            app_data_dir: String::new(),
-            shared_default_account: false,
             default_model: String::new(),
             default_effort: "low".to_owned(),
             config_json: "{\"approval_policy\":\"never\"}".to_owned(),
         }],
     })?;
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
+    let managed = data_root
+        .join("profiles")
+        .join(&profile.directory_name)
+        .join(&codex_pi)
+        .join("codex/.codex");
+    for filename in ["auth.json", "config.toml"] {
+        fs::copy(codex_home.join(filename), managed.join(filename))?;
+    }
 
     let ws = workspaces.create(CreateWorkspaceRequest {
         command_id: "cmd-live-ws".to_owned(),

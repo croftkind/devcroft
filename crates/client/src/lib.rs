@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use devcroft_next_protocol::{
-    HostInfo, ProtocolVersion,
+    CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         host_service_client::HostServiceClient, inbox_service_client::InboxServiceClient,
         profile_service_client::ProfileServiceClient,
@@ -144,7 +144,12 @@ impl HostClient {
             .await
             .map_err(map_grpc_status)?
             .into_inner();
-        ensure_compatible(&info)?;
+        ensure!(
+            info.version
+                .as_ref()
+                .is_some_and(|version| version.channel == CHANNEL),
+            "unexpected preview host channel"
+        );
         Ok(info)
     }
 }

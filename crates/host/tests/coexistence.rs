@@ -160,6 +160,36 @@ fn restart_replaces_the_host_for_the_selected_preview_root() {
     fixture.stop(root);
 }
 
+#[tokio::test]
+async fn preview_shutdown_checks_the_channel_without_requiring_a_matching_major() {
+    let fixture = Fixture::new();
+    let root = &fixture.preview;
+    let mut host = fixture.start(root);
+    let host_id = fixture.wait_until_online(root);
+    let paths = Paths::resolve(root, &fixture.stable, None).unwrap();
+    let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
+    let mut service = client.host_service();
+
+    let other_major = ProtocolVersion {
+        protocol_major: PROTOCOL_MAJOR + 1,
+        channel: CHANNEL.to_owned(),
+    };
+    let wrong_channel = ProtocolVersion {
+        channel: "stable".to_owned(),
+        ..ProtocolVersion::current()
+    };
+    let err = service.stop(wrong_channel).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    let err = service.hello(other_major.clone()).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+
+    let info = service.stop(other_major).await.unwrap().into_inner();
+    assert_eq!(info.host_id, host_id);
+    drop(service);
+    drop(client);
+    assert!(host.0.wait().unwrap().success());
+}
+
 #[test]
 fn concurrent_launch_and_overlapping_alias() {
     let fixture = Fixture::new();

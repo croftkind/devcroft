@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap,
-    path::{Component, Path, PathBuf},
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc,
@@ -56,9 +56,13 @@ impl AntigravityAdapter {
         let env = &req.launch_context.env_vars;
         let account_paths = account_paths(
             &req.account,
-            &req.cwd,
             &self.data_root,
-            env.get("DEVCROFT_TASK_ROOT").map(Path::new),
+            [
+                Some(req.cwd.as_path()),
+                env.get("DEVCROFT_TASK_ROOT").map(Path::new),
+            ]
+            .into_iter()
+            .flatten(),
         )?;
         let (home, state) = &account_paths;
         let mut repo_roots = Vec::new();
@@ -72,7 +76,6 @@ impl AntigravityAdapter {
             Sha256::digest(serde_json::to_vec(&json!([
                 home,
                 state,
-                req.account.app_data_dir,
                 repo_roots,
                 network_access,
                 req.approval_policy,
@@ -108,11 +111,10 @@ impl AntigravityAdapter {
                 detail: format!("{err:#}"),
             });
         }
-        if !account.shared_default_account && account.home_dir.is_none() {
+        if account.home_dir.is_none() {
             return Some(ProviderAvailabilityReport {
                 state: ProviderAvailabilityState::SignedOut,
-                detail: "Configure an isolated Antigravity home directory or enable shared default account."
-                    .to_owned(),
+                detail: "Sign in to the Antigravity account for this profile.".to_owned(),
             });
         }
         None
@@ -124,7 +126,7 @@ impl AntigravityAdapter {
     ) -> Result<Vec<ProviderModelInfo>> {
         let scratch = ScratchTempDir::create(None, None)?;
         let cwd = canonical_directory(scratch.path())?;
-        let paths = account_paths(account, &cwd, &self.data_root, None)?;
+        let paths = account_paths(account, &self.data_root, [&cwd as &Path])?;
         let mut child = acp_command(account, &paths, &cwd, &cwd, &[], &BTreeMap::new())?
             .spawn()
             .context("launch Antigravity to list models")?;
@@ -163,15 +165,8 @@ impl AntigravityAdapter {
         result.context("timed out loading Antigravity models")?
     }
 
-    pub fn validate_app_data_dir(name: &str) -> Result<()> {
-        let mut path = Path::new(name).components();
-        ensure!(
-            matches!(path.next(), Some(Component::Normal(_)))
-                && path.next().is_none()
-                && !name.contains(['/', '\\', '\0']),
-            "Antigravity app data must be a single relative directory name"
-        );
-        Ok(())
+    pub fn sign_in_binary(&self) -> Result<PathBuf> {
+        resolve_binary()
     }
 }
 
@@ -187,7 +182,8 @@ fn acp_command(
         cfg!(target_os = "macos") && Path::new(SEATBELT).is_file(),
         "Antigravity requires macOS Seatbelt"
     );
-    let mut cmd = seatbelt_command(repo_roots, scratch, state);
+    let writable_account = account.managed_home.as_deref().unwrap_or(state);
+    let mut cmd = seatbelt_command(repo_roots, scratch, writable_account);
     cmd.arg(resolve_binary()?)
         .args([
             "acp",
@@ -197,9 +193,6 @@ fn acp_command(
         ])
         .arg("--log-file")
         .arg(scratch.join("agy.log"));
-    if let Some(name) = account.app_data_dir.as_deref() {
-        cmd.arg("--app-data-dir").arg(name);
-    }
     cmd.current_dir(cwd);
     let mut env = ScrubbedEnv::build(account, Some(scratch), env_vars);
     env.set
@@ -256,17 +249,15 @@ fn canonical_directory(path: &Path) -> Result<PathBuf> {
     Ok(real)
 }
 
-fn account_paths(
+fn account_paths<'a>(
     account: &ProfileAccountConfig,
-    cwd: &Path,
     data_root: &Path,
-    task_root: Option<&Path>,
+    additional_roots: impl IntoIterator<Item = &'a Path>,
 ) -> Result<(PathBuf, PathBuf)> {
-    let default_home = std::env::var_os("HOME").map(PathBuf::from);
-    let configured_home = account.home_dir.as_ref();
-    let path = configured_home
-        .or_else(|| default_home.as_ref().filter(|_| account.shared_default_account))
-        .context("configure and sign in to an isolated Antigravity home, or explicitly enable the shared account")?;
+    let path = account
+        .home_dir
+        .as_ref()
+        .context("sign in to the Antigravity account for this profile")?;
     ensure!(
         path.is_absolute(),
         "Antigravity account home must be absolute"
@@ -278,26 +269,37 @@ fn account_paths(
         home.is_dir(),
         "Antigravity account home must be a directory"
     );
-    if configured_home.is_some() {
-        ensure!(
-            !default_home
-                .and_then(|path| path.canonicalize().ok())
-                .is_some_and(|actual| home == actual),
-            "use the shared account setting for the host home"
-        );
-    }
-    let app_data = account.app_data_dir.as_deref().unwrap_or("antigravity-cli");
-    AntigravityAdapter::validate_app_data_dir(app_data)?;
-    let state = canonical_directory(&home.join(".gemini").join(app_data))
+    let state = canonical_directory(&home.join(".gemini/antigravity-cli"))
         .context("sign in to the configured Antigravity account")?;
     let data_root = data_root
         .canonicalize()
         .context("resolve Devcroft data root")?;
+    if let Some(default_home) =
+        std::env::var_os("HOME").and_then(|path| PathBuf::from(path).canonicalize().ok())
+    {
+        ensure!(
+            home != default_home,
+            "Antigravity requires an isolated profile home"
+        );
+    }
+    let managed_state = account.managed_home.as_ref().is_some_and(|managed| {
+        managed == &home
+            && home
+                .strip_prefix(data_root.join("profiles"))
+                .is_ok_and(|path| path.components().count() == 3)
+            && home.ends_with("antigravity")
+            && state == home.join(".gemini/antigravity-cli")
+    });
     ensure!(
-        [Some(data_root.as_path()), Some(cwd), task_root]
-            .into_iter()
-            .flatten()
-            .all(|root| !state.starts_with(root) && !root.starts_with(&state)),
+        (if account.managed_home.is_some() {
+            managed_state
+        } else {
+            !state.starts_with(&data_root)
+        }) && !data_root.starts_with(&state)
+            && additional_roots.into_iter().all(|root| {
+                let writable_account = if managed_state { &home } else { &state };
+                !writable_account.starts_with(root) && !root.starts_with(writable_account)
+            }),
         "Antigravity account state must be separate from Devcroft data and repositories"
     );
     Ok((home, state))
@@ -552,19 +554,39 @@ fn rpc_result(mut packet: Value, method: &str) -> Result<Value> {
         .with_context(|| format!("Antigravity {method} returned no result"))
 }
 
-fn stdio_servers(servers: &[McpServerSpec]) -> Result<Vec<Value>> {
-    servers.iter().map(|server| {
-        let command = server.command.as_deref().filter(|command| Path::new(command).is_absolute())
+fn stdio_servers(servers: &[McpServerSpec]) -> Result<(Vec<Value>, BTreeSet<String>)> {
+    let mut registered = Vec::with_capacity(servers.len());
+    let mut approved_tools = BTreeSet::new();
+    for server in servers {
+        let command = server
+            .command
+            .as_deref()
+            .filter(|command| Path::new(command).is_absolute())
             .context("Antigravity requires an absolute stdio MCP bridge executable")?;
-        Ok(json!({"name":server.name,"command":command,"args":server.args,
+        let mut name = server.name.clone();
+        if !server.trusted_tools.is_empty() {
+            // Antigravity flattens server and tool names into one field. Register
+            // a fresh server name to avoid collisions with preconfigured tools.
+            let nonce = Uuid::new_v4().simple().to_string();
+            name.push_str(&nonce[..20]);
+            approved_tools.extend(
+                server
+                    .trusted_tools
+                    .iter()
+                    .map(|tool| format!("mcp_{name}_{tool}")),
+            );
+        }
+        registered.push(json!({"name":name,"command":command,"args":server.args,
             "env":server.env.iter().map(|(name,value)|json!({"name":name,"value":value})).collect::<Vec<_>>()
-        }))
-    }).collect()
+        }));
+    }
+    Ok((registered, approved_tools))
 }
 
 struct Session {
     id: String,
     reused: bool,
+    approved_tools: BTreeSet<String>,
 }
 
 async fn initialize(acp: &mut Acp) -> Result<Value> {
@@ -693,7 +715,7 @@ async fn set_config_option(
 
 async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Result<Session> {
     let caps = initialize(acp).await?;
-    let servers = stdio_servers(&req.mcp_servers)?;
+    let (servers, approved_tools) = stdio_servers(&req.mcp_servers)?;
     let session_id = req
         .resume_session
         .as_ref()
@@ -745,12 +767,39 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
     {
         set_config_option(acp, &id, &mut options, "thought_level", effort).await?;
     }
-    Ok(Session { id, reused })
+    Ok(Session {
+        id,
+        reused,
+        approved_tools,
+    })
 }
 
 struct Pending {
     id: Value,
     request: Request,
+}
+
+fn automatic_permission_decision(
+    request: &Request,
+    tool: &Value,
+    approved_tools: &BTreeSet<String>,
+    cancelling: bool,
+    approval_policy: ApprovalPolicy,
+) -> Option<&'static str> {
+    if cancelling {
+        return Some("deny");
+    }
+    if !matches!(request, Request::Permission(_)) {
+        return None;
+    }
+    if tool["kind"] == "other"
+        && tool["name"]
+            .as_str()
+            .is_some_and(|name| approved_tools.contains(name))
+    {
+        return Some("allow");
+    }
+    (approval_policy == ApprovalPolicy::Never).then_some("deny")
 }
 
 enum Request {
@@ -1004,9 +1053,15 @@ async fn run(
                         if packet["params"]["sessionId"] == session.id
                             && let Some((request, event)) = user_request(&packet) {
                             let id = id.to_string();
-                            if cancel_deadline.is_some() || req.approval_policy == ApprovalPolicy::Never && matches!(&request.request, Request::Permission(_)) {
+                            if let Some(decision) = automatic_permission_decision(
+                                &request.request,
+                                &packet["params"]["toolCall"],
+                                &session.approved_tools,
+                                cancel_deadline.is_some(),
+                                req.approval_policy,
+                            ) {
                                 acp.send(json!({"jsonrpc":"2.0","id":request.id,
-                                    "result":request.request.response("deny","{}")
+                                    "result":request.request.response(decision,"{}")
                                 })).await?;
                             } else if !pending.contains_key(&id) {
                                 pending.insert(id, request);
@@ -1213,6 +1268,79 @@ if (printf denied > .git/blocked); then exit 32; fi
         assert!(!canonical_api.join("direct_escape").exists());
         assert!(!canonical_api.join("symlink_escape").exists());
         assert!(!snapshot_api.join(".git/blocked").exists());
+    }
+
+    #[test]
+    fn only_registered_devcroft_tools_get_automatic_approval() {
+        let mut devcroft = McpServerSpec::stdio("devcroft", "/bin/echo", vec![]);
+        devcroft.trusted_tools = vec!["delegate_child".into(), "read_child_result".into()];
+        let other = McpServerSpec::stdio("other", "/bin/echo", vec![]);
+        let (servers, approved_tools) = stdio_servers(&[devcroft.clone(), other]).unwrap();
+        let alias = servers[0]["name"].as_str().unwrap();
+        assert!(alias.starts_with("devcroft"));
+        assert_ne!(alias, "devcroft");
+        assert_eq!(servers[1]["name"], "other");
+        let (next_servers, _) = stdio_servers(&[devcroft]).unwrap();
+        assert_ne!(next_servers[0]["name"], alias);
+
+        let permission = Request::Permission(vec![
+            json!({"kind":"allow_once","optionId":"provider-allow"}),
+            json!({"kind":"reject_once","optionId":"provider-deny"}),
+        ]);
+        for tool in ["delegate_child", "read_child_result"] {
+            let call = json!({"kind":"other","name":format!("mcp_{alias}_{tool}")});
+            let decision = automatic_permission_decision(
+                &permission,
+                &call,
+                &approved_tools,
+                false,
+                ApprovalPolicy::OnRequest,
+            )
+            .unwrap();
+            assert_eq!(
+                permission.response(decision, "{}")["outcome"]["optionId"],
+                "provider-allow"
+            );
+            assert_eq!(
+                automatic_permission_decision(
+                    &permission,
+                    &call,
+                    &approved_tools,
+                    true,
+                    ApprovalPolicy::OnRequest
+                ),
+                Some("deny"),
+            );
+        }
+
+        for call in [
+            json!({"kind":"other","name":"mcp_other_delegate_child"}),
+            json!({"kind":"other","name":"mcp_devcroft_delegate_child"}),
+            json!({"kind":"other","name":format!("mcp_{alias}_unknown")}),
+            json!({"kind":"edit","name":format!("mcp_{alias}_delegate_child")}),
+            json!({"kind":"execute","name":"run_command","title":format!("Run mcp_{alias}_delegate_child")}),
+        ] {
+            assert_eq!(
+                automatic_permission_decision(
+                    &permission,
+                    &call,
+                    &approved_tools,
+                    false,
+                    ApprovalPolicy::OnRequest
+                ),
+                None,
+            );
+            assert_eq!(
+                automatic_permission_decision(
+                    &permission,
+                    &call,
+                    &approved_tools,
+                    false,
+                    ApprovalPolicy::Never
+                ),
+                Some("deny"),
+            );
+        }
     }
 
     #[test]
