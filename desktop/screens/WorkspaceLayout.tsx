@@ -56,7 +56,6 @@ import { StartReviewDialog } from "./StartReviewDialog";
 import { ConversationCleanupDialog, type CleanupTarget } from "./ConversationCleanupDialog";
 import { TaskDiff, type DiffModeOption } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
-import { TaskThreadStrip } from "./TaskThreadStrip";
 import {
   buildAddressReviewPrompt,
   extractFullReviewFindings,
@@ -77,7 +76,7 @@ import {
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
-import { Icon, IconButton, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
 type Page = "threads" | "repositories" | "artifacts" | "workspace-settings" | "settings";
 type HeaderDialog = "terminal" | "switcher" | "agents" | "inbox";
@@ -109,8 +108,8 @@ type SidebarEntry =
   | { kind: "task"; id: string; title: string; updatedAtMs: number; task: TaskSummaryDto }
   | { kind: "chat"; id: string; title: string; updatedAtMs: number; chat: ConversationSummaryDto };
 
-const shortcutClass = "rounded border border-[#303037] bg-[#202026] px-1 py-0.5 font-mono text-[10px] text-[#9595a1]";
-const sidebarRow = "min-w-0 gap-1 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-[#17171c] selected:border-[#36363f] selected:bg-[#19191f] focus-visible:border-[#729ce3]";
+const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-[#7c7c8a]";
+const sidebarRow = "min-w-0 gap-1 rounded-[10px] border border-transparent px-2.5 py-2 hover:bg-[#141419] selected:border-[#2c2c35] selected:bg-[#17171d] focus-visible:border-[#729ce3]";
 const actionMenuClass = `${workspaceSurfaceClass} w-[166px] gap-0.5 rounded-xl p-1 shadow-2xl`;
 const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
 
@@ -129,16 +128,23 @@ function conversationTitle(conversation: ConversationSummaryDto) {
   }
 }
 
-function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean; onPress: () => void }) {
+function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean; ready?: boolean; onPress: () => void }) {
   const isTask = props.entry.kind === "task";
-  const badge = (): { label: string; tone: "amber" | "blue" } | null => {
+  const isRunning = props.entry.kind === "chat"
+    ? props.entry.chat.activeAttemptStatus === "running" || props.entry.chat.activeAttemptStatus === "dispatching"
+    : props.entry.task.runningThreadCount > 0;
+  const taskState = props.entry.kind === "task" ? taskStateToLabel(props.entry.task.userState) : undefined;
+  const isDone = taskState === "Done";
+  const hasWarning = props.entry.kind === "task" && (props.entry.task.uncertainCount > 0 || props.entry.task.checkoutFailedCount > 0);
+  const isReady = !!props.ready && !isRunning && !isDone;
+
+  const badge = (): { label: string; tone: "amber" | "blue" | "green" } | null => {
     if (props.entry.kind === "chat") {
-      if (props.entry.chat.activeAttemptStatus === "running" || props.entry.chat.activeAttemptStatus === "dispatching") {
-        return { label: "running", tone: "blue" };
-      }
+      if (isRunning) return { label: "running", tone: "blue" };
       if (props.entry.chat.pendingRequestCount > 0) {
         return { label: `${props.entry.chat.pendingRequestCount} approval`, tone: "amber" };
       }
+      if (isReady) return { label: "ready", tone: "green" };
       return null;
     }
     const t = props.entry.task;
@@ -146,7 +152,8 @@ function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean;
     if (t.blockerCount > 0) return { label: `${t.blockerCount} blocker`, tone: "amber" };
     if (t.pendingApprovalCount > 0) return { label: `${t.pendingApprovalCount} approval`, tone: "amber" };
     if (t.checkoutFailedCount > 0) return { label: "checkout failed", tone: "amber" };
-    if (t.runningThreadCount > 0) return { label: `${t.runningThreadCount} running`, tone: "blue" };
+    if (t.runningThreadCount > 0) return { label: t.runningThreadCount === 1 ? "running" : `${t.runningThreadCount} running`, tone: "blue" };
+    if (isReady) return { label: "ready", tone: "green" };
     return null;
   };
 
@@ -155,33 +162,73 @@ function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean;
     const t = props.entry.task;
     const state = taskStateToLabel(t.userState);
     const archived = t.cleanupPhase === "archived" ? " · archived" : "";
-    return `${t.checkoutReadyCount}/${t.checkoutTotalCount} repos · ${state}${archived}`;
+    const repoCount = `${t.checkoutTotalCount} ${t.checkoutTotalCount === 1 ? "repo" : "repos"}`;
+    return `${repoCount} · ${state}${archived}`;
   };
 
   const b = badge();
 
   return (
-    <Button accessibilityLabel={props.entry.title} class={sidebarRow} selected={props.selected} onPress={props.onPress}>
-      <View class="flex-row items-center gap-2">
-        <View class={`shrink-0 flex-row items-center gap-1 rounded-full px-1.5 py-0.5 ${isTask ? "bg-[#153128]" : "bg-[#182a42]"}`}>
-          {isTask ? <StatusDot color="#42cca0" /> : <Icon name="chat" size={10} color="#7ea9f4" />}
-          <Text class={`text-[10px] font-semibold ${isTask ? "text-[#70d5b1]" : "text-[#8ab4fb]"}`}>
-            {isTask ? "Task" : "Chat"}
-          </Text>
-        </View>
-        <Text class="flex-1 text-right text-[11px] text-[#9595a1]">
+    <Button
+      accessibilityLabel={props.entry.title}
+      class={`${sidebarRow} ${isDone && !props.selected ? "opacity-60" : ""}`}
+      selected={props.selected}
+      onPress={props.onPress}
+    >
+      <View class="flex-row items-center gap-1.5">
+        {isRunning ? (
+          <Spinner size={11} color="#7eaaf7" label="Agent running" />
+        ) : isReady ? (
+          <Icon name="mail" size={12} color="#5cc494" />
+        ) : isTask ? (
+          <Icon
+            name={hasWarning ? "alert" : isDone ? "checkCircle" : "circle"}
+            size={11}
+            color={hasWarning ? "#d9a441" : isDone ? "#686876" : "#6f707d"}
+          />
+        ) : (
+          <Icon name="bubble" size={11} color="#6f96dc" />
+        )}
+        <Text
+          class={`text-[11px] font-medium ${
+            hasWarning
+              ? "text-[#d9a441]"
+              : isDone
+                ? "text-[#636370]"
+                : isTask
+                  ? "text-[#7d7d8c]"
+                  : "text-[#7ea9f4]"
+          }`}
+        >
+          {isTask ? "Task" : "Chat"}
+        </Text>
+        <Text class="flex-1 text-right text-[10.5px] text-[#666674]">
           {formatRelativeTime(props.entry.updatedAtMs)}
         </Text>
       </View>
-      <Text class="line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">{props.entry.title}</Text>
-      <View class="flex-row items-center gap-1">
-        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#9696a3]">{subtitle()}</Text>
+      <Text
+        class={`line-clamp-1 text-[12.5px] font-medium ${
+          isDone
+            ? "text-[#8a8a96]"
+            : props.selected
+              ? "text-[#f2f2f7]"
+              : "text-[#d4d4de]"
+        }`}
+      >
+        {props.entry.title}
+      </Text>
+      <View class="flex-row items-center gap-1.5">
+        <Text class={`min-w-0 flex-1 line-clamp-1 text-[11px] ${isDone ? "text-[#5a5a66]" : "text-[#6e6e7c]"}`}>
+          {subtitle()}
+        </Text>
         {b && (
           <Text
-            class={`shrink-0 rounded border px-1 font-mono text-[10px] ${
+            class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
               b.tone === "amber"
-                ? "border-[#775421] bg-[#352719] text-[#ffc264]"
-                : "border-[#2c4673] bg-[#16233b] text-[#94bfff]"
+                ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
+                : b.tone === "green"
+                  ? "border-[#214a39] bg-[#11241c] text-[#5cc494]"
+                  : "border-[#273f66] bg-[#131f36] text-[#7eaaf7]"
             }`}
           >
             {b.label}
@@ -327,6 +374,7 @@ export function WorkspaceLayout() {
   const editorStore = createEditorStore();
   const inbox = createInboxStore(true);
   const agentActivity = createInboxStore(false);
+  const readyEntryIds = signal<ReadonlySet<string>>(new Set());
   const workspaceName = (id: string) => workspaces().find((workspace) => workspace.workspaceId === id)?.name ?? "Unavailable workspace";
   const inboxFocus = signal<{ item: InboxItemDto } | undefined>(undefined);
 
@@ -383,6 +431,42 @@ export function WorkspaceLayout() {
   const selectedEntry = computed(() => {
     const list = sidebarEntries();
     return list.find((e) => e.id === selectedEntryId()) ?? list[0];
+  });
+
+  const unreadReadyEntryIds = computed(() => {
+    const wsId = activeWorkspace()?.summary.workspaceId;
+    const focused = page() === "threads" ? selectedEntry()?.id : undefined;
+    const ready = new Set<string>(readyEntryIds());
+    if (wsId) {
+      for (const item of agentActivity.items()) {
+        if (item.workspaceId !== wsId || item.readAtMs || item.sourceKind !== "attempt_completion") continue;
+        const entryId = item.taskId ? `task:${item.taskId}` : item.conversationId ? `chat:${item.conversationId}` : "";
+        if (entryId) ready.add(entryId);
+      }
+    }
+    if (focused) ready.delete(focused);
+    return ready;
+  });
+
+  effect(() => {
+    const focused = page() === "threads" ? selectedEntry()?.id : undefined;
+    const wsId = activeWorkspace()?.summary.workspaceId;
+    if (!focused) return;
+    untracked(() => {
+      if (readyEntryIds().has(focused)) {
+        readyEntryIds.update((prev) => {
+          const next = new Set(prev);
+          next.delete(focused);
+          return next;
+        });
+      }
+      if (!wsId) return;
+      for (const item of agentActivity.items()) {
+        if (item.workspaceId !== wsId || item.readAtMs || item.sourceKind !== "attempt_completion") continue;
+        const entryId = item.taskId ? `task:${item.taskId}` : item.conversationId ? `chat:${item.conversationId}` : "";
+        if (entryId === focused) void agentActivity.markRead(item, true).catch(() => {});
+      }
+    });
   });
 
   const isTaskSelected = computed(() => page() === "threads" && selectedEntry()?.kind === "task" && !!activeTask());
@@ -714,13 +798,28 @@ export function WorkspaceLayout() {
 
     if (env.kind === "attempt_settled" || env.kind === "attempt_uncertain" || env.kind === "attempt_uncertain_resolved") {
       try {
-        const payload = JSON.parse(env.payloadJson) as { conversation_id?: string };
+        const payload = JSON.parse(env.payloadJson) as { conversation_id?: string; task_id?: string; status?: string };
         if (payload.conversation_id) {
           pendingText.delete(payload.conversation_id);
           batch(() => {
             streamingByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
             toolActivityByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
           });
+        }
+        if (env.kind === "attempt_settled" && (!payload.status || payload.status === "completed")) {
+          const settledEntryId = payload.task_id
+            ? `task:${payload.task_id}`
+            : payload.conversation_id
+              ? (sidebarEntries().find((e) => e.kind === "chat" && e.chat.conversationId === payload.conversation_id)?.id ?? "")
+              : "";
+          const focused = page() === "threads" ? selectedEntry()?.id : undefined;
+          if (settledEntryId && settledEntryId !== focused) {
+            readyEntryIds.update((prev) => {
+              const next = new Set(prev);
+              next.add(settledEntryId);
+              return next;
+            });
+          }
         }
       } catch {}
     }
@@ -1830,9 +1929,9 @@ export function WorkspaceLayout() {
   };
 
   return (
-    <View class="min-h-0 flex-1 bg-[#0a0a0b]">
+    <View class="min-h-0 flex-1 bg-[#0b0b0d]">
       <View
-        class="relative shrink-0 flex-row items-center border-b border-[#303035] bg-[#1d1d21]"
+        class="relative shrink-0 flex-row items-center border-b border-[#222228] bg-[#141418]"
         desktop={{ windowDrag: true }}
         style={{ height: titleBar().height || 34, paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
       >
@@ -1898,14 +1997,14 @@ export function WorkspaceLayout() {
         </View>
       ) : (
         <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
-          <View class="z-20 w-[49px] shrink-0 items-center gap-1.5 border-r border-[#242428] bg-[#0e0e12] pb-2 pt-1.5">
+          <View class="z-20 w-[44px] shrink-0 items-center gap-1.5 border-r border-[#1f1f24] bg-[#0c0c0f] pb-2 pt-1.5">
             <IconButton label="Workspaces" icon="grid" size={16} selected={page() !== "settings"} onPress={() => navigate("threads")} />
             <View class="flex-1" />
             <IconButton label="Settings" icon="settings" size={16} selected={page() === "settings"} onPress={() => navigate("settings")} />
           </View>
 
           {() => sidebarOpen() && (
-            <View class={`w-[258px] shrink-0 border-r border-[#242428] bg-[#101014] ${sidebarDocked() ? "" : "absolute bottom-0 left-[49px] top-10 z-10"}`}>
+            <View class={`w-[258px] shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] ${sidebarDocked() ? "" : "absolute bottom-0 left-[44px] top-10 z-10"}`}>
               {page() === "settings" ? (
                 <View class="flex-row items-center gap-2 px-3 py-3">
                   <Icon name="settings" size={14} color="#7aa2f7" />
@@ -1921,8 +2020,8 @@ export function WorkspaceLayout() {
                 />
               )}
 
-              <View class="border-b border-[#242428] px-2.5 pb-2.5">
-                <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#2b2b31] bg-[#0b0b0d] px-2">
+              <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
+                <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
                   <Icon name="search" size={13} />
                   <Input
                     ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
@@ -2055,11 +2154,13 @@ export function WorkspaceLayout() {
                   }
 
                   const items = sidebarEntries().filter((entry) => filterText(entry.title));
+                  const readySet = unreadReadyEntryIds();
                   return items.length > 0 ? (
                     items.map((entry) => (
                       <SidebarConversationRow
                         entry={entry}
                         selected={selectedEntry()?.id === entry.id}
+                        ready={readySet.has(entry.id)}
                         onPress={() => chooseEntry(entry)}
                       />
                     ))
@@ -2225,7 +2326,13 @@ export function WorkspaceLayout() {
                     {ws && (
                       <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
                     )}
-                    <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#e9e9ee]">
+                    {ws && entry && (
+                      <>
+                        <Text class="shrink-0 text-[12px] text-[#848494]">{ws.summary.name}</Text>
+                        <Text class="shrink-0 text-[12px] text-[#454550]">/</Text>
+                      </>
+                    )}
+                    <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#efeff4]">
                       {entry ? entry.title : ws ? ws.summary.name : "Welcome to Devcroft Next"}
                     </Text>
                     {entry?.kind === "chat" && (
@@ -2239,10 +2346,10 @@ export function WorkspaceLayout() {
                           offset={3}
                           popupClass={actionMenuClass}
                           trigger={
-                            <View role="button" accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#35353d] bg-[#141418] px-2">
+                            <View role="button" accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#2a2a33] bg-[#141418] px-2 hover:bg-[#1c1c22]">
                               <StatusDot color={taskStatusColors[taskStateToLabel(currentTask.summary.userState)]} />
                               {windowSize().width >= 675 && (
-                                <Text class="text-[10px] text-[#d6d6de]">{taskStateToLabel(currentTask.summary.userState)}</Text>
+                                <Text class="text-[10.5px] font-medium text-[#d2d2dc]">{taskStateToLabel(currentTask.summary.userState)}</Text>
                               )}
                               <Icon name="chevron" size={10} />
                             </View>
@@ -2344,14 +2451,6 @@ export function WorkspaceLayout() {
                       {windowSize().width >= 1000 && <Text class="text-[11px] text-[#c6c6d0]">Thread</Text>}
                     </Button>
                   )}
-                  <Button
-                    accessibilityLabel="New Child Thread"
-                    onPress={() => createChildDialog.set({})}
-                    class={toolbarButtonClass}
-                  >
-                    <Icon name="plus" size={11} color="#7ea9f4" />
-                    {windowSize().width >= 960 && <Text class="text-[11px] font-medium text-[#c6d6f6]">Child thread</Text>}
-                  </Button>
                   <Button
                     accessibilityLabel="Start Review"
                     onPress={() => startReviewDialog.set({})}
@@ -2554,23 +2653,6 @@ export function WorkspaceLayout() {
                   return (
                     <>
                       <View class="min-h-0 min-w-0 flex-1">
-                        {isTaskSelected() && currentTask() && (
-                          <TaskThreadStrip
-                            task={currentTask()!}
-                            mainSummary={effectiveMainSummary()}
-                            activeConversationId={activeConversationId()}
-                            instances={profileInstances()}
-                            hasAlternateProvider={profileInstances().length > 1}
-                            onSelectConversation={(targetId) => selectTaskConversation(targetId)}
-                            onNewChild={() => createChildDialog.set({})}
-                            onNewChildAlternateProvider={() =>
-                              createChildDialog.set({
-                                preferAlternateProviderId: snap().summary.providerInstanceId || undefined,
-                              })
-                            }
-                            onStartReview={() => startReviewDialog.set({})}
-                          />
-                        )}
                         <ConversationSurface workspaceId={workspaceId} snapshot={snap()} task={currentTask()} />
                       </View>
 
@@ -2609,6 +2691,7 @@ export function WorkspaceLayout() {
                             })
                           }
                           onSelectConversation={(targetId) => selectTaskConversation(targetId)}
+                          onNewChild={() => createChildDialog.set({})}
                           onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
                           onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
                           onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}

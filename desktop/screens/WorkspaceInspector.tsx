@@ -21,15 +21,15 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { TaskPullRequests } from "./TaskPullRequests";
-import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot } from "./workspaceUI";
 
 export type TaskInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
 export type TaskTool = "diff" | "editor" | "terminal";
 
-const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ececf0]";
-const mono = "font-mono text-[10px]";
-const card = "min-w-0 rounded-xl border border-[#25252b] bg-[#111114]";
-const rowFocus = "focus-visible:border-[#729ce3] hover:bg-[#1c1c22]";
+const rowText = "min-w-0 flex-1 line-clamp-1 text-[12.5px] text-[#e6e6ee]";
+const mono = "font-mono text-[10.5px]";
+const card = "min-w-0 rounded-lg border border-transparent";
+const rowFocus = "focus-visible:border-[#729ce3] hover:bg-[#17171e]";
 
 function ArtifactInspectorRow(props: {
   artifact: Pick<ArtifactSummaryDto, "title" | "latestRev">;
@@ -40,15 +40,15 @@ function ArtifactInspectorRow(props: {
     <Button
       accessibilityLabel={props.artifact.title}
       accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
-      class={`${card} gap-0.5 px-2.5 py-2 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
+      class={`${card} gap-0.5 px-2 py-1.5 hover:bg-[#17171e] focus-visible:border-[#729ce3]`}
       onPress={props.onOpen}
     >
-      <View class="flex-row items-center gap-1.5">
-        <Icon name="layers" size={12} color="#b89bf5" />
+      <View class="flex-row items-center gap-2">
+        <Icon name="layers" size={12} color="#8b8b9c" />
         <Text class={`${rowText} font-medium`}>{props.artifact.title}</Text>
-        <Text class={`${mono} shrink-0 text-[#878794]`}>r{props.artifact.latestRev}</Text>
+        <Text class={`${mono} shrink-0 text-[#666674]`}>v{props.artifact.latestRev}</Text>
       </View>
-      <Text class="ml-[18px] text-[11px] text-[#9b9baa]">{props.detail}</Text>
+      <Text class="ml-5 text-[11px] text-[#6d6d7c]">{props.detail}</Text>
     </Button>
   );
 }
@@ -111,15 +111,15 @@ export function WorkspaceChatInspector(props: {
   return (
     <View
       accessibilityLabel="Workspace Chat inspector"
-      class={`w-[296px] shrink-0 px-2.5 py-3 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
+      class={`w-[292px] shrink-0 p-2.5 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
     >
-      <View class="min-h-0 shrink overflow-hidden rounded-xl border border-[#29292f] bg-[#151518]">
+      <View class={`min-h-0 shrink overflow-hidden rounded-xl border border-[#24242c] bg-[#111115] ${props.overlay ? "shadow-2xl" : ""}`}>
         {props.overlay && (
-          <View class="shrink-0 items-end px-1 pt-1">
+          <View class="shrink-0 items-end px-1.5 pt-1.5">
             <IconButton label="Close chat inspector" icon="close" size={12} onPress={props.onClose} />
           </View>
         )}
-        <Scroll class="min-h-0 shrink">
+        <Scroll class="min-h-0 shrink" scrollbar={false}>
           <ChatInspectorSection title="Artifacts" count={props.artifacts.length}>
             {props.artifacts.map((artifact) => (
               <ArtifactInspectorRow artifact={artifact} detail={artifactFormat(artifact.mimeType)} onOpen={() => props.onOpenArtifact(artifact)} />
@@ -127,23 +127,23 @@ export function WorkspaceChatInspector(props: {
             {props.error ? (
               <View class="items-start gap-1.5 p-1">
                 <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not load artifacts. {props.error}</Text>
-                <Button accessibilityLabel="Retry loading chat artifacts" class={`${card} px-2 py-1`} onPress={props.onRetry}>
+                <Button accessibilityLabel="Retry loading chat artifacts" class="rounded-md border border-[#2a2a33] px-2 py-1 hover:bg-[#1c1c24]" onPress={props.onRetry}>
                   <Text class="text-[11px] text-[#d6d6e0]">Retry</Text>
                 </Button>
               </View>
             ) : !props.artifacts.length && (
-              <Text class="p-1 text-[12px] text-[#9b9baa]">
+              <Text class="px-2 py-1 text-[11.5px] text-[#6d6d7c]">
                 {props.loading ? "Loading artifacts…" : "No artifacts published in this chat yet."}
               </Text>
             )}
           </ChatInspectorSection>
-          <View class="border-t border-[#29292f]">
+          <View class="border-t border-[#1e1e24]">
             <ChatInspectorSection title="Created Tasks" count={props.tasks.length}>
               {props.tasks.map((task) => (
                 <ChatTaskRow task={task} onOpen={() => props.onOpenTask(task.taskId)} />
               ))}
               {!props.tasks.length && (
-                <Text class="p-1 text-[12px] text-[#9b9baa]">No tasks created from this chat yet.</Text>
+                <Text class="px-2 py-1 text-[11.5px] text-[#6d6d7c]">No tasks created from this chat yet.</Text>
               )}
             </ChatInspectorSection>
           </View>
@@ -175,78 +175,63 @@ function RepoRow(props: {
   };
 
   return (
-    <View class={`${card} gap-1 px-2.5 py-2`}>
+    <View class="gap-1 px-1.5 py-1.5">
       <View class="min-w-0 flex-row items-center gap-1.5">
         <Icon
           name={failed() ? "alert" : locked() ? "lock" : "folder"}
-          color={failed() ? "#f07178" : locked() ? "#eba736" : "#92929f"}
+          color={failed() ? "#f07178" : locked() ? "#e5a63a" : "#787886"}
           size={12}
         />
-        <Text class={rowText}>{props.repo.repoName}</Text>
+        <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
         <View class="shrink-0 flex-row items-center gap-1">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-[#58b78f]`}>+{props.repo.linesAdded}</Text>}
           {props.repo.linesDeleted > 0 && <Text class={`${mono} text-[#e16764]`}>-{props.repo.linesDeleted}</Text>}
         </View>
       </View>
 
-      <View class="ml-4 flex-row flex-wrap items-center gap-1.5">
-        {props.repo.branchName ? (
-          <Text class={`${mono} text-[#7c7c8a]`}>{props.repo.branchName}</Text>
-        ) : null}
-        {props.repo.latestCheckpointOid ? (
-          <Text class={`${mono} text-[#9584d6]`}>@{shortSha(props.repo.latestCheckpointOid)}</Text>
-        ) : null}
-      </View>
-
       {locked() && (
-        <View class="ml-4 flex-row items-center gap-1">
-          <Icon name="lock" size={9} color="#e9bd52" />
-          <Text class={`line-clamp-1 ${mono} text-[#e9bd52]`}>
-            Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
-          </Text>
-        </View>
+        <Text class="ml-[18px] line-clamp-1 text-[11px] text-[#d9a441]">
+          Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
+        </Text>
       )}
       {failed() && (
-        <Text class={`ml-4 line-clamp-2 ${mono} text-[#f09a9e]`}>
+        <Text class={`ml-[18px] line-clamp-2 ${mono} text-[#f09a9e]`}>
           {props.repo.checkoutError || "Checkout failed"}
         </Text>
       )}
       {externalStatus() ? (
-        <Text class={`ml-4 line-clamp-1 ${mono} text-[#f09a9e]`}>{externalStatus()}</Text>
+        <Text class={`ml-[18px] line-clamp-1 ${mono} text-[#f09a9e]`}>{externalStatus()}</Text>
       ) : null}
 
-      <View class="ml-3.5 mt-0.5 flex-row flex-wrap items-center gap-1">
+      <View class="ml-[14px] flex-row flex-wrap items-center gap-2">
         <Button
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           onPress={() => props.onOpenDiff(props.repo)}
-          class={`${rowFocus} h-5 justify-center rounded border border-transparent px-1`}
+          class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#9292a0]">Diff</Text>
+          <Text class="text-[11px] text-[#6f6f7e]">Diff</Text>
         </Button>
-        <Text class="text-[10px] text-[#5c5c69]">·</Text>
         <Button
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           onPress={() => props.onOpenEditor(props.repo)}
-          class={`${rowFocus} h-5 justify-center rounded border border-transparent px-1`}
+          class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#9292a0]">Editor</Text>
+          <Text class="text-[11px] text-[#6f6f7e]">Editor</Text>
         </Button>
-        <Text class="text-[10px] text-[#5c5c69]">·</Text>
         <Button
           accessibilityLabel={`Review: ${props.repo.repoName}`}
           onPress={() => props.onStartReview(props.repo)}
-          class={`${rowFocus} h-5 justify-center rounded border border-transparent px-1`}
+          class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#b49cf7]">Review</Text>
+          <Text class="text-[11px] text-[#6f6f7e]">Review</Text>
         </Button>
-        <Text class="text-[10px] text-[#5c5c69]">·</Text>
         <Button
           accessibilityLabel={`Open in external IDE: ${props.repo.repoName}`}
           onPress={() => void openExternal()}
-          class={`${rowFocus} h-5 flex-row items-center gap-0.5 rounded border border-transparent px-1`}
+          class="h-5 flex-row items-center gap-0.5 rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Icon name="externalLink" size={9} color="#828292" />
-          <Text class="text-[10.5px] text-[#8b8b9a]">IDE</Text>
+          <Icon name="externalLink" size={9} color="#666674" />
+          <Text class="text-[10.5px] text-[#6f6f7e]">IDE</Text>
         </Button>
       </View>
     </View>
@@ -267,57 +252,56 @@ function ThreadRow(props: {
   const status = () => threadStatusMeta(props.summary);
   const queued = () => props.summary?.queuedCount ?? 0;
   const approvals = () => props.summary?.pendingRequestCount ?? 0;
+  const needsApproval = () => approvals() > 0;
+  const isRunning = () => status().tone === "running";
 
   return (
     <Button
       accessibilityLabel={props.accessibilityLabel}
       selected={props.selected}
       onPress={props.onPress}
-      class={`${card} gap-1 px-2.5 py-2 hover:bg-[#191920] selected:border-[#4b5a80] selected:bg-[#161c2b] focus-visible:border-[#729ce3]`}
+      class={`min-w-0 gap-0.5 rounded-lg border px-2 py-1.5 focus-visible:border-[#729ce3] ${
+        needsApproval()
+          ? "border-[#5e4419] bg-[#1e170c] hover:bg-[#261d0e]"
+          : "border-transparent hover:bg-[#16161d] selected:border-[#2c2c35] selected:bg-[#17171f]"
+      }`}
     >
-      <View class="min-w-0 flex-row items-center gap-1.5">
-        {props.isReview ? (
-          <Icon name="shield" size={11} color={props.reviewStale ? "#f0b649" : "#a78bfa"} />
+      <View class="min-w-0 flex-row items-center gap-2">
+        {needsApproval() ? (
+          <Spinner size={11} color="#e5a63a" label="Waiting for approval" />
+        ) : isRunning() ? (
+          <Spinner size={11} color="#7eaaf7" label="Thread running" />
         ) : status().tone === "done" ? (
-          <Icon name="check" size={11} color={status().dotColor} />
+          <Icon name="check" size={11} color="#58b78f" />
+        ) : props.isReview ? (
+          <Icon name="shield" size={11} color={props.reviewStale ? "#e5a63a" : "#9c82ec"} />
         ) : (
           <StatusDot color={status().dotColor} />
         )}
-        <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${props.selected ? "font-semibold text-[#f2f2f8]" : "text-[#e4e4ec]"}`}>
+        <Text class={`min-w-0 flex-1 line-clamp-2 text-[12px] ${props.selected || needsApproval() ? "font-medium text-[#f0f0f6]" : "text-[#d4d4de]"}`}>
           {props.title}
-        </Text>
-        <Text
-          class={`shrink-0 ${mono} ${
-            status().tone === "amber"
-              ? "text-[#f2c66d]"
-              : status().tone === "red"
-                ? "text-[#f09a9e]"
-                : status().tone === "running"
-                  ? "text-[#7aa2f7]"
-                  : "text-[#7f7f8f]"
-          }`}
-        >
-          {status().label}
         </Text>
       </View>
 
-      <View class="ml-3.5 flex-row flex-wrap items-center gap-1.5">
-        {props.provider && (
-          <View class="flex-row items-center gap-1">
-            <StatusDot color={props.provider.color} />
-            <Text class={`${mono} text-[#8f8f9e]`}>{props.provider.name}</Text>
-          </View>
-        )}
-        {props.reviewSubtitle ? (
-          <Text class={`line-clamp-1 ${mono} ${props.reviewStale ? "text-[#f0c878]" : "text-[#b6a2f5]"}`}>
-            {props.reviewSubtitle}
+      <View class="ml-[18px] flex-row items-center gap-1.5">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+          {needsApproval() ? (
+            <Text class="text-[11px] text-[#d9a441]">Approval</Text>
+          ) : props.reviewSubtitle ? (
+            <Text class={`line-clamp-1 ${mono} ${props.reviewStale ? "text-[#d9a441]" : "text-[#78788a]"}`}>
+              {props.reviewSubtitle}
+            </Text>
+          ) : props.provider ? (
+            <Text class="text-[11px] text-[#6d6d7c]">{props.provider.name}</Text>
+          ) : null}
+          {queued() > 0 && (
+            <Text class={`${mono} text-[#d9a441]`}>{queued()} queued</Text>
+          )}
+        </View>
+        {needsApproval() && (
+          <Text class="shrink-0 rounded border border-[#6e4f1c] bg-[#2e220e] px-1.5 py-0.5 text-[10px] font-medium text-[#eab854]">
+            Review
           </Text>
-        ) : null}
-        {queued() > 0 && (
-          <Text class={`${mono} text-[#f2c66d]`}>{queued()} queued</Text>
-        )}
-        {approvals() > 0 && (
-          <Text class={`${mono} text-[#f2c66d]`}>{approvals()} approval</Text>
         )}
       </View>
     </Button>
@@ -336,6 +320,7 @@ export function WorkspaceInspector(props: {
   overlay: boolean;
   onToggleSection: (section: TaskInspectorSection) => void;
   onSelectConversation: (conversationId: string) => void;
+  onNewChild?: () => void;
   onOpenArtifact: (artifact: TaskArtifactLinkDto) => void;
   onOpenRepoDiff: (repo: TaskRepoDto) => void;
   onOpenRepoEditor: (repo: TaskRepoDto) => void;
@@ -361,20 +346,23 @@ export function WorkspaceInspector(props: {
   return (
     <View
       accessibilityLabel="Task inspector"
-      class={`w-[296px] shrink-0 px-2.5 py-3 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
+      class={`w-[292px] shrink-0 p-2.5 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
     >
-      <Scroll class="min-h-0 shrink overflow-hidden rounded-xl border border-[#29292f] bg-[#151518]" scrollbar={false}>
+      <Scroll
+        class={`min-h-0 shrink overflow-hidden rounded-xl border border-[#24242c] bg-[#111115] ${props.overlay ? "shadow-2xl" : ""}`}
+        scrollbar={false}
+      >
         {props.overlay && (
-          <View class="items-end px-1 pt-1">
+          <View class="items-end px-2 pt-1.5">
             <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />
           </View>
         )}
 
         <Collapsible
           open={reposOpen()}
-          class="border-b border-[#29292f] px-2 py-1"
+          class="border-b border-[#1e1e24] px-2.5 py-2"
           content={
-            <View class="gap-1.5 pb-1.5">
+            <View class="gap-1 pt-1">
               {visibleRepos().map((repo) => (
                 <RepoRow
                   workspaceId={props.workspaceId}
@@ -385,15 +373,15 @@ export function WorkspaceInspector(props: {
                 />
               ))}
               {visibleRepos().length === 0 && (
-                <Text class="px-1.5 py-1.5 text-[11px] text-[#7a7a88]">No repositories in this task.</Text>
+                <Text class="px-1.5 py-1.5 text-[11px] text-[#6d6d7c]">No repositories in this task.</Text>
               )}
               {modifiedRepos().length > 0 && hiddenUntouchedCount() > 0 && (
                 <Button
                   accessibilityLabel={showAllRepos() ? "Hide untouched repositories" : "Show untouched repositories"}
                   onPress={() => showAllRepos.update((v) => !v)}
-                  class="h-6 items-center justify-center rounded-md border border-[#25252d] bg-[#111116] hover:bg-[#1a1a22]"
+                  class="mt-0.5 h-6 items-center justify-center rounded-md border border-[#22222a] bg-[#121216] hover:bg-[#191920]"
                 >
-                  <Text class="text-[10.5px] text-[#8d8d9c]">
+                  <Text class="text-[10.5px] text-[#7c7c8c]">
                     {showAllRepos()
                       ? "Hide untouched repos"
                       : `Show ${hiddenUntouchedCount()} untouched ${hiddenUntouchedCount() === 1 ? "repo" : "repos"}`}
@@ -407,26 +395,26 @@ export function WorkspaceInspector(props: {
             role="button"
             accessibilityLabel="Modified Repositories"
             accessibilityState={{ expanded: reposOpen() }}
-            class={`${rowFocus} h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1`}
+            class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border border-transparent px-1`}
             onPress={() => props.onToggleSection("repositories")}
           >
-            <Icon name={reposOpen() ? "chevron" : "right"} size={11} color="#818190" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">
+            <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
               Modified Repositories
             </Text>
-            <Text class={`${mono} shrink-0 text-[#878794]`}>
-              {modifiedRepos().length}/{props.task.repos.length}
+            <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
+              {modifiedRepos().length || props.task.repos.length}
             </Text>
           </View>
         </Collapsible>
 
         <Collapsible
           open={threadsOpen()}
-          class="border-b border-[#29292f] px-2 py-1"
+          class="border-b border-[#1e1e24] px-2.5 py-2"
           content={
-            <View class="gap-1.5 pb-1.5">
+            <View class="gap-1 pt-1">
               <ThreadRow
-                title="Main Thread"
+                title="Main"
                 accessibilityLabel="Inspector thread: Main Thread"
                 summary={props.mainSummary}
                 selected={props.activeConversationId === props.task.mainConversationId}
@@ -470,27 +458,39 @@ export function WorkspaceInspector(props: {
             </View>
           }
         >
-          <View
-            role="button"
-            accessibilityLabel="Threads & Reviews"
-            accessibilityState={{ expanded: threadsOpen() }}
-            class={`${rowFocus} h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1`}
-            onPress={() => props.onToggleSection("threads")}
-          >
-            <Icon name={threadsOpen() ? "chevron" : "right"} size={11} color="#818190" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">
-              Threads &amp; Reviews
-            </Text>
-            <Text class={`${mono} shrink-0 text-[#878794]`}>{totalThreads()}</Text>
+          <View class="h-6 flex-row items-center gap-1">
+            <View
+              role="button"
+              accessibilityLabel="Threads & Reviews"
+              accessibilityState={{ expanded: threadsOpen() }}
+              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border border-transparent px-1`}
+              onPress={() => props.onToggleSection("threads")}
+            >
+              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              <Text class="shrink line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
+                Threads &amp; Reviews
+              </Text>
+              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
+            </View>
+            {props.onNewChild && (
+              <Button
+                accessibilityLabel="New Child Thread"
+                onPress={props.onNewChild}
+                class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
+              >
+                <Icon name="plus" size={10} color="#7e7e8e" />
+                <Text class="text-[10.5px] font-medium text-[#8a8a9a]">Child</Text>
+              </Button>
+            )}
           </View>
         </Collapsible>
 
         {props.task.artifacts.length > 0 && (
           <Collapsible
             open={artifactsOpen()}
-            class="border-b border-[#29292f] px-2 py-1"
+            class="border-b border-[#1e1e24] px-2.5 py-2"
             content={
-              <View class="gap-1.5 pb-1.5">
+              <View class="gap-1 pt-1">
                 {props.task.artifacts.map((art) => (
                   <ArtifactInspectorRow artifact={art} detail={art.relation} onOpen={() => props.onOpenArtifact(art)} />
                 ))}
@@ -501,14 +501,14 @@ export function WorkspaceInspector(props: {
               role="button"
               accessibilityLabel="Artifacts"
               accessibilityState={{ expanded: artifactsOpen() }}
-              class={`${rowFocus} h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1`}
+              class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border border-transparent px-1`}
               onPress={() => props.onToggleSection("artifacts")}
             >
-              <Icon name={artifactsOpen() ? "chevron" : "right"} size={11} color="#818190" />
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">
+              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
                 Artifacts
               </Text>
-              <Text class={`${mono} shrink-0 text-[#878794]`}>{props.task.artifacts.length}</Text>
+              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{props.task.artifacts.length}</Text>
             </View>
           </Collapsible>
         )}

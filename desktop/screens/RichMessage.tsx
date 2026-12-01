@@ -8,11 +8,20 @@ const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mer
 
 export const messageMarkdownClasses = {
   root: "gap-2",
-  paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d5d5dd]",
+  paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d8d8e0]",
+  orderedList: "gap-1.5",
+  listMarker: "text-[13px] text-[#a4a4b2]",
+  code: "font-mono text-[12px] text-[#d6d6e0] rounded border border-[#2d2d36] bg-[#1a1a20]",
+  blockquote: "border-l-2 border-[#363640] pl-3",
+};
+
+export const userMessageMarkdownClasses = {
+  root: "gap-1.5",
+  paragraph: "m-0 text-[13.5px] leading-[21px] text-[#eef3ff]",
   orderedList: "gap-1",
-  listMarker: "text-[13px] text-[#d5d5dd]",
-  code: "font-mono text-[12px] text-[#d4d4dc] rounded border border-[#393940] bg-[#202025]",
-  blockquote: "border-l-2 border-[#3b3b42] pl-3",
+  listMarker: "text-[13px] text-[#c7dafc]",
+  code: "font-mono text-[12px] text-[#e2ecff] rounded border border-[#3d63a6] bg-[#1b3461]",
+  blockquote: "border-l-2 border-[#4d74ba] pl-3",
 };
 
 function allowedImage(src: string) {
@@ -128,6 +137,7 @@ export function RichMessage(props: {
   markdown: string;
   workspaceId: string;
   class?: string;
+  variant?: "assistant" | "user";
   streaming?: boolean;
   onOpenArtifact?: (artifactId: string, rev: number) => void;
 }) {
@@ -136,8 +146,8 @@ export function RichMessage(props: {
   return (
     <TextView
       selectable
-      class={props.class ?? "text-[13px] text-[#d5d5dd]"}
-      classes={messageMarkdownClasses}
+      class={props.class ?? (props.variant === "user" ? "text-[13.5px] text-[#eef3ff]" : "text-[13.5px] text-[#d8d8e0]")}
+      classes={props.variant === "user" ? userMessageMarkdownClasses : messageMarkdownClasses}
       markdown={props.markdown}
       options={{ html: false, math: false, streaming: props.streaming }}
       extensions={mermaidExtension}

@@ -26,7 +26,7 @@ export function WorkspaceSwitcher(props: {
     props.profiles.find((p) => p.profileId === profileId)?.name ?? "Profile";
 
   return (
-    <View class="h-11 shrink-0 justify-center px-2">
+    <View class="h-10 shrink-0 justify-center px-2">
       <Menu
         open={open()}
         onOpenChange={({ open: next }) => open.set(next)}
@@ -36,7 +36,7 @@ export function WorkspaceSwitcher(props: {
           <View
             role="button"
             accessibilityLabel="Workspace"
-            class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent bg-[#1c1c21] px-2 hover:bg-[#232329] focus-visible:border-[#729ce3]"
+            class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-1.5 hover:bg-[#19191f] focus-visible:border-[#729ce3]"
           >
             {props.workspace ? (
               <>

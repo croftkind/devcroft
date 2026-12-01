@@ -4,11 +4,11 @@ import { ContentHost, type TaskDto, type TaskPullRequestSummaryDto, type Workspa
 import { nextCommandId, shortSha } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 
-const actionClass = "min-h-6 rounded-md border border-[#303039] px-1.5 py-0.5 hover:bg-[#24242c] focus-visible:border-[#729ce3]";
-const actionText = "text-[11px] text-[#d0d0dc]";
-const detailText = "text-[11px] text-[#9b9baa]";
+const actionClass = "h-5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]";
+const actionText = "text-[11px] text-[#7c7c8c]";
+const detailText = "text-[11px] text-[#6d6d7c]";
 const checkLabels = { pending: "Pending", passed: "Passed", failed: "Failed" };
-const checkColors = { pending: "#f2c66d", passed: "#7ddbb0", failed: "#f09a9e" };
+const checkColors = { pending: "#d9a441", passed: "#58b78f", failed: "#e16764" };
 
 type CheckStatus = keyof typeof checkLabels;
 type Check = { name: string; status: CheckStatus };
@@ -45,22 +45,28 @@ function PullRequestCard(props: {
   };
 
   return (
-    <View class="gap-1.5 rounded-xl border border-[#25252b] bg-[#111114] px-2.5 py-2">
+    <View class="gap-1 rounded-lg px-2 py-1.5 hover:bg-[#16161d]">
       <View class="flex-row items-center gap-1.5">
-        <Icon name="branch" size={12} color="#6cd09d" />
-        <Text class="min-w-0 flex-1 line-clamp-2 text-[12px] font-medium text-[#ececf0]">
+        <Icon name="branch" size={11} color="#58b78f" />
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">
           #{props.pr.prNumber} {props.pr.title}
         </Text>
       </View>
-      <Text class={detailText}>{props.repoName} · {props.pr.state} · {shortSha(props.pr.headOid)}</Text>
-      <Text class="text-[11px]" style={{ color: rollup() ? checkColors[rollup()!] : "#9b9baa" }}>{label()}</Text>
+      <View class="ml-[17px] flex-row items-center justify-between gap-1.5">
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#6d6d7c]">
+          {props.repoName} · {shortSha(props.pr.headOid)}
+        </Text>
+        <Text class="shrink-0 text-[10.5px]" style={{ color: rollup() ? checkColors[rollup()!] : "#6d6d7c" }}>
+          {label()}
+        </Text>
+      </View>
       {!!props.pr.refreshError && (
-        <Text role="alert" class="text-[11px] text-[#f2c66d]">Stale · {props.pr.refreshError}</Text>
+        <Text role="alert" class="ml-[17px] text-[10.5px] text-[#d9a441]">Stale · {props.pr.refreshError}</Text>
       )}
-      <View class="flex-row flex-wrap gap-1">
+      <View class="ml-[13px] flex-row flex-wrap items-center gap-1">
         {!!props.pr.url && (
           <Button class={actionClass} accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
-            <Text class={actionText}>Open on GitHub</Text>
+            <Text class={actionText}>GitHub</Text>
           </Button>
         )}
         {!!checks().length && (
@@ -83,7 +89,7 @@ function PullRequestCard(props: {
         </Button>
       </View>
       {details() && !!checks().length && (
-        <View class="gap-1 border-t border-[#25252b] pt-1.5">
+        <View class="ml-[17px] gap-1 border-t border-[#1e1e24] pt-1.5">
           {checks().map((check) => (
             <View class="flex-row items-center justify-between gap-1.5">
               <Text class={`min-w-0 flex-1 ${detailText}`}>{check.name}</Text>
@@ -192,18 +198,19 @@ export function TaskPullRequests(props: {
   return (
     <Collapsible
       open={props.open}
-      class="border-b border-[#29292f] px-2 py-1"
+      class="px-2.5 py-2"
       content={
-        <View class="gap-1.5 pb-1.5">
-          <View class="flex-row gap-1">
+        <View class="gap-1 pt-1">
+          <View class="flex-row gap-1 px-1">
             {canLink() && !adding() && (
-              <Button class={actionClass} disabled={!!busy()} onPress={() => { error.set(""); adding.set(true); }}>
-                <Text class={actionText}>Link PR</Text>
+              <Button class="h-5 flex-row items-center gap-1 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" disabled={!!busy()} onPress={() => { error.set(""); adding.set(true); }}>
+                <Icon name="plus" size={9} color="#8a8a9a" />
+                <Text class="text-[10.5px] text-[#9b9baa]">Link PR</Text>
               </Button>
             )}
             {hasLinks() && (
-              <Button class={actionClass} accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
-                <Text class={actionText}>{busy() === "refresh" ? "Refreshing…" : "Refresh checks"}</Text>
+              <Button class="h-5 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+                <Text class="text-[10.5px] text-[#9b9baa]">{busy() === "refresh" ? "Refreshing…" : "Refresh checks"}</Text>
               </Button>
             )}
           </View>
@@ -269,12 +276,12 @@ export function TaskPullRequests(props: {
         role="button"
         accessibilityLabel="Pull Requests"
         accessibilityState={{ expanded: props.open }}
-        class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#1c1c22] focus-visible:border-[#729ce3]"
+        class="h-6 flex-row items-center gap-1.5 rounded-md border border-transparent px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3]"
         onPress={props.onToggle}
       >
-        <Icon name={props.open ? "chevron" : "right"} size={11} color="#818190" />
-        <Text class="min-w-0 flex-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">Pull Requests</Text>
-        <Text class="shrink-0 font-mono text-[10px] text-[#878794]">{props.task.pullRequests.length}</Text>
+        <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
+        <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
+        <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.task.pullRequests.length}</Text>
       </View>
     </Collapsible>
   );

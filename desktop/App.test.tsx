@@ -2809,7 +2809,7 @@ test("shows artifacts and created tasks for the selected chat in the inspector",
   });
   await app.press("label:Architecture exploration");
   await app.waitFor("label:Workspace Chat inspector");
-  expect(app.count("text:You")).toBe(1);
+  expect(app.shows("Where should rate limiting live?")).toBe(true);
   await app.waitFor("label:Exploration notes");
   await app.waitFor("label:Open artifact: Exploration notes, revision 1");
   await app.waitFor("label:Open created task: Add rate limiting");
@@ -2847,7 +2847,7 @@ test("shows artifacts and created tasks for the selected chat in the inspector",
   chat.artifactPublications.push({ ...published, rev: 2, summary: "Follow-up research", createdAtMs: published.createdAtMs + 1 });
   await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
   await app.waitFor("label:Open artifact: Exploration notes, revision 2");
-  await app.waitFor("r2");
+  await app.waitFor("v2");
   await app.type("label:Message", "Keep this draft");
   await app.press("label:Open artifact: Exploration notes, revision 1");
   await app.waitFor("Original notes");
@@ -2900,7 +2900,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   });
 
   await app.waitFor("Implement per-account rate limiting in api.");
-  await app.press("label:Thread pill: Canary follow-up");
+  await app.press("label:Inspector thread: Canary follow-up");
   await app.waitFor("Inspect the canary logs.");
   await app.type("label:Message", "Compare both regions");
   await app.press("label:Canary notes");
@@ -3600,11 +3600,11 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   await app.waitFor("Add rate limiting");
   await app.waitFor("1 blocker");
 
-  // 2. Adaptive Thread Strip appears with Main, Child (with queued badge), and Review pills.
-  await app.waitFor("label:Task thread strip");
-  expect(app.shows("label:Thread pill: Main")).toBe(true);
-  expect(app.shows("label:Thread pill: api limiter")).toBe(true);
-  expect(app.shows("label:Thread pill: Security Review")).toBe(true);
+  // 2. Right Inspector shows Main, Child (with queued badge), and Review threads.
+  await app.waitFor("label:Threads & Reviews");
+  expect(app.shows("label:Inspector thread: Main Thread")).toBe(true);
+  expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
+  expect(app.shows("label:Inspector review: Security Review")).toBe(true);
   expect(app.shows("1 queued")).toBe(true);
 
   // 3. Inline coordination cards render in task_main with expected actions.
@@ -3639,8 +3639,8 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   });
   await app.waitFor("label:Pinned child thread header");
 
-  // 6. Clicking Review in Thread Strip opens pinned task_review header showing Reviewed @ ... · Latest @ ...
-  await app.press("label:Thread pill: Security Review");
+  // 6. Clicking Review in Inspector opens pinned task_review header showing Reviewed @ ... · Latest @ ...
+  await app.press("label:Inspector review: Security Review");
   await app.waitFor("label:Pinned review thread header");
   await app.waitFor("Independent Review (no impl history)");
   await app.waitFor("api · Reviewed @ a1b2c3d · Latest @ cccc333");
@@ -3680,10 +3680,8 @@ test("Slice 2: launches new cross-provider child thread and independent review v
   });
 
   await app.waitFor("Add rate limiting");
-  // Single-thread task hides the Thread Strip until a child or review exists.
-  expect(app.shows("label:Task thread strip")).toBe(false);
 
-  // Launch a new child thread targeting 'web' via the header button.
+  // Launch a new child thread targeting 'web' via the inspector button.
   await app.press("label:New Child Thread");
   await app.waitFor("label:New Child Thread >> label:Child thread title");
   await app.type("label:Child thread title", "web retry banner");
@@ -3692,7 +3690,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
   await app.press("label:Create Child Thread");
 
   await app.waitFor("label:Pinned child thread header");
-  await app.waitFor("label:Task thread strip");
+  await app.waitFor("label:Inspector thread: web retry banner");
   expect(
     state.calls.some(
       (c) =>
@@ -3883,13 +3881,13 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     modules: { "devcroft-next/native": mocks },
   });
 
-  await app.waitFor("label:Task thread strip");
+  await app.waitFor("label:Inspector thread: stay on child");
   await app.type("label:Message", "Slow prompt in Main");
   const sendPress = app.press("label:Send message");
   await app.waitUntil(() => !!resolveDelayedEnqueue);
 
-  // While Main's enqueueWork is still pending, switch to the child thread via the Thread Strip.
-  await app.press("label:Thread pill: stay on child");
+  // While Main's enqueueWork is still pending, switch to the child thread via the Inspector.
+  await app.press("label:Inspector thread: stay on child");
   await app.waitFor("label:Pinned child thread header");
   await app.waitFor("Child ready for follow-up.");
 
@@ -4024,9 +4022,9 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
   });
 
   // 1. Seed an unsent draft in Main, open the review thread, and click Header "Address findings in Main".
-  await app.waitFor("label:Task thread strip");
+  await app.waitFor("label:Inspector review: Deep Audit");
   await app.type("label:Message", "Keep my existing Main note:");
-  await app.press("label:Thread pill: Deep Audit");
+  await app.press("label:Inspector review: Deep Audit");
   await app.waitFor("label:Pinned review thread header");
   await app.press("label:Address findings in Main");
   await app.waitFor("label:Review card: Deep Audit");
@@ -4130,8 +4128,8 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
 
-  await app.waitFor("label:Thread pill: Manual Pin Review");
-  await app.press("label:Thread pill: Manual Pin Review");
+  await app.waitFor("label:Inspector review: Manual Pin Review");
+  await app.press("label:Inspector review: Manual Pin Review");
   await app.waitFor("label:Pinned review thread header");
 
   // Neither dirty synthetic pin nor clean manual commit should be falsely flagged stale!

@@ -1,8 +1,8 @@
 import { Canvas, Path2D, Text, View, createMotion } from "nsh";
 import { Button } from "nsh/base";
 
-export const workspaceSurfaceClass = "border border-[#36363d] bg-[#151518]";
-export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#141418] px-2 hover:bg-[#232329] selected:bg-[#292632] focus-visible:border-[#819bf6]";
+export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
+export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#282830] bg-[#141418] px-2 hover:bg-[#1e1e25] selected:border-[#3b3b47] selected:bg-[#23232c] focus-visible:border-[#819bf6]";
 
 const iconPaths = {
   agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",
@@ -48,6 +48,9 @@ const iconPaths = {
   close: "m5 5 14 14M19 5 5 19",
   check: "m5 12 4 4L19 6",
   checkCircle: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z m-13 0 2 2 4-4",
+  circle: "M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
+  copy: "M9 9h10v11H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  mail: "M3 6h18v12H3Z M3 7l9 6 9-6",
   clock: "M12 6v6l4 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7",
   archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
@@ -94,7 +97,7 @@ export function Spinner(props: { size?: number; color?: string; label?: string }
           const r = Math.max(2, bounds.width / 2 - 1.5);
           ctx.lineWidth = 1.75;
           ctx.lineCap = "round";
-          ctx.strokeStyle = "rgba(122, 162, 247, 0.22)";
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
           ctx.beginPath();
           ctx.arc(cx, cy, r, 0, Math.PI * 2);
           ctx.stroke();

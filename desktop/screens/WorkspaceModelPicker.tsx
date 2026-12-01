@@ -94,18 +94,6 @@ export function WorkspaceModelPicker(props: {
 
   return (
     <>
-      {isLockedProvider() && !props.compact && (
-        <View
-          accessibilityLabel={`Fixed thread provider: ${activeInstance()?.displayName ?? activeProvider().name}`}
-          class="h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-[#2b2b34] bg-[#16161c] px-2"
-        >
-          <StatusDot color={activeProvider().color} />
-          <Text class="text-[10.5px] font-medium text-[#c8c8d4]">
-            {activeInstance()?.displayName || activeProvider().name}
-          </Text>
-          <Icon name="lock" size={9} color="#7c7c8a" />
-        </View>
-      )}
       <Popover
         open={open()}
         onOpenChange={({ open: next }) => { if (next) search.set(""); open.set(next); }}
@@ -121,13 +109,16 @@ export function WorkspaceModelPicker(props: {
             selected={open()}
             class={`${triggerClass} shrink selected:bg-[#202026]`}
           >
-            {(!isLockedProvider() || props.compact) && <StatusDot color={activeProvider().color} />}
-            {!props.compact && !isLockedProvider() && (
-              <Text class="shrink-0 text-[11px] text-[#8f8f9b]">
+            <StatusDot color={activeProvider().color} />
+            {!props.compact && (
+              <Text
+                accessibilityLabel={isLockedProvider() ? `Fixed thread provider: ${activeInstance()?.displayName ?? activeProvider().name}` : undefined}
+                class="shrink-0 text-[11px] text-[#888896]"
+              >
                 {activeInstance()?.displayName || activeProvider().name} ·
               </Text>
             )}
-            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#dedee6]">{activeModel().label}</Text>
+            <Text class="min-w-0 shrink line-clamp-1 text-[11px] font-medium text-[#dcdce6]">{activeModel().label}</Text>
             <Icon name="chevron" size={11} />
           </Button>
         }
