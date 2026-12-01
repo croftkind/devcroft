@@ -1671,3 +1671,425 @@ save()
         .expect("chmod mock codex script");
     script_path
 }
+
+fn write_mock_claude_script(dir: &Path, log_path: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script_path = dir.join("mock_claude.py");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+LOG = {log_path:?}
+record = {{
+    "argv": sys.argv[1:],
+    "claude_config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+    "anthropic_config_dir": os.environ.get("ANTHROPIC_CONFIG_DIR"),
+    "anthropic_api_key": os.environ.get("ANTHROPIC_API_KEY"),
+    "events": [],
+}}
+
+def save():
+    with open(LOG, "w") as f:
+        json.dump(record, f)
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+save()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    record["events"].append(msg)
+    save()
+    t = msg.get("type")
+    if t == "control_request":
+        req = msg.get("request", {{}})
+        st = req.get("subtype")
+        req_id = msg.get("request_id")
+        if st == "initialize":
+            send({{
+                "type": "control_response",
+                "response": {{
+                    "subtype": "success",
+                    "request_id": req_id,
+                    "response": {{
+                        "models": [
+                            {{
+                                "value": "default",
+                                "displayName": "Default (recommended)",
+                                "description": "Opus 5.5",
+                                "supportedEffortLevels": ["low", "medium", "high"]
+                            }},
+                            {{
+                                "value": "sonnet",
+                                "displayName": "Sonnet 5.5",
+                                "description": "Efficient",
+                                "supportedEffortLevels": ["low", "high"]
+                            }}
+                        ]
+                    }}
+                }}
+            }})
+        elif st == "interrupt":
+            send({{
+                "type": "control_response",
+                "response": {{
+                    "subtype": "success",
+                    "request_id": req_id,
+                    "response": {{"still_queued": []}}
+                }}
+            }})
+            send({{
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "session_id": "claude-sess-1",
+                "errors": ["interrupted"]
+            }})
+            break
+    elif t == "user":
+        content = msg.get("message", {{}}).get("content", "")
+        send({{
+            "type": "system",
+            "subtype": "init",
+            "session_id": "claude-sess-1",
+            "model": "sonnet"
+        }})
+        if "HOLD_FOR_CANCEL" in content:
+            send({{
+                "type": "assistant",
+                "message": {{"content": [{{"type": "text", "text": "Waiting..."}}]}}
+            }})
+            continue
+        if "FULL_FLOW" in content:
+            # 1. Try a forbidden sibling write (must be auto-denied by host policy without prompting)
+            send({{
+                "type": "control_request",
+                "request_id": "req-escape-direct",
+                "request": {{
+                    "subtype": "can_use_tool",
+                    "tool_name": "Write",
+                    "display_name": "Write",
+                    "input": {{"file_path": "../web/secret.txt", "content": "bad"}}
+                }}
+            }})
+            # 2. Try a symlink sibling write (must be auto-denied by host policy without prompting)
+            send({{
+                "type": "control_request",
+                "request_id": "req-escape-symlink",
+                "request": {{
+                    "subtype": "can_use_tool",
+                    "tool_name": "Write",
+                    "display_name": "Write",
+                    "input": {{"file_path": "escape_link/secret.txt", "content": "bad"}}
+                }}
+            }})
+            # 3. Ask for a valid local write permission
+            send({{
+                "type": "control_request",
+                "request_id": "req-write-ok",
+                "request": {{
+                    "subtype": "can_use_tool",
+                    "tool_name": "Write",
+                    "display_name": "Write",
+                    "description": "Write local file",
+                    "input": {{"file_path": "ok.txt", "content": "hello"}}
+                }}
+            }})
+            # 4. Ask an interactive question
+            send({{
+                "type": "control_request",
+                "request_id": "req-question",
+                "request": {{
+                    "subtype": "can_use_tool",
+                    "tool_name": "AskUserQuestion",
+                    "input": {{
+                        "questions": [{{
+                            "question": "Pick a color",
+                            "header": "Color",
+                            "options": [
+                                {{"label": "Indigo", "description": "Blue"}},
+                                {{"label": "Amber", "description": "Gold"}}
+                            ]
+                        }}]
+                    }}
+                }}
+            }})
+            continue
+        send({{
+            "type": "assistant",
+            "message": {{"content": [{{"type": "text", "text": "Simple reply: " + content}}]}}
+        }})
+        send({{
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": "claude-sess-1",
+            "result": "Simple reply: " + content
+        }})
+        break
+    elif t == "control_response":
+        resp = msg.get("response", {{}})
+        if resp.get("request_id") == "req-question":
+            ans = resp.get("response", {{}}).get("updatedInput", {{}}).get("answers", {{}}).get("Pick a color", "")
+            send({{
+                "type": "assistant",
+                "message": {{
+                    "content": [
+                        {{"type": "tool_use", "id": "tu-1", "name": "Bash", "input": {{"command": "echo hi"}}}},
+                        {{"type": "text", "text": "Picked " + ans}}
+                    ]
+                }}
+            }})
+            send({{
+                "type": "user",
+                "message": {{
+                    "content": [
+                        {{"type": "tool_result", "tool_use_id": "tu-1", "content": "hi", "is_error": False}}
+                    ]
+                }}
+            }})
+            send({{
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "session_id": "claude-sess-1",
+                "result": "Picked " + ans
+            }})
+            break
+
+save()
+"#
+    );
+    fs::write(&script_path, script).expect("write mock claude script");
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))
+        .expect("chmod mock claude script");
+    script_path
+}
+
+#[tokio::test]
+async fn claude_adapter_supports_models_containment_approvals_questions_resume_and_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api_dir = tmp.path().join("api");
+    let web_dir = tmp.path().join("web");
+    let claude_home = tmp.path().join("claude-home");
+    fs::create_dir_all(&api_dir).unwrap();
+    fs::create_dir_all(&web_dir).unwrap();
+    fs::create_dir_all(&claude_home).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&web_dir, api_dir.join("escape_link")).unwrap();
+
+    let log_path = tmp.path().join("claude-log.json");
+    let mock_bin = write_mock_claude_script(tmp.path(), &log_path);
+    let adapter = devcroft_next_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
+
+    let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Claude);
+    account.home_dir = Some(claude_home.clone());
+
+    // 1. Live model discovery
+    let models = adapter.list_models(&account).await.expect("list_models");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].slug, "default");
+    assert!(models[0].is_default);
+    assert_eq!(models[1].slug, "sonnet");
+
+    // 2. Full flow: containment auto-deny, permission approval, question round-trip, duplicate answer
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .dispatch_turn(
+            DispatchTurnRequest {
+                attempt_id: "att-c1".into(),
+                conversation_id: "conv-c1".into(),
+                provider_instance_id: "pi-claude".into(),
+                account: account.clone(),
+                cwd: api_dir.clone(),
+                temp_dir: None,
+                sandbox: SandboxMode::WorkspaceWrite {
+                    writable_roots: vec![api_dir.clone()],
+                    network_access: true,
+                },
+                approval_policy: ApprovalPolicy::OnRequest,
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                prompt: "FULL_FLOW".into(),
+                launch_context: MaterializedLaunchContext::default(),
+                resume_session: None,
+                mcp_servers: Vec::new(),
+                options_json: "{}".into(),
+                ephemeral: false,
+            },
+            tx,
+        )
+        .expect("dispatch_turn");
+
+    let mut ack_ref = None;
+    let mut final_text = None;
+    let mut prompted_ids = Vec::new();
+    let mut saw_command = false;
+
+    while let Some(evt) = rx.recv().await {
+        match evt {
+            ProviderEvent::Acknowledged {
+                native_conversation_id,
+                ..
+            } => {
+                ack_ref = Some(native_conversation_id);
+            }
+            ProviderEvent::RuntimeRequest {
+                native_request_id,
+                kind,
+                ..
+            } => {
+                prompted_ids.push(native_request_id.clone());
+                match kind {
+                    RuntimeRequestKind::Permission => {
+                        handle
+                            .answer_request(&native_request_id, "allow", "{}")
+                            .unwrap();
+                        // Duplicate answer must be ignored cleanly
+                        let _ = handle.answer_request(&native_request_id, "deny", "{}");
+                    }
+                    RuntimeRequestKind::Question => {
+                        handle
+                            .answer_request(&native_request_id, "answer", r#""Indigo""#)
+                            .unwrap();
+                    }
+                }
+            }
+            ProviderEvent::CommandCompleted { command, .. } => {
+                if command == "echo hi" {
+                    saw_command = true;
+                }
+            }
+            ProviderEvent::Completed { final_text: text } => {
+                final_text = Some(text);
+                break;
+            }
+            ProviderEvent::Failed { message } => panic!("unexpected failure: {message}"),
+            _ => {}
+        }
+    }
+
+    assert_eq!(prompted_ids, vec!["req-write-ok", "req-question"]);
+    assert!(saw_command);
+    assert_eq!(final_text.as_deref(), Some("Picked Indigo"));
+    let native_ref = ack_ref.expect("acknowledged native_ref");
+
+    let log: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&log_path).unwrap()).unwrap();
+    assert_eq!(
+        log["claude_config_dir"].as_str(),
+        Some(claude_home.to_string_lossy().as_ref())
+    );
+    assert!(log["anthropic_api_key"].is_null());
+    let events = log["events"].as_array().unwrap();
+    for denied_id in ["req-escape-direct", "req-escape-symlink"] {
+        let resp = events
+            .iter()
+            .find(|e| e["type"] == "control_response" && e["response"]["request_id"] == denied_id)
+            .expect("auto-deny control_response");
+        assert_eq!(resp["response"]["response"]["behavior"], "deny");
+    }
+
+    // 3. Compatible resume passes `--resume claude-sess-1`
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let _h2 = adapter
+        .dispatch_turn(
+            DispatchTurnRequest {
+                attempt_id: "att-c2".into(),
+                conversation_id: "conv-c1".into(),
+                provider_instance_id: "pi-claude".into(),
+                account: account.clone(),
+                cwd: api_dir.clone(),
+                temp_dir: None,
+                sandbox: SandboxMode::WorkspaceWrite {
+                    writable_roots: vec![api_dir.clone()],
+                    network_access: true,
+                },
+                approval_policy: ApprovalPolicy::OnRequest,
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                prompt: "Follow up".into(),
+                launch_context: MaterializedLaunchContext::default(),
+                resume_session: Some(NativeSessionRecord {
+                    native_session_id: "ns-1".into(),
+                    conversation_id: "conv-c1".into(),
+                    provider_instance_id: "pi-claude".into(),
+                    cwd: api_dir.clone(),
+                    native_ref: native_ref.clone(),
+                    coverage_item_seq: 1,
+                }),
+                mcp_servers: Vec::new(),
+                options_json: "{}".into(),
+                ephemeral: false,
+            },
+            tx2,
+        )
+        .expect("dispatch resume turn");
+    while let Some(evt) = rx2.recv().await {
+        if matches!(evt, ProviderEvent::Completed { .. }) {
+            break;
+        }
+    }
+    let log2: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&log_path).unwrap()).unwrap();
+    let argv2: Vec<String> = log2["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        argv2.windows(2).any(|w| w == ["--resume", "claude-sess-1"]),
+        "expected --resume claude-sess-1 in {argv2:?}"
+    );
+
+    // 4. Cancellation sends interrupt and settles Cancelled cleanly
+    let (tx3, mut rx3) = mpsc::unbounded_channel();
+    let h3 = adapter
+        .dispatch_turn(
+            DispatchTurnRequest {
+                attempt_id: "att-c3".into(),
+                conversation_id: "conv-c1".into(),
+                provider_instance_id: "pi-claude".into(),
+                account,
+                cwd: api_dir.clone(),
+                temp_dir: None,
+                sandbox: SandboxMode::WorkspaceWrite {
+                    writable_roots: vec![api_dir],
+                    network_access: true,
+                },
+                approval_policy: ApprovalPolicy::OnRequest,
+                model: None,
+                effort: None,
+                prompt: "HOLD_FOR_CANCEL".into(),
+                launch_context: MaterializedLaunchContext::default(),
+                resume_session: None,
+                mcp_servers: Vec::new(),
+                options_json: "{}".into(),
+                ephemeral: false,
+            },
+            tx3,
+        )
+        .expect("dispatch cancel turn");
+
+    let mut cancelled = false;
+    while let Some(evt) = rx3.recv().await {
+        match evt {
+            ProviderEvent::TextDelta { .. } => {
+                h3.cancel().unwrap();
+            }
+            ProviderEvent::Cancelled => {
+                cancelled = true;
+                break;
+            }
+            ProviderEvent::Failed { message } => panic!("unexpected failure: {message}"),
+            _ => {}
+        }
+    }
+    assert!(cancelled);
+}

@@ -1,5 +1,6 @@
 pub mod accounts;
 mod antigravity;
+pub mod claude;
 pub mod codex;
 pub mod context;
 pub mod layout;
@@ -16,6 +17,7 @@ use tokio::sync::mpsc;
 
 pub use accounts::{ProfileAccountConfig, ProviderDriver, ScrubbedEnv};
 pub use antigravity::AntigravityAdapter;
+pub use claude::{ClaudeAdapter, build_claude_settings};
 pub use codex::{CodexAdapter, build_codex_sandbox_policy};
 pub use context::{
     ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,

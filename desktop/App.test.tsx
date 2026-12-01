@@ -3084,6 +3084,61 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(switched?.args[6]).toBe("");
 });
 
+test("new workspace chat can send a selected live Claude model", async () => {
+  const state = createFixtureState();
+  state.profiles[0].providerInstances.push({
+    ...state.profiles[0].providerInstances[0],
+    providerInstanceId: "pi-claude-1",
+    provider: "claude",
+    displayName: "Claude Personal",
+    homeDir: "/tmp/claude-personal",
+    defaultModel: "",
+    defaultEffort: "",
+  });
+  const mocks = buildNativeMocks(state);
+  const listModels = mocks["HostBridge.listProviderModels"];
+  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
+    if (args[1] !== "claude") return listModels(...args);
+    expect(args[0]).toBe("pi-claude-1");
+    return {
+      provider: "claude",
+      live: true,
+      note: "",
+      models: [
+        { slug: "default", displayName: "Default (recommended)", isDefault: true, efforts: ["low", "medium", "high"] },
+        { slug: "sonnet", displayName: "Sonnet 5.5", isDefault: false, efforts: ["low", "high"] },
+      ].map(({ efforts, ...model }) => ({
+        ...model,
+        description: "",
+        defaultEffort: efforts[0] ?? "",
+        supportedEfforts: efforts.map((value) => ({ value, description: "" })),
+      })),
+    };
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New conversation");
+  await app.press("label:New Workspace Chat");
+  await app.waitFor("label:Workspace Chat");
+
+  await app.press("label:Model");
+  await app.waitFor("label:Sonnet 5.5");
+  await app.waitFor("label:Refresh Claude Personal models");
+  await app.press("label:Sonnet 5.5");
+  await app.type("label:Message", "Explore with Claude");
+  await app.press("label:Send message");
+  const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
+  expect(queued?.args[4]).toBe("pi-claude-1");
+  expect(queued?.args[5]).toBe("sonnet");
+  expect(queued?.args[6]).toBe("high");
+});
+
 test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {

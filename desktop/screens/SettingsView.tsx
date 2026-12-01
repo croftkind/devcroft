@@ -20,6 +20,7 @@ import {
   providerKindIds,
   providerMeta,
   providers,
+  resetModelCatalogCache,
   type ProviderKindId,
 } from "./workspaceModels";
 import { Icon, IconButton, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
@@ -72,7 +73,7 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
     displayName: providers[kind].name,
     homeDir: "",
     appDataDir: "",
-    sharedDefaultAccount: kind === "antigravity",
+    sharedDefaultAccount: false,
     defaultModel: firstModel.slug,
     defaultEffort,
   };
@@ -275,6 +276,7 @@ export function SettingsView(props: {
         skillsDir().trim(),
         payloadInstances,
       );
+      resetModelCatalogCache();
       await props.onProfilesChanged();
       selectedProfileId.set(saved.profileId);
       profileSuccess.set(`Saved profile "${saved.name}".`);
@@ -293,6 +295,7 @@ export function SettingsView(props: {
     profileSuccess.set("");
     try {
       await HostBridge.deleteProfile(nextCommandId("del-profile"), id);
+      resetModelCatalogCache();
       await props.onProfilesChanged();
       loadProfileForm(props.profiles.find((p) => p.profileId !== id)?.profileId ?? "__new__");
       profileSuccess.set("Profile deleted.");
@@ -638,7 +641,8 @@ export function SettingsView(props: {
                     sharedDefaultAccount: inst.sharedDefaultAccount,
                   };
                   const modelCacheEntry = getCachedModelsForConfig(modelCfg);
-                  const supportsModelDiscovery = inst.provider === "codex" || inst.provider === "antigravity";
+                  const supportsModelDiscovery =
+                    inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
                   const liveModels = modelCacheEntry?.models ?? [];
                   const availableModels = modelsForConfig(modelCfg);
                   const matchedModel = availableModels.find((m) => m.slug === inst.defaultModel);
@@ -671,7 +675,7 @@ export function SettingsView(props: {
                             displayName: providers[nextKind].name,
                             defaultModel: firstModel.slug,
                             defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
-                            sharedDefaultAccount: nextKind === "antigravity",
+                            sharedDefaultAccount: false,
                           });
                         }}
                         cover={false}
@@ -824,7 +828,14 @@ export function SettingsView(props: {
                           <Input
                             accessibilityLabel={`Provider home dir ${index + 1}`}
                             value={inst.homeDir}
-                            onChange={({ value }) => updateInstance(index, { homeDir: value })}
+                            onChange={({ value }) =>
+                              updateInstance(index, {
+                                homeDir: value,
+                                ...(inst.provider === "antigravity" && value.trim()
+                                  ? { sharedDefaultAccount: false }
+                                  : {}),
+                              })
+                            }
                             placeholder="Optional absolute path"
                             autoCorrect={false}
                             autoCapitalize="none"
@@ -836,7 +847,13 @@ export function SettingsView(props: {
                               void browseProfileDir(
                                 `Choose ${homeDirLabel}`,
                                 inst.homeDir,
-                                (dir) => updateInstance(index, { homeDir: dir }),
+                                (dir) =>
+                                  updateInstance(index, {
+                                    homeDir: dir,
+                                    ...(inst.provider === "antigravity" && dir.trim()
+                                      ? { sharedDefaultAccount: false }
+                                      : {}),
+                                  }),
                               )
                             }
                             class={secondaryBtnClass}
@@ -863,9 +880,41 @@ export function SettingsView(props: {
                     </View>
 
                     {inst.provider === "antigravity" && (
-                      <Text class="text-[10.5px] text-[#e8be6c]">
-                        Antigravity shares the host account session when isolated dirs are omitted.
-                      </Text>
+                      <View class="gap-1">
+                        <Button
+                          accessibilityLabel={`Use shared Antigravity account ${index + 1}`}
+                          disabled={inst.homeDir.trim().length > 0}
+                          selected={inst.sharedDefaultAccount && inst.homeDir.trim().length === 0}
+                          onPress={() =>
+                            updateInstance(index, {
+                              sharedDefaultAccount: !inst.sharedDefaultAccount,
+                            })
+                          }
+                          class="flex-row items-center gap-2 self-start rounded-md py-0.5 disabled:opacity-50"
+                        >
+                          <View
+                            class={`h-3.5 w-3.5 items-center justify-center rounded border ${
+                              inst.sharedDefaultAccount && inst.homeDir.trim().length === 0
+                                ? "border-[#d6a954] bg-[#3a2d14]"
+                                : "border-[#3a3a46] bg-[#14141a]"
+                            }`}
+                          >
+                            {inst.sharedDefaultAccount && inst.homeDir.trim().length === 0 && (
+                              <Icon name="check" size={9} color="#f5d287" />
+                            )}
+                          </View>
+                          <Text class="text-[10.5px] text-[#d9d9e3]">
+                            Use shared host Antigravity account (not isolated)
+                          </Text>
+                        </Button>
+                        <Text class="text-[10.5px] text-[#e8be6c]">
+                          {inst.homeDir.trim().length > 0
+                            ? "Using isolated Antigravity home directory above."
+                            : inst.sharedDefaultAccount
+                              ? "Explicitly sharing the host Antigravity login. Configure an isolated home dir for independent accounts."
+                              : "Configure an isolated home directory above, or explicitly enable the shared host account."}
+                        </Text>
+                      </View>
                     )}
                   </View>
                   );

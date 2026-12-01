@@ -72,7 +72,7 @@ function defaultProviderConfig(kind: ProviderKindId): SelectedProviderConfig {
     defaultEffort,
     homeDir: "",
     appDataDir: "",
-    sharedDefaultAccount: kind === "antigravity",
+    sharedDefaultAccount: false,
   };
 }
 
@@ -698,6 +698,31 @@ export function OnboardingView(props: {
                                 </View>
                               )}
                             />
+                          )}
+                          {inst.kind === "antigravity" && (
+                            <Button
+                              accessibilityLabel="Use shared host Antigravity account"
+                              selected={inst.sharedDefaultAccount}
+                              onPress={() =>
+                                updateSelectedProvider("antigravity", {
+                                  sharedDefaultAccount: !inst.sharedDefaultAccount,
+                                })
+                              }
+                              class="w-full flex-row items-center gap-2 pt-1"
+                            >
+                              <View
+                                class={`h-3.5 w-3.5 items-center justify-center rounded border ${
+                                  inst.sharedDefaultAccount
+                                    ? "border-[#d6a954] bg-[#3a2d14]"
+                                    : "border-[#3a3a46] bg-[#14141a]"
+                                }`}
+                              >
+                                {inst.sharedDefaultAccount && <Icon name="check" size={9} color="#f5d287" />}
+                              </View>
+                              <Text class="text-[10.5px] text-[#e8be6c]">
+                                Use shared host Antigravity account (configure an isolated home in Settings for independent accounts)
+                              </Text>
+                            </Button>
                           )}
                         </View>
                       );

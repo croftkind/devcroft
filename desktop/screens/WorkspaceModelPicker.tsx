@@ -161,7 +161,7 @@ export function WorkspaceModelPicker(props: {
                   </Text>
                   {cacheEntry?.status === "loading" ? (
                     <Text class="font-mono text-[9px] text-[#8ab4fb]">Loading…</Text>
-                  ) : inst.provider === "codex" || inst.provider === "antigravity" ? (
+                  ) : inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity" ? (
                     <Button
                       accessibilityLabel={`Refresh ${inst.displayName || meta.label} models`}
                       onPress={() => void ensureModelsLoadedForInstance(inst, true)}

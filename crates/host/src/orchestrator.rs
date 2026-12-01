@@ -11,12 +11,12 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest,
-    LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig,
-    ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle, RoutingDefaults,
-    RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptedProvider,
-    TaskExecutionLayout, is_process_group_alive, match_native_session, process_start_time_ms,
-    remove_scratch_dir, terminate_process_group,
+    AntigravityAdapter, ApprovalPolicy, ClaudeAdapter, CodexAdapter, ConversationKindContext,
+    DispatchTurnRequest, LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord,
+    ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle,
+    RoutingDefaults, RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir,
+    ScriptedProvider, TaskExecutionLayout, is_process_group_alive, match_native_session,
+    process_start_time_ms, remove_scratch_dir, terminate_process_group,
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
@@ -329,6 +329,7 @@ pub struct Orchestrator {
     mcp: Arc<McpServer>,
     scripted: ScriptedProvider,
     codex: CodexAdapter,
+    claude: ClaudeAdapter,
     antigravity: AntigravityAdapter,
     active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
     command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -359,6 +360,7 @@ impl Orchestrator {
             mcp: Arc::clone(&mcp),
             scripted: ScriptedProvider,
             codex: CodexAdapter::new(),
+            claude: ClaudeAdapter::new(),
             antigravity,
             active_attempts: Mutex::new(HashMap::new()),
             command_locks: Mutex::new(HashMap::new()),
@@ -2648,13 +2650,10 @@ impl Orchestrator {
                 match dispatch.driver {
                     ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
                     ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
+                    ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, event_tx),
                     ProviderDriver::Antigravity => {
                         self.antigravity.dispatch_turn(turn_req, event_tx)
                     }
-                    other => Err(anyhow::anyhow!(
-                        "provider '{}' is unavailable on this host",
-                        other.as_str()
-                    )),
                 }
             });
 
@@ -2747,7 +2746,7 @@ impl Orchestrator {
         tokio::spawn(async move {
             let grace = if matches!(
                 runtime.driver,
-                ProviderDriver::Codex | ProviderDriver::Antigravity
+                ProviderDriver::Codex | ProviderDriver::Claude | ProviderDriver::Antigravity
             ) {
                 // Allow the provider's protocol cancellation and process shutdown path to
                 // emit a clean terminal or StopUnconfirmed event before watchdog escalation.
@@ -5645,10 +5644,21 @@ impl Orchestrator {
                         LockInspection::Free => {}
                     }
 
-                    if matches!(driver, Some(ProviderDriver::Codex | ProviderDriver::Antigravity)) {
-                        let name = if driver == Some(ProviderDriver::Codex) { "Codex" } else { "Antigravity" };
+                    if matches!(
+                        driver,
+                        Some(
+                            ProviderDriver::Codex
+                                | ProviderDriver::Claude
+                                | ProviderDriver::Antigravity
+                        )
+                    ) {
+                        let name = match driver {
+                            Some(ProviderDriver::Codex) => "Codex",
+                            Some(ProviderDriver::Claude) => "Claude",
+                            _ => "Antigravity",
+                        };
                         return Err(HostError::FailedPrecondition(format!(
-                            "{name} enforces immutable per-turn Seatbelt writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
+                            "{name} enforces immutable per-turn sandbox writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
                         )));
                     }
 
@@ -7502,7 +7512,7 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &canonical_cwd,
                 &candidate.request_id,
-                driver == ProviderDriver::Antigravity,
+                matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
             )
         })?;
 
@@ -7817,7 +7827,7 @@ fn admit_conversation_locked(
                         &candidate.provider_instance_id,
                         &canonical_snapshot_dir,
                         &candidate.request_id,
-                driver == ProviderDriver::Antigravity,
+                        matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
                     )
                 })?;
 
@@ -8162,7 +8172,7 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &layout.cwd,
                 &candidate.request_id,
-                driver == ProviderDriver::Antigravity,
+                matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
             )
         })?;
 
@@ -9417,9 +9427,8 @@ fn resolve_approval_policy(options_json: &str, instance: &ProviderInstance) -> A
 
 fn execution_supported(driver: ProviderDriver) -> bool {
     match driver {
-        ProviderDriver::Codex | ProviderDriver::Scripted => true,
+        ProviderDriver::Codex | ProviderDriver::Claude | ProviderDriver::Scripted => true,
         ProviderDriver::Antigravity => cfg!(target_os = "macos"),
-        ProviderDriver::Claude => false,
     }
 }
 
@@ -9438,7 +9447,7 @@ fn resolve_network_access(
     {
         return flag;
     }
-    driver == ProviderDriver::Antigravity
+    matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude)
 }
 
 fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, CodexAdapter, ProfileAccountConfig, ProviderDriver,
+    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProfileAccountConfig, ProviderDriver,
     ProviderModelInfo as RuntimeModelInfo,
 };
 use devcroft_next_protocol::v1::{
@@ -308,6 +308,11 @@ impl ProfileManager {
             },
             |(_, evt)| {
                 if let Some(evt) = evt {
+                    self.model_cache
+                        .lock()
+                        .expect("model cache lock")
+                        .entries
+                        .clear();
                     self.events.publish_host(evt.clone());
                 }
                 Ok(())
@@ -406,6 +411,11 @@ impl ProfileManager {
             },
             |(_, evt)| {
                 if let Some(evt) = evt {
+                    self.model_cache
+                        .lock()
+                        .expect("model cache lock")
+                        .entries
+                        .clear();
                     self.events.publish_host(evt.clone());
                 }
                 Ok(())
@@ -482,11 +492,11 @@ impl ProfileManager {
             };
 
         match provider_kind {
-            ProviderKind::Codex | ProviderKind::Antigravity => {
-                let driver = if provider_kind == ProviderKind::Antigravity {
-                    ProviderDriver::Antigravity
-                } else {
-                    ProviderDriver::Codex
+            ProviderKind::Codex | ProviderKind::Claude | ProviderKind::Antigravity => {
+                let driver = match provider_kind {
+                    ProviderKind::Antigravity => ProviderDriver::Antigravity,
+                    ProviderKind::Claude => ProviderDriver::Claude,
+                    _ => ProviderDriver::Codex,
                 };
                 let mut account = ProfileAccountConfig::for_driver(driver);
                 account.home_dir = (!home_dir.is_empty()).then(|| PathBuf::from(&home_dir));
@@ -521,12 +531,14 @@ impl ProfileManager {
                     request_gen
                 };
 
-                let models = if driver == ProviderDriver::Antigravity {
-                    AntigravityAdapter::new(self.workspaces.data_root().to_path_buf())
-                        .list_models(&account)
-                        .await
-                } else {
-                    CodexAdapter::new().list_models(&account).await
+                let models = match driver {
+                    ProviderDriver::Antigravity => {
+                        AntigravityAdapter::new(self.workspaces.data_root().to_path_buf())
+                            .list_models(&account)
+                            .await
+                    }
+                    ProviderDriver::Claude => ClaudeAdapter::new().list_models(&account).await,
+                    _ => CodexAdapter::new().list_models(&account).await,
                 };
                 match models {
                     Ok(models) => {
@@ -569,12 +581,6 @@ impl ProfileManager {
                 }],
                 live: true,
                 note: String::new(),
-            }),
-            ProviderKind::Claude => Ok(ListProviderModelsResponse {
-                provider: provider_kind as i32,
-                models: Vec::new(),
-                live: false,
-                note: "Live Claude model discovery is scheduled for Milestone 3.".to_owned(),
             }),
             ProviderKind::Unspecified => Err(HostError::InvalidArgument(
                 "provider is required".to_owned(),
