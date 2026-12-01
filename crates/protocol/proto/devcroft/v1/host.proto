@@ -168,11 +168,22 @@ message ListProviderModelsRequest {
   bool force_refresh = 6;
 }
 
+enum ProviderAvailability {
+  PROVIDER_AVAILABILITY_UNSPECIFIED = 0;
+  PROVIDER_AVAILABILITY_AUTHENTICATED = 1;
+  PROVIDER_AVAILABILITY_SIGNED_OUT = 2;
+  PROVIDER_AVAILABILITY_MISSING_BINARY = 3;
+  PROVIDER_AVAILABILITY_UNSUPPORTED_MODE = 4;
+  PROVIDER_AVAILABILITY_UNAVAILABLE = 5;
+}
+
 message ListProviderModelsResponse {
   ProviderKind provider = 1;
   repeated ProviderModelInfo models = 2;
   bool live = 3;
   string note = 4;
+  ProviderAvailability availability = 5;
+  string availability_detail = 6;
 }
 
 message InboxItem {

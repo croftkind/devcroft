@@ -11,6 +11,7 @@ import {
 } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import {
+  availabilityBadge,
   ensureModelsLoadedForConfig,
   findModelOption,
   formatEffortLabel,
@@ -641,6 +642,7 @@ export function SettingsView(props: {
                     sharedDefaultAccount: inst.sharedDefaultAccount,
                   };
                   const modelCacheEntry = getCachedModelsForConfig(modelCfg);
+                  const availBadge = availabilityBadge(modelCacheEntry);
                   const supportsModelDiscovery =
                     inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
                   const liveModels = modelCacheEntry?.models ?? [];
@@ -696,6 +698,21 @@ export function SettingsView(props: {
                         placeholder="Display name"
                         class="h-7 min-w-0 flex-1 rounded-md border border-[#2c2c35] bg-[#121217] px-2 text-[11.5px] text-[#ededf2]"
                       />
+                      {availBadge && (
+                        <Text
+                          class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                            availBadge.tone === "green"
+                              ? "border-[#214a39] bg-[#11241c] text-[#5cc494]"
+                              : availBadge.tone === "amber"
+                                ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
+                                : availBadge.tone === "red"
+                                  ? "border-[#5b232a] bg-[#271216] text-[#f09a9e]"
+                                  : "border-[#2c2c35] bg-[#17171e] text-[#9b9ba8]"
+                          }`}
+                        >
+                          {availBadge.label}
+                        </Text>
+                      )}
                       <IconButton
                         label={`Remove provider ${inst.displayName}`}
                         icon="trash"

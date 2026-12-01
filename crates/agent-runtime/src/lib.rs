@@ -33,6 +33,22 @@ pub use scratch::{
 };
 pub use scripted::{ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAvailabilityState {
+    Authenticated,
+    SignedOut,
+    MissingBinary,
+    UnsupportedMode,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAvailabilityReport {
+    pub state: ProviderAvailabilityState,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderEffortOption {
     pub value: String,

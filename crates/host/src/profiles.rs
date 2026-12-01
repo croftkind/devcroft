@@ -6,13 +6,14 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProfileAccountConfig, ProviderDriver,
+    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProfileAccountConfig,
+    ProviderAvailabilityReport, ProviderAvailabilityState, ProviderDriver,
     ProviderModelInfo as RuntimeModelInfo,
 };
 use devcroft_next_protocol::v1::{
     DeleteProfileRequest, DeleteProfileResponse, ListProviderModelsRequest,
-    ListProviderModelsResponse, Profile, ProviderEffortOption, ProviderInstance,
-    ProviderInstanceInput, ProviderKind, ProviderModelInfo, UpsertProfileRequest,
+    ListProviderModelsResponse, Profile, ProviderAvailability, ProviderEffortOption,
+    ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, UpsertProfileRequest,
     UsageSummaryResponse,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -43,7 +44,7 @@ struct ModelCacheKey {
 struct ModelCacheState {
     next_gen: u64,
     latest_started_gen: HashMap<ModelCacheKey, u64>,
-    entries: HashMap<ModelCacheKey, (Instant, Vec<ProviderModelInfo>)>,
+    entries: HashMap<ModelCacheKey, (Instant, ListProviderModelsResponse)>,
 }
 
 pub struct ProfileManager {
@@ -516,12 +517,7 @@ impl ProfileManager {
                         && let Some((fetched_at, cached)) = guard.entries.get(&cache_key)
                         && fetched_at.elapsed() < MODEL_CACHE_TTL
                     {
-                        return Ok(ListProviderModelsResponse {
-                            provider: provider_kind as i32,
-                            models: cached.clone(),
-                            live: true,
-                            note: String::new(),
-                        });
+                        return Ok(cached.clone());
                     }
                     guard.next_gen = guard.next_gen.wrapping_add(1);
                     let request_gen = guard.next_gen;
@@ -531,43 +527,118 @@ impl ProfileManager {
                     request_gen
                 };
 
-                let models = match driver {
+                let response = match driver {
                     ProviderDriver::Antigravity => {
-                        AntigravityAdapter::new(self.workspaces.data_root().to_path_buf())
-                            .list_models(&account)
-                            .await
-                    }
-                    ProviderDriver::Claude => ClaudeAdapter::new().list_models(&account).await,
-                    _ => CodexAdapter::new().list_models(&account).await,
-                };
-                match models {
-                    Ok(models) => {
-                        let proto_models: Vec<ProviderModelInfo> =
-                            models.into_iter().map(runtime_model_to_proto).collect();
-                        if !proto_models.is_empty() {
-                            let mut guard = self.model_cache.lock().expect("model cache lock");
-                            if guard.latest_started_gen.get(&cache_key).copied()
-                                == Some(request_gen)
-                            {
-                                guard
-                                    .entries
-                                    .insert(cache_key, (Instant::now(), proto_models.clone()));
+                        let adapter =
+                            AntigravityAdapter::new(self.workspaces.data_root().to_path_buf());
+                        if let Some(precheck) = adapter.precheck_availability(&account) {
+                            ListProviderModelsResponse {
+                                provider: provider_kind as i32,
+                                models: Vec::new(),
+                                live: false,
+                                note: precheck.detail.clone(),
+                                availability: availability_to_proto(precheck.state) as i32,
+                                availability_detail: precheck.detail,
+                            }
+                        } else {
+                            match adapter.list_models(&account).await {
+                                Ok(models) => ListProviderModelsResponse {
+                                    provider: provider_kind as i32,
+                                    models: models
+                                        .into_iter()
+                                        .map(runtime_model_to_proto)
+                                        .collect(),
+                                    live: true,
+                                    note: String::new(),
+                                    availability: ProviderAvailability::Authenticated as i32,
+                                    availability_detail: String::new(),
+                                },
+                                Err(err) => {
+                                    let msg = format!("{err:#}");
+                                    let is_signed_out =
+                                        msg.to_lowercase().contains("authentication")
+                                            || msg.contains("-32000")
+                                            || msg.to_lowercase().contains("sign in");
+                                    ListProviderModelsResponse {
+                                        provider: provider_kind as i32,
+                                        models: Vec::new(),
+                                        live: false,
+                                        note: msg.clone(),
+                                        availability: if is_signed_out {
+                                            ProviderAvailability::SignedOut as i32
+                                        } else {
+                                            ProviderAvailability::Unavailable as i32
+                                        },
+                                        availability_detail: if is_signed_out {
+                                            "Antigravity account is signed out for this profile."
+                                                .to_owned()
+                                        } else {
+                                            msg
+                                        },
+                                    }
+                                }
                             }
                         }
-                        Ok(ListProviderModelsResponse {
-                            provider: provider_kind as i32,
-                            models: proto_models,
-                            live: true,
-                            note: String::new(),
-                        })
                     }
-                    Err(err) => Ok(ListProviderModelsResponse {
-                        provider: provider_kind as i32,
-                        models: Vec::new(),
-                        live: false,
-                        note: format!("{err:#}"),
-                    }),
+                    ProviderDriver::Claude => {
+                        let adapter = ClaudeAdapter::new();
+                        let avail = adapter.probe_availability(&account).await;
+                        if matches!(
+                            avail.state,
+                            ProviderAvailabilityState::MissingBinary
+                                | ProviderAvailabilityState::UnsupportedMode
+                        ) {
+                            ListProviderModelsResponse {
+                                provider: provider_kind as i32,
+                                models: Vec::new(),
+                                live: false,
+                                note: avail.detail.clone(),
+                                availability: availability_to_proto(avail.state) as i32,
+                                availability_detail: avail.detail,
+                            }
+                        } else {
+                            build_probe_response(
+                                provider_kind,
+                                avail,
+                                adapter.list_models(&account).await,
+                            )
+                        }
+                    }
+                    _ => {
+                        let adapter = CodexAdapter::new();
+                        let avail = adapter.probe_availability(&account).await;
+                        if matches!(
+                            avail.state,
+                            ProviderAvailabilityState::MissingBinary
+                                | ProviderAvailabilityState::UnsupportedMode
+                        ) {
+                            ListProviderModelsResponse {
+                                provider: provider_kind as i32,
+                                models: Vec::new(),
+                                live: false,
+                                note: avail.detail.clone(),
+                                availability: availability_to_proto(avail.state) as i32,
+                                availability_detail: avail.detail,
+                            }
+                        } else {
+                            build_probe_response(
+                                provider_kind,
+                                avail,
+                                adapter.list_models(&account).await,
+                            )
+                        }
+                    }
+                };
+
+                {
+                    let mut guard = self.model_cache.lock().expect("model cache lock");
+                    if guard.latest_started_gen.get(&cache_key).copied() == Some(request_gen) {
+                        guard
+                            .entries
+                            .insert(cache_key, (Instant::now(), response.clone()));
+                    }
                 }
+                Ok(response)
             }
             ProviderKind::Scripted => Ok(ListProviderModelsResponse {
                 provider: provider_kind as i32,
@@ -581,11 +652,116 @@ impl ProfileManager {
                 }],
                 live: true,
                 note: String::new(),
+                availability: ProviderAvailability::Authenticated as i32,
+                availability_detail: String::new(),
             }),
             ProviderKind::Unspecified => Err(HostError::InvalidArgument(
                 "provider is required".to_owned(),
             )),
         }
+    }
+
+    /// Validates explicit model/effort overrides against the cached capability catalog when known.
+    /// When no capability catalog is cached for this instance, overrides pass through to the provider.
+    pub fn validate_model_override(
+        &self,
+        instance: &ProviderInstance,
+        requested_model: &str,
+        resolved_model: &str,
+        requested_effort: &str,
+    ) -> Result<(), HostError> {
+        if requested_model.is_empty() && requested_effort.is_empty() {
+            return Ok(());
+        }
+        let key = ModelCacheKey {
+            provider: instance.provider,
+            home_dir: instance.home_dir.clone(),
+            app_data_dir: instance.app_data_dir.clone(),
+            shared_default_account: instance.shared_default_account,
+            config_json: Some(instance.config_json.clone()),
+        };
+        let cached = {
+            let guard = self.model_cache.lock().expect("model cache lock");
+            guard
+                .entries
+                .get(&key)
+                .filter(|(fetched_at, _)| fetched_at.elapsed() < MODEL_CACHE_TTL)
+                .map(|(_, resp)| resp.clone())
+        };
+        let Some(resp) = cached.filter(|r| r.live && !r.models.is_empty()) else {
+            return Ok(());
+        };
+
+        if !requested_model.is_empty() && !resp.models.iter().any(|m| m.slug == requested_model) {
+            return Err(HostError::InvalidArgument(format!(
+                "model '{requested_model}' is not supported by provider instance '{}'",
+                instance.provider_instance_id
+            )));
+        }
+        if !requested_effort.is_empty() {
+            let target = if !resolved_model.is_empty() {
+                resp.models.iter().find(|m| m.slug == resolved_model)
+            } else {
+                resp.models
+                    .iter()
+                    .find(|m| m.is_default)
+                    .or_else(|| resp.models.first())
+            };
+            if let Some(model_info) = target {
+                if model_info.supported_efforts.is_empty() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "model '{}' does not support effort overrides",
+                        model_info.slug
+                    )));
+                }
+                if !model_info
+                    .supported_efforts
+                    .iter()
+                    .any(|opt| opt.value.eq_ignore_ascii_case(requested_effort))
+                {
+                    return Err(HostError::InvalidArgument(format!(
+                        "effort '{requested_effort}' is not supported for model '{}'",
+                        model_info.slug
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn availability_to_proto(state: ProviderAvailabilityState) -> ProviderAvailability {
+    match state {
+        ProviderAvailabilityState::Authenticated => ProviderAvailability::Authenticated,
+        ProviderAvailabilityState::SignedOut => ProviderAvailability::SignedOut,
+        ProviderAvailabilityState::MissingBinary => ProviderAvailability::MissingBinary,
+        ProviderAvailabilityState::UnsupportedMode => ProviderAvailability::UnsupportedMode,
+        ProviderAvailabilityState::Unavailable => ProviderAvailability::Unavailable,
+    }
+}
+
+fn build_probe_response(
+    provider_kind: ProviderKind,
+    avail: ProviderAvailabilityReport,
+    models: anyhow::Result<Vec<RuntimeModelInfo>>,
+) -> ListProviderModelsResponse {
+    match models {
+        Ok(models) => ListProviderModelsResponse {
+            provider: provider_kind as i32,
+            models: models.into_iter().map(runtime_model_to_proto).collect(),
+            live: true,
+            note: String::new(),
+            availability: availability_to_proto(avail.state) as i32,
+            availability_detail: avail.detail,
+        },
+        Err(err) => ListProviderModelsResponse {
+            provider: provider_kind as i32,
+            models: Vec::new(),
+            live: false,
+            note: format!("{err:#}"),
+            availability: availability_to_proto(avail.state) as i32,
+            availability_detail: avail.detail,
+        },
     }
 }
 
@@ -765,4 +941,127 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
         });
     }
     Ok(Some(profile))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_model_override_enforces_cached_catalog_and_allows_uncached() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host_db = Arc::new(HostDb::open(dir.path()).expect("open host db"));
+        let workspaces = Arc::new(WorkspaceRegistry::new(
+            dir.path().to_path_buf(),
+            host_db.clone(),
+        ));
+        let events = EventBus::new();
+        let manager = ProfileManager::new(host_db, workspaces, events);
+
+        let instance = ProviderInstance {
+            provider_instance_id: "pi-agy-1".to_owned(),
+            profile_id: "prof-1".to_owned(),
+            provider: ProviderKind::Antigravity as i32,
+            display_name: "Antigravity".to_owned(),
+            home_dir: "/tmp/agy-home".to_owned(),
+            app_data_dir: String::new(),
+            shared_default_account: false,
+            default_model: "gemini-4-neon".to_owned(),
+            default_effort: "high".to_owned(),
+            config_json: "{}".to_owned(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        // Without a cached catalog, explicit overrides pass through.
+        assert!(
+            manager
+                .validate_model_override(&instance, "unknown-model", "unknown-model", "ultra")
+                .is_ok()
+        );
+
+        // Populate cached catalog with one configurable model and one fixed-effort model.
+        let key = ModelCacheKey {
+            provider: instance.provider,
+            home_dir: instance.home_dir.clone(),
+            app_data_dir: instance.app_data_dir.clone(),
+            shared_default_account: instance.shared_default_account,
+            config_json: Some(instance.config_json.clone()),
+        };
+        manager.model_cache.lock().unwrap().entries.insert(
+            key,
+            (
+                Instant::now(),
+                ListProviderModelsResponse {
+                    provider: instance.provider,
+                    models: vec![
+                        ProviderModelInfo {
+                            slug: "gemini-4-neon".to_owned(),
+                            display_name: "Gemini 4 Neon".to_owned(),
+                            description: String::new(),
+                            is_default: true,
+                            default_effort: "high".to_owned(),
+                            supported_efforts: vec![
+                                ProviderEffortOption {
+                                    value: "low".to_owned(),
+                                    description: String::new(),
+                                },
+                                ProviderEffortOption {
+                                    value: "high".to_owned(),
+                                    description: String::new(),
+                                },
+                            ],
+                        },
+                        ProviderModelInfo {
+                            slug: "orchestrator-fixed".to_owned(),
+                            display_name: "Orchestrator".to_owned(),
+                            description: String::new(),
+                            is_default: false,
+                            default_effort: String::new(),
+                            supported_efforts: Vec::new(),
+                        },
+                    ],
+                    live: true,
+                    note: String::new(),
+                    availability: ProviderAvailability::Authenticated as i32,
+                    availability_detail: String::new(),
+                },
+            ),
+        );
+
+        // Supported model and effort succeed.
+        assert!(
+            manager
+                .validate_model_override(&instance, "gemini-4-neon", "gemini-4-neon", "low")
+                .is_ok()
+        );
+        // Unknown model is rejected.
+        assert!(
+            manager
+                .validate_model_override(&instance, "nonexistent", "nonexistent", "")
+                .is_err()
+        );
+        // Unsupported effort on configurable model is rejected.
+        assert!(
+            manager
+                .validate_model_override(&instance, "gemini-4-neon", "gemini-4-neon", "ultra")
+                .is_err()
+        );
+        // Effort override on fixed-effort model is rejected, while empty effort succeeds.
+        assert!(
+            manager
+                .validate_model_override(
+                    &instance,
+                    "orchestrator-fixed",
+                    "orchestrator-fixed",
+                    "high"
+                )
+                .is_err()
+        );
+        assert!(
+            manager
+                .validate_model_override(&instance, "orchestrator-fixed", "orchestrator-fixed", "")
+                .is_ok()
+        );
+    }
 }

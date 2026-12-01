@@ -90,6 +90,34 @@ impl AntigravityAdapter {
         Ok((cmd, reuse_key))
     }
 
+    pub fn precheck_availability(
+        &self,
+        account: &ProfileAccountConfig,
+    ) -> Option<crate::ProviderAvailabilityReport> {
+        use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
+        if !cfg!(target_os = "macos") {
+            return Some(ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::UnsupportedMode,
+                detail: "Antigravity host Seatbelt containment is only supported on macOS."
+                    .to_owned(),
+            });
+        }
+        if let Err(err) = resolve_binary() {
+            return Some(ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::MissingBinary,
+                detail: format!("{err:#}"),
+            });
+        }
+        if !account.shared_default_account && account.home_dir.is_none() {
+            return Some(ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::SignedOut,
+                detail: "Configure an isolated Antigravity home directory or enable shared default account."
+                    .to_owned(),
+            });
+        }
+        None
+    }
+
     pub async fn list_models(
         &self,
         account: &ProfileAccountConfig,

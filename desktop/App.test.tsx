@@ -3296,6 +3296,8 @@ test("ignores stale out-of-order model discovery response after forced refresh",
     provider: "codex",
     live: true,
     note: "",
+    availability: "authenticated",
+    availabilityDetail: "",
     models: [
       {
         slug: "new-model",
@@ -3313,6 +3315,8 @@ test("ignores stale out-of-order model discovery response after forced refresh",
     provider: "codex",
     live: true,
     note: "",
+    availability: "signed_out",
+    availabilityDetail: "Signed out",
     models: [
       {
         slug: "old-model",
@@ -3328,6 +3332,7 @@ test("ignores stale out-of-order model discovery response after forced refresh",
 
   const cached = getCachedModelsForConfig(cfg);
   expect(cached?.status).toBe("ready");
+  expect(cached?.availability).toBe("authenticated");
   expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
 });
 

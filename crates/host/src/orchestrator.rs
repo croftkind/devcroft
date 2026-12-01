@@ -893,6 +893,12 @@ impl Orchestrator {
                     } else {
                         resolved_instance.default_effort.trim().to_owned()
                     };
+                    self.profiles.validate_model_override(
+                        resolved_instance,
+                        &requested_model,
+                        &resolved_model,
+                        &requested_effort,
+                    )?;
 
                     let now = now_ms();
                     let prompt = if start_task {

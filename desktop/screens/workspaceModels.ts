@@ -51,12 +51,44 @@ export type ThreadModelSelection = {
   effort: ReasoningEffort;
 };
 
+export type ProviderAvailabilityId =
+  | "authenticated"
+  | "signed_out"
+  | "missing_binary"
+  | "unsupported_mode"
+  | "unavailable"
+  | "unspecified";
+
 export type ProviderModelsCacheEntry = {
   status: "loading" | "ready" | "error";
   models: ModelOption[];
   live: boolean;
   note: string;
+  availability?: ProviderAvailabilityId;
+  availabilityDetail?: string;
 };
+
+export function availabilityBadge(entry: ProviderModelsCacheEntry | undefined): {
+  label: string;
+  tone: "green" | "amber" | "red" | "neutral";
+  detail: string;
+} | null {
+  const avail = entry?.availability;
+  if (!avail || avail === "unspecified") return null;
+  const detail = entry?.availabilityDetail || "";
+  switch (avail) {
+    case "authenticated":
+      return { label: "Authenticated", tone: "green", detail };
+    case "signed_out":
+      return { label: "Signed out", tone: "amber", detail };
+    case "missing_binary":
+      return { label: "Missing binary", tone: "red", detail };
+    case "unsupported_mode":
+      return { label: "Unsupported mode", tone: "red", detail };
+    default:
+      return { label: "Unavailable", tone: "neutral", detail };
+  }
+}
 
 export type InlineProviderConfig = {
   provider: ProviderKindId;
@@ -220,11 +252,19 @@ function dtoToModelOption(provider: ProviderKindId, dto: ProviderModelInfoDto): 
 
 function entryFromResult(provider: ProviderKindId, result: ProviderModelsResultDto): ProviderModelsCacheEntry {
   const models = result.models.map((dto) => dtoToModelOption(provider, dto));
+  const rawAvail = (result as Partial<ProviderModelsResultDto>).availability;
+  const availability: ProviderAvailabilityId =
+    rawAvail === "authenticated" || rawAvail === "signed_out" || rawAvail === "missing_binary"
+      || rawAvail === "unsupported_mode" || rawAvail === "unavailable"
+      ? rawAvail
+      : "unspecified";
   return {
     status: "ready",
     models,
     live: result.live,
     note: result.note || "",
+    availability,
+    availabilityDetail: (result as Partial<ProviderModelsResultDto>).availabilityDetail || "",
   };
 }
 

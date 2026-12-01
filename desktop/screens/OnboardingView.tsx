@@ -18,6 +18,7 @@ import {
   type RepoClonePhase,
 } from "./hostUtils";
 import {
+  availabilityBadge,
   defaultSelectionForInstances,
   ensureModelsLoadedForConfig,
   getCachedModelsForConfig,
@@ -637,6 +638,7 @@ export function OnboardingView(props: {
                         sharedDefaultAccount: inst.sharedDefaultAccount,
                       };
                       const cacheEntry = getCachedModelsForConfig(cfg);
+                      const availBadge = availabilityBadge(cacheEntry);
                       const modelList = modelsForConfig(cfg);
                       const chosenModel =
                         modelList.find((m) => m.slug === inst.defaultModel) ?? modelList[0];
@@ -649,6 +651,21 @@ export function OnboardingView(props: {
                             {providers[inst.kind].name} defaults
                             {cacheEntry?.status === "loading" ? " (loading…)" : ""}
                           </Text>
+                          {availBadge && (
+                            <Text
+                              class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                                availBadge.tone === "green"
+                                  ? "border-[#214a39] bg-[#11241c] text-[#5cc494]"
+                                  : availBadge.tone === "amber"
+                                    ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
+                                    : availBadge.tone === "red"
+                                      ? "border-[#5b232a] bg-[#271216] text-[#f09a9e]"
+                                      : "border-[#2c2c35] bg-[#17171e] text-[#9b9ba8]"
+                              }`}
+                            >
+                              {availBadge.label}
+                            </Text>
+                          )}
                           <Select
                             accessibilityLabel={`Default model for ${providers[inst.kind].name}`}
                             items={modelList.map((m) => ({

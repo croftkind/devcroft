@@ -144,6 +144,51 @@ impl CodexAdapter {
 
         query_res.map_err(|err| anyhow!(append_stderr_context(format!("{err:#}"), &stderr_tail)))
     }
+
+    pub async fn probe_availability(
+        &self,
+        account: &ProfileAccountConfig,
+    ) -> crate::ProviderAvailabilityReport {
+        use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
+        let binary = self.binary();
+        if !is_executable_file(&binary) {
+            return ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::MissingBinary,
+                detail: format!("Codex CLI was not found at '{}'.", binary.display()),
+            };
+        }
+        let codex_home = account
+            .home_dir
+            .clone()
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        let auth_path = codex_home.map(|dir| dir.join("auth.json"));
+        let authenticated = auth_path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|json| {
+                let has_key = json
+                    .get("OPENAI_API_KEY")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let has_tokens = json
+                    .get("tokens")
+                    .and_then(Value::as_object)
+                    .is_some_and(|obj| !obj.is_empty());
+                has_key || has_tokens
+            });
+        if authenticated {
+            ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::Authenticated,
+                detail: String::new(),
+            }
+        } else {
+            ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::SignedOut,
+                detail: "Codex account is signed out for this profile.".to_owned(),
+            }
+        }
+    }
 }
 
 fn resolve_codex_binary() -> PathBuf {

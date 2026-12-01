@@ -18,8 +18,8 @@ use devcroft_next_protocol::{
         GetDataDirectoryRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
         ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
         ListProviderModelsResponse, ListTerminalsRequest, OpenTerminalRequest, Profile,
-        ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
-        ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
+        ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
+        ProviderKind, ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
         RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, StartTaskRequest,
         SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
         TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
@@ -155,6 +155,8 @@ pub struct ProviderModelsResultDto {
     pub models: Vec<ProviderModelInfoDto>,
     pub live: bool,
     pub note: String,
+    pub availability: String,
+    pub availability_detail: String,
 }
 
 #[derive(JsObject)]
@@ -1977,12 +1979,26 @@ fn provider_model_to_dto(model: ProviderModelInfo) -> ProviderModelInfoDto {
     }
 }
 
+fn provider_availability_str(v: i32) -> String {
+    match ProviderAvailability::try_from(v).unwrap_or(ProviderAvailability::Unspecified) {
+        ProviderAvailability::Authenticated => "authenticated",
+        ProviderAvailability::SignedOut => "signed_out",
+        ProviderAvailability::MissingBinary => "missing_binary",
+        ProviderAvailability::UnsupportedMode => "unsupported_mode",
+        ProviderAvailability::Unavailable => "unavailable",
+        ProviderAvailability::Unspecified => "unspecified",
+    }
+    .to_owned()
+}
+
 fn provider_models_to_dto(resp: ListProviderModelsResponse) -> ProviderModelsResultDto {
     ProviderModelsResultDto {
         provider: provider_kind_str(resp.provider),
         models: resp.models.into_iter().map(provider_model_to_dto).collect(),
         live: resp.live,
         note: resp.note,
+        availability: provider_availability_str(resp.availability),
+        availability_detail: resp.availability_detail,
     }
 }
 
