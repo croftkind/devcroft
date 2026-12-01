@@ -12,6 +12,7 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [command] if command == "mcp-stdio" => devcroft_next_host::mcp::run_stdio_bridge(),
         [command] if command == "serve" => server::serve(&Paths::from_environment()?),
         [command, flag] if command == "status" && flag == "--json" => {
             let resolved = Paths::resolve_from_environment()?;

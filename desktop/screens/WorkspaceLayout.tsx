@@ -1331,9 +1331,8 @@ export function WorkspaceLayout() {
       actionError.set("The originating workspace profile has changed.");
       return;
     }
-    const selection = fromArtifact?.selection ?? defaultChatSelection(ws);
     if (fromArtifact) {
-      if (!fromArtifact.prompt.trim() || !selection.providerInstanceId) return;
+      if (!fromArtifact.prompt.trim() || !fromArtifact.selection.providerInstanceId) return;
       artifactChatDraft.set({ ...fromArtifact, createStarted: true });
     }
     newMenuOpen.set(false);
@@ -1346,7 +1345,7 @@ export function WorkspaceLayout() {
         "", "", "",
         "workspace_chat",
         "Workspace Chat",
-        selection.providerInstanceId,
+        fromArtifact?.selection.providerInstanceId ?? "",
       );
       if (disposed) return;
       const convId = created.summary.conversationId;
@@ -1354,7 +1353,7 @@ export function WorkspaceLayout() {
         batch(() => {
           drafts.update((prev) => ({ ...prev, [convId]: fromArtifact.prompt }));
           draftAnchors.update((prev) => ({ ...prev, [convId]: [fromArtifact.anchor] }));
-          modelSelections.update((prev) => ({ ...prev, [convId]: selection }));
+          modelSelections.update((prev) => ({ ...prev, [convId]: fromArtifact.selection }));
         });
       }
       if (!current()) return;
@@ -1374,7 +1373,7 @@ export function WorkspaceLayout() {
         selectedEntryId.set(`chat:${convId}`);
       });
       if (fromArtifact) {
-        await enqueueMessage(wsId, created, fromArtifact.prompt.trim(), selection);
+        await enqueueMessage(wsId, created, fromArtifact.prompt.trim(), fromArtifact.selection);
       } else {
         void loadConversationSnapshot(wsId, convId);
       }

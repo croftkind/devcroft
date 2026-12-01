@@ -638,6 +638,7 @@ export function SettingsView(props: {
                     sharedDefaultAccount: inst.sharedDefaultAccount,
                   };
                   const modelCacheEntry = getCachedModelsForConfig(modelCfg);
+                  const supportsModelDiscovery = inst.provider === "codex" || inst.provider === "antigravity";
                   const liveModels = modelCacheEntry?.models ?? [];
                   const availableModels = modelsForConfig(modelCfg);
                   const matchedModel = availableModels.find((m) => m.slug === inst.defaultModel);
@@ -705,7 +706,7 @@ export function SettingsView(props: {
                       <View class="min-w-0 flex-1 gap-1">
                         <View class="h-5 flex-row items-center justify-between gap-2">
                           <Text class="text-[10.5px] text-[#858594]">Default Model</Text>
-                          {inst.provider === "codex" && (
+                          {supportsModelDiscovery && (
                             <Button
                               accessibilityLabel={`Refresh models for provider ${index + 1}`}
                               disabled={modelCacheEntry?.status === "loading"}
@@ -771,7 +772,7 @@ export function SettingsView(props: {
                             class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
                           />
                         </View>
-                        {modelCacheEntry?.note && inst.provider === "codex" ? (
+                        {modelCacheEntry?.note && supportsModelDiscovery ? (
                           <Text class="text-[10px] text-[#e8be6c]">{modelCacheEntry.note}</Text>
                         ) : null}
                       </View>

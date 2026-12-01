@@ -27,6 +27,9 @@ use crate::{
 };
 
 mod artifacts;
+mod stdio;
+
+pub use stdio::{run_stdio_bridge, stdio_bridge};
 
 pub const DEVCROFT_MCP_SERVER_NAME: &str = "devcroft";
 pub const DEFAULT_MCP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);

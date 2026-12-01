@@ -11,9 +11,9 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
-    LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig, ProviderAdapter,
-    ProviderDriver, ProviderEvent, ProviderTurnHandle, RoutingDefaults,
+    AntigravityAdapter, ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest,
+    LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig,
+    ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle, RoutingDefaults,
     RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptedProvider,
     TaskExecutionLayout, is_process_group_alive, match_native_session, process_start_time_ms,
     remove_scratch_dir, terminate_process_group,
@@ -67,6 +67,7 @@ const WAKE_LIMIT_NOTICE: &str = "Children finished — automatic wake limit reac
 const DEFAULT_REVIEW_PROMPT: &str =
     "Review the task's changes for correctness, regressions, edge cases, and test coverage.";
 const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
+const DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
 const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
 
@@ -328,6 +329,7 @@ pub struct Orchestrator {
     mcp: Arc<McpServer>,
     scripted: ScriptedProvider,
     codex: CodexAdapter,
+    antigravity: AntigravityAdapter,
     active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
     command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
@@ -345,6 +347,7 @@ impl Orchestrator {
         checkout_io_locks: Arc<CheckoutIoLocks>,
         mcp: Arc<McpServer>,
     ) -> Arc<Self> {
+        let antigravity = AntigravityAdapter::new(workspaces.data_root().to_path_buf());
         let orch = Arc::new(Self {
             host_id,
             workspaces,
@@ -356,6 +359,7 @@ impl Orchestrator {
             mcp: Arc::clone(&mcp),
             scripted: ScriptedProvider,
             codex: CodexAdapter::new(),
+            antigravity,
             active_attempts: Mutex::new(HashMap::new()),
             command_locks: Mutex::new(HashMap::new()),
             test_hooks: Mutex::new(None),
@@ -476,8 +480,8 @@ impl Orchestrator {
     ///   checkpoint reconciled -> `interrupted`, locks released.
     /// - `cancelling` with `process_pid` confirmed dead AND checkpoint reconciled -> `cancelled`,
     ///   locks released.
-    /// - Alive/unreaped process, unknown PID after spawn began, OR checkpoint reconciliation
-    ///   failure -> `uncertain`, locks AND scratch `temp_dir` RETAINED until
+    /// - Alive/unreaped process, unknown PID after spawn began, session stop required, or
+    ///   checkpoint reconciliation failure -> `uncertain`, locks and scratch retained until
     ///   `ResolveUncertainAttempt`.
     /// - Materializes any deferred `AddWorkspaceRepo` pending checkouts on active tasks that no
     ///   longer have a root-writable attempt.
@@ -854,9 +858,9 @@ impl Orchestrator {
                         &routing_ov,
                     )?;
                     let driver = provider_kind_to_driver(resolved_instance.provider)?;
-                    if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                    if !execution_supported(driver) {
                         return Err(HostError::Unimplemented(format!(
-                            "provider '{}' execution is scheduled for Milestone 3",
+                            "provider '{}' execution is unavailable on this host",
                             driver.as_str()
                         )));
                     }
@@ -2428,9 +2432,13 @@ impl Orchestrator {
                 let now = now_ms();
                 let updated = tx.execute(
                     "UPDATE attempts
-                     SET launch_started_at_ms = ?1
+                     SET launch_started_at_ms = ?1, requires_session_close = ?3
                      WHERE attempt_id = ?2 AND status = 'dispatching'",
-                    params![now, dispatch.attempt_id],
+                    params![
+                        now,
+                        dispatch.attempt_id,
+                        dispatch.driver == ProviderDriver::Antigravity
+                    ],
                 )?;
                 Ok(updated > 0)
             });
@@ -2600,7 +2608,17 @@ impl Orchestrator {
                 }
                 return;
             }
-            let mcp_servers = mcp_lease.server_spec.into_iter().collect();
+            let mcp_servers = mcp_lease
+                .server_spec
+                .into_iter()
+                .map(|spec| {
+                    if dispatch.driver == ProviderDriver::Antigravity {
+                        crate::mcp::stdio_bridge(spec)
+                    } else {
+                        Ok(spec)
+                    }
+                })
+                .collect::<anyhow::Result<Vec<_>>>();
 
             let turn_req = DispatchTurnRequest {
                 attempt_id: dispatch.attempt_id.clone(),
@@ -2616,20 +2634,29 @@ impl Orchestrator {
                 prompt: dispatch.prompt.clone(),
                 launch_context,
                 resume_session: dispatch.resume_session.clone(),
-                mcp_servers,
+                mcp_servers: Vec::new(),
                 options_json: dispatch.options_json.clone(),
                 ephemeral: false,
             };
 
             let (event_tx, event_rx) = mpsc::unbounded_channel();
-            let dispatch_res = match dispatch.driver {
-                ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
-                ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
-                other => Err(anyhow::anyhow!(
-                    "provider '{}' is not enabled in Milestone 2",
-                    other.as_str()
-                )),
-            };
+            let dispatch_res = mcp_servers.and_then(|mcp_servers| {
+                let turn_req = DispatchTurnRequest {
+                    mcp_servers,
+                    ..turn_req
+                };
+                match dispatch.driver {
+                    ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
+                    ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
+                    ProviderDriver::Antigravity => {
+                        self.antigravity.dispatch_turn(turn_req, event_tx)
+                    }
+                    other => Err(anyhow::anyhow!(
+                        "provider '{}' is unavailable on this host",
+                        other.as_str()
+                    )),
+                }
+            });
 
             let handle = match dispatch_res {
                 Ok(handle) => handle,
@@ -2718,8 +2745,11 @@ impl Orchestrator {
         }
         let orchestrator = Arc::clone(self);
         tokio::spawn(async move {
-            let grace = if runtime.driver == ProviderDriver::Codex {
-                // Allow CodexAdapter's own turn/interrupt + SIGTERM + SIGKILL shutdown path to
+            let grace = if matches!(
+                runtime.driver,
+                ProviderDriver::Codex | ProviderDriver::Antigravity
+            ) {
+                // Allow the provider's protocol cancellation and process shutdown path to
                 // emit a clean terminal or StopUnconfirmed event before watchdog escalation.
                 Duration::from_millis(runtime.cancel_grace_ms.saturating_add(2_500))
             } else {
@@ -3063,7 +3093,8 @@ impl Orchestrator {
                 let still_alive = runtime
                     .process_info()
                     .is_some_and(|(pid, start)| is_attempt_process_still_alive(pid, Some(start)));
-                if still_alive
+                if dispatch.driver == ProviderDriver::Antigravity
+                    || still_alive
                     || (dispatch.driver != ProviderDriver::Scripted
                         && runtime.process_info().is_none())
                 {
@@ -3468,6 +3499,24 @@ impl Orchestrator {
                 );
             }
             return Ok(RecoveredState::Interrupted);
+        }
+
+        // Antigravity shell tools can run in a separate PTY group. The ACP
+        // process may be gone even when its session stop was unconfirmed.
+        if row.requires_session_close {
+            self.mark_attempt_uncertain_db(
+                ws_db,
+                ws_id,
+                row.task_id.as_deref(),
+                &row.conversation_id,
+                &row.request_id,
+                &row.attempt_id,
+                &row.provider_instance_id,
+                &row.cwd,
+                row.process_pid,
+                "Host restarted during Antigravity execution. Verify that Antigravity and its shell tools have stopped before resolving the attempt.",
+            )?;
+            return Ok(RecoveredState::Uncertain);
         }
 
         // Case 2: Known PID -> verify process & process group are confirmed dead.
@@ -3937,9 +3986,9 @@ impl Orchestrator {
                     &routing_ov,
                 )?;
                 let driver = provider_kind_to_driver(resolved_instance.provider)?;
-                if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                if !execution_supported(driver) {
                     return Err(HostError::Unimplemented(format!(
-                        "provider '{}' execution is scheduled for Milestone 3",
+                        "provider '{}' execution is unavailable on this host",
                         driver.as_str()
                     )));
                 }
@@ -5596,9 +5645,10 @@ impl Orchestrator {
                         LockInspection::Free => {}
                     }
 
-                    if driver == Some(ProviderDriver::Codex) {
+                    if matches!(driver, Some(ProviderDriver::Codex | ProviderDriver::Antigravity)) {
+                        let name = if driver == Some(ProviderDriver::Codex) { "Codex" } else { "Antigravity" };
                         return Err(HostError::FailedPrecondition(format!(
-                            "Codex enforces immutable per-turn Seatbelt writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
+                            "{name} enforces immutable per-turn Seatbelt writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
                         )));
                     }
 
@@ -6006,9 +6056,9 @@ impl Orchestrator {
                         let resolved_instance =
                             resolve_child_provider_instance(&profile, &raw_pi, "", &routing_ov)?;
                         let driver = provider_kind_to_driver(resolved_instance.provider)?;
-                        if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                        if !execution_supported(driver) {
                             return Err(HostError::Unimplemented(format!(
-                                "provider '{}' execution is scheduled for Milestone 3",
+                                "provider '{}' execution is unavailable on this host",
                                 driver.as_str()
                             )));
                         }
@@ -7034,12 +7084,12 @@ impl Orchestrator {
                                 return Err(err);
                             }
                         };
-                        if !matches!(driver, ProviderDriver::Scripted | ProviderDriver::Codex) {
+                        if !execution_supported(driver) {
                             for (prev_path, prev_ref) in &created_review_refs {
                                 let _ = delete_review_ref(prev_path, prev_ref);
                             }
                             return Err(HostError::Unimplemented(format!(
-                                "provider '{}' execution is scheduled for Milestone 3",
+                                "provider '{}' execution is unavailable on this host",
                                 driver.as_str()
                             )));
                         }
@@ -7435,7 +7485,7 @@ fn admit_conversation_locked(
     let driver = provider_kind_to_driver(instance.provider)?;
     let account = build_profile_account(profile, instance, driver);
     let approval_policy = resolve_approval_policy(&candidate.options_json, instance);
-    let network_access = resolve_network_access(&candidate.options_json, instance);
+    let network_access = resolve_network_access(&candidate.options_json, instance, driver);
     let cancel_grace_ms = resolve_cancel_grace_ms(&candidate.options_json, driver);
 
     let ws_dir = ws_db.workspace_dir().to_path_buf();
@@ -7452,6 +7502,7 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &canonical_cwd,
                 &candidate.request_id,
+                driver == ProviderDriver::Antigravity,
             )
         })?;
 
@@ -7740,7 +7791,11 @@ fn admit_conversation_locked(
                     }
                 };
                 let scratch_path = scratch_guard.as_ref().map(|s| s.path().to_path_buf());
-                let mut writable_roots = vec![canonical_snapshot_dir.clone()];
+                let mut writable_roots = if driver == ProviderDriver::Antigravity {
+                    specs.iter().map(|repo| canonical_snapshot_dir.join(&repo.repo_name)).collect()
+                } else {
+                    vec![canonical_snapshot_dir.clone()]
+                };
                 if let Some(scratch) = &scratch_path {
                     let canonical_scratch =
                         std::fs::canonicalize(scratch).unwrap_or_else(|_| scratch.clone());
@@ -7762,6 +7817,7 @@ fn admit_conversation_locked(
                         &candidate.provider_instance_id,
                         &canonical_snapshot_dir,
                         &candidate.request_id,
+                driver == ProviderDriver::Antigravity,
                     )
                 })?;
 
@@ -8106,6 +8162,7 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &layout.cwd,
                 &candidate.request_id,
+                driver == ProviderDriver::Antigravity,
             )
         })?;
 
@@ -8911,13 +8968,15 @@ struct InFlightAttemptRow {
     conversation_id: String,
     task_id: Option<String>,
     provider_instance_id: String,
+    requires_session_close: bool,
 }
 
 fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>, HostError> {
     let mut stmt = conn.prepare(
         "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
                 a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id
+                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id,
+                a.requires_session_close
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -8939,6 +8998,7 @@ fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>
                 conversation_id: r.get(9)?,
                 task_id: r.get(10)?,
                 provider_instance_id: r.get(11)?,
+                requires_session_close: r.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -8952,7 +9012,8 @@ fn load_attempt_execution_meta(
     conn.query_row(
         "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
                 a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id
+                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id,
+                a.requires_session_close
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -8972,6 +9033,7 @@ fn load_attempt_execution_meta(
                 conversation_id: r.get(9)?,
                 task_id: r.get(10)?,
                 provider_instance_id: r.get(11)?,
+                requires_session_close: r.get(12)?,
             })
         },
     )
@@ -9019,6 +9081,7 @@ fn load_session_and_handoff(
     provider_instance_id: &str,
     target_cwd: &Path,
     current_request_id: &str,
+    include_fallback: bool,
 ) -> Result<(Option<NativeSessionRecord>, Option<String>), HostError> {
     let mut stmt = conn.prepare(
         "SELECT native_session_id, conversation_id, provider_instance_id,
@@ -9066,7 +9129,7 @@ fn load_session_and_handoff(
     )
     .filter(|session| session.coverage_item_seq >= latest_prior_seq)
     .cloned();
-    if matched.is_some() {
+    if matched.is_some() && !include_fallback {
         return Ok((matched, None));
     }
 
@@ -9103,7 +9166,7 @@ fn load_session_and_handoff(
     raw_items.reverse();
 
     if raw_items.is_empty() {
-        return Ok((None, None));
+        return Ok((matched, None));
     }
 
     let mut handoff = String::new();
@@ -9115,7 +9178,7 @@ fn load_session_and_handoff(
         handoff.push_str(&entry);
     }
     let handoff = (!handoff.trim().is_empty()).then_some(handoff);
-    Ok((None, handoff))
+    Ok((matched, handoff))
 }
 
 fn upsert_native_session_in_tx(
@@ -9352,7 +9415,19 @@ fn resolve_approval_policy(options_json: &str, instance: &ProviderInstance) -> A
     ApprovalPolicy::OnRequest
 }
 
-fn resolve_network_access(options_json: &str, instance: &ProviderInstance) -> bool {
+fn execution_supported(driver: ProviderDriver) -> bool {
+    match driver {
+        ProviderDriver::Codex | ProviderDriver::Scripted => true,
+        ProviderDriver::Antigravity => cfg!(target_os = "macos"),
+        ProviderDriver::Claude => false,
+    }
+}
+
+fn resolve_network_access(
+    options_json: &str,
+    instance: &ProviderInstance,
+    driver: ProviderDriver,
+) -> bool {
     if let Ok(val) = serde_json::from_str::<Value>(options_json)
         && let Some(flag) = val.get("network_access").and_then(Value::as_bool)
     {
@@ -9363,7 +9438,7 @@ fn resolve_network_access(options_json: &str, instance: &ProviderInstance) -> bo
     {
         return flag;
     }
-    false
+    driver == ProviderDriver::Antigravity
 }
 
 fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
@@ -9381,6 +9456,7 @@ fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
     }
     match driver {
         ProviderDriver::Scripted => DEFAULT_SCRIPTED_CANCEL_GRACE_MS,
+        ProviderDriver::Antigravity => DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS,
         _ => DEFAULT_CODEX_CANCEL_GRACE_MS,
     }
 }

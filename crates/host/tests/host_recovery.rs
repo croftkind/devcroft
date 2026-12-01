@@ -4170,6 +4170,26 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                  VALUES ('att-ckpt-fail', ?1, ?2, ?3, ?4, ?5, 1)",
                 rusqlite::params![api_id, format!("tasks/{t4_id}/repos/api"), cp_t4.before_ref, cp_t4.before_oid, cp_t4.before_head_oid],
             )?;
+            // The ACP leader exited, but the interrupted session never confirmed its PTY stopped.
+            tx.execute(
+                "INSERT INTO conversations (conversation_id, kind, task_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                 VALUES ('conv-t4-acp', 'task_child', ?1, ?2, 'ACP child', ?3, 1, 1)",
+                rusqlite::params![t4_id, t4_conv, scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                 VALUES ('wr-acp-stop', 'cmd-wr-acp-stop', 'conv-t4-acp', 'user', ?1, 'm', 'p', 'running', 1, 1)",
+                rusqlite::params![scripted_pi],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, launch_started_at_ms, requires_session_close, created_at_ms)
+                 VALUES ('att-acp-stop', 'wr-acp-stop', 1, 'running', ?1, '[\"client\"]', ?2, 1, 2, 1, 1, 1)",
+                rusqlite::params![t4_api.with_file_name("client").to_string_lossy(), dead_pid],
+            )?;
+            tx.execute(
+                "UPDATE task_repos SET write_lock_attempt_id = 'att-acp-stop' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![t4_id, client_id],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -4324,6 +4344,17 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
         })
         .unwrap();
     assert_eq!(s4.attempts[0].status, AttemptStatus::Uncertain as i32);
+    let acp = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws_id.clone(),
+            conversation_id: "conv-t4-acp".into(),
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(acp.attempts[0].status, AttemptStatus::Uncertain as i32);
+    assert!(acp.attempts[0].error_message.contains("shell tools"));
     let t4_state = harness
         .workspaces
         .get_task(&GetTaskRequest {
@@ -4331,6 +4362,15 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
             task_id: t4_id,
         })
         .unwrap();
+    assert_eq!(
+        t4_state
+            .repos
+            .iter()
+            .find(|r| r.repo_name == "client")
+            .unwrap()
+            .write_lock_attempt_id,
+        "att-acp-stop"
+    );
     assert_eq!(
         t4_state
             .repos

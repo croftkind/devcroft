@@ -1,4 +1,4 @@
-import { Text, View, effect, signal, windowSize } from "nsh";
+import { Scroll, Text, View, effect, signal, windowSize } from "nsh";
 import { Button, Input, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { Icon, StatusDot } from "./workspaceUI";
@@ -146,7 +146,12 @@ export function WorkspaceModelPicker(props: {
               />
             </View>
           </View>
-          <View class="gap-1 p-1.5">
+          <Scroll
+            accessibilityLabel="Available models"
+            class="min-h-0 shrink"
+            contentClass="gap-1 p-1.5"
+            style={{ maxHeight: Math.min(440, windowSize().height - 120) }}
+          >
             {() => visibleInstances().length > 0 ? visibleInstances().map(({ inst, meta, cacheEntry, models }) => (
               <View class="gap-0.5">
                 <View class="flex-row items-center gap-1 px-2 py-1">
@@ -156,7 +161,7 @@ export function WorkspaceModelPicker(props: {
                   </Text>
                   {cacheEntry?.status === "loading" ? (
                     <Text class="font-mono text-[9px] text-[#8ab4fb]">Loading…</Text>
-                  ) : inst.provider === "codex" ? (
+                  ) : inst.provider === "codex" || inst.provider === "antigravity" ? (
                     <Button
                       accessibilityLabel={`Refresh ${inst.displayName || meta.label} models`}
                       onPress={() => void ensureModelsLoadedForInstance(inst, true)}
@@ -215,7 +220,7 @@ export function WorkspaceModelPicker(props: {
                 })}
               </View>
             )) : <Text class="px-2 py-1.5 text-[12px] text-[#a1a1ad]">No matching models</Text>}
-          </View>
+          </Scroll>
         </View>
       </Popover>
 

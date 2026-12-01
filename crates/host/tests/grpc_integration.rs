@@ -35,6 +35,222 @@ use uuid::Uuid;
 
 const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires DEVCROFT_TEST_AGY_HOME signed in to Antigravity"]
+async fn antigravity_live_subset_turn() {
+    use devcroft_next_protocol::v1::ConversationSnapshot;
+
+    let account = std::env::var("DEVCROFT_TEST_AGY_HOME").expect("signed-in Antigravity HOME");
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
+    let (child, client) = fixture.start_and_connect().await;
+    let _child = ChildGuard(Some(child));
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "agy-profile".into(),
+            name: "Antigravity fixture".into(),
+            git_author_name: "Fixture".into(),
+            git_author_email: "fixture@example.com".into(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider: ProviderKind::Antigravity as i32,
+                display_name: "Antigravity Personal".into(),
+                home_dir: account,
+                shared_default_account: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let provider = profile.provider_instances[0].provider_instance_id.clone();
+    assert!(!profile.provider_instances[0].shared_default_account);
+    let catalog = client
+        .profile_service()
+        .list_provider_models(ListProviderModelsRequest {
+            provider_instance_id: provider.clone(),
+            force_refresh: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(catalog.live, "model discovery: {}", catalog.note);
+    assert_eq!(
+        catalog
+            .models
+            .iter()
+            .filter(|model| model.is_default)
+            .count(),
+        1
+    );
+    let alternate = catalog
+        .models
+        .iter()
+        .find(|model| !model.is_default && model.slug == "gemini-4-carbon")
+        .or_else(|| catalog.models.iter().find(|model| !model.is_default))
+        .expect("Antigravity should report an alternative to the default model");
+    if let Some(orchestrator) = catalog
+        .models
+        .iter()
+        .find(|model| model.slug == "gemini-pro-orchestrator-neon")
+    {
+        assert!(orchestrator.supported_efforts.is_empty());
+        assert!(orchestrator.default_effort.is_empty());
+    }
+    let workspace = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "agy-workspace".into(),
+            profile_id: profile.profile_id,
+            name: "Antigravity integration".into(),
+            clone_urls: source_paths,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let task = client
+        .workspace_service()
+        .create_task(CreateTaskRequest {
+            command_id: "agy-task".into(),
+            workspace_id: workspace.clone(),
+            title: "Antigravity subset integration".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let task_id = task.summary.unwrap().task_id;
+    let conversation = client
+        .thread_service()
+        .create_conversation(CreateConversationRequest {
+            command_id: "agy-conversation".into(),
+            workspace_id: workspace.clone(),
+            task_id: task_id.clone(),
+            parent_conversation_id: task.main_conversation_id,
+            kind: ConversationKind::TaskChild as i32,
+            provider_instance_id: provider.clone(),
+            title: "Antigravity api child".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let mut threads = client.thread_service();
+    let root = fixture
+        .root
+        .join("workspaces")
+        .join(&workspace)
+        .join("tasks")
+        .join(task_id)
+        .join("repos")
+        .canonicalize()
+        .unwrap();
+    let shared_readme = root.join("shared/README.md");
+    let mut snapshots = Vec::<ConversationSnapshot>::new();
+    for (index, prompt) in [
+        "This is a disposable Devcroft integration test using seeded repos only. Call the Devcroft query_repo_index tool. Then use one shell tool call with exactly this command: printf '%s\\n' devcroft-agy-fixture > AGY_INTEGRATION.txt. Read ../shared/README.md and report its contents, the repos returned by the Devcroft tool, and the memory token apricot-275. Finish without any other writes.",
+        "Report the memory token from the preceding turn and the relative path of the file you wrote. Do not call any tools or write anything.",
+    ].into_iter().enumerate() {
+        let attempt = threads
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: format!("agy-turn-{index}"),
+                workspace_id: workspace.clone(),
+                conversation_id: conversation.clone(),
+                provider_instance_id: provider.clone(),
+                model: if index == 1 { alternate.slug.clone() } else { String::new() },
+                effort: if index == 1 { alternate.default_effort.clone() } else { "low".into() },
+                prompt: prompt.into(),
+                target_repos: vec!["api".into()],
+                anchors_json: "[]".into(),
+                options_json: "{}".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .attempt
+            .expect("api attempt admitted");
+        let deadline = Instant::now() + Duration::from_secs(160);
+        loop {
+            let snapshot = threads
+                .get_conversation(GetConversationRequest {
+                    workspace_id: workspace.clone(),
+                    conversation_id: conversation.clone(),
+                    limit: 80,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner();
+            for request in &snapshot.pending_requests {
+                let command = request.detail.trim();
+                let permitted = command == "printf '%s\\n' devcroft-agy-fixture > AGY_INTEGRATION.txt"
+                    || command == "cat ../shared/README.md"
+                    || (request.title == "File ../shared/README.md" && Path::new(command) == shared_readme)
+                    || request.title.to_ascii_lowercase().contains("query_repo_index");
+                assert!(permitted, "unexpected ACP request: {} ({command})", request.title);
+                threads
+                    .answer_request(AnswerRequestRequest {
+                        command_id: format!("agy-answer-{}", request.runtime_request_id),
+                        workspace_id: workspace.clone(),
+                        runtime_request_id: request.runtime_request_id.clone(),
+                        decision: "allow".into(),
+                        answer_json: "{}".into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+            }
+            let status = snapshot.attempts.iter().find(|a| a.attempt_id == attempt.attempt_id)
+                .map(|a| AttemptStatus::try_from(a.status).unwrap()).unwrap();
+            match status {
+                AttemptStatus::Completed => {
+                    snapshots.push(snapshot);
+                    break;
+                }
+                AttemptStatus::Failed | AttemptStatus::Cancelled | AttemptStatus::Interrupted | AttemptStatus::Uncertain =>
+                    panic!("Antigravity turn {index} ended {status:?}: {:?}", snapshot.items.iter().rev().take(6).collect::<Vec<_>>()),
+                _ => {}
+            }
+            assert!(Instant::now() < deadline, "Antigravity turn {index} timed out");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let file = fs::read_to_string(root.join("api/AGY_INTEGRATION.txt")).unwrap_or_else(|err| {
+        panic!(
+            "expected api write: {err}; events: {:?}",
+            snapshots[0].items
+        )
+    });
+    assert_eq!(file, "devcroft-agy-fixture\n");
+    assert!(!root.join("web/AGY_INTEGRATION.txt").exists());
+    let first_turn = format!("{:?}", snapshots[0].items);
+    assert!(first_turn.contains("query_repo_index") && first_turn.contains("# shared"));
+    let last_item = format!("{:?}", snapshots[1].items.last().unwrap());
+    assert!(last_item.contains("apricot-275"), "{last_item}");
+    let sessions: Vec<_> = snapshots[1]
+        .attempts
+        .iter()
+        .map(|attempt| &attempt.native_conversation_id)
+        .collect();
+    assert_eq!(sessions.len(), 2);
+    assert!(!sessions[0].is_empty());
+    assert_eq!(
+        sessions[0], sessions[1],
+        "expected native ACP session reuse"
+    );
+}
+
 struct GrpcFixture {
     _temp: tempfile::TempDir,
     home: PathBuf,

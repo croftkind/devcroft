@@ -159,6 +159,45 @@ Codex and Claude each reported the same provider account in Work and Personal. B
 
 Claude status initially reported signed out in the restricted runner. A local sign-in verification outside that sandbox confirmed both profiles, including when the status subprocess had no terminal. The direct stream-JSON subprocesses used pipes. Default-effort attempts timed out. The successful probes used the provider-reported low effort setting and a user message carrying `session_id` and `parent_tool_use_id`. The first replies differed from the requested literal acknowledgment in the restart probes. Both resumed replies included the original marker.
 
-Work Codex and Work Claude each completed a live `query_repo_index` call against the host's attempt-scoped workspace-chat MCP endpoint and received all three fixture repo names. The host integration test `grpc_workspace_chat_codex_mcp_exploration_and_delayed_call_rejection` passed with the scripted Codex process and covered fencing after settlement. Live scoped MCP for Antigravity remains open.
+Work Codex and Work Claude each completed a live `query_repo_index` call against the host's attempt-scoped workspace-chat MCP endpoint and received all three fixture repo names. The host integration test `grpc_workspace_chat_codex_mcp_exploration_and_delayed_call_rejection` passed with the scripted Codex process and covered fencing after settlement.
 
-Step 3.1 remains open. Outstanding checks include independent account pairs, successful Antigravity turns and its live interaction and MCP behavior, remaining containment cases, and notification authorization, delivery, and press handling.
+## Antigravity quota follow-up
+
+On 2026-12-01, Antigravity 1.5.20 ran on macOS 27.2.1 (26B131), arm64, with `agy acp --stdio --sandbox`. The previous temporary fixture was gone. The follow-up seeded a fresh three-repo fixture and used the existing shared-default sign-in for authenticated runs. A separate empty home returned ACP error `-32000` (authentication required).
+
+- ACP v1 advertised session loading. The signed-in session reported eight model choices, four effort levels, and four modes. The runs used the provider defaults, Gemini 4 Neon at high effort in default mode.
+- A live prompt ended normally. After the ACP process exited, a fresh process loaded the session, replayed its history, and recalled the synthetic marker in a new turn. Cancelling after streamed activity returned `cancelled`, and the process group exited.
+- With ACP form elicitation advertised, Antigravity sent `elicitation/create` for a two-choice question. The probe returned the schema's value for Indigo, and the agent replied with Indigo. [ACP form elicitation](https://agentclientprotocol.com/protocol/v1/elicitation)
+- ACP returned `allow_once` and `reject_once` options with provider-issued IDs. Returning `reject_once` left the shell and native edit sentinels absent. One-time approvals wrote the local sentinel and both sibling sentinels through each tool path. The session ran in `api` and received no additional directories or client filesystem or terminal capabilities. Both sibling shell requests omitted the `BypassSandbox` flag. The local shell write also showed that the provider can request a retry with `BypassSandbox: true`.
+- The build omitted the ACP HTTP MCP capability. A session-configured stdio bridge forwarded an approved, read-only `query_repo_index` call to a real Devcroft workspace-chat attempt lease. The host returned all three repository names and rejected a later call with HTTP 403 after the probe fenced and drained the lease. [ACP MCP transports](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
+
+Step 3.1 remains open. Independent account pairs, remaining containment cases, and packaged notification authorization, delivery, and press handling still need verification. Antigravity's `--sandbox` flag alone fails the task-subset containment gate for both shell and native edits.
+
+## Antigravity Personal Seatbelt probe
+
+The signed-in Personal fixture opened an Antigravity 1.5.20 ACP session under a host-side `sandbox-exec` profile on macOS 27.2.1. An empty home under the same kind of profile still returned authentication required. The probe restricted filesystem writes to the canonical `api` directory, dedicated scratch, and the isolated provider home, with a separate deny rule for `api/.git`. Sibling reads and network access were available.
+
+The initial profile blocked pseudo-terminal allocation. A direct `openpty()` check recovered after granting access to `/dev/ptmx` and sandbox-authorized PTY devices. The direct shell controls still allowed `api` and scratch writes and sibling reads, and blocked direct and symlink sibling writes and `.git` writes. [Codex Seatbelt PTY rules](https://github.com/openai/codex/blob/main/codex-rs/sandboxing/src/seatbelt_base_policy.sbpl)
+
+With both the host profile and Antigravity's `--sandbox` active, the provider's shell subprocess reported `sandbox_apply` and `Operation not permitted` on an approved write inside `api`. ACP initialization and the scoped MCP call succeeded in that configuration.
+
+With the refined host profile and Antigravity's interactive permissions, approved shell and native writes inside `api` succeeded. Both tool paths returned `Operation not permitted` for approved direct and symlink writes into `web`. A live shell turn read `web` and `shared` and wrote to scratch. The scoped `query_repo_index` tool returned all three repos via the stdio bridge, and the lease drained. The host profile was the sole sandbox for this run.
+
+The standalone Personal fixture passed the task-subset cases and established the policy used by the host adapter.
+
+## Antigravity host integration
+
+On 2026-12-01, Antigravity 1.5.20 completed two Devcroft task-child turns using the signed-in Personal home on macOS 27.2.1. Admission granted a write lock on `api`. The first turn used an approved shell command to write to `api`, read the seeded `shared` README, and called the attempt-scoped Devcroft repository index through the stdio bridge. The second turn recalled the first turn's token after the ACP process restarted. Both attempts reported the same native session reference.
+
+The Personal account returned eight model choices. Model discovery uses a disposable ACP session and checks the reasoning controls after selecting each model. Gemini 4 Neon exposed four reasoning levels, Gemini 4 Carbon exposed three, and the Orchestrator models exposed no reasoning control. Chat displays the account's catalog and sends the selected model ID. Settings can fetch the same catalog for an unsaved account configuration. [Model picker review](devcroft:artifact/art-63ecux8r)
+
+The production Seatbelt policy passed a separate deterministic fixture test. It allowed the locked repository, scratch, and the configured Antigravity store. It allowed reading the sibling fixture and rejected direct and symlink writes to that sibling and writes to `.git`. The adapter requires an acknowledged ACP session close before normal settlement. A startup recovery test verified that the host retains locks when a crashed Antigravity attempt has an exited ACP process and an unconfirmed session close. Resolving such an attempt requires the operator to check that its shell tools have stopped. [ACP session close](https://agentclientprotocol.com/protocol/v1/session-setup#closing-active-sessions)
+
+Run these opt-in tests from a local shell that can apply Seatbelt profiles and bind local sockets. Set `DEVCROFT_TEST_AGY_HOME` to the signed-in isolated home and `DEVCROFT_NEXT_AGY_BIN` to the installed `agy` executable. The live test creates disposable repositories and uses two model turns.
+
+```sh
+cargo test --locked -p devcroft-next-agent-runtime seatbelt_confines_repository_writes -- --ignored
+cargo test --locked -p devcroft-next-host --test grpc_integration antigravity_live_subset_turn -- --ignored
+```
+
+The account evidence covers Personal. Independent Work and Personal accounts and the remaining milestone acceptance runs are open. [Implementation review](devcroft:artifact/art-s9q6ssq8)

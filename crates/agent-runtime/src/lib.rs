@@ -1,4 +1,5 @@
 pub mod accounts;
+mod antigravity;
 pub mod codex;
 pub mod context;
 pub mod layout;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use accounts::{ProfileAccountConfig, ProviderDriver, ScrubbedEnv};
+pub use antigravity::AntigravityAdapter;
 pub use codex::{CodexAdapter, build_codex_sandbox_policy};
 pub use context::{
     ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,

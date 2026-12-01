@@ -153,8 +153,7 @@ export function fallbackModelsForProviderKind(kind: string): ModelOption[] {
           provider: "antigravity",
           description: "Uses the active default model configured in Antigravity",
           isDefault: true,
-          defaultEffort: "high",
-          efforts: FALLBACK_GENERAL_EFFORTS,
+          efforts: [FIXED_EFFORT],
         },
       ];
     default:
@@ -420,7 +419,7 @@ export function findModelOption(
       label: trimmed,
       provider: kind,
       efforts:
-        kind === "scripted"
+        kind === "scripted" || kind === "antigravity"
           ? [FIXED_EFFORT]
           : kind === "codex"
             ? FALLBACK_CODEX_EFFORTS

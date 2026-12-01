@@ -1,12 +1,13 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use devcroft_next_agent_runtime::{
-    CodexAdapter, ProfileAccountConfig, ProviderDriver, ProviderModelInfo as RuntimeModelInfo,
+    AntigravityAdapter, CodexAdapter, ProfileAccountConfig, ProviderDriver,
+    ProviderModelInfo as RuntimeModelInfo,
 };
 use devcroft_next_protocol::v1::{
     DeleteProfileRequest, DeleteProfileResponse, ListProviderModelsRequest,
@@ -35,6 +36,7 @@ struct ModelCacheKey {
     home_dir: String,
     app_data_dir: String,
     shared_default_account: bool,
+    config_json: Option<String>,
 }
 
 #[derive(Default)]
@@ -480,12 +482,23 @@ impl ProfileManager {
             };
 
         match provider_kind {
-            ProviderKind::Codex => {
+            ProviderKind::Codex | ProviderKind::Antigravity => {
+                let driver = if provider_kind == ProviderKind::Antigravity {
+                    ProviderDriver::Antigravity
+                } else {
+                    ProviderDriver::Codex
+                };
+                let mut account = ProfileAccountConfig::for_driver(driver);
+                account.home_dir = (!home_dir.is_empty()).then(|| PathBuf::from(&home_dir));
+                account.app_data_dir = (!app_data_dir.is_empty()).then(|| app_data_dir.clone());
+                account.shared_default_account = shared_default_account;
+                account.config_json = config_json.clone();
                 let cache_key = ModelCacheKey {
                     provider: provider_kind as i32,
-                    home_dir: home_dir.clone(),
-                    app_data_dir: app_data_dir.clone(),
+                    home_dir,
+                    app_data_dir,
                     shared_default_account,
+                    config_json,
                 };
                 let request_gen = {
                     let mut guard = self.model_cache.lock().expect("model cache lock");
@@ -508,14 +521,14 @@ impl ProfileManager {
                     request_gen
                 };
 
-                let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
-                if !home_dir.is_empty() {
-                    account.home_dir = Some(PathBuf::from(&home_dir));
-                }
-                account.shared_default_account = shared_default_account;
-                account.config_json = config_json;
-
-                match CodexAdapter::new().list_models(&account).await {
+                let models = if driver == ProviderDriver::Antigravity {
+                    AntigravityAdapter::new(self.workspaces.data_root().to_path_buf())
+                        .list_models(&account)
+                        .await
+                } else {
+                    CodexAdapter::new().list_models(&account).await
+                };
+                match models {
                     Ok(models) => {
                         let proto_models: Vec<ProviderModelInfo> =
                             models.into_iter().map(runtime_model_to_proto).collect();
@@ -562,12 +575,6 @@ impl ProfileManager {
                 models: Vec::new(),
                 live: false,
                 note: "Live Claude model discovery is scheduled for Milestone 3.".to_owned(),
-            }),
-            ProviderKind::Antigravity => Ok(ListProviderModelsResponse {
-                provider: provider_kind as i32,
-                models: Vec::new(),
-                live: false,
-                note: "Live Antigravity model discovery is scheduled for Milestone 3.".to_owned(),
             }),
             ProviderKind::Unspecified => Err(HostError::InvalidArgument(
                 "provider is required".to_owned(),
@@ -637,14 +644,9 @@ fn validate_provider_instances(
             )));
         }
         let app_data_dir = input.app_data_dir.trim().to_owned();
-        if provider_kind == ProviderKind::Antigravity
-            && !app_data_dir.is_empty()
-            && Path::new(&app_data_dir).is_absolute()
-        {
-            return Err(HostError::InvalidArgument(
-                "Antigravity app_data_dir must be a relative directory name, not an absolute path"
-                    .to_owned(),
-            ));
+        if provider_kind == ProviderKind::Antigravity && !app_data_dir.is_empty() {
+            AntigravityAdapter::validate_app_data_dir(&app_data_dir)
+                .map_err(|err| HostError::InvalidArgument(err.to_string()))?;
         }
         let config_json = if input.config_json.trim().is_empty() {
             "{}".to_owned()
@@ -660,13 +662,16 @@ fn validate_provider_instances(
             }
             parsed.to_string()
         };
+        let home_dir = input.home_dir.trim().to_owned();
+        let shared_default_account = input.shared_default_account
+            && (provider_kind != ProviderKind::Antigravity || home_dir.is_empty());
         out.push(ValidatedInstance {
             provider_instance_id: instance_id,
             provider_db,
             display_name,
-            home_dir: input.home_dir.trim().to_owned(),
+            home_dir,
             app_data_dir,
-            shared_default_account: input.shared_default_account,
+            shared_default_account,
             default_model: input.default_model.trim().to_owned(),
             default_effort: input.default_effort.trim().to_owned(),
             config_json,

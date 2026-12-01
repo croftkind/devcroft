@@ -22,13 +22,10 @@ impl TaskExecutionLayout {
     /// `task_child`) according to the threading & Seatbelt enforcement contract:
     ///
     /// - `locked_repos = []` -> `ReadOnly` at `<task-root>/repos`.
-    /// - `locked_repos` is a strict subset of task repos on Codex -> `WorkspaceWrite` with
-    ///   `cwd = <task-root>/repos/<first-locked-repo>`, remaining locked repos + scratch temp dir
-    ///   in `writable_roots`, and `task_repos_root = <task-root>/repos` exposed via
-    ///   `DEVCROFT_TASK_ROOT` so Seatbelt permits sibling reads while blocking writes outside the
-    ///   locked repos.
-    /// - `locked_repos` covers all task repos -> `WorkspaceWrite` at `<task-root>/repos` + scratch
-    ///   temp dir.
+    /// - Codex and Antigravity run a subset turn from the first locked repository.
+    ///   The task root is exposed via `DEVCROFT_TASK_ROOT` for reading sibling repositories.
+    /// - All-repo turns run from the task root. Antigravity still grants each locked
+    ///   repository separately so its Seatbelt policy can protect each `.git` path.
     pub fn resolve(
         provider: ProviderDriver,
         task_repos_root: &Path,
@@ -97,8 +94,14 @@ impl TaskExecutionLayout {
             validated_locked_dirs.push(resolve_validated_repo_dir(&canonical_root, repo)?);
         }
 
-        if is_subset_lock && provider == ProviderDriver::Codex {
-            let first_repo_dir = validated_locked_dirs[0].clone();
+        if provider == ProviderDriver::Antigravity
+            || is_subset_lock && provider == ProviderDriver::Codex
+        {
+            let effective_cwd = if is_subset_lock {
+                validated_locked_dirs[0].clone()
+            } else {
+                canonical_root.clone()
+            };
             let mut writable_roots = Vec::with_capacity(validated_locked_dirs.len() + 1);
             for repo_dir in validated_locked_dirs {
                 if !writable_roots.contains(&repo_dir) {
@@ -111,7 +114,7 @@ impl TaskExecutionLayout {
                 writable_roots.push(scratch);
             }
             return Ok(Self {
-                cwd: first_repo_dir,
+                cwd: effective_cwd,
                 task_repos_root: canonical_root,
                 sandbox: SandboxMode::WorkspaceWrite {
                     writable_roots,
@@ -119,7 +122,7 @@ impl TaskExecutionLayout {
                 },
                 locked_repos: locked,
                 read_only_sibling_repos: read_only_siblings,
-                is_subset_lock: true,
+                is_subset_lock,
             });
         }
 

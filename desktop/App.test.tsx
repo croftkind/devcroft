@@ -975,6 +975,9 @@ function buildNativeMocks(state: MockState) {
         delegations: [],
       };
       state.conversations[convId] = snap;
+      if (kind === "workspace_chat") {
+        state.workspaces.find((ws) => ws.summary.workspaceId === wsId)?.workspaceChats.push(snap.summary);
+      }
       if (kind === "task_child" && taskId && state.tasks[taskId]) {
         state.tasks[taskId].childConversations = [...state.tasks[taskId].childConversations, snap.summary];
       }
@@ -2704,12 +2707,6 @@ test("keeps an artifact selection scoped to its revision and retries the first c
         : { artifact: second, rev, content: secondBody, assetPaths: [] },
   };
 
-  const create = mocks["ThreadHost.createConversation"];
-  mocks["ThreadHost.createConversation"] = async (...args: unknown[]) => {
-    const snapshot = await create(...args) as ConversationSnapshotDto;
-    state.workspaces[0].workspaceChats.push(snapshot.summary);
-    return snapshot;
-  };
   const enqueue = mocks["ThreadHost.enqueueWork"];
   let fail = true;
   mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
@@ -3016,6 +3013,75 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("Where should rate limiting live?");
   await app.press("label:Back to chat");
   expect(app.value("label:Message")).toBe("Chat draft");
+});
+
+test("new workspace chat can send a selected live Antigravity model", async () => {
+  const state = createFixtureState();
+  state.profiles[0].providerInstances.push({
+    ...state.profiles[0].providerInstances[0],
+    providerInstanceId: "pi-antigravity-1",
+    provider: "antigravity",
+    displayName: "Antigravity Personal",
+    homeDir: "/tmp/antigravity-personal",
+    defaultModel: "",
+    defaultEffort: "",
+  });
+  const mocks = buildNativeMocks(state);
+  const listModels = mocks["HostBridge.listProviderModels"];
+  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
+    if (args[1] !== "antigravity") return listModels(...args);
+    expect(args[0]).toBe("pi-antigravity-1");
+    return {
+      provider: "antigravity",
+      live: true,
+      note: "",
+      models: [
+        { slug: "gemini-4-neon", displayName: "Gemini 4 Neon", isDefault: true, efforts: ["low", "xhigh"] },
+        { slug: "gemini-4-carbon", displayName: "Gemini 4 Carbon", isDefault: false, efforts: ["low"] },
+        { slug: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", isDefault: false, efforts: [] },
+      ].map(({ efforts, ...model }) => ({
+        ...model,
+        description: "",
+        defaultEffort: efforts[0] ?? "",
+        supportedEfforts: efforts.map((value) => ({ value, description: "" })),
+      })),
+    };
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New conversation");
+  await app.press("label:New Workspace Chat");
+  await app.waitFor("label:Workspace Chat");
+  const created = state.calls.find((call) => call.name === "ThreadHost.createConversation");
+  expect(created?.args[7]).toBe("");
+
+  await app.press("label:Model");
+  await app.waitFor("label:Gemini 4 Neon");
+  await app.waitFor("label:Gemini 4 Carbon");
+  await app.waitFor("label:Refresh Antigravity Personal models");
+  await app.press("label:Gemini 4 Carbon");
+  await app.type("label:Message", "Explore the workspace");
+  await app.press("label:Send message");
+  const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
+  expect(queued?.args[4]).toBe("pi-antigravity-1");
+  expect(queued?.args[5]).toBe("gemini-4-carbon");
+  expect(queued?.args[6]).toBe("low");
+  await app.waitFor("label:Fixed thread provider: Antigravity Personal");
+  await app.press("label:Model");
+  await app.press("label:Orchestrator (Neon)");
+  await app.waitFor("label:Reasoning effort: Fixed");
+  await app.type("label:Message", "Continue using Orchestrator");
+  await app.press("label:Send message");
+  const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")[1];
+  expect(switched?.args[4]).toBe("pi-antigravity-1");
+  expect(switched?.args[5]).toBe("gemini-pro-orchestrator-neon");
+  expect(switched?.args[6]).toBe("");
 });
 
 test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {

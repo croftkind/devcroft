@@ -13,8 +13,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
+#[cfg(test)]
+use crate::process::is_reap_confirmed;
 use crate::process::{
-    is_process_alive, is_process_group_alive, process_start_time_ms, signal_process_group,
+    is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
     terminate_process_group, terminate_remaining_process_group,
 };
 use crate::{
@@ -1716,122 +1718,6 @@ async fn drain_stderr_bounded(
     }
     let guard = buf.lock().expect("codex stderr buffer lock");
     String::from_utf8_lossy(&guard).into_owned()
-}
-
-fn is_reap_confirmed(
-    wait_result: std::result::Result<
-        std::io::Result<std::process::ExitStatus>,
-        tokio::time::error::Elapsed,
-    >,
-) -> bool {
-    matches!(wait_result, Ok(Ok(_)))
-}
-
-async fn try_reap_child(child: &mut Child, timeout: Duration) -> bool {
-    is_reap_confirmed(tokio::time::timeout(timeout, child.wait()).await)
-}
-
-/// Terminates and reaps the Codex app-server leader AND confirms every process in its process
-/// group (`-pid`) has exited before clearing `group_alive`. Returns `true` only when both leader
-/// reaping (`Ok(Ok(ExitStatus))`) and process-group exit are confirmed.
-async fn shutdown_child(
-    stdin: Option<ChildStdin>,
-    child: &mut Child,
-    pid: u32,
-    leader_reaped: &AtomicBool,
-    group_alive: &AtomicBool,
-    force: bool,
-) -> bool {
-    drop(stdin);
-    let mut reaped = leader_reaped.load(Ordering::Acquire);
-
-    if !force {
-        if !reaped && try_reap_child(child, Duration::from_millis(750)).await {
-            reaped = true;
-            leader_reaped.store(true, Ordering::Release);
-        }
-
-        if reaped && (pid == 0 || !is_process_group_alive(pid)) {
-            group_alive.store(false, Ordering::Release);
-            return true;
-        }
-
-        // Either the leader did not exit on stdin EOF, or descendant subprocesses survived leader
-        // exit in process group `-pid`. Send SIGTERM to the group first.
-        if pid != 0 {
-            signal_process_group(pid, libc::SIGTERM);
-            if !reaped {
-                unsafe {
-                    let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                }
-            }
-        }
-
-        let term_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        loop {
-            if !reaped {
-                let remaining =
-                    term_deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                if try_reap_child(child, remaining.min(Duration::from_millis(25))).await {
-                    reaped = true;
-                    leader_reaped.store(true, Ordering::Release);
-                }
-            }
-            if reaped && (pid == 0 || !is_process_group_alive(pid)) {
-                group_alive.store(false, Ordering::Release);
-                return true;
-            }
-            if tokio::time::Instant::now() >= term_deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    }
-
-    // Escalate to SIGKILL across the process group using non-blocking `start_kill` so leader
-    // termination stays strictly bounded even if the leader cannot promptly exit.
-    if !reaped {
-        if pid != 0 {
-            signal_process_group(pid, libc::SIGKILL);
-        }
-        let _ = child.start_kill();
-        if try_reap_child(child, Duration::from_millis(500)).await {
-            reaped = true;
-            leader_reaped.store(true, Ordering::Release);
-        }
-    }
-
-    let group_stopped = if pid == 0 {
-        true
-    } else if !is_process_group_alive(pid) {
-        true
-    } else if reaped {
-        tokio::task::spawn_blocking(move || {
-            terminate_remaining_process_group(pid, Duration::from_millis(1_000))
-        })
-        .await
-        .unwrap_or(false)
-    } else {
-        tokio::task::spawn_blocking(move || {
-            terminate_process_group(pid, Duration::from_millis(1_000))
-        })
-        .await
-        .unwrap_or(false)
-    };
-
-    if !reaped && try_reap_child(child, Duration::from_millis(250)).await {
-        reaped = true;
-        leader_reaped.store(true, Ordering::Release);
-    }
-
-    let confirmed = reaped && group_stopped && (pid == 0 || !is_process_group_alive(pid));
-    if confirmed {
-        group_alive.store(false, Ordering::Release);
-    }
-    confirmed
 }
 
 fn now_ms() -> i64 {

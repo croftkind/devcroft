@@ -14,6 +14,9 @@ devcroft-next-client.workspace = true
 devcroft-next-protocol.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util.workspace = true
 libc.workspace = true
 libghostty-vt.workspace = true
 portable-pty.workspace = true
