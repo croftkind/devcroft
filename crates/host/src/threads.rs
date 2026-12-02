@@ -931,6 +931,17 @@ pub(crate) fn load_workspace_conversation_snapshot(
         });
     }
 
+    let mut pending_child_stmt = conn.prepare(
+        "SELECT rr.runtime_request_id
+         FROM runtime_requests rr
+         JOIN attempts a ON a.attempt_id = rr.attempt_id
+         JOIN delegations d ON d.child_request_id = a.request_id
+         WHERE d.parent_conversation_id = ?1 AND rr.status = 'pending'",
+    )?;
+    let pending_child_request_ids = pending_child_stmt
+        .query_map(params![conversation_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+
     let mut del_stmt = conn.prepare(
         "SELECT delegation_id, task_id, parent_conversation_id, COALESCE(parent_attempt_id, ''),
                 child_conversation_id, child_request_id, batch_id, wake_parent, status,
@@ -966,6 +977,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
         work_requests,
         attempts,
         pending_requests,
+        pending_child_request_ids,
         delegations,
         artifact_publications,
     })
@@ -1104,6 +1116,7 @@ fn load_general_conversation_snapshot(
         work_requests: Vec::new(),
         attempts: Vec::new(),
         pending_requests: Vec::new(),
+        pending_child_request_ids: Vec::new(),
         delegations: Vec::new(),
         artifact_publications: Vec::new(),
     })

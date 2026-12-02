@@ -206,6 +206,7 @@ message ConversationSnapshot {
   repeated RuntimeRequestRecord pending_requests = 6;
   repeated DelegationRecord delegations = 7;
   repeated ArtifactPublication artifact_publications = 8;
+  repeated string pending_child_request_ids = 9;
 }
 
 message CleanupArtifact {

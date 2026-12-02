@@ -222,6 +222,7 @@ export type CoordinationCardData =
       type: "child_approval_needed";
       childConversationId: string;
       childTitle: string;
+      runtimeRequestId: string;
       requestKind: string;
       title: string;
       detail: string;
@@ -331,6 +332,7 @@ export function parseCoordinationCard(item: TimelineItemDto): CoordinationCardDa
         type: "child_approval_needed",
         childConversationId: asString(meta.child_conversation_id),
         childTitle: asString(meta.child_title) || "Child thread",
+        runtimeRequestId: asString(meta.runtime_request_id),
         requestKind: asString(meta.request_kind) || "permission",
         title: asString(meta.title) || "Pending approval",
         detail: asString(meta.detail) || item.content,

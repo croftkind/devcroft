@@ -313,6 +313,7 @@ function createFixtureState(): MockState {
         completedAtMs: 0,
       },
     ],
+    pendingChildRequestIds: [],
     pendingRequests: [
       {
         runtimeRequestId: "rr-perm-1",
@@ -353,6 +354,7 @@ function createFixtureState(): MockState {
     ],
     workRequests: [],
     attempts: [],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -864,6 +866,7 @@ function buildNativeMocks(state: MockState) {
         items: [],
         workRequests: [],
         attempts: [],
+        pendingChildRequestIds: [],
         pendingRequests: [],
         artifactPublications: [],
         delegations: [],
@@ -987,6 +990,7 @@ function buildNativeMocks(state: MockState) {
         items: [],
         workRequests: [],
         attempts: [],
+        pendingChildRequestIds: [],
         pendingRequests: [],
         artifactPublications: [],
         delegations: [],
@@ -1104,6 +1108,7 @@ function buildNativeMocks(state: MockState) {
             completedAtMs: 0,
           },
         ],
+        pendingChildRequestIds: [],
         pendingRequests: [],
         artifactPublications: [],
         delegations: [
@@ -1242,6 +1247,7 @@ function buildNativeMocks(state: MockState) {
             completedAtMs: 0,
           },
         ],
+        pendingChildRequestIds: [],
         pendingRequests: [],
         artifactPublications: [],
         delegations: [],
@@ -2919,6 +2925,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
     items: [{ ...main.items[0], conversationId: "conv-artifact-child", content: "Inspect the canary logs." }],
     workRequests: [],
     attempts: [],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -3665,6 +3672,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         completedAtMs: 0,
       },
     ],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -3708,6 +3716,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         completedAtMs: now - 1500,
       },
     ],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -3792,6 +3801,56 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
       (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-child-1",
     ),
   ).toBe(true);
+});
+
+test("main thread removes a granted child approval while keeping other pending requests", async () => {
+  const state = createFixtureState();
+  const main = state.conversations["conv-task-1"];
+  const approvals = [
+    { id: "rr-child-tests", detail: "Run the API test suite" },
+    { id: "rr-child-build", detail: "Run the API build" },
+  ];
+  main.pendingChildRequestIds = approvals.map(({ id }) => id);
+  for (const [index, { id, detail }] of approvals.entries()) {
+    main.items.push({
+      itemId: `item-${id}`,
+      conversationId: main.summary.conversationId,
+      itemSeq: main.items.at(-1)!.itemSeq + 1,
+      role: "system",
+      kind: "child_approval_needed",
+      content: detail,
+      anchorsJson: "[]",
+      attemptId: "",
+      metadataJson: JSON.stringify({
+        child_conversation_id: "conv-child-api",
+        child_title: "API child",
+        runtime_request_id: id,
+      }),
+      createdAtMs: Date.now() + index,
+    });
+  }
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Pending approval — Run the API test suite");
+  await app.waitFor("Pending approval — Run the API build");
+
+  main.pendingChildRequestIds = ["rr-child-build"];
+  await app.host.send("devcroft:event", {
+    seq: 42,
+    scope: "conversation:conv-child-api",
+    kind: "runtime_request_answered",
+    payloadJson: JSON.stringify({ conversation_id: "conv-child-api", runtime_request_id: "rr-child-tests", decision: "allow" }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("Pending approval — Run the API test suite", { state: "gone" });
+  expect(app.shows("Pending approval — Run the API build")).toBe(true);
 });
 
 test("Slice 2: launches new cross-provider child thread and independent review via StartReviewDialog", async () => {
@@ -3892,6 +3951,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     items: [],
     workRequests: [],
     attempts: [],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -3979,6 +4039,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     ],
     workRequests: [],
     attempts: [],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -4115,6 +4176,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
         completedAtMs: now - 1000,
       },
     ],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],
@@ -4239,6 +4301,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     items: [],
     workRequests: [],
     attempts: [],
+    pendingChildRequestIds: [],
     pendingRequests: [],
     artifactPublications: [],
     delegations: [],

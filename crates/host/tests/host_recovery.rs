@@ -11740,6 +11740,9 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         })
         .unwrap();
     assert_eq!(main_during.work_requests.len(), 1);
+    assert_eq!(main_during.pending_child_request_ids.len(), 2);
+    assert!(main_during.pending_child_request_ids.contains(&rr_a_id));
+    assert!(main_during.pending_child_request_ids.contains(&rr_b_id));
     assert!(
         main_during
             .items
@@ -11819,6 +11822,10 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         main_before_b.work_requests.len(),
         1,
         "task_main must not wake while Child B is still pending approval"
+    );
+    assert_eq!(
+        main_before_b.pending_child_request_ids,
+        vec![rr_b_id.clone()]
     );
 
     // Approve Child B -> Child B completes -> all 3 delegations in `b-par` succeeded ->

@@ -313,6 +313,7 @@ pub struct ConversationSnapshotDto {
     pub work_requests: Vec<WorkRequestDto>,
     pub attempts: Vec<AttemptDto>,
     pub pending_requests: Vec<RuntimeRequestDto>,
+    pub pending_child_request_ids: Vec<String>,
     pub delegations: Vec<DelegationDto>,
     pub artifact_publications: Vec<ArtifactPublicationDto>,
 }
@@ -2361,6 +2362,7 @@ fn conversation_snapshot_to_dto(
             .into_iter()
             .map(runtime_request_to_dto)
             .collect(),
+        pending_child_request_ids: snap.pending_child_request_ids,
         delegations: snap
             .delegations
             .into_iter()

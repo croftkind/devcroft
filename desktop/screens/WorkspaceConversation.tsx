@@ -927,8 +927,13 @@ export function WorkspaceConversation(props: {
     if (!snap) return [];
     const entries: Array<TimelineItemDto | ArtifactPublicationDto> = [];
     const publications = snap.artifactPublications;
+    const pendingChildRequests = new Set(snap.pendingChildRequestIds);
     let next = 0;
     for (const item of snap.items) {
+      if (item.kind === "child_approval_needed") {
+        const card = parseCoordinationCard(item);
+        if (card?.type === "child_approval_needed" && !pendingChildRequests.has(card.runtimeRequestId)) continue;
+      }
       while (next < publications.length && publications[next].createdAtMs < item.createdAtMs) {
         entries.push(publications[next++]);
       }
