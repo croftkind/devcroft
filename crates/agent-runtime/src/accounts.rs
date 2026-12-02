@@ -114,6 +114,8 @@ pub struct ProfileAccountConfig {
     #[serde(default)]
     pub home_dir: Option<PathBuf>,
     #[serde(default)]
+    pub login_generation: Option<String>,
+    #[serde(default)]
     pub gh_config_dir: Option<PathBuf>,
     #[serde(default)]
     pub git_author_name: Option<String>,
@@ -132,6 +134,7 @@ impl ProfileAccountConfig {
             provider,
             managed_home: None,
             home_dir: None,
+            login_generation: None,
             gh_config_dir: None,
             git_author_name: None,
             git_author_email: None,

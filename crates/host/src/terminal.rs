@@ -1,6 +1,7 @@
 use devcroft_next_agent_runtime::ScrubbedEnv;
 use std::{
     collections::HashMap,
+    fs::File,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
@@ -205,13 +206,14 @@ impl TerminalManager {
     }
 
     pub fn open(&self, req: &OpenTerminalRequest) -> Result<TerminalInfo, HostError> {
-        self.open_with_env(req, None)
+        self.open_with_env(req, None, None)
     }
 
     pub(crate) fn open_with_env(
         &self,
         req: &OpenTerminalRequest,
         env: Option<&ScrubbedEnv>,
+        login_lock: Option<File>,
     ) -> Result<TerminalInfo, HostError> {
         let cols = if req.cols == 0 {
             DEFAULT_COLS
@@ -406,6 +408,7 @@ impl TerminalManager {
             broadcast_tx,
             alive,
             stream_offset,
+            login_lock,
         );
 
         Ok(info)
@@ -922,6 +925,7 @@ fn spawn_pty_reader(
     broadcast_tx: broadcast::Sender<TerminalBroadcast>,
     alive: Arc<AtomicBool>,
     stream_offset: Arc<AtomicU64>,
+    login_lock: Option<File>,
 ) {
     thread::Builder::new()
         .name("devcroft-pty-reader".to_owned())
@@ -948,6 +952,7 @@ fn spawn_pty_reader(
             }
 
             let code = session.wait_for_exit_interruptible();
+            drop(login_lock);
 
             let exit = TerminalExit {
                 exit_code: code.unwrap_or_default(),

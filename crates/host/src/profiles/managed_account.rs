@@ -1,7 +1,7 @@
 use std::{
-    fs::{self, DirBuilder},
-    io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    io::{ErrorKind, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -9,8 +9,64 @@ use std::{
 use devcroft_next_agent_runtime::{ProfileAccountConfig, ProviderDriver};
 use devcroft_next_protocol::v1::{Profile, ProviderInstance};
 use rusqlite::{Connection, params};
+use uuid::Uuid;
 
 use crate::error::{HostError, hash_payload};
+
+// Keep the login marker outside the provider's managed home.
+fn open_login_marker(home: &Path) -> Result<File, HostError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(home.with_extension("login-generation"))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(HostError::FailedPrecondition(
+            "The managed provider login marker must be a regular file.".into(),
+        ));
+    }
+    Ok(file)
+}
+
+pub(super) fn begin_login(
+    home: &Path,
+    check_attempts: impl FnOnce() -> Result<(), HostError>,
+) -> Result<File, HostError> {
+    let mut file = open_login_marker(home)?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => HostError::FailedPrecondition(
+            "Wait for this provider's active turns or sign-in to finish.".into(),
+        ),
+        TryLockError::Error(error) => error.into(),
+    })?;
+    check_attempts()?;
+    file.set_len(0)?;
+    write!(file, "{}", Uuid::new_v4())?;
+    Ok(file)
+}
+
+pub(crate) fn lock_account_for_turn(
+    account: &mut ProfileAccountConfig,
+) -> Result<Option<File>, HostError> {
+    let Some(home) = &account.managed_home else {
+        return Ok(None);
+    };
+    let file = open_login_marker(home)?;
+    file.try_lock_shared().map_err(|error| match error {
+        TryLockError::WouldBlock => {
+            HostError::FailedPrecondition("Finish signing in to this provider first.".into())
+        }
+        TryLockError::Error(error) => error.into(),
+    })?;
+    let mut generation = String::new();
+    (&file).take(64).read_to_string(&mut generation)?;
+    account.login_generation = (!generation.is_empty()).then_some(generation);
+    Ok(Some(file))
+}
 
 pub(super) fn provider_home(
     data_root: &Path,
@@ -310,4 +366,44 @@ pub(crate) fn managed_account(
 
 fn optional(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_sign_in_changes_native_resume_scope() {
+        let instance = tempfile::tempdir().unwrap();
+        let home = instance.path().join("codex");
+        fs::create_dir(&home).unwrap();
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.managed_home = Some(home.clone());
+        drop(lock_account_for_turn(&mut account).unwrap());
+        assert_eq!(account.login_generation, None);
+        let login = begin_login(&home, || Ok(())).unwrap();
+        assert!(matches!(
+            begin_login(&home, || Ok(())),
+            Err(HostError::FailedPrecondition(_))
+        ));
+        assert!(matches!(
+            lock_account_for_turn(&mut account),
+            Err(HostError::FailedPrecondition(_))
+        ));
+        drop(login);
+
+        let active_turn = lock_account_for_turn(&mut account).unwrap();
+        let signed_in = account.login_generation.clone();
+        assert!(signed_in.is_some());
+        assert!(matches!(
+            begin_login(&home, || Ok(())),
+            Err(HostError::FailedPrecondition(_))
+        ));
+        drop(lock_account_for_turn(&mut account).unwrap());
+        assert_eq!(signed_in, account.login_generation);
+        drop(active_turn);
+        drop(begin_login(&home, || Ok(())).unwrap());
+        drop(lock_account_for_turn(&mut account).unwrap());
+        assert_ne!(signed_in, account.login_generation);
+    }
 }
