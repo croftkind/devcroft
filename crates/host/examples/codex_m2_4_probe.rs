@@ -122,6 +122,7 @@ async fn main() -> Result<()> {
         profile_id: String::new(),
         name: "Live Codex M2.4".to_owned(),
         gh_config_dir: String::new(),
+        use_managed_github_config: false,
         git_author_name: "Devcroft Probe".to_owned(),
         git_author_email: "probe@devcroft.local".to_owned(),
         ssh_command: String::new(),

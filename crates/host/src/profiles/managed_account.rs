@@ -3,6 +3,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use devcroft_next_agent_runtime::{ProfileAccountConfig, ProviderDriver};
@@ -79,6 +80,20 @@ pub(super) fn provider_home(
         "antigravity" => &[".gemini", "antigravity-cli"],
         _ => return Ok(None),
     };
+    let mut root = managed_profile_dir(data_root, profile_directory)?;
+    for name in [&directory_key(instance_id), provider] {
+        root.push(name);
+        ensure_private_directory(&root)?;
+    }
+    let mut config = root.clone();
+    for name in config_components {
+        config.push(name);
+        ensure_private_directory(&config)?;
+    }
+    Ok(Some(root))
+}
+
+fn managed_profile_dir(data_root: &Path, profile_directory: &str) -> Result<PathBuf, HostError> {
     if profile_directory.is_empty()
         || !profile_directory
             .bytes()
@@ -89,21 +104,105 @@ pub(super) fn provider_home(
         ));
     }
     let mut root = data_root.canonicalize()?;
-    for name in [
-        "profiles",
-        profile_directory,
-        &directory_key(instance_id),
-        provider,
-    ] {
+    for name in ["profiles", profile_directory] {
         root.push(name);
         ensure_private_directory(&root)?;
     }
-    let mut config = root.clone();
-    for name in config_components {
-        config.push(name);
-        ensure_private_directory(&config)?;
+    Ok(root)
+}
+
+pub(crate) fn managed_github_dir(
+    data_root: &Path,
+    profile: &Profile,
+) -> Result<PathBuf, HostError> {
+    let path = managed_profile_dir(data_root, &profile.directory_name)?.join("gh");
+    ensure_private_directory(&path)?;
+    Ok(path)
+}
+
+pub(crate) fn inherit_git_defaults(home: &Path, cwd: &Path) -> anyhow::Result<PathBuf> {
+    let output = Command::new("git")
+        .args([
+            "config",
+            "--global",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            r"^(user\.(name|email)|core\.sshcommand)$",
+        ])
+        .current_dir(cwd)
+        .output()?;
+    let mut config = tempfile::NamedTempFile::new_in(home)?;
+    if output.status.success() {
+        write_git_defaults(&mut config, &String::from_utf8_lossy(&output.stdout))?;
     }
-    Ok(Some(root))
+    // Preserve Git's own managed-home and repository overrides over the inherited values.
+    writeln!(
+        config,
+        "[include]\n\tpath = ~/.config/git/config\n\tpath = ~/.gitconfig"
+    )?;
+    let path = home.join("devcroft-git-defaults.config");
+    config.persist(&path)?;
+    Ok(path)
+}
+
+fn write_git_defaults(config: &mut impl Write, entries: &str) -> std::io::Result<()> {
+    for (key, value) in entries
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+    {
+        let (section, key) = match key {
+            "user.name" => ("user", "name"),
+            "user.email" => ("user", "email"),
+            "core.sshcommand" => ("core", "sshCommand"),
+            _ => continue,
+        };
+        let value = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\t', "\\t")
+            .replace('\x08', "\\b");
+        writeln!(config, "[{section}]\n\t{key} = \"{value}\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn inherited_git_defaults_are_scoped_and_repository_settings_take_precedence() {
+    let repo = tempfile::tempdir().unwrap();
+    let defaults = repo.path().join("defaults.config");
+    let mut file = fs::File::create(&defaults).unwrap();
+    write_git_defaults(
+        &mut file,
+        "user.name\nAda \"Dev\"\0user.email\nada@example.com\0core.sshcommand\nssh -i '/keys/work key'\0credential.helper\nignored\0",
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", repo.path())
+            .env("GIT_CONFIG_GLOBAL", &defaults)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-q"]).status.success());
+    let get = |key: &str| git(&["config", "--get", key]);
+    assert_eq!(get("user.name").stdout, b"Ada \"Dev\"\n");
+    assert_eq!(get("user.email").stdout, b"ada@example.com\n");
+    assert_eq!(get("core.sshCommand").stdout, b"ssh -i '/keys/work key'\n");
+    assert!(!get("credential.helper").status.success());
+    assert!(
+        git(&["config", "--local", "user.email", "repo@example.com"])
+            .status
+            .success()
+    );
+    assert_eq!(get("user.email").stdout, b"repo@example.com\n");
 }
 
 fn directory_key(id: &str) -> String {

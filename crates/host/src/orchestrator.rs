@@ -2410,6 +2410,16 @@ impl Orchestrator {
                 read_only_sibling_repos: dispatch.read_only_sibling_repos.clone(),
                 conversation_handoff: dispatch.conversation_handoff.clone(),
                 extra_instructions_md: dispatch.extra_instructions_md.clone(),
+            })
+            .and_then(|mut context| {
+                if let Some(home) = &dispatch.account.managed_home {
+                    let path = crate::profiles::inherit_git_defaults(home, &dispatch.cwd)?;
+                    context.env_vars.insert(
+                        "GIT_CONFIG_GLOBAL".into(),
+                        path.to_string_lossy().into_owned(),
+                    );
+                }
+                Ok(context)
             }) {
                 Ok(ctx) => ctx,
                 Err(err) => {

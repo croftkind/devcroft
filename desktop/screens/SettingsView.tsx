@@ -60,6 +60,17 @@ type EditableInstance = {
   defaultEffort: string;
 };
 
+type GitHubConfigMode = "default" | "managed" | "custom";
+const githubConfigOptions = [
+  { value: "default", title: "Use existing GitHub CLI sign-in" },
+  { value: "managed", title: "Use a separate sign-in" },
+  { value: "custom", title: "Use a custom config folder" },
+];
+
+function githubConfigMode(profile: ProfileDto): GitHubConfigMode {
+  return profile.useManagedGithubConfig ? "managed" : profile.ghConfigDir ? "custom" : "default";
+}
+
 function makeInstance(kind: ProviderKindId): EditableInstance {
   const firstModel = modelsForProviderKind(kind)[0];
   const defaultEffort = firstModel.defaultEffort
@@ -150,6 +161,10 @@ export function SettingsView(props: {
   const selectedProfileId = signal<string | "__new__">(props.profiles[0]?.profileId ?? "__new__");
   const profileName = signal("");
   const ghConfigDir = signal("");
+  const githubMode = signal<GitHubConfigMode>("default");
+  const gitAdvanced = signal(false);
+  const githubStatus = signal("");
+  const githubStatusVersion = signal(0);
   const gitAuthorName = signal("");
   const gitAuthorEmail = signal("");
   const sshCommand = signal("");
@@ -157,7 +172,7 @@ export function SettingsView(props: {
   const instructionsMd = signal("");
   const instances = signal<EditableInstance[]>([makeInstance("codex")]);
   const profilePending = signal(false);
-  const providerLogin = signal<ProviderLoginTarget | null>(null);
+  const providerLogin = signal<ProviderLoginTarget | { profileId: string; github: true } | null>(null);
   const profileError = signal("");
   const profileSuccess = signal("");
 
@@ -169,6 +184,8 @@ export function SettingsView(props: {
         selectedProfileId.set("__new__");
         profileName.set("");
         ghConfigDir.set("");
+        githubMode.set("default");
+        gitAdvanced.set(false);
         gitAuthorName.set("");
         gitAuthorEmail.set("");
         sshCommand.set("");
@@ -184,6 +201,8 @@ export function SettingsView(props: {
       selectedProfileId.set(found.profileId);
       profileName.set(found.name);
       ghConfigDir.set(found.ghConfigDir);
+      githubMode.set(githubConfigMode(found));
+      gitAdvanced.set(false);
       gitAuthorName.set(found.gitAuthorName);
       gitAuthorEmail.set(found.gitAuthorEmail);
       sshCommand.set(found.sshCommand);
@@ -215,6 +234,28 @@ export function SettingsView(props: {
     }
   });
 
+  const savedGitHubConfig = computed(() => {
+    const saved = props.profiles.find((profile) => profile.profileId === selectedProfileId());
+    return saved && githubConfigMode(saved) === githubMode()
+      && (githubMode() !== "custom" || ghConfigDir().trim() === saved.ghConfigDir);
+  });
+
+  effect(() => {
+    githubStatusVersion();
+    const profileId = selectedProfileId();
+    if (props.section !== "Profiles & Providers" || !savedGitHubConfig()) {
+      githubStatus.set("");
+      return;
+    }
+    let active = true;
+    githubStatus.set("Checking GitHub sign-in…");
+    void HostBridge.getGitHubAccount(profileId).then(
+      (login) => { if (active) githubStatus.set(login ? `Signed in as ${login}` : "Sign-in required"); },
+      (error) => { if (active) githubStatus.set(String(error)); },
+    );
+    return () => { active = false; };
+  });
+
   const updateInstance = (index: number, patch: Partial<EditableInstance>) => {
     instances.update((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   };
@@ -241,6 +282,10 @@ export function SettingsView(props: {
 
   const saveProfile = async () => {
     if (profilePending() || !profileName().trim()) return;
+    if (githubMode() === "custom" && !ghConfigDir().trim().startsWith("/")) {
+      profileError.set("Choose an absolute GitHub CLI config folder.");
+      return;
+    }
     profilePending.set(true);
     profileError.set("");
     profileSuccess.set("");
@@ -257,13 +302,14 @@ export function SettingsView(props: {
         nextCommandId("profile"),
         selectedProfileId() === "__new__" ? "" : selectedProfileId(),
         profileName().trim(),
-        ghConfigDir().trim(),
+        githubMode() === "custom" ? ghConfigDir().trim() : "",
         gitAuthorName().trim(),
         gitAuthorEmail().trim(),
         sshCommand().trim(),
         instructionsMd(),
         skillsDir().trim(),
         payloadInstances,
+        githubMode() === "managed",
       );
       resetModelCatalogCache();
       await props.onProfilesChanged();
@@ -375,7 +421,11 @@ export function SettingsView(props: {
 
   return (
     <>
-      <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
+      <ProviderLoginDialog
+        target={providerLogin()}
+        onClose={() => providerLogin.set(null)}
+        onGitHubExit={() => githubStatusVersion.update((version) => version + 1)}
+      />
       <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
       <View class="w-full max-w-[780px] gap-5">
         <View class="gap-1">
@@ -530,46 +580,6 @@ export function SettingsView(props: {
                   />
                 </View>
                 <View class="min-w-0 flex-1 gap-1.5">
-                  <Text class={labelClass}>GitHub Config Dir (GH_CONFIG_DIR)</Text>
-                  <Input
-                    accessibilityLabel="GitHub Config Dir"
-                    value={ghConfigDir()}
-                    onChange={({ value }) => ghConfigDir.set(value)}
-                    placeholder="Optional isolated gh config directory"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={monoInputClass}
-                  />
-                </View>
-              </View>
-
-              <View class="flex-row gap-3">
-                <View class="min-w-0 flex-1 gap-1.5">
-                  <Text class={labelClass}>Git Author Name</Text>
-                  <Input
-                    accessibilityLabel="Git Author Name"
-                    value={gitAuthorName()}
-                    onChange={({ value }) => gitAuthorName.set(value)}
-                    placeholder="Optional"
-                    class={inputClass}
-                  />
-                </View>
-                <View class="min-w-0 flex-1 gap-1.5">
-                  <Text class={labelClass}>Git Author Email</Text>
-                  <Input
-                    accessibilityLabel="Git Author Email"
-                    value={gitAuthorEmail()}
-                    onChange={({ value }) => gitAuthorEmail.set(value)}
-                    placeholder="Optional"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={monoInputClass}
-                  />
-                </View>
-              </View>
-
-              <View class="flex-row gap-3">
-                <View class="min-w-0 flex-1 gap-1.5">
                   <Text class={labelClass}>Skills Directory</Text>
                   <Input
                     accessibilityLabel="Skills Directory"
@@ -581,18 +591,125 @@ export function SettingsView(props: {
                     class={monoInputClass}
                   />
                 </View>
-                <View class="min-w-0 flex-1 gap-1.5">
-                  <Text class={labelClass}>GIT_SSH_COMMAND</Text>
-                  <Input
-                    accessibilityLabel="Git SSH Command"
-                    value={sshCommand()}
-                    onChange={({ value }) => sshCommand.set(value)}
-                    placeholder="Optional custom SSH command"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={monoInputClass}
-                  />
+              </View>
+
+              <View class="gap-3 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
+                <View class="flex-row items-center justify-between gap-3">
+                  <Text class="text-[12.5px] font-semibold text-[#ededf2]">Git &amp; GitHub</Text>
+                  <Button
+                    accessibilityLabel="Advanced Git settings"
+                    class={secondaryBtnClass}
+                    onPress={() => gitAdvanced.set(!gitAdvanced())}
+                  >
+                    <Text class="text-[11.5px] text-[#dedee6]">{gitAdvanced() ? "Hide advanced" : "Advanced"}</Text>
+                  </Button>
                 </View>
+                <View class="gap-1.5">
+                  <Text class={labelClass}>GitHub account for pull requests</Text>
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <Select
+                      accessibilityLabel="GitHub sign-in mode"
+                      items={githubConfigOptions}
+                      value={githubMode()}
+                      onChange={({ value }) => { if (value) githubMode.set(value as GitHubConfigMode); }}
+                      cover={false}
+                      offset={4}
+                      popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
+                      itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
+                      trigger={(
+                        <View class="h-8 flex-row items-center gap-2 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                          <Text class="text-[11.5px] font-medium text-[#ededf2]">
+                            {githubConfigOptions.find(({ value }) => value === githubMode())?.title}
+                          </Text>
+                          <Icon name="chevron" size={10} color="#7c7c8a" />
+                        </View>
+                      )}
+                    />
+                    {githubMode() === "managed" && savedGitHubConfig() && (
+                      <Button
+                        accessibilityLabel="Sign in to GitHub"
+                        class={secondaryBtnClass}
+                        onPress={() => providerLogin.set({ profileId: selectedProfileId(), github: true })}
+                      >
+                        <Text class="text-[11.5px] text-[#dedee6]">Sign in</Text>
+                      </Button>
+                    )}
+                  </View>
+                  {githubStatus() && <Text class="text-[11.5px] text-[#a3a3b1]">{githubStatus()}</Text>}
+                  {githubMode() === "managed" && (
+                    <Text class="text-[11.5px] text-[#a3a3b1]">
+                      {savedGitHubConfig()
+                        ? "GitHub CLI stores this sign-in in the profile’s private folder."
+                        : "Save the profile to sign in separately."}
+                    </Text>
+                  )}
+                  {githubMode() === "default" && githubStatus() === "Sign-in required" && (
+                    <Text class="text-[11.5px] text-[#a3a3b1]">Run gh auth login in your terminal.</Text>
+                  )}
+                </View>
+                {githubMode() === "custom" && (
+                  <View class="gap-1.5">
+                    <Text class={labelClass}>GitHub CLI config folder</Text>
+                    <View class="flex-row items-center gap-2">
+                      <Input
+                        accessibilityLabel="GitHub Config Dir"
+                        value={ghConfigDir()}
+                        onChange={({ value }) => ghConfigDir.set(value)}
+                        placeholder="Absolute path to a signed-in gh config"
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        class={`${monoInputClass} min-w-0 flex-1`}
+                      />
+                      <Button
+                        accessibilityLabel="Browse GitHub CLI config folder"
+                        class={secondaryBtnClass}
+                        onPress={() => void browseProfileDir("Choose GitHub CLI config folder", ghConfigDir(), (dir) => ghConfigDir.set(dir))}
+                      >
+                        <Text class="text-[11.5px] text-[#dedee6]">Browse…</Text>
+                      </Button>
+                    </View>
+                  </View>
+                )}
+                {gitAdvanced() && (
+                  <View class="gap-3">
+                    <View class="flex-row gap-3">
+                      <View class="min-w-0 flex-1 gap-1.5">
+                        <Text class={labelClass}>Git Author Name</Text>
+                        <Input
+                          accessibilityLabel="Git Author Name"
+                          value={gitAuthorName()}
+                          onChange={({ value }) => gitAuthorName.set(value)}
+                          placeholder="Use Git default"
+                          class={inputClass}
+                        />
+                      </View>
+                      <View class="min-w-0 flex-1 gap-1.5">
+                        <Text class={labelClass}>Git Author Email</Text>
+                        <Input
+                          accessibilityLabel="Git Author Email"
+                          value={gitAuthorEmail()}
+                          onChange={({ value }) => gitAuthorEmail.set(value)}
+                          placeholder="Use Git default"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class={monoInputClass}
+                        />
+                      </View>
+                    </View>
+                    <View class="gap-1.5">
+                      <Text class={labelClass}>Git SSH Command</Text>
+                      <Input
+                        accessibilityLabel="Git SSH Command"
+                        value={sshCommand()}
+                        onChange={({ value }) => sshCommand.set(value)}
+                        placeholder="Use Git default"
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        class={monoInputClass}
+                      />
+                    </View>
+                  </View>
+                )}
               </View>
 
               <View class="gap-1.5">

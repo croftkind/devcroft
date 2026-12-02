@@ -26,20 +26,21 @@ use devcroft_next_protocol::{
         DeleteWorkspaceChatResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
         EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
         GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
-        GetDataDirectoryRequest, GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse,
-        GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
-        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
-        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListAgentSessionsRequest,
-        ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
-        ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
-        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
-        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
-        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
-        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
-        MarkInboxReadRequest, OpenProviderLoginRequest, OpenTerminalRequest, PrDraftCommentRecord,
-        Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
-        RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
+        GetDataDirectoryRequest, GetGitHubAccountRequest, GetGitHubAccountResponse,
+        GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
+        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
+        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
+        LinkTaskArtifactResponse, ListAgentSessionsRequest, ListAgentSessionsResponse,
+        ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
+        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
+        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
+        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
+        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
+        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
+        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
+        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest,
+        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
+        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
         ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
         SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
         StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
@@ -563,6 +564,17 @@ impl ProfileService for ProfileServiceImpl {
             .map_err(Status::from)
     }
 
+    async fn get_git_hub_account(
+        &self,
+        request: Request<GetGitHubAccountRequest>,
+    ) -> Result<Response<GetGitHubAccountResponse>, Status> {
+        let login = self
+            .manager
+            .github_account(&request.into_inner().profile_id)
+            .await?;
+        Ok(Response::new(GetGitHubAccountResponse { login }))
+    }
+
     async fn delete_profile(
         &self,
         request: Request<DeleteProfileRequest>,
@@ -1010,6 +1022,32 @@ impl TerminalService for TerminalServiceImpl {
         })
         .await
         .map_err(|error| Status::internal(format!("Provider sign-in worker: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn open_git_hub_login(
+        &self,
+        request: Request<OpenGitHubLoginRequest>,
+    ) -> Result<Response<TerminalInfo>, Status> {
+        let manager = Arc::clone(&self.manager);
+        let profiles = Arc::clone(&self.profiles);
+        let req = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let (home, command, env) = profiles.github_login(&req.profile_id)?;
+            manager.open_with_env(
+                &OpenTerminalRequest {
+                    cwd: home.to_string_lossy().into_owned(),
+                    command,
+                    label: "GitHub sign-in".into(),
+                    ..Default::default()
+                },
+                Some(&env),
+                None,
+            )
+        })
+        .await
+        .map_err(|error| Status::internal(format!("GitHub sign-in worker: {error}")))?
         .map(Response::new)
         .map_err(Status::from)
     }

@@ -15,9 +15,9 @@ use devcroft_next_protocol::{
         CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
         DelegationStatus, DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest,
         EventEnvelope, FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
-        GetDataDirectoryRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
+        GetDataDirectoryRequest, GetGitHubAccountRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
         ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListTerminalsRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
+        ListProviderModelsResponse, ListTerminalsRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
         ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
         ProviderKind, ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
         RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, StartTaskRequest,
@@ -159,6 +159,7 @@ pub struct ProfileDto {
     pub profile_id: String,
     pub name: String,
     pub gh_config_dir: String,
+    pub use_managed_github_config: bool,
     pub git_author_name: String,
     pub git_author_email: String,
     pub ssh_command: String,
@@ -784,6 +785,7 @@ impl HostBridge {
         instructions_md: String,
         skills_dir: String,
         provider_instances: Vec<ProviderInstanceInputDto>,
+        use_managed_github_config: bool,
     ) -> Result<ProfileDto, String> {
         let instances: Vec<ProviderInstanceInput> = provider_instances
             .into_iter()
@@ -810,6 +812,7 @@ impl HostBridge {
                     instructions_md,
                     skills_dir,
                     provider_instances: instances,
+                    use_managed_github_config,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -817,6 +820,19 @@ impl HostBridge {
         })
         .await?;
         Ok(profile_to_dto(profile))
+    }
+
+    /// Returns the active GitHub login for a saved profile.
+    pub async fn get_git_hub_account(profile_id: String) -> Result<String, String> {
+        call_host(move |client| async move {
+            client
+                .profile_service()
+                .get_git_hub_account(GetGitHubAccountRequest { profile_id })
+                .await
+                .map(|response| response.into_inner().login)
+                .map_err(|error| error.message().to_owned())
+        })
+        .await
     }
 
     /// Deletes a profile (rejected by the host if any workspace still references it).
@@ -1881,6 +1897,20 @@ impl TerminalHost {
         Ok(terminal_to_dto(info))
     }
 
+    /// Opens a GitHub CLI sign-in terminal for the profile's private config.
+    pub async fn open_git_hub_login(profile_id: String) -> Result<TerminalInfoDto, String> {
+        let info = call_host(move |client| async move {
+            client
+                .terminal_service()
+                .open_git_hub_login(OpenGitHubLoginRequest { profile_id })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(terminal_to_dto(info))
+    }
+
     /// Lists persistent PTY sessions for a workspace or task.
     pub async fn list(
         workspace_id: String,
@@ -2010,6 +2040,7 @@ fn profile_to_dto(profile: Profile) -> ProfileDto {
         profile_id: profile.profile_id,
         name: profile.name,
         gh_config_dir: profile.gh_config_dir,
+        use_managed_github_config: profile.use_managed_github_config,
         git_author_name: profile.git_author_name,
         git_author_email: profile.git_author_email,
         ssh_command: profile.ssh_command,

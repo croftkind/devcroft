@@ -93,6 +93,7 @@ message Profile {
   int64 created_at_ms = 10;
   int64 updated_at_ms = 11;
   string directory_name = 12;
+  bool use_managed_github_config = 13;
 }
 
 message ListProfilesRequest {}
@@ -116,6 +117,15 @@ message UpsertProfileRequest {
   string instructions_md = 8;
   string skills_dir = 9;
   repeated ProviderInstanceInput provider_instances = 10;
+  bool use_managed_github_config = 11;
+}
+
+message GetGitHubAccountRequest {
+  string profile_id = 1;
+}
+
+message GetGitHubAccountResponse {
+  string login = 1;
 }
 
 message DeleteProfileRequest {
@@ -268,6 +278,7 @@ service ProfileService {
   rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
   rpc GetProfile(GetProfileRequest) returns (Profile);
   rpc UpsertProfile(UpsertProfileRequest) returns (Profile);
+  rpc GetGitHubAccount(GetGitHubAccountRequest) returns (GetGitHubAccountResponse);
   rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
   rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummaryResponse);
   rpc ListProviderModels(ListProviderModelsRequest) returns (ListProviderModelsResponse);

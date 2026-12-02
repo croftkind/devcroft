@@ -18,6 +18,7 @@ use crate::{
 const HOST_SCHEMA_V2: &str = include_str!("../../migrations/host_0002.sql");
 const HOST_SCHEMA_V1: &str = include_str!("../../migrations/host_0001.sql");
 const HOST_SCHEMA_V3: &str = include_str!("../../migrations/host_0003.sql");
+const HOST_SCHEMA_V4: &str = include_str!("../../migrations/host_0004.sql");
 
 #[derive(Debug, Clone)]
 pub struct PendingWorkspaceDeletion {
@@ -47,6 +48,9 @@ impl HostDb {
             crate::profiles::migrate_profile_directories(&mut conn, data_root)?;
             apply_migration(&conn, 3, "")?;
         }
+        let tx = conn.transaction()?;
+        apply_migration(&tx, 4, HOST_SCHEMA_V4)?;
+        tx.commit()?;
         Ok(Self {
             path,
             conn: Mutex::new(conn),

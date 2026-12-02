@@ -1,9 +1,6 @@
 use std::{
     collections::HashMap,
-    env,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::Stdio,
+    path::Path,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -18,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
     sync::OwnedMutexGuard,
     time::timeout,
 };
@@ -30,6 +26,7 @@ use crate::{
         lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
+    github::GitHubCli,
     profiles::ProfileManager,
 };
 
@@ -324,11 +321,9 @@ impl PullRequestManager {
             .profiles
             .get(&profile_id)
             .map_err(|error| error.to_string())?;
-        let config_dir = Path::new(&profile.gh_config_dir);
-        if !config_dir.is_absolute() {
-            return Err("Set an absolute GitHub Config Dir in the workspace Profile and sign in with GitHub CLI".into());
-        }
-        fetch_pr(self.registry.data_root(), config_dir, repo, number).await
+        let root = self.registry.data_root();
+        let gh = GitHubCli::for_profile(root, &profile).map_err(|error| error.to_string())?;
+        fetch_pr(root, &gh, repo, number).await
     }
 
     fn publish(&self, workspace: &str, event: Option<&EventEnvelope>) -> Result<(), HostError> {
@@ -619,38 +614,26 @@ struct Snapshot {
 
 async fn fetch_pr(
     cwd: &Path,
-    config_dir: &Path,
+    gh: &GitHubCli,
     repo: &GitHubRepo,
     number: i64,
 ) -> Result<Snapshot, String> {
-    let binary = find_gh().ok_or("GitHub CLI (gh) was not found. Install it and try again.")?;
-    let mut command = Command::new(binary);
-    command
-        .args([
-            "pr",
-            "view",
-            &number.to_string(),
-            "--repo",
-            &format!("github.com/{}", repo.0),
-            "--json",
-            PR_FIELDS,
-        ])
-        .current_dir(cwd)
-        .env_clear()
-        .env("GH_CONFIG_DIR", config_dir)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
-        .env("GH_TELEMETRY", "0")
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for name in ["HOME", "PATH"] {
-        if let Some(value) = env::var_os(name) {
-            command.env(name, value);
-        }
-    }
+    let repo_arg = format!("github.com/{}", repo.0);
+    let mut command = gh
+        .read_command(
+            cwd,
+            &[
+                "pr",
+                "view",
+                &number.to_string(),
+                "--repo",
+                &repo_arg,
+                "--json",
+                PR_FIELDS,
+            ],
+        )
+        .await
+        .map_err(|error| error.to_string())?;
     let mut child = command.spawn().map_err(|_| "Could not start GitHub CLI")?;
     let stdout = child.stdout.take().expect("piped GitHub stdout");
     let stderr = child.stderr.take().expect("piped GitHub stderr");
@@ -715,34 +698,12 @@ async fn read_prefix(reader: impl AsyncRead + Unpin, limit: usize) -> std::io::R
     Ok(output)
 }
 
-fn find_gh() -> Option<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let home = env::var_os("HOME").map(PathBuf::from);
-    env::split_paths(&path)
-        .chain(home.into_iter().flat_map(|home| {
-            [
-                home.join(".local/bin"),
-                home.join(".local/share/mise/shims"),
-            ]
-        }))
-        .chain([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ])
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("gh"))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
-}
-
 fn gh_error(code: Option<i32>, stderr: &[u8]) -> &'static str {
     let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if message.contains("rate limit") || message.contains("http 429") {
         "GitHub rate limited this request. Try again later."
     } else if code == Some(4) || message.contains("gh auth login") || message.contains("http 401") {
-        "The workspace Profile is not signed in to GitHub. Sign in with GitHub CLI and try again."
+        "Sign in to GitHub for this workspace profile in Profiles & Providers, then try again."
     } else if message.contains("could not resolve to a pullrequest")
         || message.contains("not found")
         || message.contains("http 404")

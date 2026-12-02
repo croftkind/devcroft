@@ -2,6 +2,7 @@ pub mod checkouts;
 pub mod content;
 pub mod db;
 pub mod error;
+mod github;
 pub mod inbox;
 pub mod mcp;
 pub mod orchestrator;
