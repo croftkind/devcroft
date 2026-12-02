@@ -8,9 +8,12 @@ export type ProviderLoginTarget = {
   instance: ProviderInstanceDto;
 };
 
+type GitHubLoginTarget = { profileId: string; github: true };
+
 export function ProviderLoginDialog(props: {
-  target: ProviderLoginTarget | null;
+  target: ProviderLoginTarget | GitHubLoginTarget | null;
   onClose: () => void;
+  onGitHubExit?: () => void;
 }) {
   const terminalId = signal("");
   const error = signal("");
@@ -26,7 +29,10 @@ export function ProviderLoginDialog(props: {
     let active = true;
     let id = "";
     const closeTerminal = (id: string) => { void TerminalHost.close(id).catch(() => {}); };
-    void TerminalHost.openProviderLogin(target.profileId, target.instance.providerInstanceId).then(
+    const open = "github" in target
+      ? TerminalHost.openGitHubLogin(target.profileId)
+      : TerminalHost.openProviderLogin(target.profileId, target.instance.providerInstanceId);
+    void open.then(
       (terminal) => {
         id = terminal.terminalId;
         if (active) terminalId.set(id);
@@ -43,7 +49,13 @@ export function ProviderLoginDialog(props: {
   const refreshAccount = () => {
     exited.set(true);
     const target = props.target;
-    if (target) void ensureModelsLoadedForInstance(target.instance, true);
+    if (target && "github" in target) props.onGitHubExit?.();
+    else if (target) void ensureModelsLoadedForInstance(target.instance, true);
+  };
+
+  const title = () => {
+    const target = props.target;
+    return target && "github" in target ? "GitHub" : target?.instance.displayName;
   };
 
   return (
@@ -59,7 +71,7 @@ export function ProviderLoginDialog(props: {
         style={{ width: Math.min(800, windowSize().width - 32), height: Math.min(480, windowSize().height - 56) }}
       >
         <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-[#27272c] bg-[#121215] px-3">
-          <Text class="text-[12px] font-medium text-[#f1f1f4]">Sign in to {props.target?.instance.displayName}</Text>
+          <Text class="text-[12px] font-medium text-[#f1f1f4]">Sign in to {title()}</Text>
           <Button
             accessibilityLabel="Close provider sign-in"
             class="h-7 items-center justify-center rounded-md border border-[#30303a] px-2"

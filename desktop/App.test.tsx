@@ -52,6 +52,7 @@ function createFixtureState(): MockState {
     profileId: "prof-work",
     name: "Work",
     ghConfigDir: "/tmp/gh-work",
+    useManagedGithubConfig: false,
     gitAuthorName: "Dev User",
     gitAuthorEmail: "dev@example.com",
     sshCommand: "",
@@ -540,6 +541,10 @@ function buildNativeMocks(state: MockState) {
     },
     "HostBridge.stopHost": async () => true,
     "HostBridge.listProfiles": async () => clone(state.profiles),
+    "HostBridge.getGitHubAccount": async (profileId: string) => {
+      const profile = state.profiles.find((item) => item.profileId === profileId);
+      return profile?.useManagedGithubConfig ? "" : "current-user";
+    },
     "HostBridge.upsertProfile": async (...args: unknown[]) => {
       record("HostBridge.upsertProfile", args);
       const [
@@ -553,6 +558,7 @@ function buildNativeMocks(state: MockState) {
         instructionsMd,
         skillsDir,
         instances,
+        useManagedGithubConfig,
       ] = args as [
         string,
         string,
@@ -571,6 +577,7 @@ function buildNativeMocks(state: MockState) {
           defaultEffort: string;
           configJson: string;
         }>,
+        boolean,
       ];
       const existing = state.profiles.find((p) => p.profileId === profileId);
       const now = Date.now();
@@ -579,6 +586,7 @@ function buildNativeMocks(state: MockState) {
         profileId: id,
         name,
         ghConfigDir: ghConfigDir ?? "",
+        useManagedGithubConfig,
         gitAuthorName: gitAuthorName ?? "",
         gitAuthorEmail: gitAuthorEmail ?? "",
         sshCommand: sshCommand ?? "",
@@ -1344,6 +1352,13 @@ function buildNativeMocks(state: MockState) {
       return {
         terminalId: "provider-login", scope: "", workspaceId: "", taskId: "", repoName: "",
         cwd: "/tmp/ws/profiles", cols: 100, rows: 28, label: "Provider sign-in", alive: true,
+      };
+    },
+    "TerminalHost.openGitHubLogin": async (profileId: string) => {
+      record("TerminalHost.openGitHubLogin", [profileId]);
+      return {
+        terminalId: "github-login", scope: "", workspaceId: "", taskId: "", repoName: "",
+        cwd: "/tmp/ws/profiles/work/gh", cols: 100, rows: 28, label: "GitHub sign-in", alive: true,
       };
     },
     "TerminalHost.list": async (workspaceId: string, taskId: string) =>
@@ -3223,6 +3238,37 @@ test("Settings saves the selected effort for a managed provider", async () => {
   expect(upsertCall).toBeDefined();
   const savedInstances = upsertCall?.args[9] as Array<{ defaultEffort: string }>;
   expect(savedInstances[0].defaultEffort).toBe("ultra");
+});
+
+test("Settings uses the existing GitHub sign-in by default and can sign in separately", async () => {
+  const state = createFixtureState();
+  const profile = state.profiles[0];
+  profile.ghConfigDir = "";
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("Profiles & Providers");
+  await app.waitFor("Signed in as current-user");
+  expect(app.shows("label:GitHub Config Dir")).toBe(false);
+  expect(app.shows("label:Git Author Name")).toBe(false);
+  await app.press("label:Advanced Git settings");
+  await app.waitFor("label:Git Author Name");
+  await app.press("label:GitHub sign-in mode");
+  await app.press("Use a separate sign-in");
+  expect(app.shows("label:Sign in to GitHub")).toBe(false);
+  await app.press("label:Save Profile");
+  await app.waitFor("label:Sign in to GitHub");
+  expect(state.profiles[0].ghConfigDir).toBe("");
+  expect(state.profiles[0].useManagedGithubConfig).toBe(true);
+  await app.press("label:Sign in to GitHub");
+  await app.waitFor("Sign in to GitHub");
+  expect(state.calls.filter((call) => call.name === "TerminalHost.openGitHubLogin").map((call) => call.args)).toEqual([
+    [profile.profileId],
+  ]);
+  await app.press("label:Close provider sign-in");
 });
 
 test("Settings shows Antigravity sign-in without per-tool permission controls", async () => {

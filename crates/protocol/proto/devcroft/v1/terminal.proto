@@ -25,6 +25,10 @@ message OpenProviderLoginRequest {
   string provider_instance_id = 2;
 }
 
+message OpenGitHubLoginRequest {
+  string profile_id = 1;
+}
+
 message TerminalInfo {
   string terminal_id = 1;
   TerminalScope scope = 2;
@@ -97,6 +101,7 @@ message TerminalOutput {
 service TerminalService {
   rpc OpenTerminal(OpenTerminalRequest) returns (TerminalInfo);
   rpc OpenProviderLogin(OpenProviderLoginRequest) returns (TerminalInfo);
+  rpc OpenGitHubLogin(OpenGitHubLoginRequest) returns (TerminalInfo);
   rpc ListTerminals(ListTerminalsRequest) returns (ListTerminalsResponse);
   rpc CloseTerminal(CloseTerminalRequest) returns (CloseTerminalResponse);
   rpc AttachTerminal(stream TerminalInput) returns (stream TerminalOutput);

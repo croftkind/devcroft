@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -17,7 +17,9 @@ use devcroft_next_protocol::v1::{
 };
 
 mod managed_account;
-pub(crate) use managed_account::{managed_account, migrate_profile_directories};
+pub(crate) use managed_account::{
+    inherit_git_defaults, managed_account, managed_github_dir, migrate_profile_directories,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use uuid::Uuid;
@@ -29,6 +31,7 @@ use crate::{
         insert_receipt, lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
+    github::GitHubCli,
 };
 
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -67,6 +70,22 @@ pub struct ProfileManager {
 }
 
 impl ProfileManager {
+    pub(crate) async fn github_account(&self, profile_id: &str) -> Result<String, HostError> {
+        let root = self.workspaces.data_root();
+        GitHubCli::for_profile(root, &self.get(profile_id)?)?
+            .account(root)
+            .await
+    }
+
+    pub(crate) fn github_login(
+        &self,
+        profile_id: &str,
+    ) -> Result<(PathBuf, Vec<String>, ScrubbedEnv), HostError> {
+        let gh = GitHubCli::for_profile(self.workspaces.data_root(), &self.get(profile_id)?)?;
+        let (command, env) = gh.login_command()?;
+        Ok((gh.config_dir, command, env))
+    }
+
     pub fn new(
         host_db: Arc<HostDb>,
         workspaces: Arc<WorkspaceRegistry>,
@@ -174,12 +193,21 @@ impl ProfileManager {
     pub fn upsert(&self, req: UpsertProfileRequest) -> Result<Profile, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let name = require_text(&req.name, "profile name is required")?;
+        let gh_config_dir = req.gh_config_dir.trim();
+        if !gh_config_dir.is_empty()
+            && (req.use_managed_github_config || !Path::new(gh_config_dir).is_absolute())
+        {
+            return Err(HostError::InvalidArgument(
+                "Set an absolute directory for a custom GitHub CLI sign-in.".into(),
+            ));
+        }
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
 
         let payload_hash = hash_payload(&json!({
             "profile_id": req.profile_id.trim(),
             "name": name,
-            "gh_config_dir": req.gh_config_dir.trim(),
+            "gh_config_dir": gh_config_dir,
+            "use_managed_github_config": req.use_managed_github_config,
             "git_author_name": req.git_author_name.trim(),
             "git_author_email": req.git_author_email.trim(),
             "ssh_command": req.ssh_command.trim(),
@@ -254,16 +282,17 @@ impl ProfileManager {
                         "UPDATE profiles
                          SET name = ?1, gh_config_dir = ?2, git_author_name = ?3,
                              git_author_email = ?4, ssh_command = ?5, instructions_md = ?6,
-                             skills_dir = ?7, updated_at_ms = ?8
-                         WHERE profile_id = ?9",
+                             skills_dir = ?7, use_managed_github_config = ?8, updated_at_ms = ?9
+                         WHERE profile_id = ?10",
                         params![
                             name,
-                            req.gh_config_dir.trim(),
+                            gh_config_dir,
                             req.git_author_name.trim(),
                             req.git_author_email.trim(),
                             req.ssh_command.trim(),
                             req.instructions_md,
                             req.skills_dir.trim(),
+                            req.use_managed_github_config,
                             now,
                             profile_id
                         ],
@@ -278,17 +307,19 @@ impl ProfileManager {
                     tx.execute(
                         "INSERT INTO profiles (
                              profile_id, name, gh_config_dir, git_author_name, git_author_email,
-                             ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                             ssh_command, instructions_md, skills_dir, use_managed_github_config,
+                             created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             profile_id,
                             name,
-                            req.gh_config_dir.trim(),
+                            gh_config_dir,
                             req.git_author_name.trim(),
                             req.git_author_email.trim(),
                             req.ssh_command.trim(),
                             req.instructions_md,
                             req.skills_dir.trim(),
+                            req.use_managed_github_config,
                             now,
                             now
                         ],
@@ -937,7 +968,8 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
     let profile = conn
         .query_row(
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
-                    ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms, directory_name
+                    ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms,
+                    directory_name, use_managed_github_config
              FROM profiles
              JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
@@ -956,6 +988,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     created_at_ms: row.get(8)?,
                     updated_at_ms: row.get(9)?,
                     directory_name: row.get(10)?,
+                    use_managed_github_config: row.get(11)?,
                 })
             },
         )

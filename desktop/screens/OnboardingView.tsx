@@ -351,6 +351,7 @@ export function OnboardingView(props: {
         instructionsMd(),
         "",
         payloadInstances,
+        false,
       );
       activeProfile.set(saved);
       await props.onProfileCreated(saved);
@@ -809,13 +810,13 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-[#9b9ba9]">GitHub Config Dir (GH_CONFIG_DIR, optional)</Text>
+                      <Text class="text-[11px] text-[#9b9ba9]">Custom GitHub CLI config folder</Text>
                       <View class="flex-row items-center gap-2">
                         <Input
                           accessibilityLabel="Onboarding GH_CONFIG_DIR"
                           value={ghConfigDir()}
                           onChange={({ value }) => ghConfigDir.set(value)}
-                          placeholder={envInfo()?.defaultGhConfigDir || "Leave blank to use default gh login"}
+                          placeholder="Use existing GitHub CLI sign-in"
                           autoCorrect={false}
                           autoCapitalize="none"
                           class={`${monoInputClass} min-w-0 flex-1`}

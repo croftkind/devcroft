@@ -593,6 +593,7 @@ async fn create_default_profile(client: &HostClient, name: &str) -> String {
             profile_id: String::new(),
             name: name.to_owned(),
             gh_config_dir: "/tmp/devcroft-gh-test".to_owned(),
+            use_managed_github_config: false,
             git_author_name: "Dev Test".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -721,6 +722,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
         profile_id: String::new(),
         name: "Work".to_owned(),
         gh_config_dir: "/tmp/gh-work".to_owned(),
+        use_managed_github_config: false,
         git_author_name: "Alice Work".to_owned(),
         git_author_email: "alice@work.example".to_owned(),
         ssh_command: "ssh -i ~/.ssh/work".to_owned(),
@@ -781,6 +783,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
             profile_id: created.profile_id.clone(),
             name: "Work Primary".to_owned(),
             gh_config_dir: "/tmp/gh-work-v2".to_owned(),
+            use_managed_github_config: false,
             git_author_name: "Alice Work".to_owned(),
             git_author_email: "alice@work.example".to_owned(),
             ssh_command: String::new(),
@@ -2016,6 +2019,7 @@ async fn create_scripted_and_codex_profile(
             profile_id: String::new(),
             name: format!("Orchestrator {}", Uuid::new_v4()),
             gh_config_dir: "/tmp/devcroft-gh-m24".to_owned(),
+            use_managed_github_config: false,
             git_author_name: "Dev Orchestrator".to_owned(),
             git_author_email: "orch@example.com".to_owned(),
             ssh_command: String::new(),
@@ -5454,6 +5458,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             profile_id: String::new(),
             name: "M2.6 Profile".to_owned(),
             gh_config_dir: String::new(),
+            use_managed_github_config: false,
             git_author_name: "Dev".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -6896,6 +6901,7 @@ for line in sys.stdin:
             profile_id: String::new(),
             name: "Codex M2.8".to_owned(),
             gh_config_dir: String::new(),
+            use_managed_github_config: false,
             git_author_name: "Dev".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -7273,6 +7279,7 @@ for line in sys.stdin:
             profile_id: String::new(),
             name: "Codex M2.9".to_owned(),
             gh_config_dir: String::new(),
+            use_managed_github_config: false,
             git_author_name: "Dev".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -7728,6 +7735,7 @@ for line in sys.stdin:
             profile_id: String::new(),
             name: "M2.10 Acceptance Profile".to_owned(),
             gh_config_dir: String::new(),
+            use_managed_github_config: false,
             git_author_name: "Dev".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -8636,6 +8644,7 @@ for line in sys.stdin:
             profile_id: String::new(),
             name: "M2.10 Fix Profile".to_owned(),
             gh_config_dir: String::new(),
+            use_managed_github_config: false,
             git_author_name: "Dev".to_owned(),
             git_author_email: "dev@example.com".to_owned(),
             ssh_command: String::new(),
@@ -9099,6 +9108,131 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn github_sign_in_uses_a_private_profile_config_and_keeps_the_default_account() {
+    use devcroft_next_protocol::v1::{GetGitHubAccountRequest, OpenGitHubLoginRequest};
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let default_config = fixture.home.join(".config/gh");
+    fs::create_dir_all(&default_config).unwrap();
+    fs::write(default_config.join("login"), "personal-user\n").unwrap();
+    let bin = fixture._temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, r#"#!/bin/sh
+set -eu
+[ "$GH_PROMPT_DISABLED" = 1 ]
+[ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${GH_HOST+x}${GH_REPO+x}" ]
+case "$*" in
+  'api user --hostname github.com --jq .login')
+    if [ ! -f "$GH_CONFIG_DIR/login" ]; then exit 4; fi
+    cat "$GH_CONFIG_DIR/login"
+    ;;
+  'auth login --hostname github.com --web --insecure-storage')
+    [ "$PWD" = "$GH_CONFIG_DIR" ]
+    [ "$GIT_CONFIG_GLOBAL" = "$GH_CONFIG_DIR/gitconfig" ]
+    printf 'work-user\n' > "$GH_CONFIG_DIR/login"
+    ;;
+  *) exit 2 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let (child, client) = fixture
+        .start_and_connect_with_env(&[
+            ("PATH", path.to_str().unwrap()),
+            ("GH_CONFIG_DIR", ""),
+            ("XDG_CONFIG_HOME", ""),
+            ("GH_TOKEN", "ignored-test-token"),
+            ("GH_REPO", "other/repo"),
+        ])
+        .await;
+    let _guard = ChildGuard(Some(child));
+    let mut profiles = client.profile_service();
+    let mut terminals = client.terminal_service();
+    let personal = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "personal-profile".into(),
+            name: "Personal".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let work = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "work-profile".into(),
+            name: "Work".into(),
+            use_managed_github_config: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let get = |profile_id: &str| GetGitHubAccountRequest {
+        profile_id: profile_id.into(),
+    };
+    let login = |profile_id: &str| OpenGitHubLoginRequest {
+        profile_id: profile_id.into(),
+    };
+    assert_eq!(
+        profiles
+            .get_git_hub_account(get(&work.profile_id))
+            .await
+            .unwrap()
+            .into_inner()
+            .login,
+        ""
+    );
+    assert_eq!(
+        terminals
+            .open_git_hub_login(login(&personal.profile_id))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    let terminal = terminals
+        .open_git_hub_login(login(&work.profile_id))
+        .await
+        .unwrap()
+        .into_inner();
+    let private_config = fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .join("profiles/work/gh");
+    assert_eq!(Path::new(&terminal.cwd), private_config);
+    assert_eq!(
+        fs::metadata(&private_config).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !private_config.join("login").is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "GitHub sign-in did not reach the fixture"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for (profile, expected) in [(&work, "work-user"), (&personal, "personal-user")] {
+        assert_eq!(
+            profiles
+                .get_git_hub_account(get(&profile.profile_id))
+                .await
+                .unwrap()
+                .into_inner()
+                .login,
+            expected
+        );
+    }
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
 async fn task_pull_requests_use_profile_github_config_and_keep_the_last_successful_head() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -9123,9 +9257,26 @@ async fn task_pull_requests_use_profile_github_config_and_keep_the_last_successf
     let gh = bin.join("gh");
     fs::write(&gh, r#"#!/bin/sh
 set -eu
-[ "$#" = 7 ] && [ "$1 $2 $3 $4 $5 $6" = "pr view 42 --repo github.com/example-org/api --json" ]
 [ "$GH_PROMPT_DISABLED" = 1 ]
-[ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${GH_HOST+x}${GH_REPO+x}${GIT_CONFIG_GLOBAL+x}" ]
+[ -z "${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${GH_HOST+x}${GH_REPO+x}${GIT_CONFIG_GLOBAL+x}" ]
+case "$*" in
+  'config get user --host github.com')
+    [ -z "${GH_TOKEN+x}" ]
+    cat "$GH_CONFIG_DIR/selected-user"
+    exit
+    ;;
+  'auth token --hostname github.com --user work-user')
+    [ -z "${GH_TOKEN+x}" ]
+    cat "$GH_CONFIG_DIR/token"
+    exit
+    ;;
+esac
+[ "$#" = 7 ] && [ "$1 $2 $3 $4 $5 $6" = "pr view 42 --repo github.com/example-org/api --json" ]
+if [ -f "$GH_CONFIG_DIR/selected-user" ]; then
+    [ "$GH_TOKEN" = "work-fixture-token" ]
+else
+    [ -z "${GH_TOKEN+x}" ]
+fi
 [ -f "$GH_CONFIG_DIR/response" ]
 echo view >> "$GH_CONFIG_DIR/calls"
 if [ -f "$GH_CONFIG_DIR/hold" ]; then
@@ -9149,11 +9300,12 @@ fi
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
+    let configs = ["Work", "Personal"].map(|name| fixture._temp.path().join(name));
     let (child, client) = fixture
         .start_and_connect_with_env(&[
             ("PATH", path.to_str().unwrap()),
             ("GIT_CONFIG_GLOBAL", git_config.to_str().unwrap()),
-            ("GH_CONFIG_DIR", "/ignored-inherited-config"),
+            ("GH_CONFIG_DIR", configs[1].to_str().unwrap()),
             ("GH_TOKEN", "ignored-test-token"),
             ("GITHUB_TOKEN", "ignored-test-token"),
             ("GH_ENTERPRISE_TOKEN", "ignored-test-token"),
@@ -9188,9 +9340,9 @@ fi
             {"__typename": "CheckRun", "name": "Package", "status": "IN_PROGRESS", "conclusion": ""}
         ]),
     );
-    let configs = ["Work", "Personal"].map(|name| fixture._temp.path().join(name));
     for config in &configs {
         fs::create_dir(config).unwrap();
+        fs::write(config.join("hosts.yml"), "github.com: {}\n").unwrap();
         fs::write(config.join("response"), &passed).unwrap();
     }
     let mut workspaces = client.workspace_service();
@@ -9201,7 +9353,11 @@ fi
             .upsert_profile(UpsertProfileRequest {
                 command_id: format!("pr-profile-{name}"),
                 name: name.into(),
-                gh_config_dir: config.to_string_lossy().into_owned(),
+                gh_config_dir: if name == "Personal" {
+                    String::new()
+                } else {
+                    config.to_string_lossy().into_owned()
+                },
                 ..Default::default()
             })
             .await
@@ -9272,6 +9428,19 @@ fi
         );
     }
     assert!(!configs[0].join("calls").exists());
+    for selected_user in [None, Some("work-user\n")] {
+        if let Some(login) = selected_user {
+            fs::write(configs[0].join("selected-user"), login).unwrap();
+        }
+        let error = content
+            .link_task_pull_request(link.clone())
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("custom config directory"));
+        assert!(!configs[0].join("calls").exists());
+        assert!(!configs[1].join("calls").exists());
+    }
+    fs::write(configs[0].join("token"), "work-fixture-token\n").unwrap();
     let id = content
         .link_task_pull_request(link.clone())
         .await
@@ -9385,7 +9554,7 @@ fi
     );
 
     for (failure, expected) in [
-        ("HTTP 401: gh auth login", "not signed in"),
+        ("HTTP 401: gh auth login", "Sign in to GitHub"),
         ("HTTP 429: API rate limit exceeded", "rate limited"),
         ("HTTP 404: Not Found", "unavailable"),
         ("dial tcp: network unavailable", "Check the connection"),
