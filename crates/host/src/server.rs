@@ -995,7 +995,7 @@ impl TerminalService for TerminalServiceImpl {
         let profiles = Arc::clone(&self.profiles);
         let req = request.into_inner();
         tokio::task::spawn_blocking(move || {
-            let (home, command, env) =
+            let (home, command, env, login_lock) =
                 profiles.provider_login(&req.profile_id, &req.provider_instance_id)?;
             manager.open_with_env(
                 &OpenTerminalRequest {
@@ -1005,6 +1005,7 @@ impl TerminalService for TerminalServiceImpl {
                     ..Default::default()
                 },
                 Some(&env),
+                Some(login_lock),
             )
         })
         .await

@@ -688,7 +688,8 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     }
 
     assert!(saw_pid);
-    assert_eq!(ack_thread, "mock-thread-1");
+    let native_ref: Value = serde_json::from_str(&ack_thread).unwrap();
+    assert_eq!(native_ref["id"], "mock-thread-1");
     assert!(saw_permission);
     assert!(saw_question);
     assert!(saw_command_completed);
@@ -828,10 +829,11 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 account: account.clone(),
                 cwd: repo_api.clone(),
                 temp_dir: Some(scratch_dir.clone()),
-                sandbox: SandboxMode::ReadOnly {
+                sandbox: SandboxMode::WorkspaceWrite {
+                    writable_roots: vec![repo_api.clone(), repo_shared.clone()],
                     network_access: false,
                 },
-                approval_policy: ApprovalPolicy::Never,
+                approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,
                 prompt: "Follow up".into(),
@@ -841,7 +843,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                     conversation_id: "conv-1".into(),
                     provider_instance_id: "pi-1".into(),
                     cwd: repo_api.clone(),
-                    native_ref: "mock-thread-1".into(),
+                    native_ref: ack_thread.clone(),
                     coverage_item_seq: 2,
                 }),
                 mcp_servers: Vec::new(),
@@ -875,69 +877,93 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
             .contains("Prior Conversation Context")
     );
 
-    // Turn 3: mismatched cwd -> skips `thread/resume`, starts fresh `thread/start` with handoff
-    let record_file_3 = tmp.path().join("rec3.json");
-    let mut ctx3 = launch_ctx.clone();
-    ctx3.env_vars.insert(
-        "MOCK_RECORD_PATH".into(),
-        record_file_3.to_string_lossy().into_owned(),
-    );
-    ctx3.env_vars
-        .insert("MOCK_SCENARIO".into(), "simple".into());
-    let (tx3, mut rx3) = mpsc::unbounded_channel();
-    let _h3 = adapter
-        .dispatch_turn(
-            DispatchTurnRequest {
-                attempt_id: "att-3".into(),
-                conversation_id: "conv-1".into(),
-                provider_instance_id: "pi-1".into(),
-                account: account.clone(),
-                cwd: repo_shared.clone(),
-                temp_dir: Some(scratch_dir.clone()),
-                sandbox: SandboxMode::ReadOnly {
-                    network_access: false,
-                },
-                approval_policy: ApprovalPolicy::Never,
-                model: None,
-                effort: None,
-                prompt: "Different cwd".into(),
-                launch_context: ctx3,
-                resume_session: Some(NativeSessionRecord {
-                    native_session_id: "ns-1".into(),
+    // Turn 3: incompatible cwd, account, or policy starts fresh with the handoff.
+    let mut other_account = account.clone();
+    let other_home = tmp.path().join("other-codex-home");
+    fs::create_dir(&other_home).unwrap();
+    other_account.home_dir = Some(other_home);
+    let mut signed_in_again = account.clone();
+    signed_in_again.login_generation = Some("new-login".into());
+    for (scope, cwd, account, approval_policy) in [
+        ("cwd", &repo_shared, &account, ApprovalPolicy::OnRequest),
+        (
+            "account",
+            &repo_api,
+            &other_account,
+            ApprovalPolicy::OnRequest,
+        ),
+        (
+            "re-login",
+            &repo_api,
+            &signed_in_again,
+            ApprovalPolicy::OnRequest,
+        ),
+        ("policy", &repo_api, &account, ApprovalPolicy::Never),
+    ] {
+        let record_file = tmp.path().join(format!("rec3-{scope}.json"));
+        let mut ctx = launch_ctx.clone();
+        ctx.env_vars.insert(
+            "MOCK_RECORD_PATH".into(),
+            record_file.to_string_lossy().into_owned(),
+        );
+        ctx.env_vars.insert("MOCK_SCENARIO".into(), "simple".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _handle = adapter
+            .dispatch_turn(
+                DispatchTurnRequest {
+                    attempt_id: format!("att-3-{scope}"),
                     conversation_id: "conv-1".into(),
                     provider_instance_id: "pi-1".into(),
-                    cwd: repo_api.clone(), // does not match repo_shared!
-                    native_ref: "mock-thread-1".into(),
-                    coverage_item_seq: 2,
-                }),
-                mcp_servers: Vec::new(),
-                options_json: "{}".into(),
-                ephemeral: false,
-            },
-            tx3,
-        )
-        .unwrap();
-    while let Some(evt) = rx3.recv().await {
-        if matches!(evt, ProviderEvent::Completed { .. }) {
-            break;
+                    account: account.clone(),
+                    cwd: cwd.clone(),
+                    temp_dir: Some(scratch_dir.clone()),
+                    sandbox: SandboxMode::WorkspaceWrite {
+                        writable_roots: vec![repo_api.clone(), repo_shared.clone()],
+                        network_access: false,
+                    },
+                    approval_policy,
+                    model: None,
+                    effort: None,
+                    prompt: "Incompatible session scope".into(),
+                    launch_context: ctx,
+                    resume_session: Some(NativeSessionRecord {
+                        native_session_id: "ns-1".into(),
+                        conversation_id: "conv-1".into(),
+                        provider_instance_id: "pi-1".into(),
+                        cwd: repo_api.clone(),
+                        native_ref: ack_thread.clone(),
+                        coverage_item_seq: 2,
+                    }),
+                    mcp_servers: Vec::new(),
+                    options_json: "{}".into(),
+                    ephemeral: false,
+                },
+                tx,
+            )
+            .unwrap();
+        while let Some(evt) = rx.recv().await {
+            if matches!(evt, ProviderEvent::Completed { .. }) {
+                break;
+            }
         }
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(record_file).unwrap()).unwrap();
+        let messages = record["messages"].as_array().unwrap();
+        assert!(
+            !messages.iter().any(|m| m["method"] == "thread/resume"),
+            "mismatched {scope} must not call thread/resume"
+        );
+        let fresh = messages
+            .iter()
+            .find(|m| m["method"] == "thread/start")
+            .unwrap();
+        assert!(
+            fresh["params"]["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("Earlier user context.")
+        );
     }
-    let rec3: Value = serde_json::from_str(&fs::read_to_string(&record_file_3).unwrap()).unwrap();
-    assert!(
-        !rec3["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["method"] == "thread/resume"),
-        "mismatched cwd must not call thread/resume"
-    );
-    assert!(
-        rec3["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["method"] == "thread/start")
-    );
 
     // Turn 4: resume error falls back cleanly to `thread/start`
     let record_file_4 = tmp.path().join("rec4.json");
@@ -958,10 +984,11 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 account: account.clone(),
                 cwd: repo_api.clone(),
                 temp_dir: None,
-                sandbox: SandboxMode::ReadOnly {
+                sandbox: SandboxMode::WorkspaceWrite {
+                    writable_roots: vec![repo_api.clone(), repo_shared.clone()],
                     network_access: false,
                 },
-                approval_policy: ApprovalPolicy::Never,
+                approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,
                 prompt: "Fallback after missing rollout".into(),
@@ -971,7 +998,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                     conversation_id: "conv-1".into(),
                     provider_instance_id: "pi-1".into(),
                     cwd: repo_api.clone(),
-                    native_ref: "missing-thread-id".into(),
+                    native_ref: ack_thread.clone(),
                     coverage_item_seq: 1,
                 }),
                 mcp_servers: Vec::new(),
@@ -998,6 +1025,17 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .collect();
     assert!(m4.contains(&"thread/resume"));
     assert!(m4.contains(&"thread/start"));
+    assert!(
+        rec4["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["method"] == "thread/start")
+            .unwrap()["params"]["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains("Earlier user context.")
+    );
 
     // Turn 5: cancel sends `turn/interrupt` and emits `Cancelled`
     let record_file_5 = tmp.path().join("rec5.json");

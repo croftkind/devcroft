@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
@@ -732,11 +733,13 @@ async fn run_codex_turn(
 ) {
     let mut rpc = CodexRpcIo::new(stdin, stdout);
     let mut cancel_requested = false;
+    let reuse_key = codex_reuse_key(&req, &effective_cwd, effective_temp_dir.as_deref());
 
     let setup_result = setup_codex_turn(
         &req,
         &effective_cwd,
         effective_temp_dir.as_deref(),
+        &reuse_key,
         &mut rpc,
         &mut control_rx,
         &mut cancel_requested,
@@ -781,7 +784,7 @@ async fn run_codex_turn(
     };
 
     let _ = events.send(ProviderEvent::Acknowledged {
-        native_conversation_id: thread_id.clone(),
+        native_conversation_id: json!({ "id": thread_id, "reuse_key": reuse_key }).to_string(),
         native_turn_id: turn_id.clone(),
         cwd: effective_cwd.clone(),
     });
@@ -1094,11 +1097,34 @@ enum TurnOutcome {
     Failed(String),
 }
 
+fn codex_reuse_key(req: &DispatchTurnRequest, cwd: &Path, scratch: Option<&Path>) -> String {
+    let mut policy = build_codex_sandbox_policy(&req.sandbox, cwd, None);
+    if let Some(roots) = policy
+        .get_mut("writableRoots")
+        .and_then(Value::as_array_mut)
+    {
+        if let Some(scratch) = scratch.map(canonical_or_normalized) {
+            roots.retain(|root| root.as_str() != scratch.to_str());
+        }
+        roots.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    let scope = json!([
+        req.account.managed_home,
+        req.account.home_dir,
+        req.account.login_generation,
+        req.account.parsed_config_object(),
+        req.approval_policy,
+        policy,
+    ]);
+    format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn setup_codex_turn(
     req: &DispatchTurnRequest,
     effective_cwd: &Path,
     effective_temp_dir: Option<&Path>,
+    reuse_key: &str,
     rpc: &mut CodexRpcIo,
     control_rx: &mut mpsc::UnboundedReceiver<CodexControl>,
     cancel_requested: &mut bool,
@@ -1153,7 +1179,7 @@ async fn setup_codex_turn(
         }
     }
 
-    // 3. Thread resume (strictly cwd-matched) or fresh thread/start
+    // 3. Resume a compatible thread or start a new one.
     let sandbox_str = match req.sandbox {
         SandboxMode::ReadOnly { .. } => "read-only",
         SandboxMode::WorkspaceWrite { .. } => "workspace-write",
@@ -1161,16 +1187,25 @@ async fn setup_codex_turn(
     let approval_policy = build_codex_approval_policy(req.approval_policy);
     let config_obj = build_codex_thread_config(&req.account, &req.mcp_servers);
 
-    let resume_candidate = req.resume_session.as_ref().filter(|session| {
-        !req.ephemeral
-            && !session.native_ref.trim().is_empty()
-            && canonical_or_normalized(&session.cwd) == effective_cwd
-    });
+    let resume_candidate = req
+        .resume_session
+        .as_ref()
+        .filter(|session| {
+            !req.ephemeral
+                && session.conversation_id == req.conversation_id
+                && session.provider_instance_id == req.provider_instance_id
+                && canonical_or_normalized(&session.cwd) == effective_cwd
+        })
+        .and_then(|session| serde_json::from_str::<Value>(&session.native_ref).ok())
+        .filter(|session| session["reuse_key"].as_str() == Some(reuse_key));
 
     let mut thread_id: Option<String> = None;
-    if let Some(session) = resume_candidate {
+    if let Some(id) = resume_candidate
+        .as_ref()
+        .and_then(|session| non_empty(session["id"].as_str()))
+    {
         let mut params = Map::new();
-        params.insert("threadId".into(), Value::String(session.native_ref.clone()));
+        params.insert("threadId".into(), Value::String(id.to_owned()));
         params.insert(
             "cwd".into(),
             Value::String(effective_cwd.to_string_lossy().into_owned()),
@@ -1200,7 +1235,7 @@ async fn setup_codex_turn(
                 .and_then(|t| t.get("id"))
                 .and_then(Value::as_str)
                 .or_else(|| result.get("threadId").and_then(Value::as_str))
-                .unwrap_or(&session.native_ref)
+                .unwrap_or(id)
                 .to_owned();
             thread_id = Some(resumed_id);
         }
