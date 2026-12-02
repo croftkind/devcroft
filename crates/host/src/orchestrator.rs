@@ -2654,22 +2654,24 @@ impl Orchestrator {
 
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             let dispatch_res = mcp_servers.and_then(|mcp_servers| {
-                let turn_req = DispatchTurnRequest {
+                let mut turn_req = DispatchTurnRequest {
                     mcp_servers,
                     ..turn_req
                 };
-                match dispatch.driver {
+                let account_lock = crate::profiles::lock_account_for_turn(&mut turn_req.account)?;
+                let handle = match dispatch.driver {
                     ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
                     ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
                     ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, event_tx),
                     ProviderDriver::Antigravity => {
                         self.antigravity.dispatch_turn(turn_req, event_tx)
                     }
-                }
+                }?;
+                Ok((handle, account_lock))
             });
 
-            let handle = match dispatch_res {
-                Ok(handle) => handle,
+            let (handle, account_lock) = match dispatch_res {
+                Ok(dispatched) => dispatched,
                 Err(err) => {
                     self.mcp.fence_attempt_immediate(
                         &dispatch.conversation_id,
@@ -2745,6 +2747,7 @@ impl Orchestrator {
                 orchestrator
                     .drive_attempt_events(dispatch, runtime, event_rx)
                     .await;
+                drop(account_lock);
             });
         })
     }
@@ -7524,7 +7527,6 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &canonical_cwd,
                 &candidate.request_id,
-                matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
             )
         })?;
 
@@ -7839,7 +7841,6 @@ fn admit_conversation_locked(
                         &candidate.provider_instance_id,
                         &canonical_snapshot_dir,
                         &candidate.request_id,
-                        matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
                     )
                 })?;
 
@@ -8184,7 +8185,6 @@ fn admit_conversation_locked(
                 &candidate.provider_instance_id,
                 &layout.cwd,
                 &candidate.request_id,
-                matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude),
             )
         })?;
 
@@ -9103,7 +9103,6 @@ fn load_session_and_handoff(
     provider_instance_id: &str,
     target_cwd: &Path,
     current_request_id: &str,
-    include_fallback: bool,
 ) -> Result<(Option<NativeSessionRecord>, Option<String>), HostError> {
     let mut stmt = conn.prepare(
         "SELECT native_session_id, conversation_id, provider_instance_id,
@@ -9151,10 +9150,6 @@ fn load_session_and_handoff(
     )
     .filter(|session| session.coverage_item_seq >= latest_prior_seq)
     .cloned();
-    if matched.is_some() && !include_fallback {
-        return Ok((matched, None));
-    }
-
     // Build bounded role-attributed history handoff from items already delivered to the
     // conversation's execution history (excluding the active prompt and any later queued prompts).
     let mut items_stmt = conn.prepare(

@@ -76,6 +76,7 @@ impl AntigravityAdapter {
             Sha256::digest(serde_json::to_vec(&json!([
                 home,
                 state,
+                req.account.login_generation,
                 repo_roots,
                 network_access,
                 req.approval_policy,

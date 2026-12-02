@@ -515,6 +515,7 @@ fn build_turn_command(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&json!([
             req.account.home_dir,
+            req.account.login_generation,
             read_only,
             repo_roots,
             network_access,

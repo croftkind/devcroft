@@ -2277,6 +2277,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     )
     .await;
     assert_eq!(paused.pending_requests.len(), 1);
+    let stale_request_id = paused.pending_requests[0].runtime_request_id.clone();
     assert_eq!(
         fs::read_to_string(api_dir.join("from_agent.txt")).unwrap(),
         "crash-edit\n"
@@ -2572,6 +2573,20 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     )
     .await;
     let rr2_id = paused2.pending_requests[0].runtime_request_id.clone();
+    assert_ne!(stale_request_id, rr2_id);
+    let late_answer = client
+        .thread_service()
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-m24-late-answer".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            runtime_request_id: stale_request_id,
+            decision: "deny".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(late_answer.code(), tonic::Code::FailedPrecondition);
     let ans_req = AnswerRequestRequest {
         command_id: "cmd-m24-ans-2".to_owned(),
         workspace_id: ws_id.clone(),
@@ -2854,6 +2869,7 @@ async fn grpc_orchestrator_add_workspace_repo_deferred_during_live_root_writable
 #[cfg(unix)]
 #[tokio::test]
 async fn grpc_orchestrator_codex_adapter_subset_cwd_and_surviving_process_recovery() {
+    use devcroft_next_protocol::v1::OpenProviderLoginRequest;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -2943,6 +2959,10 @@ for raw in sys.stdin:
 
     let (profile_id, _, codex_pi) =
         create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
+    let sign_in = OpenProviderLoginRequest {
+        profile_id: profile_id.clone(),
+        provider_instance_id: codex_pi.clone(),
+    };
     let ws = client
         .workspace_service()
         .create_workspace(CreateWorkspaceRequest {
@@ -3159,6 +3179,14 @@ for raw in sys.stdin:
         att_b.attempt_id
     );
 
+    let sign_in_error = client
+        .terminal_service()
+        .open_provider_login(sign_in.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(sign_in_error.code(), tonic::Code::FailedPrecondition);
+    assert!(sign_in_error.message().contains(&att_b.attempt_id));
+
     // ResolveUncertainAttempt must terminate the surviving process group, reconcile checkpoint,
     // release the `api` write lock, clean scratch_dir, and resolve the Inbox item.
     let resolved = client
@@ -3179,6 +3207,19 @@ for raw in sys.stdin:
         AttemptStatus::Cancelled as i32
     );
     assert_eq!(resolved.released_repos, vec!["api".to_owned()]);
+    let login_terminal = client
+        .terminal_service()
+        .open_provider_login(sign_in)
+        .await
+        .unwrap()
+        .into_inner();
+    client
+        .terminal_service()
+        .close_terminal(CloseTerminalRequest {
+            terminal_id: login_terminal.terminal_id,
+        })
+        .await
+        .unwrap();
     assert_ne!(
         unsafe { libc::kill(surviving_pid, 0) },
         0,
@@ -3602,6 +3643,9 @@ for raw in sys.stdin:
         thread_method = "thread/resume"
         dev_instructions = params.get("developerInstructions") or ""
         resumed_from = params.get("threadId")
+        if os.path.basename(os.getcwd()) == "client":
+            send({{"jsonrpc": "2.0", "id": mid, "error": {{"code": -32602, "message": "missing rollout"}}}})
+            continue
         thread_id = resumed_from or thread_id
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": thread_id}}}}}})
     elif method == "turn/start":
@@ -3874,6 +3918,12 @@ for raw in sys.stdin:
     // (proving queued C & D did NOT poison `latest_prior_seq` coverage check!).
     assert_eq!(entries[1]["thread_method"], "thread/resume");
     assert_eq!(entries[1]["prompt"], "SECOND_QUEUED_PROMPT_B");
+    assert!(
+        !entries[1]["developer_instructions"]
+            .as_str()
+            .unwrap()
+            .contains("FIRST_QUEUED_PROMPT_A")
+    );
 
     // Turn 3 (Prompt C on new `client` cwd): fresh `thread/start` with handoff of A & B,
     // MUST NOT leak still-queued Prompt D!
@@ -3889,9 +3939,14 @@ for raw in sys.stdin:
         "Prompt C handoff leaked later queued Prompt D: {dev_c}"
     );
 
-    // Turn 4 (Prompt D on same `client` cwd): resumes C's native session!
-    assert_eq!(entries[3]["thread_method"], "thread/resume");
+    // Turn 4 (Prompt D on same `client` cwd): resume is rejected, so a fresh thread gets the handoff.
+    assert!(entries[3]["resumed_from"].is_string());
+    assert_eq!(entries[3]["thread_method"], "thread/start");
     assert_eq!(entries[3]["prompt"], "FOURTH_QUEUED_PROMPT_D");
+    let dev_d = entries[3]["developer_instructions"].as_str().unwrap();
+    assert!(dev_d.contains("THIRD_QUEUED_PROMPT_C"));
+    assert!(dev_d.contains("REPLY_FOR:THIRD_QUEUED_PROMPT_C"));
+    assert!(!dev_d.contains("FOURTH_QUEUED_PROMPT_D"));
 
     stop_async(&fixture.paths()).await.unwrap();
 }
