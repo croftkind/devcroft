@@ -135,7 +135,9 @@ async fn main() -> Result<()> {
             default_model: String::new(),
             default_effort: "low".to_owned(),
             config_json: "{\"approval_policy\":\"never\"}".to_owned(),
+            ..Default::default()
         }],
+        ..Default::default()
     })?;
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
     let managed = data_root

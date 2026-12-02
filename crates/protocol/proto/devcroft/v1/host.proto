@@ -53,6 +53,17 @@ enum ProviderKind {
   PROVIDER_KIND_SCRIPTED = 4;
 }
 
+message AgentRole {
+  string name = 1;
+  string description = 2;
+}
+
+message AgentRoleBinding {
+  string role = 1;
+  string model = 2;
+  string effort = 3;
+}
+
 message ProviderInstance {
   string provider_instance_id = 1;
   string profile_id = 2;
@@ -66,6 +77,7 @@ message ProviderInstance {
   string config_json = 10;
   int64 created_at_ms = 11;
   int64 updated_at_ms = 12;
+  repeated AgentRoleBinding role_bindings = 13;
 }
 
 message ProviderInstanceInput {
@@ -78,6 +90,7 @@ message ProviderInstanceInput {
   string default_model = 7;
   string default_effort = 8;
   string config_json = 9;
+  repeated AgentRoleBinding role_bindings = 10;
 }
 
 message Profile {
@@ -94,6 +107,8 @@ message Profile {
   int64 updated_at_ms = 11;
   string directory_name = 12;
   bool use_managed_github_config = 13;
+  repeated AgentRole agent_roles = 14;
+  string routing_rules_md = 15;
 }
 
 message ListProfilesRequest {}
@@ -118,6 +133,8 @@ message UpsertProfileRequest {
   string skills_dir = 9;
   repeated ProviderInstanceInput provider_instances = 10;
   bool use_managed_github_config = 11;
+  repeated AgentRole agent_roles = 12;
+  string routing_rules_md = 13;
 }
 
 message GetGitHubAccountRequest {

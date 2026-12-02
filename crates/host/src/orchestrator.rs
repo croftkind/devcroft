@@ -11,12 +11,13 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, ApprovalPolicy, ClaudeAdapter, CodexAdapter, ConversationKindContext,
-    DispatchTurnRequest, LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord,
-    ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle,
-    RoutingDefaults, RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir,
-    ScriptedProvider, TaskExecutionLayout, is_process_group_alive, match_native_session,
-    process_start_time_ms, remove_scratch_dir, terminate_process_group,
+    AgentRoleBindingSpec, AgentRoleSpec, AntigravityAdapter, ApprovalPolicy, ClaudeAdapter,
+    CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
+    LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig, ProviderAdapter,
+    ProviderDriver, ProviderEvent, ProviderRoutingSummary, ProviderTurnHandle, RoutingDefaults,
+    RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptedProvider,
+    TaskExecutionLayout, is_process_group_alive, match_native_session, process_start_time_ms,
+    remove_scratch_dir, terminate_process_group,
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
@@ -78,6 +79,7 @@ pub struct DelegateChildInput {
     pub target_repos: Vec<String>,
     pub provider_instance_id: Option<String>,
     pub provider: Option<String>,
+    pub role: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub options_json: Option<String>,
@@ -92,6 +94,7 @@ pub struct StartReviewInput {
     pub target_repos: Vec<String>,
     pub provider_instance_id: Option<String>,
     pub provider: Option<String>,
+    pub role: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub options_json: Option<String>,
@@ -242,6 +245,9 @@ struct PreparedDispatch {
     account: ProfileAccountConfig,
     profile_instructions_md: String,
     profile_skills_dir: Option<PathBuf>,
+    profile_agent_roles: Vec<AgentRoleSpec>,
+    profile_routing_rules_md: String,
+    profile_providers: Vec<ProviderRoutingSummary>,
     workspace_dir: PathBuf,
     routing_rules_json: String,
     repo_index_md: String,
@@ -2410,6 +2416,12 @@ impl Orchestrator {
                 read_only_sibling_repos: dispatch.read_only_sibling_repos.clone(),
                 conversation_handoff: dispatch.conversation_handoff.clone(),
                 extra_instructions_md: dispatch.extra_instructions_md.clone(),
+                current_provider_instance_id: Some(dispatch.provider_instance_id.clone()),
+                current_model: non_empty(&dispatch.model).map(str::to_owned),
+                current_effort: non_empty(&dispatch.effort).map(str::to_owned),
+                profile_agent_roles: dispatch.profile_agent_roles.clone(),
+                profile_routing_rules_md: dispatch.profile_routing_rules_md.clone(),
+                profile_providers: dispatch.profile_providers.clone(),
             })
             .and_then(|mut context| {
                 if let Some(home) = &dispatch.account.managed_home {
@@ -3831,6 +3843,12 @@ impl Orchestrator {
             .map(str::trim)
             .unwrap_or("")
             .to_owned();
+        let raw_role = input
+            .role
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
         let raw_model = input
             .model
             .as_deref()
@@ -3866,6 +3884,7 @@ impl Orchestrator {
             "target_repos": input.target_repos,
             "provider_instance_id": raw_pi,
             "provider": raw_provider,
+            "role": raw_role,
             "model": raw_model,
             "effort": raw_effort,
             "options_json": explicit_options_json,
@@ -3884,33 +3903,44 @@ impl Orchestrator {
 
         // Load profile & routing rules before opening the workspace write tx (lock order: host.db
         // before workspace.db).
-        let (profile_id, routing_rules_json, parent_options_json) = ws_db.with_conn(|conn| {
-            let (profile_id, routing_rules_json): (String, String) = conn
-                .query_row(
-                    "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .ok_or_else(|| {
-                    HostError::NotFound(format!(
-                        "workspace '{}' metadata missing",
-                        ctx.workspace_id
-                    ))
-                })?;
-            let parent_opts: String = conn
-                .query_row(
-                    "SELECT wr.options_json
-                     FROM attempts a
-                     JOIN work_requests wr ON wr.request_id = a.request_id
-                     WHERE a.attempt_id = ?1",
-                    params![ctx.attempt_id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or_else(|| "{}".to_owned());
-            Ok((profile_id, routing_rules_json, parent_opts))
-        })?;
+        let (profile_id, routing_rules_json, parent_defaults, parent_options_json) = ws_db
+            .with_conn(|conn| {
+                let (profile_id, routing_rules_json): (String, String) = conn
+                    .query_row(
+                        "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!(
+                            "workspace '{}' metadata missing",
+                            ctx.workspace_id
+                        ))
+                    })?;
+                let parent_row: Option<(String, String, String, String)> = conn
+                    .query_row(
+                        "SELECT wr.provider_instance_id, wr.model, wr.effort, wr.options_json
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![ctx.attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let (parent_defaults, parent_opts) = match parent_row {
+                    Some((pi, model, effort, opts)) => (
+                        Some(ParentExecutionDefaults {
+                            provider_instance_id: pi,
+                            model,
+                            effort,
+                        }),
+                        opts,
+                    ),
+                    None => (None, "{}".to_owned()),
+                };
+                Ok((profile_id, routing_rules_json, parent_defaults, parent_opts))
+            })?;
         let profile = self.profiles.get(&profile_id)?;
         let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
 
@@ -4002,12 +4032,21 @@ impl Orchestrator {
                 let first_repo = normalized_target_repos.first().map(String::as_str);
                 let routing_ov = routing_defaults
                     .resolve_for(Some(ConversationKindContext::TaskChild), first_repo);
-                let resolved_instance = resolve_child_provider_instance(
+                let resolved = resolve_delegated_target(
                     &profile,
                     &raw_pi,
                     &raw_provider,
+                    &raw_role,
+                    "worker",
+                    &raw_model,
+                    &raw_effort,
+                    parent_defaults.as_ref(),
                     &routing_ov,
                 )?;
+                let resolved_instance = resolved.instance;
+                let resolved_model = resolved.model;
+                let resolved_effort = resolved.effort;
+                let effective_role = resolved.role;
                 let driver = provider_kind_to_driver(resolved_instance.provider)?;
                 if !execution_supported(driver) {
                     return Err(HostError::Unimplemented(format!(
@@ -4015,31 +4054,6 @@ impl Orchestrator {
                         driver.as_str()
                     )));
                 }
-
-                let resolved_model = if !raw_model.is_empty() {
-                    raw_model.clone()
-                } else if let Some(m) = routing_ov
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    m.to_owned()
-                } else {
-                    resolved_instance.default_model.trim().to_owned()
-                };
-                let resolved_effort = if !raw_effort.is_empty() {
-                    raw_effort.clone()
-                } else if let Some(e) = routing_ov
-                    .effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    e.to_owned()
-                } else {
-                    resolved_instance.default_effort.trim().to_owned()
-                };
 
                 let child_title = raw_title.clone().unwrap_or_else(|| {
                     default_child_title(&normalized_target_repos, &prompt)
@@ -4156,6 +4170,7 @@ impl Orchestrator {
                         "title": child_title,
                         "target_repos": normalized_target_repos,
                         "provider_instance_id": resolved_instance.provider_instance_id,
+                        "role": effective_role,
                         "model": resolved_model,
                         "effort": resolved_effort,
                         "wake_parent": wake_parent,
@@ -4239,6 +4254,7 @@ impl Orchestrator {
                     "title": child_title,
                     "target_repos": normalized_target_repos,
                     "provider_instance_id": resolved_instance.provider_instance_id,
+                    "role": effective_role,
                     "model": resolved_model,
                     "effort": resolved_effort,
                     "wake_parent": wake_parent,
@@ -6391,6 +6407,7 @@ impl Orchestrator {
             target_repos: req.target_repos,
             provider_instance_id: non_empty(&req.provider_instance_id).map(str::to_owned),
             provider: None,
+            role: None,
             model: non_empty(&req.model).map(str::to_owned),
             effort: non_empty(&req.effort).map(str::to_owned),
             options_json: None,
@@ -6733,6 +6750,12 @@ impl Orchestrator {
             .map(str::trim)
             .unwrap_or("")
             .to_owned();
+        let raw_role = input
+            .role
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
         let raw_model = input
             .model
             .as_deref()
@@ -6760,6 +6783,7 @@ impl Orchestrator {
             "target_repos": input.target_repos,
             "provider_instance_id": raw_pi,
             "provider": raw_provider,
+            "role": raw_role,
             "model": raw_model,
             "effort": raw_effort,
             "options_json": explicit_options_json,
@@ -6781,33 +6805,45 @@ impl Orchestrator {
 
             // Load profile & workspace routing before acquiring checkout locks (lock order:
             // host.db before workspace.db / checkout locks).
-            let (profile_id, routing_rules_json, parent_options_json) = ws_db.with_conn(|conn| {
-                let (profile_id, routing_rules_json): (String, String) = conn
-                    .query_row(
-                        "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        HostError::NotFound(format!("workspace '{ws_id}' metadata missing"))
-                    })?;
-                let parent_opts = if let Some((_, parent_att_id)) = parent_caller {
-                    conn.query_row(
-                        "SELECT wr.options_json
-                         FROM attempts a
-                         JOIN work_requests wr ON wr.request_id = a.request_id
-                         WHERE a.attempt_id = ?1",
-                        params![parent_att_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .unwrap_or_else(|| "{}".to_owned())
-                } else {
-                    "{}".to_owned()
-                };
-                Ok((profile_id, routing_rules_json, parent_opts))
-            })?;
+            let (profile_id, routing_rules_json, parent_defaults, parent_options_json) = ws_db
+                .with_conn(|conn| {
+                    let (profile_id, routing_rules_json): (String, String) = conn
+                        .query_row(
+                            "SELECT profile_id, routing_rules_json FROM workspace_meta LIMIT 1",
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?
+                        .ok_or_else(|| {
+                            HostError::NotFound(format!("workspace '{ws_id}' metadata missing"))
+                        })?;
+                    let parent_row: Option<(String, String, String, String)> =
+                        if let Some((_, parent_att_id)) = parent_caller {
+                            conn.query_row(
+                                "SELECT wr.provider_instance_id, wr.model, wr.effort, wr.options_json
+                                 FROM attempts a
+                                 JOIN work_requests wr ON wr.request_id = a.request_id
+                                 WHERE a.attempt_id = ?1",
+                                params![parent_att_id],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                            )
+                            .optional()?
+                        } else {
+                            None
+                        };
+                    let (parent_defaults, parent_opts) = match parent_row {
+                        Some((pi, model, effort, opts)) => (
+                            Some(ParentExecutionDefaults {
+                                provider_instance_id: pi,
+                                model,
+                                effort,
+                            }),
+                            opts,
+                        ),
+                        None => (None, "{}".to_owned()),
+                    };
+                    Ok((profile_id, routing_rules_json, parent_defaults, parent_opts))
+                })?;
             let profile = self.profiles.get(&profile_id)?;
             let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
             let effective_options_json = match explicit_options_json {
@@ -7095,13 +7131,18 @@ impl Orchestrator {
                         let first_repo = targeted_repo_names.first().map(String::as_str);
                         let routing_ov = routing_defaults
                             .resolve_for(Some(ConversationKindContext::TaskReview), first_repo);
-                        let resolved_instance = match resolve_child_provider_instance(
+                        let resolved = match resolve_delegated_target(
                             &profile,
                             &raw_pi,
                             &raw_provider,
+                            &raw_role,
+                            "reviewer",
+                            &raw_model,
+                            &raw_effort,
+                            parent_defaults.as_ref(),
                             &routing_ov,
                         ) {
-                            Ok(inst) => inst,
+                            Ok(res) => res,
                             Err(err) => {
                                 for (prev_path, prev_ref) in &created_review_refs {
                                     let _ = delete_review_ref(prev_path, prev_ref);
@@ -7109,6 +7150,10 @@ impl Orchestrator {
                                 return Err(err);
                             }
                         };
+                        let resolved_instance = resolved.instance;
+                        let resolved_model = resolved.model;
+                        let resolved_effort = resolved.effort;
+                        let effective_role = resolved.role;
                         let driver = match provider_kind_to_driver(resolved_instance.provider) {
                             Ok(driver) => driver,
                             Err(err) => {
@@ -7127,31 +7172,6 @@ impl Orchestrator {
                                 driver.as_str()
                             )));
                         }
-
-                        let resolved_model = if !raw_model.is_empty() {
-                            raw_model.clone()
-                        } else if let Some(m) = routing_ov
-                            .model
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            m.to_owned()
-                        } else {
-                            resolved_instance.default_model.trim().to_owned()
-                        };
-                        let resolved_effort = if !raw_effort.is_empty() {
-                            raw_effort.clone()
-                        } else if let Some(e) = routing_ov
-                            .effort
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            e.to_owned()
-                        } else {
-                            resolved_instance.default_effort.trim().to_owned()
-                        };
 
                         let review_title = raw_title
                             .clone()
@@ -7276,6 +7296,7 @@ impl Orchestrator {
                                             "target_repos": targeted_repo_names,
                                             "pinned_refs": manifest,
                                             "provider_instance_id": resolved_instance.provider_instance_id,
+                                            "role": effective_role,
                                             "model": resolved_model,
                                             "effort": resolved_effort,
                                         }),
@@ -7353,6 +7374,7 @@ impl Orchestrator {
                                     provider_instance_id: resolved_instance
                                         .provider_instance_id
                                         .clone(),
+                                    role: effective_role.clone(),
                                     model: resolved_model.clone(),
                                     effort: resolved_effort.clone(),
                                     snapshot_rel_path: snapshot_rel_path.clone(),
@@ -7407,6 +7429,8 @@ struct CreatedReviewConversation {
     review_request_id: String,
     title: String,
     provider_instance_id: String,
+    #[serde(default)]
+    role: String,
     model: String,
     effort: String,
     snapshot_rel_path: String,
@@ -7430,6 +7454,7 @@ impl CreatedReviewConversation {
             "review_request_id": self.review_request_id,
             "title": self.title,
             "provider_instance_id": self.provider_instance_id,
+            "role": self.role,
             "model": self.model,
             "effort": self.effort,
             "snapshot_rel_path": self.snapshot_rel_path,
@@ -7703,6 +7728,9 @@ fn admit_conversation_locked(
             account,
             profile_instructions_md: profile.instructions_md.clone(),
             profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+            profile_agent_roles: Vec::new(),
+            profile_routing_rules_md: String::new(),
+            profile_providers: Vec::new(),
             workspace_dir: ws_dir,
             routing_rules_json: routing_rules_json.to_owned(),
             repo_index_md: repo_index_md.to_owned(),
@@ -7965,6 +7993,9 @@ fn admit_conversation_locked(
                     account,
                     profile_instructions_md: profile.instructions_md.clone(),
                     profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+                    profile_agent_roles: Vec::new(),
+                    profile_routing_rules_md: String::new(),
+                    profile_providers: Vec::new(),
                     workspace_dir: ws_dir,
                     routing_rules_json: routing_rules_json.to_owned(),
                     repo_index_md: repo_index_md.to_owned(),
@@ -8074,8 +8105,9 @@ fn admit_conversation_locked(
             "## Devcroft Task Coordination Tools\nYou are the task's main thread (`task_main`). \
              You can edit unlocked repositories directly or coordinate parallel work via the `devcroft` MCP tools: \
              `query_repo_index`, `delegate_child` (spawns interactive `task_child` threads that queue until this turn finishes \
-             and then run in parallel across disjoint repos), `start_review` (launches an independent fresh-context `task_review` \
-             in a full-layout disposable CoW snapshot), `list_child_threads`, `read_child_result`, and \
+             and then run in parallel across disjoint repos; pass `role` per the Delegation & Routing Rules), \
+             `start_review` (launches an independent fresh-context `task_review` in a full-layout disposable CoW snapshot; \
+             pass `role` per the Delegation & Routing Rules), `list_child_threads`, `read_child_result`, and \
              non-blocking `acquire_repo_write_lock`."
                 .to_owned(),
         ),
@@ -8362,6 +8394,13 @@ fn admit_conversation_locked(
             }
         };
 
+        let (profile_agent_roles, profile_routing_rules_md, profile_providers) =
+            if candidate.conversation_kind == "task_main" {
+                profile_context_fields(profile)
+            } else {
+                (Vec::new(), String::new(), Vec::new())
+            };
+
         Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
             task_id: Some(task_id.clone()),
@@ -8374,6 +8413,9 @@ fn admit_conversation_locked(
             account,
             profile_instructions_md: profile.instructions_md.clone(),
             profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+            profile_agent_roles,
+            profile_routing_rules_md,
+            profile_providers,
             workspace_dir: ws_dir,
             routing_rules_json: routing_rules_json.to_owned(),
             repo_index_md: repo_index_md.to_owned(),
@@ -10315,6 +10357,191 @@ fn maybe_enqueue_parent_wake_in_tx(
     Ok(None)
 }
 
+#[derive(Debug, Clone)]
+struct ParentExecutionDefaults {
+    provider_instance_id: String,
+    model: String,
+    effort: String,
+}
+
+struct ResolvedDelegatedTarget<'a> {
+    instance: &'a ProviderInstance,
+    role: String,
+    model: String,
+    effort: String,
+}
+
+fn profile_context_fields(
+    profile: &Profile,
+) -> (Vec<AgentRoleSpec>, String, Vec<ProviderRoutingSummary>) {
+    let roles = profile
+        .agent_roles
+        .iter()
+        .map(|r| AgentRoleSpec {
+            name: r.name.clone(),
+            description: r.description.clone(),
+        })
+        .collect();
+    let providers = profile
+        .provider_instances
+        .iter()
+        .map(|pi| {
+            let provider = provider_kind_to_driver(pi.provider)
+                .map(|d| d.as_str().to_owned())
+                .unwrap_or_else(|_| "unknown".to_owned());
+            ProviderRoutingSummary {
+                provider_instance_id: pi.provider_instance_id.clone(),
+                provider,
+                display_name: pi.display_name.clone(),
+                default_model: pi.default_model.clone(),
+                default_effort: pi.default_effort.clone(),
+                role_bindings: pi
+                    .role_bindings
+                    .iter()
+                    .map(|b| AgentRoleBindingSpec {
+                        role: b.role.clone(),
+                        model: b.model.clone(),
+                        effort: b.effort.clone(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    (roles, profile.routing_rules_md.clone(), providers)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_delegated_target<'a>(
+    profile: &'a Profile,
+    requested_pi_id: &str,
+    requested_provider: &str,
+    requested_role: &str,
+    default_role: &str,
+    requested_model: &str,
+    requested_effort: &str,
+    parent_defaults: Option<&ParentExecutionDefaults>,
+    routing_override: &devcroft_next_agent_runtime::RoutingOverride,
+) -> Result<ResolvedDelegatedTarget<'a>, HostError> {
+    let req_pi = requested_pi_id.trim();
+    let req_prov = requested_provider.trim();
+    let instance = if !req_pi.is_empty() || !req_prov.is_empty() {
+        resolve_child_provider_instance(profile, req_pi, req_prov, routing_override)?
+    } else if let Some(parent) = parent_defaults
+        && let Some(found) = profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == parent.provider_instance_id)
+    {
+        found
+    } else {
+        resolve_child_provider_instance(profile, "", "", routing_override)?
+    };
+
+    let same_provider_as_parent =
+        parent_defaults.is_some_and(|p| p.provider_instance_id == instance.provider_instance_id);
+    let effective_role = if !requested_role.trim().is_empty() {
+        requested_role.trim().to_owned()
+    } else {
+        default_role.to_owned()
+    };
+
+    let binding = instance.role_bindings.iter().find(|b| {
+        b.role.eq_ignore_ascii_case(&effective_role)
+            && (!b.model.trim().is_empty() || !b.effort.trim().is_empty())
+    });
+
+    let req_model = requested_model.trim();
+    let req_effort = requested_effort.trim();
+    let parent_model = parent_defaults
+        .map(|p| p.model.trim())
+        .filter(|s| !s.is_empty());
+    let parent_effort = parent_defaults
+        .map(|p| p.effort.trim())
+        .filter(|s| !s.is_empty());
+    let route_model = routing_override
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let route_effort = routing_override
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (model, effort) = if let Some(binding) = binding {
+        let b_model = binding.model.trim();
+        let b_effort = binding.effort.trim();
+        let model = if !req_model.is_empty() {
+            req_model.to_owned()
+        } else if !b_model.is_empty() {
+            b_model.to_owned()
+        } else if same_provider_as_parent && let Some(pm) = parent_model {
+            pm.to_owned()
+        } else {
+            instance.default_model.trim().to_owned()
+        };
+        let effort = if !req_effort.is_empty() {
+            req_effort.to_owned()
+        } else if !b_effort.is_empty() {
+            b_effort.to_owned()
+        } else if b_model.is_empty()
+            && same_provider_as_parent
+            && let Some(pe) = parent_effort
+        {
+            pe.to_owned()
+        } else {
+            instance.default_effort.trim().to_owned()
+        };
+        (model, effort)
+    } else if same_provider_as_parent {
+        let model = if !req_model.is_empty() {
+            req_model.to_owned()
+        } else if let Some(pm) = parent_model {
+            pm.to_owned()
+        } else {
+            instance.default_model.trim().to_owned()
+        };
+        let effort = if !req_effort.is_empty() {
+            req_effort.to_owned()
+        } else if let Some(pe) = parent_effort {
+            pe.to_owned()
+        } else {
+            instance.default_effort.trim().to_owned()
+        };
+        (model, effort)
+    } else {
+        // Cross-provider (or UI-initiated without parent): never copy parent's model slug onto a
+        // different provider; use explicit override, workspace routing (UI only), or instance default.
+        let model = if !req_model.is_empty() {
+            req_model.to_owned()
+        } else if parent_defaults.is_none()
+            && let Some(rm) = route_model
+        {
+            rm.to_owned()
+        } else {
+            instance.default_model.trim().to_owned()
+        };
+        let effort = if !req_effort.is_empty() {
+            req_effort.to_owned()
+        } else if parent_defaults.is_none()
+            && let Some(re) = route_effort
+        {
+            re.to_owned()
+        } else {
+            instance.default_effort.trim().to_owned()
+        };
+        (model, effort)
+    };
+
+    Ok(ResolvedDelegatedTarget {
+        instance,
+        role: effective_role,
+        model,
+        effort,
+    })
+}
+
 fn resolve_child_provider_instance<'a>(
     profile: &'a Profile,
     requested_pi_id: &str,
@@ -10560,4 +10787,184 @@ fn _assert_proto_types(
         &RuntimeRequestRecord,
     ),
 ) {
+}
+
+#[cfg(test)]
+mod role_resolution_tests {
+    use super::*;
+    use devcroft_next_agent_runtime::RoutingOverride;
+    use devcroft_next_protocol::v1::AgentRoleBinding;
+
+    fn sample_profile() -> Profile {
+        Profile {
+            profile_id: "prof-1".to_owned(),
+            name: "Personal".to_owned(),
+            provider_instances: vec![
+                ProviderInstance {
+                    provider_instance_id: "pi-codex".to_owned(),
+                    profile_id: "prof-1".to_owned(),
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex".to_owned(),
+                    default_model: "gpt-5.3-codex".to_owned(),
+                    default_effort: "medium".to_owned(),
+                    config_json: "{}".to_owned(),
+                    role_bindings: vec![AgentRoleBinding {
+                        role: "expert-reviewer".to_owned(),
+                        model: "gpt-5.4".to_owned(),
+                        effort: "high".to_owned(),
+                    }],
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+                ProviderInstance {
+                    provider_instance_id: "pi-claude".to_owned(),
+                    profile_id: "prof-1".to_owned(),
+                    provider: ProviderKind::Claude as i32,
+                    display_name: "Claude".to_owned(),
+                    default_model: "claude-sonnet-4-6".to_owned(),
+                    default_effort: "medium".to_owned(),
+                    config_json: "{}".to_owned(),
+                    role_bindings: vec![
+                        AgentRoleBinding {
+                            role: "worker".to_owned(),
+                            model: "claude-sonnet-4-6".to_owned(),
+                            effort: "medium".to_owned(),
+                        },
+                        AgentRoleBinding {
+                            role: "expert-worker".to_owned(),
+                            model: "claude-opus-4-6".to_owned(),
+                            effort: "max".to_owned(),
+                        },
+                    ],
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resolves_same_provider_role_binding_and_inherits_parent_when_unbound() {
+        let profile = sample_profile();
+        let parent = ParentExecutionDefaults {
+            provider_instance_id: "pi-claude".to_owned(),
+            model: "claude-opus-4-6".to_owned(),
+            effort: "high".to_owned(),
+        };
+        let empty_routing = RoutingOverride::default();
+
+        // Omitting provider stays on Claude (not Codex which is first in Profile) and applies `worker`.
+        let worker = resolve_delegated_target(
+            &profile,
+            "",
+            "",
+            "",
+            "worker",
+            "",
+            "",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve worker");
+        assert_eq!(worker.instance.provider_instance_id, "pi-claude");
+        assert_eq!(worker.role, "worker");
+        assert_eq!(worker.model, "claude-sonnet-4-6");
+        assert_eq!(worker.effort, "medium");
+
+        // Explicit `expert-worker` uses Claude's expert-worker binding.
+        let expert = resolve_delegated_target(
+            &profile,
+            "",
+            "",
+            "expert-worker",
+            "worker",
+            "",
+            "",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve expert-worker");
+        assert_eq!(expert.instance.provider_instance_id, "pi-claude");
+        assert_eq!(expert.model, "claude-opus-4-6");
+        assert_eq!(expert.effort, "max");
+
+        // Unbound `reviewer` on same provider inherits Main's model and effort!
+        let reviewer = resolve_delegated_target(
+            &profile,
+            "",
+            "",
+            "reviewer",
+            "reviewer",
+            "",
+            "",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve unbound reviewer");
+        assert_eq!(reviewer.instance.provider_instance_id, "pi-claude");
+        assert_eq!(reviewer.model, "claude-opus-4-6");
+        assert_eq!(reviewer.effort, "high");
+
+        // Explicit model/effort overrides beat the role binding.
+        let explicit = resolve_delegated_target(
+            &profile,
+            "",
+            "",
+            "worker",
+            "worker",
+            "claude-haiku-4-5",
+            "low",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve explicit override");
+        assert_eq!(explicit.model, "claude-haiku-4-5");
+        assert_eq!(explicit.effort, "low");
+    }
+
+    #[test]
+    fn resolves_cross_provider_role_binding_and_uses_target_default_when_unbound() {
+        let profile = sample_profile();
+        let parent = ParentExecutionDefaults {
+            provider_instance_id: "pi-claude".to_owned(),
+            model: "claude-opus-4-6".to_owned(),
+            effort: "high".to_owned(),
+        };
+        let empty_routing = RoutingOverride::default();
+
+        // Cross-provider bound role uses Codex's expert-reviewer binding.
+        let cross_bound = resolve_delegated_target(
+            &profile,
+            "",
+            "codex",
+            "expert-reviewer",
+            "reviewer",
+            "",
+            "",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve cross-provider bound");
+        assert_eq!(cross_bound.instance.provider_instance_id, "pi-codex");
+        assert_eq!(cross_bound.model, "gpt-5.4");
+        assert_eq!(cross_bound.effort, "high");
+
+        // Cross-provider unbound role uses Codex's default_model/default_effort (never Claude's slug).
+        let cross_unbound = resolve_delegated_target(
+            &profile,
+            "",
+            "codex",
+            "worker",
+            "worker",
+            "",
+            "",
+            Some(&parent),
+            &empty_routing,
+        )
+        .expect("resolve cross-provider unbound");
+        assert_eq!(cross_unbound.instance.provider_instance_id, "pi-codex");
+        assert_eq!(cross_unbound.model, "gpt-5.3-codex");
+        assert_eq!(cross_unbound.effort, "medium");
+    }
 }

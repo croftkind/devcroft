@@ -20,8 +20,9 @@ pub use antigravity::AntigravityAdapter;
 pub use claude::{ClaudeAdapter, build_claude_settings};
 pub use codex::{CodexAdapter, build_codex_sandbox_policy};
 pub use context::{
-    ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,
-    MaterializedLaunchContext, RoutingDefaults, RoutingOverride,
+    AgentRoleBindingSpec, AgentRoleSpec, ConversationKindContext, DEFAULT_ROUTING_RULES_MD,
+    DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer, MaterializedLaunchContext,
+    ProviderRoutingSummary, RoutingDefaults, RoutingOverride,
 };
 pub use layout::{TaskExecutionLayout, match_native_session};
 pub use process::{

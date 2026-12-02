@@ -606,7 +606,9 @@ async fn create_default_profile(client: &HostClient, name: &str) -> String {
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: "{\"sandbox\":\"workspaceWrite\"}".to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -736,6 +738,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: "{}".to_owned(),
+                ..Default::default()
             },
             ProviderInstanceInput {
                 provider_instance_id: String::new(),
@@ -744,8 +747,10 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 default_model: String::new(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
+                ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let created = profiles
         .upsert_profile(create_req.clone())
@@ -796,7 +801,9 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "medium".to_owned(),
                 config_json: "{}".to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -2033,6 +2040,7 @@ async fn create_scripted_and_codex_profile(
                     default_model: "scripted-v1".to_owned(),
                     default_effort: "medium".to_owned(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
                 ProviderInstanceInput {
                     provider_instance_id: String::new(),
@@ -2041,8 +2049,10 @@ async fn create_scripted_and_codex_profile(
                     default_model: String::new(),
                     default_effort: "low".to_owned(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -5526,7 +5536,9 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
                 default_model: "scripted-1".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -6969,7 +6981,9 @@ for line in sys.stdin:
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -7347,7 +7361,9 @@ for line in sys.stdin:
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
                 config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -7804,6 +7820,7 @@ for line in sys.stdin:
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "high".to_owned(),
                     config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                    ..Default::default()
                 },
                 ProviderInstanceInput {
                     provider_instance_id: String::new(),
@@ -7812,8 +7829,10 @@ for line in sys.stdin:
                     default_model: "scripted-v1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -8713,6 +8732,7 @@ for line in sys.stdin:
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "high".to_owned(),
                     config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
+                    ..Default::default()
                 },
                 ProviderInstanceInput {
                     provider_instance_id: String::new(),
@@ -8721,8 +8741,10 @@ for line in sys.stdin:
                     default_model: "scripted-v1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         })
         .await
         .unwrap()

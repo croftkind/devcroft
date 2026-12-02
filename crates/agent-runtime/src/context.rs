@@ -131,6 +131,39 @@ fn apply_override(target: &mut RoutingOverride, source: &RoutingOverride) {
     }
 }
 
+pub const DEFAULT_ROUTING_RULES_MD: &str = "\
+When delegating child threads (`delegate_child`) or starting code reviews (`start_review`), pass `role` to select the right preset:
+- For normal day-to-day implementation, use `role: \"worker\"`.
+- For complex or security-sensitive implementation, use `role: \"expert-worker\"`.
+- For normal day-to-day review, use `role: \"reviewer\"`.
+- For complex, security-sensitive, or architectural review, use `role: \"expert-reviewer\"`.
+- If no role binding exists for the target provider, omit `model` and `effort` so Devcroft inherits this main thread's model and effort (on the same provider) or uses the target provider's default (cross-provider).
+- Stay on the current provider by default (omit `provider` and `provider_instance_id`). Only delegate or review cross-provider when the user explicitly asks for another provider.
+- If the user explicitly asks for a particular role, provider, model, or effort for certain work, follow their request.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRoleSpec {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRoleBindingSpec {
+    pub role: String,
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRoutingSummary {
+    pub provider_instance_id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub default_model: String,
+    pub default_effort: String,
+    pub role_bindings: Vec<AgentRoleBindingSpec>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredSkill {
     pub name: String,
@@ -155,6 +188,17 @@ pub struct LaunchContextInput {
     pub conversation_handoff: Option<String>,
     /// Turn- or kind-specific extra guidance (e.g., review manifest / task goal).
     pub extra_instructions_md: Option<String>,
+    /// Active turn provider/model/effort (surfaced to `task_main` for delegation/routing).
+    pub current_provider_instance_id: Option<String>,
+    pub current_model: Option<String>,
+    pub current_effort: Option<String>,
+    /// Profile-level agent role catalog (`worker`, `expert-worker`, `reviewer`, `expert-reviewer`,
+    /// plus custom roles).
+    pub profile_agent_roles: Vec<AgentRoleSpec>,
+    /// Profile-level routing guidance markdown (falls back to `DEFAULT_ROUTING_RULES_MD` when empty).
+    pub profile_routing_rules_md: String,
+    /// Configured provider instances in the active Profile (surfaced to `task_main`).
+    pub profile_providers: Vec<ProviderRoutingSummary>,
 }
 
 /// Provider-neutral launch context materialized strictly in memory (zero writes to any Git checkout).
@@ -333,6 +377,21 @@ impl LaunchContextMaterializer {
             ));
         }
 
+        if input.conversation_kind == Some(ConversationKindContext::TaskMain) {
+            if let Some(catalog) = format_available_providers_and_roles(input) {
+                sections.push(catalog);
+            }
+            let routing_policy = input.profile_routing_rules_md.trim();
+            let effective_policy = if routing_policy.is_empty() {
+                DEFAULT_ROUTING_RULES_MD
+            } else {
+                routing_policy
+            };
+            sections.push(format!(
+                "## Delegation & Routing Rules\n\n{effective_policy}"
+            ));
+        }
+
         let repo_index = input.repo_index_md.trim();
         if !repo_index.is_empty() {
             sections.push(format!("## Workspace Repository Index\n\n{repo_index}"));
@@ -389,6 +448,114 @@ impl LaunchContextMaterializer {
             env_vars,
         })
     }
+}
+
+fn format_available_providers_and_roles(input: &LaunchContextInput) -> Option<String> {
+    if input.profile_agent_roles.is_empty() && input.profile_providers.is_empty() {
+        return None;
+    }
+
+    let mut lines = vec!["## Available Providers & Agent Roles".to_owned()];
+
+    if let Some(current_pi) = input
+        .current_provider_instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let current_label = input
+            .profile_providers
+            .iter()
+            .find(|p| p.provider_instance_id == current_pi)
+            .map(|p| {
+                format!(
+                    "{} (`{}`, id `{}`)",
+                    p.display_name, p.provider, p.provider_instance_id
+                )
+            })
+            .unwrap_or_else(|| format!("`{current_pi}`"));
+        let model = input
+            .current_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("provider default");
+        let effort = input
+            .current_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        lines.push(format!(
+            "- Current main thread: {current_label}, model `{model}`, effort `{effort}`"
+        ));
+    }
+
+    if !input.profile_agent_roles.is_empty() {
+        lines.push(String::new());
+        lines.push("### Agent Roles".to_owned());
+        for role in &input.profile_agent_roles {
+            if role.description.trim().is_empty() {
+                lines.push(format!("- `{}`", role.name));
+            } else {
+                lines.push(format!("- `{}`: {}", role.name, role.description.trim()));
+            }
+        }
+    }
+
+    if !input.profile_providers.is_empty() {
+        lines.push(String::new());
+        lines.push("### Configured Providers".to_owned());
+        for provider in &input.profile_providers {
+            let current_tag = if input.current_provider_instance_id.as_deref()
+                == Some(provider.provider_instance_id.as_str())
+            {
+                " [current]"
+            } else {
+                ""
+            };
+            let default_summary = match (
+                provider.default_model.trim().is_empty(),
+                provider.default_effort.trim().is_empty(),
+            ) {
+                (false, false) => format!(
+                    "default `{}` ({})",
+                    provider.default_model.trim(),
+                    provider.default_effort.trim()
+                ),
+                (false, true) => format!("default `{}`", provider.default_model.trim()),
+                (true, false) => format!("default effort {}", provider.default_effort.trim()),
+                (true, true) => "provider default".to_owned(),
+            };
+            let bindings_summary = if provider.role_bindings.is_empty() {
+                "no role bindings (falls back to main thread or provider default)".to_owned()
+            } else {
+                provider
+                    .role_bindings
+                    .iter()
+                    .map(|b| {
+                        let m = if b.model.trim().is_empty() {
+                            "inherit"
+                        } else {
+                            b.model.trim()
+                        };
+                        if b.effort.trim().is_empty() {
+                            format!("{}=`{m}`", b.role)
+                        } else {
+                            format!("{}=`{m}` ({})", b.role, b.effort.trim())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            lines.push(format!(
+                "- {}{current_tag} (provider: `{}`, id: `{}`, {default_summary}): {bindings_summary}",
+                provider.display_name, provider.provider, provider.provider_instance_id
+            ));
+        }
+    }
+
+    Some(lines.join("\n"))
 }
 
 fn read_optional_text(path: &Path) -> Result<Option<String>> {

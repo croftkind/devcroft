@@ -58,6 +58,13 @@ function createFixtureState(): MockState {
     sshCommand: "",
     instructionsMd: "",
     skillsDir: "",
+    agentRoles: [
+      { name: "worker", description: "Normal day-to-day implementation" },
+      { name: "expert-worker", description: "Complex or security-sensitive implementation" },
+      { name: "reviewer", description: "Normal day-to-day code review" },
+      { name: "expert-reviewer", description: "Complex, security-sensitive, or architectural review" },
+    ],
+    routingRulesMd: "",
     providerInstances: [
       {
         providerInstanceId: "pi-codex-1",
@@ -67,6 +74,7 @@ function createFixtureState(): MockState {
         defaultModel: "gpt-6.2-sol",
         defaultEffort: "high",
         configJson: "{}",
+        roleBindings: [],
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -78,6 +86,7 @@ function createFixtureState(): MockState {
         defaultModel: "scripted-v1",
         defaultEffort: "",
         configJson: "{}",
+        roleBindings: [],
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -559,6 +568,8 @@ function buildNativeMocks(state: MockState) {
         skillsDir,
         instances,
         useManagedGithubConfig,
+        agentRoles,
+        routingRulesMd,
       ] = args as [
         string,
         string,
@@ -576,8 +587,11 @@ function buildNativeMocks(state: MockState) {
           defaultModel: string;
           defaultEffort: string;
           configJson: string;
+          roleBindings?: Array<{ role: string; model: string; effort: string }>;
         }>,
         boolean,
+        Array<{ name: string; description: string }> | undefined,
+        string | undefined,
       ];
       const existing = state.profiles.find((p) => p.profileId === profileId);
       const now = Date.now();
@@ -592,6 +606,8 @@ function buildNativeMocks(state: MockState) {
         sshCommand: sshCommand ?? "",
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
+        agentRoles: (agentRoles ?? []).map((r) => ({ name: r.name, description: r.description })),
+        routingRulesMd: routingRulesMd ?? "",
         providerInstances: (instances ?? []).map((inst, idx) => ({
           providerInstanceId: inst.providerInstanceId || `pi-${id}-${idx + 1}`,
           profileId: id,
@@ -600,6 +616,11 @@ function buildNativeMocks(state: MockState) {
           defaultModel: inst.defaultModel,
           defaultEffort: inst.defaultEffort,
           configJson: inst.configJson || "{}",
+          roleBindings: (inst.roleBindings ?? []).map((b) => ({
+            role: b.role,
+            model: b.model,
+            effort: b.effort,
+          })),
           createdAtMs: now,
           updatedAtMs: now,
         })),
@@ -4562,4 +4583,56 @@ test("switches workspaces on a single click and does not leave a stray empty Cre
   expect(createTaskCalls).toBe(1);
   // No stray empty CreateTaskDialog should remain open.
   expect(app.shows("label:Task Name")).toBe(false);
+});
+
+test("configures profile agent roles and routing rules in Settings and applies role presets in CreateChildThreadDialog", async () => {
+  const state = createFixtureState();
+  state.profiles[0].providerInstances[0].roleBindings = [
+    { role: "expert-worker", model: "gpt-6.2-sol", effort: "xhigh" },
+  ];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.listArtifacts": async () => [],
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // 1. Open New Child Thread dialog and apply the `expert-worker` role preset.
+  await app.press("label:New Child Thread");
+  await app.waitFor("label:Apply role preset: expert-worker");
+  await app.press("label:Apply role preset: expert-worker");
+  await app.type("label:Child thread prompt", "Audit token bucket auth path");
+  await app.press("label:Create Child Thread");
+
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.delegateChild"));
+  const delegateCall = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
+  expect(delegateCall.args[5]).toBe("pi-codex-1");
+  expect(delegateCall.args[6]).toBe("gpt-6.2-sol");
+  expect(delegateCall.args[7]).toBe("xhigh");
+
+  // 2. Open Settings -> Profiles & Providers, add a custom role & routing rules, and save.
+  await app.press("label:Settings");
+  await app.waitFor("label:Profiles & Providers");
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Add agent role");
+  await app.press("label:Add agent role");
+  await app.type("label:Agent role name 5", "docs-writer");
+  await app.type("label:Agent role description 5", "Documentation updates");
+  await app.type("label:Delegation and Routing Rules", "Use docs-writer for README edits.");
+  await app.press("label:Save Profile");
+
+  await app.waitUntil(() => state.calls.some((c) => c.name === "HostBridge.upsertProfile"));
+  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile")!;
+  const savedRoles = upsertCall.args[11] as Array<{ name: string; description: string }>;
+  expect(savedRoles.some((r) => r.name === "docs-writer" && r.description === "Documentation updates")).toBe(true);
+  expect(upsertCall.args[12]).toBe("Use docs-writer for README edits.");
 });

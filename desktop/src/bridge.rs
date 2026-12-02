@@ -10,7 +10,8 @@ use devcroft_next_client::{HostClient, Paths};
 use devcroft_next_protocol::{
     HostInfo,
     v1::{
-        AnswerRequestRequest, ArtifactRecord, AttemptRecord, AttemptStatus, CancelAttemptRequest,
+        AgentRole, AgentRoleBinding, AnswerRequestRequest, ArtifactRecord, AttemptRecord,
+        AttemptStatus, CancelAttemptRequest,
         CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
         CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
         DelegationStatus, DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest,
@@ -106,6 +107,19 @@ pub struct EnvironmentInfoDto {
 }
 
 #[derive(JsObject)]
+pub struct AgentRoleDto {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(JsObject)]
+pub struct AgentRoleBindingDto {
+    pub role: String,
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(JsObject)]
 pub struct ProviderInstanceDto {
     pub provider_instance_id: String,
     pub profile_id: String,
@@ -114,6 +128,7 @@ pub struct ProviderInstanceDto {
     pub default_model: String,
     pub default_effort: String,
     pub config_json: String,
+    pub role_bindings: Vec<AgentRoleBindingDto>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -126,6 +141,7 @@ pub struct ProviderInstanceInputDto {
     pub default_model: String,
     pub default_effort: String,
     pub config_json: String,
+    pub role_bindings: Vec<AgentRoleBindingDto>,
 }
 
 #[derive(JsObject)]
@@ -165,6 +181,8 @@ pub struct ProfileDto {
     pub ssh_command: String,
     pub instructions_md: String,
     pub skills_dir: String,
+    pub agent_roles: Vec<AgentRoleDto>,
+    pub routing_rules_md: String,
     pub provider_instances: Vec<ProviderInstanceDto>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -786,6 +804,8 @@ impl HostBridge {
         skills_dir: String,
         provider_instances: Vec<ProviderInstanceInputDto>,
         use_managed_github_config: bool,
+        agent_roles: Vec<AgentRoleDto>,
+        routing_rules_md: String,
     ) -> Result<ProfileDto, String> {
         let instances: Vec<ProviderInstanceInput> = provider_instances
             .into_iter()
@@ -796,6 +816,22 @@ impl HostBridge {
                 default_model: inst.default_model,
                 default_effort: inst.default_effort,
                 config_json: inst.config_json,
+                role_bindings: inst
+                    .role_bindings
+                    .into_iter()
+                    .map(|b| AgentRoleBinding {
+                        role: b.role,
+                        model: b.model,
+                        effort: b.effort,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let roles: Vec<AgentRole> = agent_roles
+            .into_iter()
+            .map(|r| AgentRole {
+                name: r.name,
+                description: r.description,
             })
             .collect();
         let profile = call_host(move |client| async move {
@@ -813,6 +849,8 @@ impl HostBridge {
                     skills_dir,
                     provider_instances: instances,
                     use_managed_github_config,
+                    agent_roles: roles,
+                    routing_rules_md,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -1985,6 +2023,15 @@ fn provider_instance_to_dto(inst: ProviderInstance) -> ProviderInstanceDto {
         default_model: inst.default_model,
         default_effort: inst.default_effort,
         config_json: inst.config_json,
+        role_bindings: inst
+            .role_bindings
+            .into_iter()
+            .map(|b| AgentRoleBindingDto {
+                role: b.role,
+                model: b.model,
+                effort: b.effort,
+            })
+            .collect(),
         created_at_ms: inst.created_at_ms,
         updated_at_ms: inst.updated_at_ms,
     }
@@ -2046,6 +2093,15 @@ fn profile_to_dto(profile: Profile) -> ProfileDto {
         ssh_command: profile.ssh_command,
         instructions_md: profile.instructions_md,
         skills_dir: profile.skills_dir,
+        agent_roles: profile
+            .agent_roles
+            .into_iter()
+            .map(|r| AgentRoleDto {
+                name: r.name,
+                description: r.description,
+            })
+            .collect(),
+        routing_rules_md: profile.routing_rules_md,
         provider_instances: profile
             .provider_instances
             .into_iter()

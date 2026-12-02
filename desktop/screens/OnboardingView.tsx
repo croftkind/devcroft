@@ -18,6 +18,7 @@ import {
   type RepoClonePhase,
 } from "./hostUtils";
 import {
+  DEFAULT_AGENT_ROLES,
   availabilityBadge,
   defaultSelectionForInstances,
   ensureModelsLoadedForConfig,
@@ -339,6 +340,7 @@ export function OnboardingView(props: {
         defaultModel: inst.defaultModel.trim(),
         defaultEffort: inst.defaultEffort.trim(),
         configJson: "{}",
+        roleBindings: [],
       }));
       const saved = await HostBridge.upsertProfile(
         nextCommandId("onboard-profile"),
@@ -352,6 +354,8 @@ export function OnboardingView(props: {
         "",
         payloadInstances,
         false,
+        DEFAULT_AGENT_ROLES,
+        "",
       );
       activeProfile.set(saved);
       await props.onProfileCreated(saved);

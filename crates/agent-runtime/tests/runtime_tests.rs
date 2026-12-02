@@ -352,6 +352,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         read_only_sibling_repos: vec!["web".to_owned(), "shared".to_owned()],
         conversation_handoff: Some("User: earlier goal\nAssistant: earlier plan".to_owned()),
         extra_instructions_md: Some("Focus only on auth handler.".to_owned()),
+        ..LaunchContextInput::default()
     })
     .expect("materialize launch context");
 
@@ -382,6 +383,73 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         .expect("fresh instructions");
     assert!(fresh_inst.contains("Prior Conversation Context"));
     assert!(fresh_inst.contains("earlier plan"));
+    assert!(!fresh_inst.contains("## Delegation & Routing Rules"));
+
+    // TaskMain receives the available providers/roles catalog and delegation routing rules.
+    let main_materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
+        conversation_kind: Some(ConversationKindContext::TaskMain),
+        current_provider_instance_id: Some("pi-claude".to_owned()),
+        current_model: Some("claude-opus-4-6".to_owned()),
+        current_effort: Some("high".to_owned()),
+        profile_agent_roles: vec![
+            devcroft_next_agent_runtime::AgentRoleSpec {
+                name: "worker".to_owned(),
+                description: "Normal day-to-day implementation".to_owned(),
+            },
+            devcroft_next_agent_runtime::AgentRoleSpec {
+                name: "expert-reviewer".to_owned(),
+                description: "Security-sensitive review".to_owned(),
+            },
+        ],
+        profile_providers: vec![
+            devcroft_next_agent_runtime::ProviderRoutingSummary {
+                provider_instance_id: "pi-claude".to_owned(),
+                provider: "claude".to_owned(),
+                display_name: "Claude".to_owned(),
+                default_model: "claude-sonnet-4-6".to_owned(),
+                default_effort: "medium".to_owned(),
+                role_bindings: vec![devcroft_next_agent_runtime::AgentRoleBindingSpec {
+                    role: "worker".to_owned(),
+                    model: "claude-sonnet-4-6".to_owned(),
+                    effort: "medium".to_owned(),
+                }],
+            },
+            devcroft_next_agent_runtime::ProviderRoutingSummary {
+                provider_instance_id: "pi-codex".to_owned(),
+                provider: "codex".to_owned(),
+                display_name: "Codex".to_owned(),
+                default_model: "gpt-5.4".to_owned(),
+                default_effort: "high".to_owned(),
+                role_bindings: vec![],
+            },
+        ],
+        ..LaunchContextInput::default()
+    })
+    .expect("materialize task_main launch context");
+    let main_inst = main_materialized
+        .instructions_for_session(false)
+        .expect("task_main instructions");
+    assert!(main_inst.contains("## Available Providers & Agent Roles"));
+    assert!(main_inst.contains("Claude [current]"));
+    assert!(main_inst.contains("worker=`claude-sonnet-4-6` (medium)"));
+    assert!(main_inst.contains("Codex (provider: `codex`"));
+    assert!(main_inst.contains("## Delegation & Routing Rules"));
+    assert!(
+        main_inst.contains("Only delegate or review cross-provider when the user explicitly asks")
+    );
+
+    // Custom profile_routing_rules_md overrides the built-in default text.
+    let custom_main = LaunchContextMaterializer::materialize(&LaunchContextInput {
+        conversation_kind: Some(ConversationKindContext::TaskMain),
+        profile_routing_rules_md: "Always use `expert-worker` for crypto code.".to_owned(),
+        ..LaunchContextInput::default()
+    })
+    .expect("materialize custom routing rules");
+    let custom_inst = custom_main
+        .instructions_for_session(false)
+        .expect("custom instructions");
+    assert!(custom_inst.contains("Always use `expert-worker` for crypto code."));
+    assert!(!custom_inst.contains("Only delegate or review cross-provider"));
 
     let resolved_web = materialized
         .routing_defaults

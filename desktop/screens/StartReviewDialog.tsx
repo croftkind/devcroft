@@ -9,8 +9,10 @@ import {
 import { nextCommandId, shortSha } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
+  applyRolePresetToSelection,
   defaultSelectionForInstances,
   effortToWire,
+  findRoleBinding,
   reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
@@ -29,14 +31,30 @@ export function StartReviewDialog(props: {
   onStarted: (result: StartReviewResultDto) => void;
 }) {
   const instances = computed(() => props.profile?.providerInstances ?? []);
+  const agentRoles = computed(() => props.profile?.agentRoles ?? []);
   const prompt = signal(DEFAULT_REVIEW_FOCUS);
   const selectedRepos = signal<string[]>(props.initialTargetRepos ? [...props.initialTargetRepos] : []);
+  const selectedRole = signal("");
   const selection = signal<ThreadModelSelection>(
     defaultSelectionForInstances(instances(), props.initialSelection),
   );
   const effectiveSelection = computed(() =>
     reconcileSelectionForInstances(instances(), selection()),
   );
+  const activeInstance = computed(() =>
+    instances().find((inst) => inst.providerInstanceId === effectiveSelection().providerInstanceId)
+    ?? instances()[0],
+  );
+  const selectRolePreset = (roleName: string) => {
+    if (selectedRole() === roleName) {
+      selectedRole.set("");
+      return;
+    }
+    selectedRole.set(roleName);
+    selection.set(
+      applyRolePresetToSelection(instances(), effectiveSelection(), roleName, props.initialSelection),
+    );
+  };
   const submitting = signal(false);
   const error = signal("");
   let pendingCmd: { key: string; id: string } | undefined;
@@ -206,18 +224,54 @@ export function StartReviewDialog(props: {
             />
           </View>
 
-          <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#262630] bg-[#0f0f13] px-3 py-2">
-            <View class="gap-0.5">
-              <Text class="text-[12px] text-[#c4c4d0]">Reviewer Provider &amp; Model</Text>
-              <Text class="text-[10.5px] text-[#7c7c8a]">Independent model / effort for review</Text>
+          <View class="gap-2.5 rounded-xl border border-[#262630] bg-[#0f0f13] px-3 py-2.5">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-[12px] text-[#c4c4d0]">Reviewer Provider &amp; Model</Text>
+                <Text class="text-[10.5px] text-[#7c7c8a]">Independent model / effort for review</Text>
+              </View>
+              <View class="shrink-0 flex-row items-center gap-1">
+                <WorkspaceModelPicker
+                  instances={instances()}
+                  value={effectiveSelection()}
+                  onChange={(next) => {
+                    const prevProvider = effectiveSelection().providerInstanceId;
+                    const role = selectedRole();
+                    if (role && next.providerInstanceId !== prevProvider) {
+                      selection.set(
+                        applyRolePresetToSelection(instances(), next, role, props.initialSelection),
+                      );
+                    } else {
+                      selectedRole.set("");
+                      selection.set(next);
+                    }
+                  }}
+                />
+              </View>
             </View>
-            <View class="flex-row items-center gap-1">
-              <WorkspaceModelPicker
-                instances={instances()}
-                value={effectiveSelection()}
-                onChange={(next) => selection.set(next)}
-              />
-            </View>
+            {agentRoles().length > 0 && (
+              <View class="flex-row flex-wrap items-center gap-1.5 border-t border-[#1e1e26] pt-2">
+                <Text class="text-[10.5px] text-[#7c7c8a]">Role preset:</Text>
+                {agentRoles().map((role) => {
+                  const chosen = () => selectedRole() === role.name;
+                  const bound = () => !!findRoleBinding(activeInstance(), role.name);
+                  return (
+                    <Button
+                      accessibilityLabel={`Apply review role preset: ${role.name}`}
+                      selected={chosen()}
+                      disabled={submitting()}
+                      onPress={() => selectRolePreset(role.name)}
+                      class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b35] bg-[#14141a] px-2 hover:bg-[#1c1c24] selected:border-[#5f4d8c] selected:bg-[#221b36]"
+                    >
+                      <StatusDot color={chosen() ? "#a78bfa" : bound() ? "#58b78f" : "#5e5e6d"} />
+                      <Text class={`font-mono text-[10.5px] ${chosen() ? "font-semibold text-[#e6dcff]" : "text-[#c4c4d0]"}`}>
+                        {role.name}
+                      </Text>
+                    </Button>
+                  );
+                })}
+              </View>
+            )}
           </View>
 
           {error() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text> : null}

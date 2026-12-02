@@ -8,13 +8,14 @@ mod workspaces;
 use nsh_core::prelude::*;
 
 pub use bridge::{
-    ArtifactBodyDto, ArtifactPreviewAssetDto, ArtifactPublicationDto, ArtifactRevisionDto,
-    ArtifactSummaryDto, AttemptDto, CancelAttemptResultDto, ConnectionDto, ContentHost,
-    ConversationSnapshotDto, ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto,
-    EnqueueWorkResultDto, EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto,
-    HostBridge, ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto,
-    ReadFileResultDto, ResolveUncertainResultDto, RetryAttemptResultDto, RuntimeRequestDto,
-    SaveFileResultDto, TerminalHost, TerminalInfoDto, ThreadHost, TimelineItemDto, WorkRequestDto,
+    AgentRoleBindingDto, AgentRoleDto, ArtifactBodyDto, ArtifactPreviewAssetDto,
+    ArtifactPublicationDto, ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto,
+    CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
+    ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto,
+    EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge,
+    ListFilesResultDto, ProfileDto, ProviderInstanceDto, ProviderInstanceInputDto, ReadFileResultDto,
+    ResolveUncertainResultDto, RetryAttemptResultDto, RuntimeRequestDto, SaveFileResultDto,
+    TerminalHost, TerminalInfoDto, ThreadHost, TimelineItemDto, WorkRequestDto,
 };
 pub use bridge::{AgentSessionDto, AgentSessionsDto, InboxCursorDto, InboxHost, InboxItemDto, InboxPageDto};
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};

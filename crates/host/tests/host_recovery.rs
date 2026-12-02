@@ -222,6 +222,7 @@ impl HostHarness {
                 instructions_md: String::new(),
                 skills_dir: String::new(),
                 provider_instances: Vec::new(),
+                ..Default::default()
             })
             .unwrap()
             .profile_id
@@ -248,7 +249,9 @@ impl HostHarness {
                     default_model: "scripted-1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 }],
+                ..Default::default()
             })
             .unwrap();
         let pi_id = profile.provider_instances[0].provider_instance_id.clone();
@@ -2931,6 +2934,7 @@ fn create_scripted_and_codex_profile(
                     default_model: "scripted-v1".to_owned(),
                     default_effort: "low".to_owned(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
                 ProviderInstanceInput {
                     provider_instance_id: String::new(),
@@ -2939,8 +2943,10 @@ fn create_scripted_and_codex_profile(
                     default_model: "gpt-5.4".to_owned(),
                     default_effort: "medium".to_owned(),
                     config_json: "{}".to_owned(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         })
         .unwrap();
     let scripted_id = profile
@@ -6020,7 +6026,9 @@ fn create_scripted_profile(harness: &HostHarness) -> (String, String) {
                 default_model: "scripted".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .unwrap();
     let pi_id = profile.provider_instances[0].provider_instance_id.clone();
@@ -8495,7 +8503,9 @@ async fn live_codex_workspace_chat_mcp_smoke() {
                 default_model: String::new(),
                 default_effort: "low".to_owned(),
                 config_json: r#"{"approval_policy":"never"}"#.to_owned(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .unwrap();
     let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
