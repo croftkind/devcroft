@@ -1,1271 +1,1711 @@
-import { Scroll, Text, View, batch, computed, effect, signal, windowSize, type InputRef, type ViewRef } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
-import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import type { ModelSelection } from "./workspaceModels";
-import { Icon, IconButton } from "./workspaceUI";
+import {
+  Scroll,
+  Text,
+  View,
+  batch,
+  cleanup,
+  computed,
+  effect,
+  openUrl,
+  signal,
+  untracked,
+} from "nsh";
+import {
+  Button,
+  DiffView,
+  Input,
+  ResizablePanel,
+  ResizablePanelGroup,
+  Select,
+  type DiffAnnotation,
+  type DiffLayout,
+  type DiffLineRange,
+  type DiffViewRef,
+} from "nsh/base";
+import {
+  ContentHost,
+  ThreadHost,
+  type ConversationSnapshotDto,
+  type EventEnvelopeDto,
+  type EventSubscription,
+  type PrDiffFileDto,
+  type PrDraftCommentDto,
+  type PrGitHubCommentDto,
+  type ProviderInstanceDto,
+  type PullRequestDiffDto,
+  type PullRequestDto,
+  type WorkspaceDto,
+} from "devcroft-next/native";
+import {
+  formatPrDiffRange,
+  maxArtifactAnchors,
+  truncateAnchorQuote,
+  type MessageAnchor,
+  type PrDiffAnchor,
+} from "./artifactAnchors";
+import { nextCommandId, shortSha } from "./hostUtils";
+import { WorkspaceConversation } from "./WorkspaceConversation";
+import { type ThreadModelSelection } from "./workspaceModels";
+import { Icon } from "./workspaceUI";
 
-type PrComment = {
-  id: string;
-  author: string;
-  time: string;
-  afterLine: number;
-  resolvedByDefault?: boolean;
-  markdown: string;
+const timelinePageSize = 100;
+
+export type PullRequestTarget = {
+  pullRequestId: string;
+  nonce: number;
 };
 
-type DiffRow = {
-  index: number;
-  kind: "context" | "add" | "del";
-  lineNumber: number;
-  code: string;
+type CheckStatus = "pending" | "passed" | "failed";
+type CheckEntry = { name: string; status: CheckStatus };
+
+const checkColors: Record<CheckStatus, string> = {
+  pending: "#d9a441",
+  passed: "#58b78f",
+  failed: "#e16764",
 };
 
-type PrFile = {
-  path: string;
-  folder: string;
-  name: string;
-  additions: number;
-  deletions: number;
-  hunkHeader: string;
-  rows: DiffRow[];
-  comments: PrComment[];
+const checkLabels: Record<CheckStatus, string> = {
+  pending: "Pending",
+  passed: "Passed",
+  failed: "Failed",
 };
 
-type PrSelection = {
-  filePath: string;
-  startIndex: number;
-  endIndex: number;
-};
-
-type PrDraftComment = {
-  id: string;
-  filePath: string;
-  afterLine: number;
-  rangeLabel: string;
-  body: string;
-  queued: boolean;
-};
-
-type ChatRef = {
-  id: string;
-  label: string;
-};
-
-type ChatEntry = {
-  author: "user" | "assistant";
-  text: string;
-  refs?: ChatRef[];
-};
-
-function makeRows(startLine: number, lines: readonly string[]): DiffRow[] {
-  let oldNum = startLine;
-  let newNum = startLine;
-  return lines.map((raw, index) => {
-    if (raw.startsWith("+")) {
-      return { index, kind: "add", lineNumber: newNum++, code: raw.slice(1) };
-    }
-    if (raw.startsWith("-")) {
-      return { index, kind: "del", lineNumber: oldNum++, code: raw.slice(1) };
-    }
-    const lineNumber = newNum++;
-    oldNum++;
-    return { index, kind: "context", lineNumber, code: raw.startsWith(" ") ? raw.slice(1) : raw };
-  });
+function parseChecks(json: string): CheckEntry[] {
+  try {
+    const entries: unknown = JSON.parse(json);
+    if (!Array.isArray(entries)) return [];
+    return entries.filter(
+      (entry): entry is CheckEntry =>
+        typeof entry?.name === "string"
+        && (entry.status === "pending" || entry.status === "passed" || entry.status === "failed"),
+    );
+  } catch {
+    return [];
+  }
 }
 
-const prFilesById: Record<string, { repo: string; files: PrFile[] }> = {
-  "pr-74": {
-    repo: "cluster-service",
-    files: [
-      {
-        path: "internal/auth/public_ephemeral_dashboard_token_service.go",
-        folder: "internal/auth",
-        name: "public_ephemeral_dashboard_token_service.go",
-        additions: 84,
-        deletions: 12,
-        hunkHeader: "@@ -38,14 +38,44 @@ func (s *TokenService) CreateEphemeralDashboardToken",
-        rows: makeRows(38, [
-          " func (s *TokenService) CreateEphemeralDashboardToken(",
-          "   ctx context.Context,",
-          "   req *pb.CreateEphemeralDashboardTokenRequest,",
-          " ) (*pb.CreateEphemeralDashboardTokenResponse, error) {",
-          "-  allowed, err := s.iam.CheckLegacyClusterAccess(ctx, req.ClusterId)",
-          "+  perms, err := s.iam.GetEffectivePermissions(ctx, req.AccountId, req.ClusterId)",
-          "+  if err != nil || !perms.CanOpenDashboard {",
-          '+    return nil, status.Error(codes.PermissionDenied, "insufficient dashboard permissions")',
-          "+  }",
-          "+  token, err := s.cipher.SealCookie(req.ClusterId, 15*time.Minute)",
-          '+  if err != nil { return nil, status.Errorf(codes.Internal, "seal cookie: %v", err) }',
-          "   return &pb.CreateEphemeralDashboardTokenResponse{Token: token}, nil",
-          " }",
-        ]),
-        comments: [
-          {
-            id: "pr-74/alex-k",
-            author: "alex-k",
-            time: "1h ago",
-            afterLine: 7,
-            markdown: "Should we distinguish an IAM upstream failure (`err != nil`) from an explicit permission denial (`!perms.CanOpenDashboard`) so transient IAM errors return `codes.Unavailable` instead of `codes.PermissionDenied`?",
-          },
-        ],
-      },
-      {
-        path: "internal/auth/cipher.go",
-        folder: "internal/auth",
-        name: "cipher.go",
-        additions: 38,
-        deletions: 6,
-        hunkHeader: "@@ -12,10 +12,24 @@ func (c *CookieCipher) SealCookie",
-        rows: makeRows(12, [
-          " func (c *CookieCipher) SealCookie(clusterID string, ttl time.Duration) (string, error) {",
-          "+  nonce := make([]byte, 12)",
-          '+  if _, err := io.ReadFull(rand.Reader, nonce); err != nil { return "", err }',
-          "-  encoded := base64.URLEncoding.EncodeToString(ciphertext)",
-          "+  // Must remain unpadded for Traefik Go middleware parity",
-          "+  encoded := base64.RawURLEncoding.EncodeToString(ciphertext)",
-          '   return "local:v1:" + encoded, nil',
-          " }",
-        ]),
-        comments: [
-          {
-            id: "pr-74/sarah-m",
-            author: "sarah-m",
-            time: "48m ago",
-            afterLine: 5,
-            markdown: "Confirming: does the Traefik Go middleware reject cookies if `local:v1:` payload length is not a multiple of 4, or is `RawURLEncoding` strictly expected on both sides?",
-          },
-        ],
-      },
-      {
-        path: "internal/auth/cipher_test.go",
-        folder: "internal/auth",
-        name: "cipher_test.go",
-        additions: 20,
-        deletions: 0,
-        hunkHeader: "@@ -1,0 +1,20 @@ package auth",
-        rows: makeRows(1, [
-          "+func TestCookieCipherMatchesPython(t *testing.T) {",
-          '+  got, err := cipher.SealCookie("qdr-prod-eu-01", 15*time.Minute)',
-          "+  require.NoError(t, err)",
-          '+  require.True(t, strings.HasPrefix(got, "local:v1:"))',
-          '+  require.NotContains(t, got, "=")',
-          "+}",
-        ]),
-        comments: [
-          {
-            id: "pr-74/resolved-1",
-            author: "alex-k",
-            time: "2h ago",
-            afterLine: 4,
-            resolvedByDefault: true,
-            markdown: "Nice check asserting unpadded `RawURLEncoding` with `require.NotContains(t, got, \"=\")`.",
-          },
-        ],
-      },
-    ],
-  },
-  "pr-19": {
-    repo: "qdrant-cloud-config",
-    files: [
-      {
-        path: "clusters/prod/routing-rules.patch.yaml",
-        folder: "clusters/prod",
-        name: "routing-rules.patch.yaml",
-        additions: 24,
-        deletions: 4,
-        hunkHeader: "@@ -12,9 +12,15 @@ spec.routes",
-        rows: makeRows(12, [
-          "   routes:",
-          "     - match: PathPrefix(`/auth.v1.EphemeralDashboardTokenService`)",
-          "       kind: Rule",
-          "       services:",
-          "-        - name: cluster-api",
-          "-          port: 8080",
-          "+        - name: cluster-service-grpc",
-          "+          port: 8081",
-          "+          scheme: h2c",
-          "+      middlewares:",
-          "+        - name: dashboard-cookie-auth",
-        ]),
-        comments: [
-          {
-            id: "pr-19/routing-check",
-            author: "maria-r",
-            time: "35m ago",
-            afterLine: 6,
-            markdown: "Should staging route to `cluster-service-grpc` immediately after PR #74 merges?",
-          },
-        ],
-      },
-    ],
-  },
-  "pr-69": {
-    repo: "cluster-service",
-    files: [
-      {
-        path: "internal/auth/cipher.go",
-        folder: "internal/auth",
-        name: "cipher.go",
-        additions: 28,
-        deletions: 9,
-        hunkHeader: "@@ -12,6 +12,9 @@ func (c *CookieCipher) SealCookie",
-        rows: makeRows(12, [
-          " func (c *CookieCipher) SealCookie(clusterID string, ttl time.Duration) (string, error) {",
-          "-  encoded := base64.URLEncoding.EncodeToString(ciphertext)",
-          "+  encoded := base64.RawURLEncoding.EncodeToString(ciphertext)",
-          '   return "local:v1:" + encoded, nil',
-          " }",
-        ]),
-        comments: [],
-      },
-    ],
-  },
-};
-
-function formatRange(file: PrFile, startIndex: number, endIndex: number) {
-  const from = file.rows[startIndex]?.lineNumber ?? startIndex + 1;
-  const to = file.rows[endIndex]?.lineNumber ?? endIndex + 1;
-  return from === to ? `L${from}` : `L${from}-L${to}`;
+function checksRollup(checks: readonly CheckEntry[]): CheckStatus | undefined {
+  if (checks.some((c) => c.status === "failed")) return "failed";
+  if (checks.some((c) => c.status === "pending")) return "pending";
+  return checks.length > 0 ? "passed" : undefined;
 }
 
-function PrFileCard(props: {
-  file: PrFile;
-  selected: () => boolean;
-  focusedCommentId: () => string | undefined;
-  collapsed: () => boolean;
-  viewed: () => boolean;
-  showingResolved: () => boolean;
-  comments: () => PrComment[];
-  unresolved: () => PrComment[];
-  resolved: () => PrComment[];
-  drafts: () => PrDraftComment[];
-  selection: () => PrSelection | null;
-  composerOpen: () => boolean;
-  editingDraftId: () => string | null;
-  draftCommentText: () => string;
-  firstUnresolvedId: () => string | undefined;
-  isCommentResolved: (c: PrComment) => boolean;
-  onCardRef: (node: ViewRef) => void;
-  onCardLayout: (node: ViewRef) => void;
-  onCommentRef: (commentId: string, node: ViewRef) => void;
-  onCommentLayout: (commentId: string, node: ViewRef) => void;
-  onToggleCollapse: () => void;
-  onToggleViewed: () => void;
-  onToggleShowResolved: () => void;
-  onPressRow: (rowIndex: number) => void;
-  onClearSelection: () => void;
-  onOpenComposer: () => void;
-  onDraftTextChange: (text: string) => void;
-  onSaveDraft: () => void;
-  onEditDraft: (draft: PrDraftComment) => void;
-  onToggleDraftQueued: (id: string) => void;
-  onPostDraft: (id: string) => void;
-  onDiscardDraft: (id: string) => void;
-  onAddReference: (label: string) => void;
-  onResolve: (id: string) => void;
-}) {
-  const file = props.file;
-  const visibleComments = () => props.showingResolved() ? props.comments() : props.unresolved();
-  const fileSelection = () => {
-    const sel = props.selection();
-    return sel && sel.filePath === file.path ? sel : null;
+function reviewDecisionMeta(decision: string): { label: string; color: string; bg: string; border: string } | null {
+  switch (decision.toUpperCase()) {
+    case "APPROVED":
+      return { label: "Approved", color: "#6ad3a6", bg: "#14271e", border: "#2c5742" };
+    case "CHANGES_REQUESTED":
+      return { label: "Changes requested", color: "#f09a9e", bg: "#2b161a", border: "#662f37" };
+    case "REVIEW_REQUIRED":
+      return { label: "Review required", color: "#f2be5c", bg: "#2c2112", border: "#6b4f1d" };
+    default:
+      return null;
+  }
+}
+
+function stateBadgeMeta(state: string, isDraft: boolean): { label: string; color: string; bg: string; border: string } {
+  const normalized = state.toLowerCase();
+  if (normalized === "merged") {
+    return { label: "Merged", color: "#c2aff8", bg: "#221b36", border: "#493b70" };
+  }
+  if (normalized === "closed") {
+    return { label: "Closed", color: "#f09a9e", bg: "#2b161a", border: "#662f37" };
+  }
+  if (isDraft) {
+    return { label: "Draft", color: "#9c9ca9", bg: "#1c1c23", border: "#343440" };
+  }
+  return { label: "Open", color: "#6ad3a6", bg: "#14271e", border: "#2c5742" };
+}
+
+function defaultSelection(instances: readonly ProviderInstanceDto[], preferredId?: string): ThreadModelSelection {
+  const chosen =
+    (preferredId ? instances.find((i) => i.providerInstanceId === preferredId) : undefined)
+    ?? instances[0];
+  return {
+    providerInstanceId: chosen?.providerInstanceId ?? "",
+    model: chosen?.defaultModel ?? "",
+    effort: chosen?.defaultEffort ?? "",
   };
-  const selectedRangeLabel = () => {
-    const sel = fileSelection();
-    return sel ? formatRange(file, sel.startIndex, sel.endIndex) : "";
-  };
-  const selectedDistinctCount = () => {
-    const sel = fileSelection();
-    if (!sel) return 0;
-    const nums = new Set<number>();
-    for (let i = sel.startIndex; i <= sel.endIndex; i++) {
-      const row = file.rows[i];
-      if (row) nums.add(row.lineNumber);
-    }
-    return nums.size;
-  };
+}
 
-  let cardNode: ViewRef | undefined;
-  return (
-    <View
-      ref={(node) => { cardNode = node; props.onCardRef(node); }}
-      onLayout={() => { if (cardNode) props.onCardLayout(cardNode); }}
-      accessibilityLabel={`PR diff card ${file.name}`}
-      class={`overflow-hidden rounded-xl border bg-[#0e0e12] ${props.selected() && !props.focusedCommentId() ? "border-[#384d7a]" : "border-[#24242b]"}`}
-    >
-      <View class={`h-9 flex-row items-center gap-2 bg-[#111116] px-3 ${props.collapsed() ? "" : "border-b border-[#24242a]"}`}>
-        <Button
-          accessibilityLabel={`Toggle ${file.name}`}
-          onPress={props.onToggleCollapse}
-          class="min-w-0 flex-1 flex-row items-center gap-1.5"
-        >
-          <Icon name={props.collapsed() ? "right" : "chevron"} size={11} color="#7c7c8a" />
-          <Text class={`min-w-0 shrink line-clamp-1 font-mono text-[11.5px] font-medium ${props.viewed() && props.collapsed() ? "text-[#8e8e9c]" : "text-[#e6e6ee]"}`}>{file.path}</Text>
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#58b78f]">+{file.additions}</Text>
-          {file.deletions > 0 && <Text class="shrink-0 font-mono text-[10.5px] text-[#e16764]">-{file.deletions}</Text>}
-          {() => props.unresolved().length > 0 && (
-            <Text class="shrink-0 rounded border border-[#6e4e1e] bg-[#2e2212] px-1.5 py-0.5 font-mono text-[10px] text-[#f2be5c]">
-              {props.unresolved().length} unresolved
-            </Text>
-          )}
-          {() => props.drafts().length > 0 && (
-            <Text class="shrink-0 rounded border border-[#493b70] bg-[#221b36] px-1.5 py-0.5 font-mono text-[10px] text-[#c2aff8]">
-              {props.drafts().length} {props.drafts().length === 1 ? "draft" : "drafts"}
-            </Text>
-          )}
-        </Button>
+function toDiffSide(side: string): "old" | "new" {
+  return side.toUpperCase() === "LEFT" ? "old" : "new";
+}
 
-        {() => props.resolved().length > 0 && (
-          <Button
-            accessibilityLabel={props.showingResolved() ? `Hide resolved in ${file.name}` : `Show ${props.resolved().length} resolved in ${file.name}`}
-            onPress={props.onToggleShowResolved}
-            class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2b2b34] bg-[#16161c] px-2 hover:bg-[#22222a]"
-          >
-            <Text class="text-[10.5px] text-[#9b9ba9]">{props.showingResolved() ? "Hide resolved" : `Show ${props.resolved().length} resolved`}</Text>
-          </Button>
-        )}
+function toGitHubSide(side: "old" | "new"): "LEFT" | "RIGHT" {
+  return side === "old" ? "LEFT" : "RIGHT";
+}
 
-        <Button
-          accessibilityLabel={`Reference ${file.name}`}
-          onPress={() => {
-            const label = selectedRangeLabel() ? `${file.name} ${selectedRangeLabel()}` : file.name;
-            props.onAddReference(label);
-          }}
-          class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b34] bg-[#16161c] px-2 hover:bg-[#22222a]"
-        >
-          <Icon name="link" size={10} color="#7aa2f7" />
-          <Text class="text-[10.5px] font-medium text-[#d6d6e0]">
-            {selectedDistinctCount() > 0 ? `Reference (${selectedDistinctCount()})` : "Reference"}
-          </Text>
-        </Button>
-
-        <Button
-          accessibilityLabel={`Mark ${file.name} viewed`}
-          selected={props.viewed()}
-          onPress={props.onToggleViewed}
-          class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b34] bg-[#16161c] px-2 hover:bg-[#22222a] selected:border-[#2c5742] selected:bg-[#14271e]"
-        >
-          <View class={`h-3 w-3 items-center justify-center rounded-[3px] border ${props.viewed() ? "border-[#58b78f] bg-[#1e4030]" : "border-[#565664]"}`}>
-            {props.viewed() && <Icon name="check" size={9} color="#62c99d" />}
-          </View>
-          <Text class={`text-[10.5px] ${props.viewed() ? "text-[#74d6af]" : "text-[#a5a5b3]"}`}>Viewed</Text>
-        </Button>
-      </View>
-
-      {() => !props.collapsed() && (
-        <View class="bg-[#0b0b0e] pb-1.5">
-          <View class="h-7 flex-row items-center justify-between gap-2 border-b border-[#1c2130] bg-[#0f131d] px-3">
-            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#6e9ef8]">{file.hunkHeader}</Text>
-            <Text class="shrink-0 text-[10px] text-[#6d6d7b]">Click lines to comment or reference</Text>
-          </View>
-
-          <View class="pt-1">
-            {file.rows.map((row) => {
-              const isSelected = () => {
-                const sel = fileSelection();
-                return !!sel && row.index >= sel.startIndex && row.index <= sel.endIndex;
-              };
-              const isSelStart = () => fileSelection()?.startIndex === row.index;
-              const isSelEnd = () => fileSelection()?.endIndex === row.index;
-              const rowBg = () => {
-                if (isSelected()) return row.kind === "del" ? "bg-[#2e1c28]" : "bg-[#14233b]";
-                if (row.kind === "add") return "bg-[#10231a]";
-                if (row.kind === "del") return "bg-[#281317]";
-                return "bg-[#0b0b0e]";
-              };
-              const borderClass = () => {
-                if (!isSelected()) return "border-transparent";
-                return [
-                  "border-x border-[#4c6eb8]",
-                  isSelStart() ? "border-t border-t-[#4c6eb8]" : "",
-                  isSelEnd() ? "border-b border-b-[#4c6eb8]" : "",
-                ].filter(Boolean).join(" ");
-              };
-              const numColor = row.kind === "add" ? "text-[#4e9975]" : row.kind === "del" ? "text-[#b85a5a]" : "text-[#545462]";
-              const codeColor = row.kind === "add" ? "text-[#d5e8de]" : row.kind === "del" ? "text-[#e5c9cc]" : "text-[#a4a4b2]";
-
-              return (
-                <>
-                  <Button
-                    accessibilityLabel={`${file.name} line ${row.lineNumber} ${row.kind}`}
-                    onPress={() => props.onPressRow(row.index)}
-                    class={`min-h-[22px] flex-row items-center px-2 hover:bg-[#171b26] ${rowBg()} ${borderClass()}`}
-                  >
-                    <Text class={`w-8 shrink-0 pr-2 text-right font-mono text-[11px] ${numColor}`}>{row.lineNumber}</Text>
-                    <Text class={`w-4 shrink-0 text-center font-mono text-[11px] ${row.kind === "add" ? "text-[#58b78f]" : row.kind === "del" ? "text-[#e16764]" : "text-transparent"}`}>
-                      {row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}
-                    </Text>
-                    <Text class={`min-w-0 flex-1 pl-2 font-mono text-[11.5px] leading-[20px] ${codeColor}`}>{row.code}</Text>
-                  </Button>
-
-                  {() => isSelEnd() && !props.composerOpen() && (
-                    <View
-                      accessibilityLabel="Selected lines bar"
-                      class="mx-2 my-1.5 flex-row items-center gap-2 rounded-lg border border-[#3a4a70] bg-[#131826] px-3 py-1.5"
-                    >
-                      <Text class="min-w-0 flex-1 font-mono text-[11px] font-medium text-[#8ab4fb]">
-                        Selected {selectedRangeLabel()}
-                      </Text>
-                      <Button
-                        accessibilityLabel="Clear line selection"
-                        onPress={props.onClearSelection}
-                        class="h-6 items-center justify-center rounded px-2 hover:bg-[#1e263b]"
-                      >
-                        <Text class="text-[11px] text-[#9b9ba9]">Clear</Text>
-                      </Button>
-                      <Button
-                        accessibilityLabel="Add line comment"
-                        onPress={props.onOpenComposer}
-                        class="h-6 flex-row items-center gap-1 rounded-md border border-[#343a4d] bg-[#1a1f2e] px-2.5 hover:bg-[#23293d] focus-visible:border-[#729ce3]"
-                      >
-                        <Icon name="edit" size={10} color="#c8c8d4" />
-                        <Text class="text-[11px] font-medium text-[#e4e4ec]">Add line comment</Text>
-                      </Button>
-                      <Button
-                        accessibilityLabel="Reference in chat"
-                        onPress={() => props.onAddReference(`${file.name} ${selectedRangeLabel()}`)}
-                        class="h-6 flex-row items-center gap-1 rounded-md bg-[#ededf2] px-2.5 hover:bg-white focus-visible:border-[#729ce3]"
-                      >
-                        <Icon name="link" size={10} color="#16161c" />
-                        <Text class="text-[11px] font-semibold text-[#141419]">Reference in chat</Text>
-                      </Button>
-                    </View>
-                  )}
-
-                  {() => isSelEnd() && props.composerOpen() && (
-                    <View
-                      accessibilityLabel="Draft comment editor"
-                      class="mx-2 my-1.5 gap-2 rounded-lg border border-[#3e4f78] bg-[#121622] p-3"
-                    >
-                      <View class="flex-row items-center justify-between gap-2">
-                        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                          <Text class="shrink-0 text-[11px] font-semibold text-[#8ab4fb]">
-                            {props.editingDraftId() ? "Edit review draft" : "New review draft"}
-                          </Text>
-                          <Text class="text-[11px] text-[#55607d]">·</Text>
-                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#858fa8]">
-                            {file.name}:{selectedRangeLabel()}
-                          </Text>
-                        </View>
-                        <Text class="shrink-0 font-mono text-[10px] text-[#757a8c]">Queued for GitHub review</Text>
-                      </View>
-                      <Input
-                        accessibilityLabel="Draft review comment"
-                        autoFocus
-                        multiline
-                        class="h-16 rounded-lg border border-[#2c3347] bg-[#0b0d14] p-2.5 text-[12px] text-[#ededf2] placeholder:text-[#6f7485] focus:border-[#6a8ce0]"
-                        placeholder="Write a review comment..."
-                        value={props.draftCommentText()}
-                        onChange={({ value }) => props.onDraftTextChange(value)}
-                      />
-                      <View class="flex-row items-center justify-end gap-2">
-                        <Button
-                          accessibilityLabel="Cancel draft comment"
-                          onPress={props.onClearSelection}
-                          class="h-6 items-center justify-center rounded px-2 hover:bg-[#1e2436]"
-                        >
-                          <Text class="text-[11px] text-[#9b9ba9]">Cancel</Text>
-                        </Button>
-                        <Button
-                          accessibilityLabel="Add Draft Comment"
-                          disabled={!props.draftCommentText().trim()}
-                          onPress={props.onSaveDraft}
-                          class="h-6 items-center justify-center rounded-md bg-[#ededf2] px-3 hover:bg-white disabled:opacity-45"
-                        >
-                          <Text class="text-[11px] font-semibold text-[#141419]">
-                            {props.editingDraftId() ? "Save Draft" : "Add Draft Comment"}
-                          </Text>
-                        </Button>
-                      </View>
-                    </View>
-                  )}
-
-                  {() => visibleComments().filter((c) => c.afterLine === row.index).map((comment) => {
-                    const isResolved = props.isCommentResolved(comment);
-                    const isFocused = () => props.focusedCommentId() === comment.id;
-                    let commentNode: ViewRef | undefined;
-                    return (
-                      <View
-                        ref={(node) => { commentNode = node; props.onCommentRef(comment.id, node); }}
-                        onLayout={() => { if (commentNode) props.onCommentLayout(comment.id, commentNode); }}
-                        accessibilityLabel={`PR comment card ${comment.author}`}
-                        class={`mx-2 my-1.5 gap-2 rounded-lg border p-3 ${isFocused() ? "border-[#eab044] bg-[#241b0f]" : "border-[#6e4f1e] bg-[#1a150e]"}`}
-                      >
-                        <View class="flex-row items-center gap-2">
-                          <Text class="text-[11.5px] font-semibold text-[#f0f0f5]">{comment.author}</Text>
-                          <Text class={`rounded px-1.5 py-0.5 text-[10px] font-medium ${isResolved ? "bg-[#1a3326] text-[#6cd095]" : "bg-[#382711] text-[#f2be5c]"}`}>
-                            {isResolved ? "Resolved" : "Unresolved"}
-                          </Text>
-                          <Text class="flex-1 text-[10.5px] text-[#7c7c89]">{comment.time}</Text>
-                          <Button
-                            accessibilityLabel={`Ref comment by ${comment.author}`}
-                            onPress={() => props.onAddReference(`${file.name} L${row.lineNumber}`)}
-                            class="h-6 flex-row items-center gap-1 rounded-md border border-[#3a3022] bg-[#211b13] px-2 hover:bg-[#2d2418]"
-                          >
-                            <Icon name="link" size={10} color="#9e9eac" />
-                            <Text class="text-[10.5px] text-[#c8c4bc]">Ref</Text>
-                          </Button>
-                          {!isResolved && (
-                            <Button
-                              accessibilityLabel={props.firstUnresolvedId() === comment.id ? "Resolve comment" : `Resolve comment by ${comment.author}`}
-                              onPress={() => props.onResolve(comment.id)}
-                              class="h-6 items-center justify-center rounded-md border border-[#3a3022] bg-[#251e14] px-2.5 hover:bg-[#32281b]"
-                            >
-                              <Text class="text-[10.5px] font-medium text-[#e6e2da]">Resolve</Text>
-                            </Button>
-                          )}
-                        </View>
-                        <TextView
-                          markdown={comment.markdown}
-                          options={{ html: false, math: false }}
-                          class="text-[12px] text-[#dcd8d0]"
-                          classes={{
-                            root: "gap-1",
-                            paragraph: "m-0 text-[12px] leading-[19px] text-[#dcd8d0]",
-                            code: "font-mono text-[11px] text-[#ece8e0] rounded border border-[#453a2a] bg-[#241e16]",
-                          }}
-                        />
-                      </View>
-                    );
-                  })}
-
-                  {() => props.drafts().filter((d) => d.afterLine === row.index && d.id !== props.editingDraftId()).map((entry) => (
-                    <View
-                      accessibilityLabel={`Your Draft ${entry.rangeLabel}`}
-                      class="mx-2 my-1.5 gap-2 rounded-lg border border-[#4c3e75] bg-[#151221] p-3"
-                    >
-                      <View class="flex-row items-center gap-2">
-                        <Icon name="edit" size={11} color="#bba7f7" />
-                        <Text class="text-[11.5px] font-semibold text-[#d2c2fb]">Your Draft</Text>
-                        <Text class="font-mono text-[10.5px] text-[#857fa0]">{entry.rangeLabel}</Text>
-                        <Text class="rounded bg-[#241d38] px-1.5 py-0.5 font-mono text-[10px] text-[#a799d4]">
-                          {entry.queued ? "Queued for GitHub review" : "Saved locally"}
-                        </Text>
-                      </View>
-                      <Text class="text-[12px] leading-[18px] text-[#e6e4ee]">{entry.body}</Text>
-                      <View class="flex-row items-center gap-2 pt-0.5">
-                        <Button
-                          accessibilityLabel={`Edit draft ${entry.rangeLabel}`}
-                          onPress={() => props.onEditDraft(entry)}
-                          class="h-6 items-center justify-center rounded-md border border-[#342e48] bg-[#1d192b] px-2 hover:bg-[#28223a]"
-                        >
-                          <Text class="text-[10.5px] text-[#d5d0e6]">Edit</Text>
-                        </Button>
-                        <Button
-                          accessibilityLabel={entry.queued ? `Unqueue draft ${entry.rangeLabel}` : `Queue draft ${entry.rangeLabel}`}
-                          onPress={() => props.onToggleDraftQueued(entry.id)}
-                          class="h-6 items-center justify-center rounded-md border border-[#342e48] bg-[#1d192b] px-2 hover:bg-[#28223a]"
-                        >
-                          <Text class="text-[10.5px] text-[#d5d0e6]">{entry.queued ? "Unqueue" : "Queue"}</Text>
-                        </Button>
-                        <View class="flex-1" />
-                        <Button
-                          accessibilityLabel="Post to GitHub"
-                          onPress={() => props.onPostDraft(entry.id)}
-                          class="h-6 items-center justify-center rounded-md border border-[#2a5c44] bg-[#13291f] px-2.5 hover:bg-[#1a382a]"
-                        >
-                          <Text class="text-[10.5px] font-medium text-[#6cd095]">Post to GitHub</Text>
-                        </Button>
-                        <Button
-                          accessibilityLabel="Discard draft"
-                          onPress={() => props.onDiscardDraft(entry.id)}
-                          class="h-6 items-center justify-center rounded px-2 hover:bg-[#241d38]"
-                        >
-                          <Text class="text-[10.5px] text-[#8d8a9c]">Discard</Text>
-                        </Button>
-                      </View>
-                    </View>
-                  ))}
-                </>
-              );
-            })}
-          </View>
-        </View>
-      )}
-    </View>
-  );
+function formatLineLabel(side: "LEFT" | "RIGHT", lineStart: number, lineEnd: number): string {
+  const prefix = side === "LEFT" ? "old " : "";
+  return lineStart === lineEnd ? `${prefix}L${lineStart}` : `${prefix}L${lineStart}-L${lineEnd}`;
 }
 
 export function PullRequestView(props: {
-  item: {
-    id: string;
-    title: string;
-    detail: string;
-    subtitle?: string;
-    additions?: string;
-    deletions?: string;
-    checkpoint?: string;
-  };
-  resolvedComments: string[];
-  chatOpen: boolean;
-  onResolve: (id: string) => void;
-  onApprovePr?: () => void;
-  onToggleChat: () => void;
+  workspace: WorkspaceDto;
+  instances: readonly ProviderInstanceDto[];
+  target?: PullRequestTarget;
+  onOpenWiki?: (slug: string) => void;
+  onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
 }) {
-  const sidebarTab = signal<"files" | "unresolved">("files");
-  const selectedFilePath = signal<string>();
-  const focusedCommentId = signal<string>();
-  const collapsedTreeNodes = signal(new Set<string>());
-  const collapsedFiles = signal(new Set<string>());
-  const viewedFiles = signal(new Set<string>());
-  const showResolvedFiles = signal(new Set<string>());
-  const selection = signal<PrSelection | null>(null);
-  const composerOpen = signal(false);
-  const editingDraftId = signal<string | null>(null);
-  const draftCommentText = signal("");
-  const draftsByPr = signal<Record<string, PrDraftComment[]>>({});
-  const postedByPr = signal<Record<string, Record<string, PrComment[]>>>({});
-  const attachedRefsByPr = signal<Record<string, ChatRef[]>>({});
-  const messagesByPr = signal<Record<string, ChatEntry[]>>({});
-  const draft = signal("");
-  const modelSelection = signal<ModelSelection>({ model: "sonnet", effort: "Medium" });
-  const fileCardRefs = new Map<string, ViewRef>();
-  const commentRefs = new Map<string, ViewRef>();
-  let pendingRevealFilePath: string | undefined;
-  let pendingRevealCommentId: string | undefined;
-  let chatInput: InputRef | undefined;
-  let nextDraftId = 0;
+  // List & filter state
+  const prs = signal<PullRequestDto[]>([]);
+  const loadingList = signal(false);
+  const syncing = signal(false);
+  const listError = signal("");
+  const stateFilter = signal<"open" | "closed" | "merged" | "all">("open");
+  const participatingOnly = signal(false);
+  const watchedOnly = signal(false);
+  const repoFilter = signal("");
+  const authorFilter = signal("");
 
-  const prId = computed(() => props.item.id);
-  const prData = computed(() => prFilesById[prId()] ?? prFilesById["pr-74"]);
-  const prNumber = () => props.item.title.split(" · ")[0];
+  // Selected PR review state
+  const selectedPrId = signal("");
+  const selectedPr = signal<PullRequestDto | null>(null);
+  const diff = signal<PullRequestDiffDto | null>(null);
+  const githubComments = signal<PrGitHubCommentDto[]>([]);
+  const draftComments = signal<PrDraftCommentDto[]>([]);
+  const loadingDetail = signal(false);
+  const detailError = signal("");
+  const activeFilePath = signal("");
+  const diffLayout = signal<DiffLayout>("split");
+  const showChecks = signal(false);
+  const showGeneralComments = signal(false);
+  const checkoutPath = signal("");
+  const materializingCheckout = signal(false);
+  const watchBusy = signal<Record<string, boolean>>({});
 
-  const folderGroups = computed(() => {
-    const groups = new Map<string, PrFile[]>();
-    for (const file of prData().files) {
-      const list = groups.get(file.folder);
-      if (list) list.push(file);
-      else groups.set(file.folder, [file]);
-    }
-    return [...groups.entries()].map(([folder, files]) => ({ folder, files }));
-  });
+  // Diff selection & inline draft composer state
+  const selectedRange = signal<DiffLineRange | null>(null);
+  const composerRange = signal<DiffLineRange | null>(null);
+  const composerBody = signal("");
+  const editingDraftId = signal("");
+  const editingDraftBody = signal("");
+  const queuedDraftIds = signal<Record<string, boolean>>({});
+  const draftBusy = signal(false);
 
-  const clearSelection = () => batch(() => {
-    selection.set(null);
-    composerOpen.set(false);
-    editingDraftId.set(null);
-    draftCommentText.set("");
-  });
+  // Pending review submission bar state
+  const reviewBarOpen = signal(false);
+  const reviewSummaryBody = signal("");
+  const submittingReview = signal(false);
+  const reviewBanner = signal("");
 
-  effect(() => {
-    prId();
-    fileCardRefs.clear();
-    commentRefs.clear();
-    pendingRevealFilePath = undefined;
-    pendingRevealCommentId = undefined;
-    selectedFilePath.set(prData().files[0]?.path);
-    focusedCommentId.set(undefined);
-    sidebarTab.set("files");
-    clearSelection();
-  });
+  // PR review conversation state (right pane)
+  const convSnapshot = signal<ConversationSnapshotDto | null>(null);
+  const convDraft = signal("");
+  const convDraftAnchors = signal<MessageAnchor[]>([]);
+  const convCompact = signal(false);
+  const convStreamingText = signal("");
+  const convToolActivity = signal("");
+  const convActionBusy = signal(false);
+  const convActionError = signal("");
+  const convSelection = signal<ThreadModelSelection>(defaultSelection(props.instances));
 
-  const toggleTreeNode = (key: string) => collapsedTreeNodes.update((prev) => {
-    const next = new Set(prev);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
+  let diffRef: DiffViewRef | undefined;
+  let disposed = false;
+  let listGen = 0;
+  let detailGen = 0;
+  let convGen = 0;
+  let subscription: EventSubscription | undefined;
+  let handledTargetNonce = 0;
+  let lastWorkspaceId = "";
 
-  const ensureFileExpanded = (path: string) => {
-    const key = `${prId()}/${path}`;
-    if (collapsedFiles().has(key)) {
-      collapsedFiles.update((prev) => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    }
-  };
-
-  const navigateToFile = (path: string) => {
-    const wasCollapsed = collapsedFiles().has(`${prId()}/${path}`);
-    pendingRevealCommentId = undefined;
-    pendingRevealFilePath = wasCollapsed ? path : undefined;
-    batch(() => {
-      selectedFilePath.set(path);
-      focusedCommentId.set(undefined);
-      ensureFileExpanded(path);
-    });
-    if (!wasCollapsed) {
-      fileCardRefs.get(path)?.reveal({ vertical: "start", animated: false });
-    }
-  };
-
-  const navigateToComment = (filePath: string, commentId: string) => {
-    const wasCollapsed = collapsedFiles().has(`${prId()}/${filePath}`);
-    pendingRevealFilePath = undefined;
-    pendingRevealCommentId = wasCollapsed ? commentId : undefined;
-    batch(() => {
-      selectedFilePath.set(filePath);
-      focusedCommentId.set(commentId);
-      ensureFileExpanded(filePath);
-    });
-    if (!wasCollapsed) {
-      const commentNode = commentRefs.get(commentId);
-      if (commentNode) {
-        commentNode.reveal({ vertical: "center", animated: false });
-      } else {
-        fileCardRefs.get(filePath)?.reveal({ vertical: "start", animated: false });
+  const unsubscribe = () => {
+    const current = subscription;
+    subscription = undefined;
+    if (current) {
+      try {
+        current.close();
+      } catch {
+        // Ignore teardown errors.
       }
     }
   };
 
-  const prDrafts = computed(() => draftsByPr()[prId()] ?? []);
-  const queuedDrafts = computed(() => prDrafts().filter((entry) => entry.queued));
-  const attachedRefs = computed(() => attachedRefsByPr()[prId()] ?? []);
+  cleanup(() => {
+    disposed = true;
+    unsubscribe();
+  });
 
-  const fileComments = (file: PrFile) => [
-    ...file.comments,
-    ...(postedByPr()[prId()]?.[file.path] ?? []),
-  ];
+  const workspaceId = computed(() => props.workspace.summary.workspaceId);
+  const activeRepos = computed(() => props.workspace.repos.filter((r) => r.removedAtMs === 0));
 
-  const isCommentResolved = (comment: PrComment) =>
-    !!comment.resolvedByDefault || props.resolvedComments.includes(comment.id);
+  const activeFile = computed<PrDiffFileDto | null>(() => {
+    const files = diff()?.files ?? [];
+    if (files.length === 0) return null;
+    const chosen = activeFilePath();
+    return files.find((f) => f.path === chosen) ?? files[0] ?? null;
+  });
 
-  const unresolvedInFile = (file: PrFile) => fileComments(file).filter((c) => !isCommentResolved(c));
-  const resolvedInFile = (file: PrFile) => fileComments(file).filter((c) => isCommentResolved(c));
-  const draftsInFile = (file: PrFile) => prDrafts().filter((d) => d.filePath === file.path);
+  const activeDrafts = computed(() =>
+    draftComments().filter((d) => d.status === "draft" || d.status === "submitting"),
+  );
 
-  const allUnresolved = computed(() =>
-    prData().files.flatMap((file) => unresolvedInFile(file).map((comment) => ({ file, comment }))));
+  const queuedDrafts = computed(() => {
+    const queued = queuedDraftIds();
+    return activeDrafts().filter((d) => d.status === "draft" && queued[d.draftId]);
+  });
 
-  const viewedCount = computed(() =>
-    prData().files.filter((file) => viewedFiles().has(`${prId()}/${file.path}`)).length);
+  const generalComments = computed(() =>
+    githubComments().filter((c) => !c.filePath || c.line <= 0),
+  );
 
-  const toggleViewed = (path: string) => {
-    const key = `${prId()}/${path}`;
-    const markingViewed = !viewedFiles().has(key);
-    batch(() => {
-      viewedFiles.update((prev) => {
-        const next = new Set(prev);
-        if (markingViewed) next.add(key);
-        else next.delete(key);
-        return next;
+  const fileLineComments = computed(() => {
+    const file = activeFile();
+    if (!file) return [];
+    return githubComments().filter((c) => c.filePath === file.path && c.line > 0);
+  });
+
+  const fileDrafts = computed(() => {
+    const file = activeFile();
+    if (!file) return [];
+    return activeDrafts().filter((d) => d.filePath === file.path);
+  });
+
+  const activeFileAnnotations = computed<DiffAnnotation[]>(() => {
+    const anns: DiffAnnotation[] = [];
+    for (const c of fileLineComments()) {
+      anns.push({
+        id: `gh:${c.commentId}`,
+        side: toDiffSide(c.side),
+        line: Math.max(0, c.line - 1),
       });
-      collapsedFiles.update((prev) => {
-        const next = new Set(prev);
-        if (markingViewed) next.add(key);
-        else next.delete(key);
-        return next;
+    }
+    for (const d of fileDrafts()) {
+      anns.push({
+        id: `draft:${d.draftId}`,
+        side: toDiffSide(d.side),
+        line: Math.max(0, (d.lineEnd || d.lineStart || 1) - 1),
       });
-      if (markingViewed && selection()?.filePath === path) {
-        clearSelection();
+    }
+    const comp = composerRange();
+    if (comp) {
+      anns.push({
+        id: "composer",
+        side: comp.side,
+        line: comp.end,
+      });
+    }
+    return anns;
+  });
+
+  const loadList = async () => {
+    const wsId = workspaceId();
+    if (!wsId) return;
+    const gen = ++listGen;
+    loadingList.set(true);
+    listError.set("");
+    try {
+      const stateArg = stateFilter() === "all" ? "" : stateFilter();
+      const loaded = await ContentHost.listPullRequests(
+        wsId,
+        stateArg,
+        watchedOnly(),
+        "",
+        authorFilter().trim(),
+        participatingOnly(),
+        repoFilter(),
+      );
+      if (disposed || gen !== listGen) return;
+      prs.set(loaded);
+      const currentId = selectedPrId();
+      if (currentId) {
+        const updated = loaded.find((p) => p.pullRequestId === currentId);
+        if (updated) selectedPr.set(updated);
       }
-    });
-  };
-
-  const toggleCollapseFile = (path: string) => collapsedFiles.update((prev) => {
-    const key = `${prId()}/${path}`;
-    const next = new Set(prev);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
-
-  const toggleShowResolved = (path: string) => showResolvedFiles.update((prev) => {
-    const key = `${prId()}/${path}`;
-    const next = new Set(prev);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
-
-  const pressRow = (filePath: string, rowIndex: number) => batch(() => {
-    selectedFilePath.set(filePath);
-    const prev = selection();
-    if (!prev || prev.filePath !== filePath) {
-      selection.set({ filePath, startIndex: rowIndex, endIndex: rowIndex });
-      composerOpen.set(false);
-      editingDraftId.set(null);
-      draftCommentText.set("");
-      return;
+    } catch (err) {
+      if (!disposed && gen === listGen) {
+        listError.set(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (!disposed && gen === listGen) loadingList.set(false);
     }
-    if (prev.startIndex === rowIndex && prev.endIndex === rowIndex) {
-      clearSelection();
-      return;
+  };
+
+  const syncWorkspacePrs = async () => {
+    const wsId = workspaceId();
+    if (!wsId || syncing()) return;
+    syncing.set(true);
+    listError.set("");
+    try {
+      await ContentHost.syncPullRequests(nextCommandId("sync-prs"), wsId, "");
+      if (disposed) return;
+      await loadList();
+      if (selectedPrId()) {
+        await loadPrDetail(selectedPrId());
+      }
+    } catch (err) {
+      if (!disposed) listError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) syncing.set(false);
     }
-    const startIndex = Math.min(prev.startIndex, rowIndex);
-    const endIndex = Math.max(prev.endIndex, rowIndex);
-    selection.set({ filePath, startIndex, endIndex });
-    composerOpen.set(false);
-    editingDraftId.set(null);
-    draftCommentText.set("");
-  });
-
-  const addChatReference = (label: string) => {
-    const id = `${prId()}:${label}`;
-    batch(() => {
-      attachedRefsByPr.update((entries) => {
-        const current = entries[prId()] ?? [];
-        if (current.some((ref) => ref.id === id)) return entries;
-        return { ...entries, [prId()]: [...current, { id, label }] };
-      });
-      if (!props.chatOpen) props.onToggleChat();
-    });
-    clearSelection();
-    chatInput?.focus();
   };
 
-  const removeChatReference = (id: string) => {
-    attachedRefsByPr.update((entries) => ({
-      ...entries,
-      [prId()]: (entries[prId()] ?? []).filter((ref) => ref.id !== id),
-    }));
-  };
-
-  const saveDraftComment = (file: PrFile) => {
-    const body = draftCommentText().trim();
-    if (!body) return;
-    const editingId = editingDraftId();
-    if (editingId) {
-      draftsByPr.update((entries) => ({
-        ...entries,
-        [prId()]: (entries[prId()] ?? []).map((item) => item.id === editingId ? { ...item, body } : item),
-      }));
-      clearSelection();
-      return;
-    }
-    const sel = selection();
-    if (!sel || sel.filePath !== file.path) return;
-    const rangeLabel = formatRange(file, sel.startIndex, sel.endIndex);
-    const nextDraft: PrDraftComment = {
-      id: `draft-${++nextDraftId}`,
-      filePath: file.path,
-      afterLine: sel.endIndex,
-      rangeLabel,
-      body,
-      queued: true,
-    };
-    draftsByPr.update((entries) => ({
-      ...entries,
-      [prId()]: [...(entries[prId()] ?? []), nextDraft],
-    }));
-    clearSelection();
-  };
-
-  const startEditDraft = (entry: PrDraftComment) => batch(() => {
-    selection.set({ filePath: entry.filePath, startIndex: entry.afterLine, endIndex: entry.afterLine });
-    editingDraftId.set(entry.id);
-    draftCommentText.set(entry.body);
-    composerOpen.set(true);
-  });
-
-  const toggleDraftQueued = (id: string) => {
-    draftsByPr.update((entries) => ({
-      ...entries,
-      [prId()]: (entries[prId()] ?? []).map((item) => item.id === id ? { ...item, queued: !item.queued } : item),
-    }));
-  };
-
-  const discardDraft = (id: string) => {
-    draftsByPr.update((entries) => ({
-      ...entries,
-      [prId()]: (entries[prId()] ?? []).filter((item) => item.id !== id),
-    }));
-  };
-
-  const postDrafts = (ids: string[], approve?: boolean) => {
-    const toPost = prDrafts().filter((item) => ids.includes(item.id));
-    if (toPost.length === 0) return;
-    batch(() => {
-      draftsByPr.update((entries) => ({
-        ...entries,
-        [prId()]: (entries[prId()] ?? []).filter((item) => !ids.includes(item.id)),
-      }));
-      postedByPr.update((entries) => {
-        const byFile = { ...(entries[prId()] ?? {}) };
-        for (const item of toPost) {
-          const posted: PrComment = {
-            id: `${prId()}/posted-${item.id}`,
-            author: "Emruz Hossain",
-            time: "just now",
-            afterLine: item.afterLine,
-            markdown: item.body,
-          };
-          byFile[item.filePath] = [...(byFile[item.filePath] ?? []), posted];
+  const refreshDrafts = async (wsId: string, prId: string) => {
+    try {
+      const drafts = await ContentHost.listPrDraftComments(wsId, prId);
+      if (disposed || selectedPrId() !== prId) return;
+      draftComments.set(drafts);
+      // Auto-queue newly discovered user/agent drafts unless explicitly unqueued
+      queuedDraftIds.update((prev) => {
+        const next = { ...prev };
+        for (const d of drafts) {
+          if (d.status === "draft" && !(d.draftId in next)) {
+            next[d.draftId] = true;
+          }
         }
-        return { ...entries, [prId()]: byFile };
+        return next;
       });
-      if (approve) props.onApprovePr?.();
-    });
+    } catch {
+      // Keep existing drafts if background refresh fails.
+    }
   };
 
-  const messages = () => messagesByPr()[prId()] ?? [];
+  const subscribeToConversation = async (wsId: string, prId: string, convId: string, afterSeq: number) => {
+    unsubscribe();
+    const gen = convGen;
+    try {
+      const sub = await ThreadHost.subscribeEvents(
+        wsId,
+        "",
+        convId,
+        afterSeq,
+        (event: EventEnvelopeDto) => {
+          if (disposed || gen !== convGen || selectedPrId() !== prId) return;
+          if (event.kind === "assistant_delta") {
+            try {
+              const payload = JSON.parse(event.payloadJson) as { delta?: string };
+              if (payload.delta) convStreamingText.update((prev) => prev + payload.delta);
+            } catch {}
+            return;
+          }
+          if (event.kind === "tool_started") {
+            try {
+              const payload = JSON.parse(event.payloadJson) as { tool?: string };
+              if (payload.tool) convToolActivity.set(`Running ${payload.tool}…`);
+            } catch {}
+            return;
+          }
+          if (event.kind === "tool_finished") {
+            convToolActivity.set("");
+            // Agent may have called draft_pr_comment or materialize_pr_checkout
+            void refreshDrafts(wsId, prId);
+            return;
+          }
+          if (
+            event.kind === "timeline_item_created"
+            || event.kind === "attempt_status_changed"
+            || event.kind === "runtime_request_created"
+            || event.kind === "runtime_request_resolved"
+            || event.kind === "work_request_status_changed"
+          ) {
+            if (event.kind === "attempt_status_changed") {
+              convStreamingText.set("");
+              convToolActivity.set("");
+              void refreshDrafts(wsId, prId);
+            }
+            void ThreadHost.getConversation(wsId, "", convId, timelinePageSize, 0)
+              .then((snap) => {
+                if (!disposed && gen === convGen && selectedPrId() === prId) {
+                  convSnapshot.set(snap);
+                }
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+      );
+      if (disposed || gen !== convGen) {
+        sub.close();
+        return;
+      }
+      subscription = sub;
+    } catch {
+      // Subscription errors are non-fatal; actions still reload snapshot.
+    }
+  };
 
-  const submitChat = (raw: string) => {
-    const text = raw.trim();
-    const refs = attachedRefs();
-    if (!text && refs.length === 0) return;
+  const loadOrCreatePrConversation = async (wsId: string, pr: PullRequestDto, createIfMissing: boolean): Promise<ConversationSnapshotDto | null> => {
+    const gen = ++convGen;
+    unsubscribe();
+    try {
+      const existingList = await ThreadHost.listConversations(wsId, "", "", "pr_review");
+      if (disposed || gen !== convGen) return null;
+      const existing = existingList.find((c) => c.pullRequestId === pr.pullRequestId);
+      let snap: ConversationSnapshotDto | null = null;
+      if (existing) {
+        snap = await ThreadHost.getConversation(wsId, "", existing.conversationId, timelinePageSize, 0);
+      } else if (createIfMissing) {
+        const sel = convSelection();
+        const piId = sel.providerInstanceId || props.instances[0]?.providerInstanceId || "";
+        snap = await ThreadHost.createConversation(
+          nextCommandId("create-pr-review"),
+          wsId,
+          "",
+          "",
+          "",
+          pr.pullRequestId,
+          "pr_review",
+          `PR #${pr.prNumber}: ${pr.title}`,
+          piId,
+        );
+      }
+      if (disposed || gen !== convGen) return null;
+      if (snap) {
+        batch(() => {
+          convSnapshot.set(snap);
+          convSelection.set(defaultSelection(props.instances, snap!.summary.providerInstanceId));
+        });
+        void subscribeToConversation(wsId, pr.pullRequestId, snap.summary.conversationId, snap.highWaterSeq);
+      } else {
+        convSnapshot.set(null);
+      }
+      return snap;
+    } catch (err) {
+      if (!disposed && gen === convGen) {
+        convActionError.set(err instanceof Error ? err.message : String(err));
+      }
+      return null;
+    }
+  };
+
+  const loadPrDetail = async (prId: string) => {
+    const wsId = workspaceId();
+    if (!wsId || !prId) return;
+    const gen = ++detailGen;
     batch(() => {
-      messagesByPr.update((entries) => ({
-        ...entries,
-        [prId()]: [
-          ...(entries[prId()] ?? []),
-          { author: "user", text: text || `Review ${refs.map((r) => r.label).join(", ")}`, refs: refs.length > 0 ? refs : undefined },
-          { author: "assistant", text: `${props.item.subtitle ?? props.item.title}: ${props.item.detail}` },
-        ],
-      }));
-      draft.set("");
-      attachedRefsByPr.update((entries) => ({ ...entries, [prId()]: [] }));
+      selectedPrId.set(prId);
+      loadingDetail.set(true);
+      detailError.set("");
+      reviewBanner.set("");
+      selectedRange.set(null);
+      composerRange.set(null);
+      composerBody.set("");
+      editingDraftId.set("");
+      editingDraftBody.set("");
+      convStreamingText.set("");
+      convToolActivity.set("");
+      convActionError.set("");
+    });
+
+    try {
+      const [prRecord, prDiff, comments, drafts] = await Promise.all([
+        ContentHost.getPullRequest(wsId, prId),
+        ContentHost.getPullRequestDiff(wsId, prId).catch((err) => {
+          detailError.set(err instanceof Error ? err.message : String(err));
+          return null;
+        }),
+        ContentHost.listPullRequestComments(wsId, prId).catch(() => [] as PrGitHubCommentDto[]),
+        ContentHost.listPrDraftComments(wsId, prId).catch(() => [] as PrDraftCommentDto[]),
+      ]);
+      if (disposed || gen !== detailGen) return;
+
+      batch(() => {
+        selectedPr.set(prRecord);
+        diff.set(prDiff);
+        githubComments.set(comments);
+        draftComments.set(drafts);
+        const queued: Record<string, boolean> = {};
+        for (const d of drafts) {
+          if (d.status === "draft") queued[d.draftId] = true;
+        }
+        queuedDraftIds.set(queued);
+        if (prDiff && prDiff.files.length > 0) {
+          const current = activeFilePath();
+          if (!prDiff.files.some((f) => f.path === current)) {
+            activeFilePath.set(prDiff.files[0]!.path);
+          }
+        } else {
+          activeFilePath.set("");
+        }
+      });
+
+      await loadOrCreatePrConversation(wsId, prRecord, true);
+    } catch (err) {
+      if (!disposed && gen === detailGen) {
+        detailError.set(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (!disposed && gen === detailGen) loadingDetail.set(false);
+    }
+  };
+
+  // Reload list when workspace or filters change
+  effect(() => {
+    const wsId = workspaceId();
+    stateFilter();
+    participatingOnly();
+    watchedOnly();
+    repoFilter();
+    authorFilter();
+    untracked(() => {
+      if (lastWorkspaceId !== wsId) {
+        lastWorkspaceId = wsId;
+        unsubscribe();
+        batch(() => {
+          selectedPrId.set("");
+          selectedPr.set(null);
+          diff.set(null);
+          githubComments.set([]);
+          draftComments.set([]);
+          convSnapshot.set(null);
+          checkoutPath.set("");
+          convDraftAnchors.set([]);
+        });
+      }
+      void loadList();
+    });
+  });
+
+  // Handle deep-link targets (from TaskPullRequests or Global Inbox)
+  effect(() => {
+    const target = props.target;
+    const wsId = workspaceId();
+    if (!target || !target.pullRequestId || !wsId || target.nonce === handledTargetNonce) return;
+    untracked(() => {
+      handledTargetNonce = target.nonce;
+      void loadPrDetail(target.pullRequestId);
+    });
+  });
+
+  // Keep default selection in sync with provider instances
+  effect(() => {
+    const instances = props.instances;
+    untracked(() => {
+      const current = convSelection();
+      if (!current.providerInstanceId && instances.length > 0) {
+        convSelection.set(defaultSelection(instances));
+      }
+    });
+  });
+
+  const toggleWatched = async (pr: PullRequestDto) => {
+    const wsId = workspaceId();
+    if (!wsId || watchBusy()[pr.pullRequestId]) return;
+    watchBusy.update((prev) => ({ ...prev, [pr.pullRequestId]: true }));
+    try {
+      const updated = await ContentHost.setPullRequestWatched(
+        nextCommandId("watch-pr"),
+        wsId,
+        pr.pullRequestId,
+        !pr.watched,
+      );
+      if (disposed) return;
+      prs.update((list) => list.map((item) => item.pullRequestId === updated.pullRequestId ? updated : item));
+      if (selectedPr()?.pullRequestId === updated.pullRequestId) {
+        selectedPr.set(updated);
+      }
+    } catch (err) {
+      if (!disposed) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (selectedPrId()) detailError.set(msg);
+        else listError.set(msg);
+      }
+    } finally {
+      if (!disposed) {
+        watchBusy.update((prev) => ({ ...prev, [pr.pullRequestId]: false }));
+      }
+    }
+  };
+
+  const materializeCheckout = async () => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || materializingCheckout()) return;
+    materializingCheckout.set(true);
+    detailError.set("");
+    try {
+      const res = await ContentHost.materializePrCheckout(
+        nextCommandId("materialize-pr"),
+        wsId,
+        pr.pullRequestId,
+      );
+      if (!disposed) checkoutPath.set(res.checkoutPath);
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) materializingCheckout.set(false);
+    }
+  };
+
+  const attachDiffAnchor = async (range: DiffLineRange) => {
+    const pr = selectedPr();
+    const file = activeFile();
+    if (!pr || !file) return;
+    let quote = "";
+    try {
+      if (diffRef) {
+        diffRef.setSelectedLines(range);
+        quote = truncateAnchorQuote(await diffRef.selectedText());
+      }
+    } catch {
+      quote = "";
+    }
+    const anchor: PrDiffAnchor = {
+      kind: "pr_diff",
+      pull_request_id: pr.pullRequestId,
+      head_oid: pr.headOid,
+      file_path: file.path,
+      side: toGitHubSide(range.side),
+      line_start: range.start + 1,
+      line_end: range.end + 1,
+      quote,
+    };
+    convDraftAnchors.update((prev) => {
+      const duplicate = prev.some(
+        (existing) =>
+          existing.kind === "pr_diff"
+          && existing.pull_request_id === anchor.pull_request_id
+          && existing.file_path === anchor.file_path
+          && existing.side === anchor.side
+          && existing.line_start === anchor.line_start
+          && existing.line_end === anchor.line_end,
+      );
+      if (duplicate) return prev;
+      if (prev.length >= maxArtifactAnchors) {
+        convActionError.set(`A message can attach up to ${maxArtifactAnchors} selections.`);
+        return prev;
+      }
+      return [...prev, anchor];
     });
   };
 
-  const showFilesPane = computed(() => windowSize().width >= 960);
-  const showChat = computed(() => props.chatOpen && windowSize().width >= 1120);
-  const showChatOverlay = computed(() => props.chatOpen && windowSize().width < 1120 && windowSize().width >= 680);
+  const openDiffAnchor = (anchor: MessageAnchor) => {
+    if (anchor.kind === "artifact") {
+      props.onOpenArtifactRevision?.(anchor.artifact_id, anchor.rev);
+      return;
+    }
+    const files = diff()?.files ?? [];
+    if (files.some((f) => f.path === anchor.file_path)) {
+      activeFilePath.set(anchor.file_path);
+      const range: DiffLineRange = {
+        side: toDiffSide(anchor.side),
+        start: Math.max(0, anchor.line_start - 1),
+        end: Math.max(0, anchor.line_end - 1),
+      };
+      selectedRange.set(range);
+      queueMicrotask(() => {
+        try {
+          diffRef?.setSelectedLines(range);
+        } catch {}
+      });
+    }
+  };
 
-  return (
-    <View accessibilityLabel="Pull request review" class="min-h-0 min-w-0 flex-1 bg-[#0a0a0c]">
-      {() => queuedDrafts().length > 0 && (
+  const openDraftComposer = (range: DiffLineRange) => {
+    batch(() => {
+      composerRange.set(range);
+      composerBody.set("");
+      editingDraftId.set("");
+    });
+  };
+
+  const saveNewDraft = async () => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    const file = activeFile();
+    const range = composerRange();
+    const body = composerBody().trim();
+    if (!wsId || !pr || !file || !range || !body || draftBusy()) return;
+    draftBusy.set(true);
+    detailError.set("");
+    try {
+      const saved = await ContentHost.upsertPrDraftComment(
+        nextCommandId("upsert-pr-draft"),
+        wsId,
+        pr.pullRequestId,
+        "",
+        "user",
+        pr.headOid,
+        file.path,
+        range.start + 1,
+        range.end + 1,
+        toGitHubSide(range.side),
+        body,
+      );
+      if (disposed) return;
+      batch(() => {
+        draftComments.update((prev) => [...prev.filter((d) => d.draftId !== saved.draftId), saved]);
+        queuedDraftIds.update((prev) => ({ ...prev, [saved.draftId]: true }));
+        composerRange.set(null);
+        composerBody.set("");
+      });
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) draftBusy.set(false);
+    }
+  };
+
+  const saveEditedDraft = async (draft: PrDraftCommentDto) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    const body = editingDraftBody().trim();
+    if (!wsId || !pr || !body || draftBusy()) return;
+    draftBusy.set(true);
+    detailError.set("");
+    try {
+      const saved = await ContentHost.upsertPrDraftComment(
+        nextCommandId("edit-pr-draft"),
+        wsId,
+        pr.pullRequestId,
+        draft.draftId,
+        draft.authorKind || "user",
+        pr.headOid,
+        draft.filePath,
+        draft.lineStart,
+        draft.lineEnd,
+        draft.side || "RIGHT",
+        body,
+      );
+      if (disposed) return;
+      batch(() => {
+        draftComments.update((prev) => prev.map((d) => d.draftId === saved.draftId ? saved : d));
+        editingDraftId.set("");
+        editingDraftBody.set("");
+      });
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) draftBusy.set(false);
+    }
+  };
+
+  const discardDraft = async (draft: PrDraftCommentDto) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || draftBusy()) return;
+    draftBusy.set(true);
+    detailError.set("");
+    try {
+      const updated = await ContentHost.discardPrDraftComment(
+        nextCommandId("discard-pr-draft"),
+        wsId,
+        pr.pullRequestId,
+        draft.draftId,
+      );
+      if (disposed) return;
+      batch(() => {
+        draftComments.update((prev) => prev.map((d) => d.draftId === updated.draftId ? updated : d));
+        queuedDraftIds.update((prev) => {
+          const next = { ...prev };
+          delete next[draft.draftId];
+          return next;
+        });
+        if (editingDraftId() === draft.draftId) {
+          editingDraftId.set("");
+          editingDraftBody.set("");
+        }
+      });
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) draftBusy.set(false);
+    }
+  };
+
+  const postSingleDraft = async (draft: PrDraftCommentDto) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || submittingReview()) return;
+    submittingReview.set(true);
+    detailError.set("");
+    reviewBanner.set("");
+    try {
+      const res = await ContentHost.submitPrReview(
+        nextCommandId("submit-single-comment"),
+        wsId,
+        pr.pullRequestId,
+        [draft.draftId],
+        "COMMENT",
+        "",
+        "single_comment",
+      );
+      if (disposed) return;
+      draftComments.set(res.drafts);
+      reviewBanner.set("Posted comment to GitHub.");
+      const comments = await ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null);
+      if (!disposed && comments) githubComments.set(comments);
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) submittingReview.set(false);
+    }
+  };
+
+  const submitReview = async (event: "COMMENT" | "REQUEST_CHANGES" | "APPROVE") => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || submittingReview()) return;
+    const queued = queuedDrafts();
+    const body = reviewSummaryBody().trim();
+    if (event === "REQUEST_CHANGES" && !body && queued.length === 0) {
+      detailError.set("Add a review summary or queue at least one draft comment to request changes.");
+      return;
+    }
+    if (event === "COMMENT" && !body && queued.length === 0) {
+      detailError.set("Add a review summary or queue at least one draft comment.");
+      return;
+    }
+    submittingReview.set(true);
+    detailError.set("");
+    reviewBanner.set("");
+    try {
+      const mode = queued.length > 0 ? "pending_review" : "direct_review";
+      const res = await ContentHost.submitPrReview(
+        nextCommandId("submit-pr-review"),
+        wsId,
+        pr.pullRequestId,
+        queued.map((d) => d.draftId),
+        event,
+        body,
+        mode,
+      );
+      if (disposed) return;
+      batch(() => {
+        draftComments.set(res.drafts);
+        reviewSummaryBody.set("");
+        reviewBarOpen.set(false);
+        const actionLabel =
+          event === "APPROVE" ? "Approved pull request"
+            : event === "REQUEST_CHANGES" ? "Requested changes"
+              : "Submitted review";
+        reviewBanner.set(
+          queued.length > 0
+            ? `${actionLabel} with ${queued.length} ${queued.length === 1 ? "comment" : "comments"}.`
+            : `${actionLabel}.`,
+        );
+      });
+      const [updatedPr, comments] = await Promise.all([
+        ContentHost.getPullRequest(wsId, pr.pullRequestId).catch(() => null),
+        ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null),
+      ]);
+      if (!disposed) {
+        if (updatedPr) selectedPr.set(updatedPr);
+        if (comments) githubComments.set(comments);
+      }
+    } catch (err) {
+      if (!disposed) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) submittingReview.set(false);
+    }
+  };
+
+  // Conversation actions
+  const submitPrMessage = async (text: string) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    const trimmed = text.trim();
+    if (!wsId || !pr || !trimmed || convActionBusy()) return;
+    convActionBusy.set(true);
+    convActionError.set("");
+    try {
+      let snap = convSnapshot();
+      if (!snap) {
+        snap = await loadOrCreatePrConversation(wsId, pr, true);
+      }
+      if (!snap || disposed) return;
+      const sel = convSelection();
+      const piId = sel.providerInstanceId || snap.summary.providerInstanceId || props.instances[0]?.providerInstanceId || "";
+      const anchors = convDraftAnchors();
+      const anchorsJson = anchors.length > 0 ? JSON.stringify(anchors) : "[]";
+      await ThreadHost.enqueueWork(
+        nextCommandId("pr-enqueue"),
+        wsId,
+        "",
+        snap.summary.conversationId,
+        piId,
+        sel.model,
+        sel.effort,
+        "{}",
+        trimmed,
+        [],
+        anchorsJson,
+        0,
+      );
+      if (disposed) return;
+      batch(() => {
+        convDraft.set("");
+        convDraftAnchors.set([]);
+      });
+      const updated = await ThreadHost.getConversation(wsId, "", snap.summary.conversationId, timelinePageSize, 0);
+      if (!disposed) convSnapshot.set(updated);
+    } catch (err) {
+      if (!disposed) convActionError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) convActionBusy.set(false);
+    }
+  };
+
+  const renderAnnotationCard = (ann: DiffAnnotation) => {
+    const pr = selectedPr();
+    if (ann.id === "composer") {
+      const range = composerRange();
+      const label = range
+        ? formatLineLabel(toGitHubSide(range.side), range.start + 1, range.end + 1)
+        : `L${ann.line + 1}`;
+      return (
+        <View class="my-1.5 gap-2 rounded-lg border border-[#3a4a6e] bg-[#141925] p-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="font-mono text-[11px] font-medium text-[#9bb8f5]">New draft comment · {label}</Text>
+            <Button
+              accessibilityLabel="Cancel new draft comment"
+              class="h-5 rounded px-1.5 hover:bg-[#22293b]"
+              onPress={() => { composerRange.set(null); composerBody.set(""); }}
+            >
+              <Text class="text-[11px] text-[#9b9ba9]">Cancel</Text>
+            </Button>
+          </View>
+          <Input
+            accessibilityLabel="Draft comment body"
+            multiline
+            value={composerBody()}
+            onChange={({ value }) => composerBody.set(value)}
+            placeholder="Write a review comment…"
+            class="min-h-[64px] rounded-md border border-[#2c3347] bg-[#0e1118] px-2 py-1.5 text-[12px] text-[#ececf2] placeholder:text-[#6f7485]"
+          />
+          <View class="flex-row items-center justify-end gap-1.5">
+            <Button
+              accessibilityLabel="Save draft comment"
+              disabled={!composerBody().trim() || draftBusy()}
+              onPress={() => void saveNewDraft()}
+              class="h-6 items-center justify-center rounded-md bg-[#2f5496] px-2.5 hover:bg-[#3a65b0]"
+            >
+              <Text class="text-[11px] font-medium text-[#f2f6ff]">Save draft</Text>
+            </Button>
+          </View>
+        </View>
+      );
+    }
+
+    if (ann.id.startsWith("gh:")) {
+      const commentId = ann.id.slice(3);
+      const comment = githubComments().find((c) => c.commentId === commentId);
+      if (!comment) return <View />;
+      return (
+        <View class="my-1.5 gap-1 rounded-lg border border-[#2a2a33] bg-[#14141a] p-2.5">
+          <View class="flex-row flex-wrap items-center gap-1.5">
+            <Text class="text-[11.5px] font-semibold text-[#e6e6ee]">@{comment.author || "reviewer"}</Text>
+            {comment.outdated && (
+              <Text class="rounded border border-[#6e4e1e] bg-[#2e2212] px-1.5 py-0.5 text-[10px] text-[#f2be5c]">Outdated</Text>
+            )}
+            {comment.resolved && (
+              <Text class="rounded border border-[#2c5742] bg-[#14271e] px-1.5 py-0.5 text-[10px] text-[#6ad3a6]">Resolved</Text>
+            )}
+          </View>
+          <Text class="text-[12px] leading-[18px] text-[#d5d5df]">{comment.body}</Text>
+        </View>
+      );
+    }
+
+    if (ann.id.startsWith("draft:")) {
+      const draftId = ann.id.slice(6);
+      const draft = draftComments().find((d) => d.draftId === draftId);
+      if (!draft) return <View />;
+      const isAgent = draft.authorKind === "agent";
+      const isOutdated = !!pr && !!draft.headOid && draft.headOid !== pr.headOid;
+      const isSubmitting = draft.status === "submitting";
+      const isQueued = !!queuedDraftIds()[draft.draftId];
+      const isEditing = editingDraftId() === draft.draftId;
+      const rangeLabel = formatLineLabel(
+        draft.side.toUpperCase() === "LEFT" ? "LEFT" : "RIGHT",
+        draft.lineStart,
+        draft.lineEnd || draft.lineStart,
+      );
+
+      return (
         <View
-          accessibilityLabel="Pending GitHub review bar"
-          class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#3a3154] bg-[#161322] px-4"
+          accessibilityLabel={`Draft comment ${draft.draftId}`}
+          class={`my-1.5 gap-2 rounded-lg border p-2.5 ${isAgent ? "border-[#493b70] bg-[#1a1626]" : "border-[#344956] bg-[#131d24]"}`}
         >
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#d8d2ea]">
-            {queuedDrafts().length} {queuedDrafts().length === 1 ? "comment" : "comments"} queued in pending GitHub review (not posted yet).
+          <View class="flex-row flex-wrap items-center justify-between gap-1.5">
+            <View class="flex-row flex-wrap items-center gap-1.5">
+              <Text class={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${isAgent ? "border-[#5d4b91] bg-[#261f3d] text-[#cbb8ff]" : "border-[#3a5566] bg-[#1a2b36] text-[#9ad1ee]"}`}>
+                {isAgent ? "Agent draft" : "Draft"}
+              </Text>
+              <Text class="font-mono text-[10.5px] text-[#8a8a9a]">{rangeLabel}</Text>
+              {isOutdated && (
+                <Text class="rounded border border-[#6e4e1e] bg-[#2e2212] px-1.5 py-0.5 text-[10px] text-[#f2be5c]">
+                  Outdated
+                </Text>
+              )}
+              {isSubmitting && (
+                <Text class="rounded border border-[#3a4a6e] bg-[#1a2438] px-1.5 py-0.5 text-[10px] text-[#9bb8f5]">
+                  Submitting…
+                </Text>
+              )}
+            </View>
+            {!isEditing && !isSubmitting && (
+              <View class="flex-row items-center gap-1">
+                <Button
+                  accessibilityLabel={`Edit draft ${draft.draftId}`}
+                  class="h-5 rounded border border-[#2d2d38] bg-[#181820] px-1.5 hover:bg-[#23232e]"
+                  onPress={() => { editingDraftId.set(draft.draftId); editingDraftBody.set(draft.body); }}
+                >
+                  <Text class="text-[10.5px] text-[#c8c8d4]">Edit</Text>
+                </Button>
+                <Button
+                  accessibilityLabel={isQueued ? `Unqueue draft ${draft.draftId}` : `Queue draft ${draft.draftId}`}
+                  selected={isQueued}
+                  class="h-5 rounded border border-[#2d2d38] bg-[#181820] px-1.5 hover:bg-[#23232e] selected:border-[#2c5742] selected:bg-[#14271e]"
+                  onPress={() => queuedDraftIds.update((prev) => ({ ...prev, [draft.draftId]: !prev[draft.draftId] }))}
+                >
+                  <Text class={`text-[10.5px] ${isQueued ? "text-[#74d6af]" : "text-[#c8c8d4]"}`}>
+                    {isQueued ? "Queued" : "Queue"}
+                  </Text>
+                </Button>
+                <Button
+                  accessibilityLabel={`Post draft ${draft.draftId} now`}
+                  disabled={submittingReview() || isOutdated}
+                  class="h-5 rounded border border-[#38527d] bg-[#1b2942] px-1.5 hover:bg-[#243759]"
+                  onPress={() => void postSingleDraft(draft)}
+                >
+                  <Text class="text-[10.5px] text-[#b9d0ff]">Post now</Text>
+                </Button>
+                <Button
+                  accessibilityLabel={`Discard draft ${draft.draftId}`}
+                  disabled={draftBusy()}
+                  class="h-5 rounded border border-[#4a262c] bg-[#241316] px-1.5 hover:bg-[#331a1f]"
+                  onPress={() => void discardDraft(draft)}
+                >
+                  <Text class="text-[10.5px] text-[#f09a9e]">Discard</Text>
+                </Button>
+              </View>
+            )}
+          </View>
+
+          {!!draft.submitError && (
+            <Text role="alert" class="text-[11px] text-[#f09a9e]">{draft.submitError}</Text>
+          )}
+
+          {isEditing ? (
+            <View class="gap-1.5">
+              <Input
+                accessibilityLabel="Edit draft comment body"
+                multiline
+                value={editingDraftBody()}
+                onChange={({ value }) => editingDraftBody.set(value)}
+                class="min-h-[60px] rounded-md border border-[#2c3347] bg-[#0e1118] px-2 py-1.5 text-[12px] text-[#ececf2]"
+              />
+              <View class="flex-row items-center justify-end gap-1.5">
+                <Button
+                  class="h-6 rounded border border-[#2d2d38] px-2 hover:bg-[#23232e]"
+                  onPress={() => { editingDraftId.set(""); editingDraftBody.set(""); }}
+                >
+                  <Text class="text-[11px] text-[#a5a5b3]">Cancel</Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Save edited draft"
+                  disabled={!editingDraftBody().trim() || draftBusy()}
+                  class="h-6 rounded bg-[#2f5496] px-2.5 hover:bg-[#3a65b0]"
+                  onPress={() => void saveEditedDraft(draft)}
+                >
+                  <Text class="text-[11px] font-medium text-[#f2f6ff]">Save</Text>
+                </Button>
+              </View>
+            </View>
+          ) : (
+            <Text class="text-[12px] leading-[18px] text-[#e4e4ee]">{draft.body}</Text>
+          )}
+        </View>
+      );
+    }
+
+    return <View />;
+  };
+
+  // --- RENDER: PR LIST VIEW ---
+  const renderListView = () => (
+    <View class="min-h-0 flex-1 bg-[#111114]">
+      <View class="flex-row items-center justify-between gap-3 border-b border-[#1f1f24] px-5 py-3">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <Icon name="branch" size={15} color="#6ad3a6" />
+          <Text class="text-[14px] font-semibold text-[#ececf0]">Pull Requests</Text>
+          <Text class="rounded border border-[#26262f] bg-[#17171d] px-1.5 py-0.5 text-[11px] text-[#8f8f9e]">
+            {props.workspace.summary.name}
           </Text>
-          <Button
-            accessibilityLabel="Submit Comment"
-            onPress={() => postDrafts(queuedDrafts().map((d) => d.id))}
-            class="h-7 shrink-0 items-center justify-center rounded-md border border-[#363642] bg-[#1a1a22] px-2.5 hover:bg-[#24242f] focus-visible:border-[#729ce3]"
-          >
-            <Text class="text-[11px] font-medium text-[#dcdce4]">Submit Comment</Text>
-          </Button>
-          <Button
-            accessibilityLabel="Request Changes"
-            onPress={() => postDrafts(queuedDrafts().map((d) => d.id))}
-            class="h-7 shrink-0 items-center justify-center rounded-md border border-[#6e4e1e] bg-[#2a1f10] px-2.5 hover:bg-[#382914] focus-visible:border-[#edad48]"
-          >
-            <Text class="text-[11px] font-medium text-[#f2be5c]">Request Changes</Text>
-          </Button>
-          <Button
-            accessibilityLabel="Approve & Submit"
-            onPress={() => postDrafts(queuedDrafts().map((d) => d.id), true)}
-            class="h-7 shrink-0 items-center justify-center rounded-md bg-[#2ea86f] px-3 hover:bg-[#38bc7e] focus-visible:border-[#74d6af]"
-          >
-            <Text class="text-[11px] font-semibold text-[#091c12]">Approve &amp; Submit</Text>
-          </Button>
+        </View>
+        <Button
+          accessibilityLabel="Sync pull requests"
+          disabled={syncing()}
+          onPress={() => void syncWorkspacePrs()}
+          class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2b2b34] bg-[#18181f] px-2.5 hover:bg-[#23232c]"
+        >
+          <Text class="text-[11.5px] font-medium text-[#e2e2ec]">{syncing() ? "Syncing…" : "Sync PRs"}</Text>
+        </Button>
+      </View>
+
+      <View class="flex-row flex-wrap items-center gap-2 border-b border-[#1d1d23] bg-[#131318] px-5 py-2">
+        <View class="flex-row items-center gap-1">
+          {(["open", "closed", "merged", "all"] as const).map((st) => (
+            <Button
+              accessibilityLabel={`Filter PRs: ${st}`}
+              selected={stateFilter() === st}
+              onPress={() => stateFilter.set(st)}
+              class="h-6 rounded-md border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343442] selected:bg-[#22222c]"
+            >
+              <Text class={`text-[11px] capitalize ${stateFilter() === st ? "font-medium text-[#ececf2]" : "text-[#8e8e9c]"}`}>
+                {st}
+              </Text>
+            </Button>
+          ))}
+        </View>
+
+        <Button
+          accessibilityLabel="Filter participating PRs"
+          selected={participatingOnly()}
+          onPress={() => participatingOnly.update((v) => !v)}
+          class="h-6 rounded-md border border-[#282832] px-2 hover:bg-[#1e1e26] selected:border-[#384d7a] selected:bg-[#182338]"
+        >
+          <Text class={`text-[11px] ${participatingOnly() ? "text-[#9bb8f5]" : "text-[#9292a0]"}`}>Participating</Text>
+        </Button>
+
+        <Button
+          accessibilityLabel="Filter watched PRs"
+          selected={watchedOnly()}
+          onPress={() => watchedOnly.update((v) => !v)}
+          class="h-6 rounded-md border border-[#282832] px-2 hover:bg-[#1e1e26] selected:border-[#2c5742] selected:bg-[#14271e]"
+        >
+          <Text class={`text-[11px] ${watchedOnly() ? "text-[#74d6af]" : "text-[#9292a0]"}`}>Watched</Text>
+        </Button>
+
+        {activeRepos().length > 1 && (
+          <Select
+            accessibilityLabel="Filter PR repository"
+            items={[
+              { value: "", title: "All repos" },
+              ...activeRepos().map((r) => ({ value: r.workspaceRepoId, title: r.repoName })),
+            ]}
+            value={repoFilter()}
+            onChange={({ value }) => repoFilter.set(value ?? "")}
+            cover={false}
+            offset={4}
+            popupClass="min-w-[140px] rounded-lg border border-[#303039] bg-[#151518] p-1"
+            itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
+            trigger={(
+              <View class="h-6 flex-row items-center gap-1.5 rounded-md border border-[#282832] bg-[#17171d] px-2">
+                <Text class="text-[11px] text-[#c4c4d0]">
+                  {activeRepos().find((r) => r.workspaceRepoId === repoFilter())?.repoName ?? "All repos"}
+                </Text>
+                <Icon name="chevron" size={10} color="#7d7d8c" />
+              </View>
+            )}
+          />
+        )}
+
+        <Input
+          accessibilityLabel="Filter PR author"
+          value={authorFilter()}
+          onChange={({ value }) => authorFilter.set(value)}
+          placeholder="Filter by author…"
+          autoCorrect={false}
+          autoCapitalize="none"
+          class="h-6 w-[160px] rounded-md border border-[#282832] bg-[#15151a] px-2 text-[11px] text-[#ececf0] placeholder:text-[#6f6f7d]"
+        />
+      </View>
+
+      {!!listError() && (
+        <View class="border-b border-[#4a262c] bg-[#241316] px-5 py-2">
+          <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{listError()}</Text>
         </View>
       )}
 
-      <View class="relative min-h-0 min-w-0 flex-1 flex-row">
-        {() => showFilesPane() && (
-          <View accessibilityLabel="PR changed files" class="w-[244px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
-            <View class="border-b border-[#222228] p-2">
-              <View class="flex-row items-center rounded-lg border border-[#26262f] bg-[#111116] p-0.5">
+      <Scroll class="min-h-0 flex-1">
+        <View class="gap-1.5 p-4">
+          {loadingList() && prs().length === 0 && (
+            <Text class="px-2 py-6 text-center text-[12px] text-[#7c7c8a]">Loading pull requests…</Text>
+          )}
+          {!loadingList() && prs().length === 0 && (
+            <View class="items-center gap-2 py-10">
+              <Text class="text-[13px] font-medium text-[#c8c8d4]">No pull requests match the current filters.</Text>
+              <Text class="text-[11.5px] text-[#7c7c8a]">Sync PRs from GitHub or adjust the filters above.</Text>
+            </View>
+          )}
+          {prs().map((pr) => {
+            const stateBadge = stateBadgeMeta(pr.state, pr.isDraft);
+            const decision = reviewDecisionMeta(pr.reviewDecision);
+            const checks = parseChecks(pr.checksJson);
+            const rollup = checksRollup(checks);
+            return (
+              <View class="flex-row items-center gap-3 rounded-lg border border-[#22222a] bg-[#15151b] px-3.5 py-2.5 hover:border-[#323240]">
                 <Button
-                  accessibilityLabel="PR files tab"
-                  selected={sidebarTab() === "files"}
-                  onPress={() => sidebarTab.set("files")}
-                  class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-[#191922] selected:bg-[#20202a]"
+                  accessibilityLabel={`Open PR #${pr.prNumber} ${pr.title}`}
+                  onPress={() => void loadPrDetail(pr.pullRequestId)}
+                  class="min-w-0 flex-1 gap-1"
                 >
-                  <Text class={`text-[11px] font-medium ${sidebarTab() === "files" ? "text-[#efeff4]" : "text-[#838391]"}`}>Files</Text>
-                  <Text class="font-mono text-[10px] text-[#7c7c8a]">{prData().files.length}</Text>
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    <Text
+                      class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{ color: stateBadge.color, backgroundColor: stateBadge.bg, borderColor: stateBadge.border }}
+                    >
+                      {stateBadge.label}
+                    </Text>
+                    <Text class="font-mono text-[11.5px] text-[#7c7c8c]">#{pr.prNumber}</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-medium text-[#ececf2]">{pr.title}</Text>
+                  </View>
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    {!!pr.repoName && <Text class="font-mono text-[11px] text-[#8d8d9c]">{pr.repoName}</Text>}
+                    {!!pr.author && <Text class="text-[11px] text-[#7c7c8c]">@{pr.author}</Text>}
+                    <Text class="font-mono text-[10.5px] text-[#6d6d7c]">
+                      {pr.headRef} → {pr.baseRef}
+                    </Text>
+                    {decision && (
+                      <Text
+                        class="rounded border px-1.5 py-0.5 text-[10px]"
+                        style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}
+                      >
+                        {decision.label}
+                      </Text>
+                    )}
+                    {rollup && (
+                      <Text class="text-[10.5px]" style={{ color: checkColors[rollup] }}>
+                        CI {rollup}
+                      </Text>
+                    )}
+                  </View>
                 </Button>
+
                 <Button
-                  accessibilityLabel="PR unresolved tab"
-                  selected={sidebarTab() === "unresolved"}
-                  onPress={() => sidebarTab.set("unresolved")}
-                  class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-[#191922] selected:bg-[#20202a]"
+                  accessibilityLabel={pr.watched ? `Unwatch PR #${pr.prNumber}` : `Watch PR #${pr.prNumber}`}
+                  selected={pr.watched}
+                  disabled={!!watchBusy()[pr.pullRequestId]}
+                  onPress={() => void toggleWatched(pr)}
+                  class="h-6 shrink-0 rounded-md border border-[#2b2b34] bg-[#191921] px-2 hover:bg-[#23232d] selected:border-[#2c5742] selected:bg-[#14271e]"
                 >
-                  <Text class={`text-[11px] font-medium ${sidebarTab() === "unresolved" ? "text-[#efeff4]" : "text-[#838391]"}`}>Unresolved</Text>
-                  <Text class="rounded bg-[#382711] px-1 font-mono text-[10px] text-[#f2be5c]">{allUnresolved().length}</Text>
+                  <Text class={`text-[11px] ${pr.watched ? "text-[#74d6af]" : "text-[#a4a4b2]"}`}>
+                    {pr.watched ? "Watching" : "Watch"}
+                  </Text>
                 </Button>
               </View>
+            );
+          })}
+        </View>
+      </Scroll>
+    </View>
+  );
+
+  // --- RENDER: PR REVIEW SPLIT VIEW ---
+  const renderReviewView = () => {
+    const pr = selectedPr();
+    if (!pr) {
+      return (
+        <View class="flex-1 items-center justify-center bg-[#111114]">
+          <Text class="text-[12.5px] text-[#8b8b99]">Loading pull request…</Text>
+        </View>
+      );
+    }
+
+    const stateBadge = stateBadgeMeta(pr.state, pr.isDraft);
+    const decision = reviewDecisionMeta(pr.reviewDecision);
+    const checks = parseChecks(pr.checksJson);
+    const rollup = checksRollup(checks);
+    const files = diff()?.files ?? [];
+    const currentFile = activeFile();
+    const selRange = selectedRange();
+    const snap = convSnapshot();
+
+    return (
+      <View class="min-h-0 flex-1 bg-[#111114]">
+        {/* Top PR Review Header */}
+        <View class="gap-1.5 border-b border-[#1f1f24] bg-[#131318] px-4 py-2.5">
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+              <Button
+                accessibilityLabel="Back to pull requests list"
+                onPress={() => {
+                  unsubscribe();
+                  batch(() => {
+                    selectedPrId.set("");
+                    selectedPr.set(null);
+                    diff.set(null);
+                    convSnapshot.set(null);
+                  });
+                }}
+                class="h-6 rounded-md border border-[#2a2a33] bg-[#18181f] px-2 hover:bg-[#23232c]"
+              >
+                <Text class="text-[11px] text-[#c4c4d0]">← PRs</Text>
+              </Button>
+              <Text
+                class="shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                style={{ color: stateBadge.color, backgroundColor: stateBadge.bg, borderColor: stateBadge.border }}
+              >
+                {stateBadge.label}
+              </Text>
+              <Text class="shrink-0 font-mono text-[12px] text-[#888896]">#{pr.prNumber}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[13.5px] font-semibold text-[#ececf2]">{pr.title}</Text>
             </View>
 
-            {() => sidebarTab() === "files" ? (
-              <>
-                <View class="gap-1.5 border-b border-[#1d1d24] px-3 py-2">
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[10.5px] text-[#7c7c8a]">Review progress</Text>
-                    <Text class="font-mono text-[10.5px] text-[#8d8d9b]">{viewedCount()}/{prData().files.length} viewed</Text>
-                  </View>
-                  <View class="h-1 overflow-hidden rounded-full bg-[#1e1e26]">
-                    <View
-                      class="h-full rounded-full bg-[#44c797]"
-                      style={{ width: `${prData().files.length > 0 ? Math.round((viewedCount() / prData().files.length) * 100) : 0}%` }}
-                    />
-                  </View>
-                </View>
-                <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1 px-1.5 py-2">
-                  {() => {
-                    const repoKey = `${prId()}:repo:${prData().repo}`;
-                    const repoOpen = !collapsedTreeNodes().has(repoKey);
-                    return (
-                      <View class="gap-0.5">
-                        <View
-                          role="button"
-                          accessibilityLabel={`PR tree repo ${prData().repo}`}
-                          accessibilityState={{ expanded: repoOpen }}
-                          onPress={() => toggleTreeNode(repoKey)}
-                          class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3]"
-                        >
-                          <Icon name={repoOpen ? "chevron" : "right"} size={10} color="#6d6d7b" />
-                          <Icon name="folder" size={11} color="#7aa2f7" />
-                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-semibold text-[#dedee6]">{prData().repo}</Text>
-                          <Text class="font-mono text-[10px] text-[#58b78f]">{props.item.additions}</Text>
-                          {props.item.deletions && <Text class="font-mono text-[10px] text-[#e16764]">{props.item.deletions.replace("−", "-")}</Text>}
-                        </View>
-                        {repoOpen && (
-                          <View class="ml-2.5 gap-0.5 border-l border-[#1f1f26] pl-2">
-                            {folderGroups().map(({ folder, files }) => {
-                              const folderKey = `${prId()}:folder:${folder}`;
-                              const folderOpen = !collapsedTreeNodes().has(folderKey);
-                              return (
-                                <View class="gap-0.5">
-                                  <View
-                                    role="button"
-                                    accessibilityLabel={`PR tree folder ${folder}`}
-                                    accessibilityState={{ expanded: folderOpen }}
-                                    onPress={() => toggleTreeNode(folderKey)}
-                                    class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3]"
-                                  >
-                                    <Icon name={folderOpen ? "chevron" : "right"} size={10} color="#686876" />
-                                    <Icon name="folder" size={11} color="#767684" />
-                                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#8d8d9c]">{folder}</Text>
-                                  </View>
-                                  {folderOpen && (
-                                    <View class="ml-2 gap-0.5 border-l border-[#1f1f26] pl-1.5">
-                                      {files.map((file) => {
-                                        const active = () => selectedFilePath() === file.path;
-                                        const viewed = () => viewedFiles().has(`${prId()}/${file.path}`);
-                                        const unresolved = unresolvedInFile(file).length;
-                                        const draftCount = draftsInFile(file).length;
-                                        return (
-                                          <Button
-                                            accessibilityLabel={`PR file ${file.name}`}
-                                            selected={active()}
-                                            onPress={() => navigateToFile(file.path)}
-                                            class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1.5 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31]"
-                                          >
-                                            <Icon name={viewed() ? "check" : "file"} size={11} color={viewed() ? "#58b78f" : active() ? "#7da5f8" : "#6c6c7a"} />
-                                            <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${viewed()
-                                              ? "text-[#757584] line-through"
-                                              : active()
-                                                ? "font-medium text-[#eaedf7]"
-                                                : "text-[#9b9ba9]"}`}>
-                                              {file.name}
-                                            </Text>
-                                            {draftCount > 0 && (
-                                              <Text class="shrink-0 rounded bg-[#2a2142] px-1 font-mono text-[9.5px] text-[#bba7f7]">{draftCount}</Text>
-                                            )}
-                                            {unresolved > 0 && (
-                                              <Text class="shrink-0 rounded bg-[#382711] px-1 font-mono text-[9.5px] text-[#f2be5c]">{unresolved}</Text>
-                                            )}
-                                            <Text class="shrink-0 font-mono text-[9.5px] text-[#58b78f]">+{file.additions}</Text>
-                                            {file.deletions > 0 && <Text class="shrink-0 font-mono text-[9.5px] text-[#e16764]">-{file.deletions}</Text>}
-                                          </Button>
-                                        );
-                                      })}
-                                    </View>
-                                  )}
-                                </View>
-                              );
-                            })}
-                          </View>
-                        )}
-                      </View>
-                    );
-                  }}
-                </Scroll>
-              </>
-            ) : (
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-2 p-2">
-                {allUnresolved().length > 0 ? allUnresolved().map(({ file, comment }) => (
-                  <Button
-                    accessibilityLabel={`Unresolved comment by ${comment.author}`}
-                    selected={focusedCommentId() === comment.id}
-                    onPress={() => navigateToComment(file.path, comment.id)}
-                    class="gap-1 rounded-lg border border-[#5e441c] bg-[#1a150e] p-2 hover:bg-[#231b11] selected:border-[#eab044] selected:bg-[#261d10]"
-                  >
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[11px] font-semibold text-[#f0f0f5]">{comment.author}</Text>
-                      <Text class="font-mono text-[9.5px] text-[#8d8d9b]">{comment.time}</Text>
-                    </View>
-                    <Text class="line-clamp-1 font-mono text-[10px] text-[#f2be5c]">{file.name}</Text>
-                    <Text class="line-clamp-2 text-[11px] text-[#c8c4bc]">{comment.markdown.replace(/`/g, "")}</Text>
-                  </Button>
-                )) : (
-                  <Text class="px-2 py-3 text-xs text-[#838391]">All review comments resolved.</Text>
-                )}
-              </Scroll>
+            <View class="flex-row flex-wrap items-center gap-1.5">
+              {rollup && (
+                <Button
+                  accessibilityLabel="Toggle PR CI checks"
+                  onPress={() => showChecks.update((v) => !v)}
+                  class="h-6 rounded-md border border-[#2a2a33] bg-[#18181f] px-2 hover:bg-[#23232c]"
+                >
+                  <Text class="text-[11px]" style={{ color: checkColors[rollup] }}>
+                    CI {rollup} ({checks.length})
+                  </Text>
+                </Button>
+              )}
+
+              <Button
+                accessibilityLabel={pr.watched ? `Unwatch PR #${pr.prNumber}` : `Watch PR #${pr.prNumber}`}
+                selected={pr.watched}
+                disabled={!!watchBusy()[pr.pullRequestId]}
+                onPress={() => void toggleWatched(pr)}
+                class="h-6 rounded-md border border-[#2a2a33] bg-[#18181f] px-2 hover:bg-[#23232c] selected:border-[#2c5742] selected:bg-[#14271e]"
+              >
+                <Text class={`text-[11px] ${pr.watched ? "text-[#74d6af]" : "text-[#b6b6c4]"}`}>
+                  {pr.watched ? "Watching" : "Watch"}
+                </Text>
+              </Button>
+
+              <Button
+                accessibilityLabel="Materialize read-only PR checkout"
+                disabled={materializingCheckout()}
+                onPress={() => void materializeCheckout()}
+                class="h-6 rounded-md border border-[#2a2a33] bg-[#18181f] px-2 hover:bg-[#23232c]"
+              >
+                <Text class="text-[11px] text-[#b6b6c4]">
+                  {materializingCheckout() ? "Checking out…" : checkoutPath() ? "Checkout ready" : "Checkout"}
+                </Text>
+              </Button>
+
+              {!!pr.url && (
+                <Button
+                  accessibilityLabel="Open PR on GitHub"
+                  onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))}
+                  class="h-6 rounded-md border border-[#2a2a33] bg-[#18181f] px-2 hover:bg-[#23232c]"
+                >
+                  <Text class="text-[11px] text-[#b6b6c4]">GitHub</Text>
+                </Button>
+              )}
+
+              <Button
+                accessibilityLabel="Open submit review bar"
+                selected={reviewBarOpen()}
+                onPress={() => reviewBarOpen.update((v) => !v)}
+                class="h-6 rounded-md border border-[#38527d] bg-[#1b2942] px-2.5 hover:bg-[#243759]"
+              >
+                <Text class="text-[11px] font-medium text-[#d8e5ff]">
+                  Review{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
+                </Text>
+              </Button>
+            </View>
+          </View>
+
+          <View class="flex-row flex-wrap items-center gap-2 text-[11px]">
+            {!!pr.repoName && <Text class="font-mono text-[11px] text-[#8d8d9c]">{pr.repoName}</Text>}
+            {!!pr.author && <Text class="text-[11px] text-[#7c7c8c]">@{pr.author}</Text>}
+            <Text class="font-mono text-[11px] text-[#6d6d7c]">
+              {pr.headRef} → {pr.baseRef} · {shortSha(pr.headOid)}
+            </Text>
+            {decision && (
+              <Text
+                class="rounded border px-1.5 py-0.5 text-[10px]"
+                style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}
+              >
+                {decision.label}
+              </Text>
+            )}
+            {generalComments().length > 0 && (
+              <Button
+                accessibilityLabel="Toggle general PR comments"
+                onPress={() => showGeneralComments.update((v) => !v)}
+                class="h-5 rounded px-1.5 hover:bg-[#22222c]"
+              >
+                <Text class="text-[10.5px] text-[#9bb8f5]">
+                  {showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}
+                </Text>
+              </Button>
             )}
           </View>
-        )}
 
-        <Scroll class="min-h-0 min-w-0 flex-1" scrollbar={false} contentClass="gap-3 p-3">
-          {() => prData().files.map((file) => (
-            <PrFileCard
-              file={file}
-              selected={() => selectedFilePath() === file.path}
-              focusedCommentId={focusedCommentId}
-              collapsed={() => collapsedFiles().has(`${prId()}/${file.path}`)}
-              viewed={() => viewedFiles().has(`${prId()}/${file.path}`)}
-              showingResolved={() => showResolvedFiles().has(`${prId()}/${file.path}`)}
-              comments={() => fileComments(file)}
-              unresolved={() => unresolvedInFile(file)}
-              resolved={() => resolvedInFile(file)}
-              drafts={() => draftsInFile(file)}
-              selection={selection}
-              composerOpen={composerOpen}
-              editingDraftId={editingDraftId}
-              draftCommentText={draftCommentText}
-              firstUnresolvedId={() => allUnresolved()[0]?.comment.id}
-              isCommentResolved={isCommentResolved}
-              onCardRef={(node) => fileCardRefs.set(file.path, node)}
-              onCardLayout={(node) => {
-                if (pendingRevealFilePath === file.path) {
-                  pendingRevealFilePath = undefined;
-                  node.reveal({ vertical: "start", animated: false });
-                }
-              }}
-              onCommentRef={(commentId, node) => commentRefs.set(commentId, node)}
-              onCommentLayout={(commentId, node) => {
-                if (pendingRevealCommentId === commentId) {
-                  pendingRevealCommentId = undefined;
-                  node.reveal({ vertical: "center", animated: false });
-                }
-              }}
-              onToggleCollapse={() => toggleCollapseFile(file.path)}
-              onToggleViewed={() => toggleViewed(file.path)}
-              onToggleShowResolved={() => toggleShowResolved(file.path)}
-              onPressRow={(rowIndex) => pressRow(file.path, rowIndex)}
-              onClearSelection={clearSelection}
-              onOpenComposer={() => composerOpen.set(true)}
-              onDraftTextChange={(text) => draftCommentText.set(text)}
-              onSaveDraft={() => saveDraftComment(file)}
-              onEditDraft={startEditDraft}
-              onToggleDraftQueued={toggleDraftQueued}
-              onPostDraft={(id) => postDrafts([id])}
-              onDiscardDraft={discardDraft}
-              onAddReference={addChatReference}
-              onResolve={(id) => {
-                if (focusedCommentId() === id) focusedCommentId.set(undefined);
-                props.onResolve(id);
-              }}
-            />
-          ))}
-        </Scroll>
-
-        {() => (showChat() || showChatOverlay()) && (
-          <View
-            accessibilityLabel="PR Review Chat"
-            class={`w-[304px] shrink-0 border-l border-[#24242a] bg-[#0e0e12] ${showChatOverlay() ? "absolute bottom-0 right-0 top-0 z-10 shadow-xl" : "min-h-0"}`}
-          >
-            <View class="h-9 shrink-0 flex-row items-center justify-between border-b border-[#24242a] px-3">
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="spark" size={12} color="#a78bfa" />
-                <Text class="text-[12px] font-semibold text-[#e6e6ee]">PR {prNumber()} Review Chat</Text>
-              </View>
-              <IconButton label="Close PR Review Chat" icon="right" size={12} class="h-6 w-6" onPress={props.onToggleChat} />
-            </View>
-
-            {() => messages().length > 0 ? (
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-2.5 p-3">
-                {messages().map((entry) => (
-                  <View class={`gap-1.5 rounded-xl border p-2.5 ${entry.author === "user" ? "border-[#2d2d38] bg-[#181822]" : "border-[#25252e] bg-[#121217]"}`}>
-                    <Text class="text-[10.5px] font-semibold text-[#9a9aa8]">{entry.author === "user" ? "Emruz Hossain" : "Devcroft"}</Text>
-                    {entry.refs && entry.refs.length > 0 && (
-                      <View class="flex-row flex-wrap gap-1">
-                        {entry.refs.map((ref) => (
-                          <View class="flex-row items-center gap-1 rounded border border-[#31446e] bg-[#141d30] px-1.5 py-0.5">
-                            <Icon name="code" size={10} color="#7aa2f7" />
-                            <Text class="font-mono text-[10px] text-[#8eb6fc]">{ref.label}</Text>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-                    <Text class="text-[12px] leading-[18px] text-[#dcdce4]">{entry.text}</Text>
-                  </View>
-                ))}
-              </Scroll>
-            ) : (
-              <View class="min-h-0 flex-1 items-center justify-center gap-3 px-6">
-                <View class="h-9 w-9 items-center justify-center rounded-xl border border-[#3a3154] bg-[#1b1729]">
-                  <Icon name="branch" size={16} color="#a78bfa" />
+          {showChecks() && checks.length > 0 && (
+            <View class="gap-1 rounded-lg border border-[#24242d] bg-[#101014] p-2">
+              {checks.map((c) => (
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[11px] text-[#c8c8d4]">{c.name}</Text>
+                  <Text class="text-[10.5px]" style={{ color: checkColors[c.status] }}>{checkLabels[c.status]}</Text>
                 </View>
-                <Text class="text-center text-[13px] font-semibold text-[#ededf2]">PR {prNumber()} AI Review Session</Text>
-                <Text class="text-center text-[11.5px] leading-[17px] text-[#838391]">
-                  Fresh review session scoped to this pull request. Summarize the PR to start, or ask anything below to review changes and draft inline comments.
+              ))}
+            </View>
+          )}
+
+          {reviewBarOpen() && (
+            <View class="gap-2 rounded-lg border border-[#344261] bg-[#141824] p-2.5">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[11.5px] font-medium text-[#dbe6ff]">
+                  Submit GitHub Review · {queuedDrafts().length} queued {queuedDrafts().length === 1 ? "draft" : "drafts"}
+                </Text>
+                <Button class="h-5 rounded px-1.5 hover:bg-[#22293b]" onPress={() => reviewBarOpen.set(false)}>
+                  <Text class="text-[10.5px] text-[#9b9ba9]">Close</Text>
+                </Button>
+              </View>
+              <Input
+                accessibilityLabel="PR review summary"
+                multiline
+                value={reviewSummaryBody()}
+                onChange={({ value }) => reviewSummaryBody.set(value)}
+                placeholder="Optional review summary comment…"
+                class="min-h-[54px] rounded-md border border-[#2a3245] bg-[#0e1118] px-2 py-1.5 text-[12px] text-[#ececf2] placeholder:text-[#6f7485]"
+              />
+              <View class="flex-row items-center justify-end gap-1.5">
+                <Button
+                  accessibilityLabel="Submit review comment"
+                  disabled={submittingReview()}
+                  onPress={() => void submitReview("COMMENT")}
+                  class="h-6 rounded-md border border-[#343442] bg-[#1d1d26] px-2.5 hover:bg-[#272733]"
+                >
+                  <Text class="text-[11px] text-[#e0e0ea]">Comment</Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Submit request changes"
+                  disabled={submittingReview()}
+                  onPress={() => void submitReview("REQUEST_CHANGES")}
+                  class="h-6 rounded-md border border-[#662f37] bg-[#2b161a] px-2.5 hover:bg-[#3a1d23]"
+                >
+                  <Text class="text-[11px] text-[#f09a9e]">Request Changes</Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Submit approve review"
+                  disabled={submittingReview()}
+                  onPress={() => void submitReview("APPROVE")}
+                  class="h-6 rounded-md border border-[#2c5742] bg-[#14271e] px-2.5 hover:bg-[#1b3629]"
+                >
+                  <Text class="text-[11px] font-medium text-[#74d6af]">Approve</Text>
+                </Button>
+              </View>
+            </View>
+          )}
+
+          {!!detailError() && (
+            <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{detailError()}</Text>
+          )}
+          {!!reviewBanner() && (
+            <Text class="text-[11.5px] text-[#74d6af]">{reviewBanner()}</Text>
+          )}
+        </View>
+
+        {/* Main Resizable Split Surface: Diff + PR Review Chat */}
+        <ResizablePanelGroup
+          axis="horizontal"
+          class="min-h-0 flex-1"
+          handleClass="w-[1px] bg-[#1f1f26] group-hover:w-[2px] group-hover:bg-[#49639c]"
+        >
+          {/* Left/Center Panel: File List + DiffView */}
+          <ResizablePanel minSize={420} class="min-h-0 flex-1 flex-row">
+            {/* Compact File List */}
+            <View class="w-[220px] shrink-0 border-r border-[#1f1f24] bg-[#121216]">
+              <View class="flex-row items-center justify-between border-b border-[#1d1d23] px-3 py-2">
+                <Text class="text-[11px] font-semibold uppercase tracking-[0.5px] text-[#7c7c8a]">
+                  Files ({files.length})
                 </Text>
                 <Button
-                  accessibilityLabel="Summarize PR"
-                  onPress={() => submitChat(`Summarize PR ${prNumber()}.`)}
-                  class="mt-1 h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-6 hover:bg-white focus-visible:border-[#729ce3]"
+                  accessibilityLabel="Toggle diff layout"
+                  onPress={() => diffLayout.update((l) => l === "split" ? "unified" : "split")}
+                  class="h-5 rounded border border-[#2a2a33] px-1.5 hover:bg-[#1f1f28]"
                 >
-                  <Icon name="spark" size={12} color="#16161c" />
-                  <Text class="text-[12px] font-semibold text-[#141419]">Summarize PR</Text>
+                  <Text class="text-[10px] text-[#a5a5b3]">{diffLayout() === "split" ? "Split" : "Unified"}</Text>
                 </Button>
-                <Text class="mt-1 font-mono text-[10px] text-[#6d6d7b]">
-                  {prData().files.length} {prData().files.length === 1 ? "file" : "files"} · {allUnresolved().length} unresolved · {props.item.checkpoint ?? "d4e5f6a"}
-                </Text>
               </View>
-            )}
-
-            <View class="shrink-0 gap-2 p-2.5">
-              <View class="flex-row flex-wrap items-center gap-1.5">
-                {["Review PR & draft line comments", "Check unresolved comments"].map((suggestion) => (
-                  <Button
-                    accessibilityLabel={suggestion}
-                    onPress={() => { draft.set(suggestion); chatInput?.focus(); }}
-                    class="h-6 flex-row items-center gap-1 rounded-md border border-[#292931] bg-[#141418] px-2 hover:bg-[#1e1e26]"
-                  >
-                    <Icon name="reply" size={10} color="#8a8a98" />
-                    <Text class="text-[10.5px] text-[#a5a5b3]">{suggestion}</Text>
-                  </Button>
-                ))}
-              </View>
-              <View class="gap-2 rounded-xl border border-[#2d2d35] bg-[#141418] px-3 pb-2 pt-2">
-                {() => attachedRefs().length > 0 && (
-                  <View class="flex-row flex-wrap gap-1.5">
-                    {attachedRefs().map((ref) => (
-                      <View
-                        accessibilityLabel={`Chat reference: ${ref.label}`}
-                        class="max-w-full flex-row items-center gap-1.5 rounded-md border border-[#31446e] bg-[#141d30] px-2 py-1"
+              <Scroll class="min-h-0 flex-1">
+                <View class="gap-0.5 p-1.5">
+                  {files.map((file) => {
+                    const isSelected = currentFile?.path === file.path;
+                    const ghCount = githubComments().filter((c) => c.filePath === file.path && c.line > 0).length;
+                    const dCount = activeDrafts().filter((d) => d.filePath === file.path).length;
+                    const name = file.path.split("/").pop() || file.path;
+                    return (
+                      <Button
+                        accessibilityLabel={`View diff file ${file.path}`}
+                        selected={isSelected}
+                        onPress={() => {
+                          batch(() => {
+                            activeFilePath.set(file.path);
+                            selectedRange.set(null);
+                            composerRange.set(null);
+                          });
+                        }}
+                        class="gap-0.5 rounded-md px-2 py-1.5 hover:bg-[#1b1b22] selected:bg-[#22222c]"
                       >
-                        <Icon name="code" size={10} color="#7aa2f7" />
-                        <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10px] text-[#8eb6fc]">{ref.label}</Text>
+                        <View class="flex-row items-center justify-between gap-1">
+                          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${isSelected ? "font-medium text-[#ececf2]" : "text-[#b6b6c4]"}`}>
+                            {name}
+                          </Text>
+                          <View class="flex-row items-center gap-1">
+                            {file.additions > 0 && <Text class="font-mono text-[10px] text-[#58b78f]">+{file.additions}</Text>}
+                            {file.deletions > 0 && <Text class="font-mono text-[10px] text-[#e16764]">-{file.deletions}</Text>}
+                          </View>
+                        </View>
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#6d6d7c]">{file.path}</Text>
+                          {ghCount > 0 && <Text class="font-mono text-[9.5px] text-[#f2be5c]">{ghCount}c</Text>}
+                          {dCount > 0 && <Text class="font-mono text-[9.5px] text-[#c2aff8]">{dCount}d</Text>}
+                        </View>
+                      </Button>
+                    );
+                  })}
+                </View>
+              </Scroll>
+            </View>
+
+            {/* Diff Area */}
+            <View class="min-h-0 min-w-0 flex-1 bg-[#0e0e12]">
+              {showGeneralComments() && generalComments().length > 0 && (
+                <View class="max-h-[180px] border-b border-[#1f1f24] bg-[#131318]">
+                  <Scroll class="min-h-0 flex-1">
+                    <View class="gap-1.5 p-3">
+                      {generalComments().map((c) => (
+                        <View class="gap-0.5 rounded-md border border-[#24242d] bg-[#17171e] px-2.5 py-2">
+                          <Text class="text-[11px] font-semibold text-[#dcdce6]">@{c.author || "reviewer"}</Text>
+                          <Text class="text-[11.5px] text-[#c4c4d0]">{c.body}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </Scroll>
+                </View>
+              )}
+
+              {currentFile ? (
+                <>
+                  <View class="flex-row items-center justify-between gap-2 border-b border-[#1d1d23] bg-[#121217] px-3 py-1.5">
+                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#dcdce6]">{currentFile.path}</Text>
+                    {selRange && (
+                      <View class="flex-row items-center gap-1.5">
+                        <Text class="font-mono text-[10.5px] text-[#8d8d9c]">
+                          {formatLineLabel(toGitHubSide(selRange.side), selRange.start + 1, selRange.end + 1)}
+                        </Text>
                         <Button
-                          accessibilityLabel={`Remove reference ${ref.label}`}
-                          onPress={() => removeChatReference(ref.id)}
-                          class="h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-[#1e2c4a]"
+                          accessibilityLabel="Ask agent about selected diff lines"
+                          onPress={() => void attachDiffAnchor(selRange)}
+                          class="h-6 rounded border border-[#344956] bg-[#16232b] px-2 hover:bg-[#1f323d]"
                         >
-                          <Icon name="close" size={9} color="#7aa2f7" />
+                          <Text class="text-[10.5px] text-[#8ad9bc]">Ask agent</Text>
+                        </Button>
+                        <Button
+                          accessibilityLabel="Add draft comment on selected diff lines"
+                          onPress={() => openDraftComposer(selRange)}
+                          class="h-6 rounded border border-[#3a4a6e] bg-[#192338] px-2 hover:bg-[#23314f]"
+                        >
+                          <Text class="text-[10.5px] text-[#b9d0ff]">Add draft comment</Text>
                         </Button>
                       </View>
-                    ))}
+                    )}
                   </View>
-                )}
-                <Input
-                  ref={(node) => { chatInput = node; }}
-                  class="h-8 text-[12px] text-[#ededf1] placeholder:text-[#7d7d8a]"
-                  accessibilityLabel="PR review message"
-                  placeholder="Ask about this PR or ask to review and draft comments..."
-                  value={draft()}
-                  onChange={({ value }) => draft.set(value)}
-                  onSubmit={({ text }) => submitChat(text)}
-                  multiline
-                  submitBehavior="submit"
-                />
-                <View class="flex-row items-center justify-between gap-1.5">
-                  <Button disabled accessibilityLabel="Attach file" class="h-6 w-6 items-center justify-center opacity-55">
-                    <Icon name="clip" size={14} />
-                  </Button>
-                  <View class="min-w-0 flex-row items-center gap-1">
-                    <WorkspaceModelPicker compact value={modelSelection()} onChange={(next) => modelSelection.set(next)} />
-                    <Button
-                      accessibilityLabel="Send contextual message"
-                      disabled={!draft().trim() && attachedRefs().length === 0}
-                      class="h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#e8e8ee] hover:bg-white disabled:opacity-65"
-                      onPress={() => submitChat(draft())}
-                    >
-                      <Icon name="send" size={12} color="#1b1b21" />
-                    </Button>
-                  </View>
+
+                  <DiffView
+                    ref={(node) => { diffRef = node; }}
+                    class="min-h-0 flex-1"
+                    patch={currentFile.patch}
+                    language={currentFile.path}
+                    layout={diffLayout()}
+                    inline="wordAlt"
+                    annotations={activeFileAnnotations()}
+                    renderAnnotation={renderAnnotationCard}
+                    renderAddAnnotation={(range: DiffLineRange) => (
+                      <View class="flex-row items-center gap-0.5">
+                        <Button
+                          accessibilityLabel={`Add draft comment at line ${range.end + 1}`}
+                          onPress={() => openDraftComposer(range)}
+                          class="h-5 w-5 items-center justify-center rounded bg-[#2f5496] hover:bg-[#3d68b5]"
+                        >
+                          <Text class="text-[11px] font-bold text-[#ffffff]">+</Text>
+                        </Button>
+                        <Button
+                          accessibilityLabel={`Ask agent about line ${range.end + 1}`}
+                          onPress={() => void attachDiffAnchor(range)}
+                          class="h-5 items-center justify-center rounded bg-[#1d3a33] px-1 hover:bg-[#264d44]"
+                        >
+                          <Text class="text-[9.5px] font-medium text-[#8ad9bc]">Ask</Text>
+                        </Button>
+                      </View>
+                    )}
+                    onLineSelectionChange={({ range }) => selectedRange.set(range)}
+                  />
+                </>
+              ) : (
+                <View class="flex-1 items-center justify-center p-6">
+                  <Text class="text-[12.5px] text-[#7c7c8a]">
+                    {loadingDetail() ? "Loading pull request diff…" : "No diff files available for this pull request."}
+                  </Text>
                 </View>
-              </View>
+              )}
             </View>
-          </View>
-        )}
+          </ResizablePanel>
+
+          {/* Right Panel: Live pr_review Conversation */}
+          <ResizablePanel size={380} minSize={280} maxSize={640} class="min-h-0 bg-[#111114]">
+            {snap ? (
+              <WorkspaceConversation
+                snapshot={snap}
+                workspaceId={workspaceId()}
+                sidePane
+                instances={[...props.instances]}
+                selection={convSelection()}
+                draft={convDraft()}
+                draftAnchors={convDraftAnchors()}
+                onOpenArtifactAnchor={openDiffAnchor}
+                onRemoveArtifactAnchor={(anchor) =>
+                  convDraftAnchors.update((prev) => prev.filter((item) => item !== anchor))
+                }
+                onOpenArtifact={(artifact) => props.onOpenArtifactRevision?.(artifact.artifactId, artifact.rev)}
+                onOpenArtifactRevision={(id, rev) => props.onOpenArtifactRevision?.(id, rev)}
+                onOpenWiki={props.onOpenWiki}
+                onLoadEarlier={async () => {
+                  const firstSeq = snap.items[0]?.itemSeq ?? 0;
+                  if (!firstSeq) return;
+                  const earlier = await ThreadHost.getConversation(workspaceId(), "", snap.summary.conversationId, timelinePageSize, firstSeq);
+                  if (!disposed) {
+                    convSnapshot.update((prev) =>
+                      prev
+                        ? { ...prev, items: [...earlier.items, ...prev.items] }
+                        : earlier,
+                    );
+                  }
+                }}
+                compact={convCompact()}
+                streamingText={convStreamingText()}
+                toolActivity={convToolActivity()}
+                actionBusy={convActionBusy()}
+                actionError={convActionError()}
+                onDraft={(text) => convDraft.set(text)}
+                onSubmit={(text) => void submitPrMessage(text)}
+                onCompact={() => convCompact.update((v) => !v)}
+                onSelectionChange={(sel) => convSelection.set(sel)}
+                onCancelAttempt={(attemptId) => {
+                  void ThreadHost.cancelAttempt(nextCommandId("pr-cancel"), workspaceId(), "", attemptId)
+                    .catch((err) => { if (!disposed) convActionError.set(String(err)); });
+                }}
+                onRetryRequest={(requestId) => {
+                  void ThreadHost.retryAttempt(nextCommandId("pr-retry"), workspaceId(), "", requestId)
+                    .catch((err) => { if (!disposed) convActionError.set(String(err)); });
+                }}
+                onResolveUncertain={(attemptId, resolution) => {
+                  void ThreadHost.resolveUncertainAttempt(nextCommandId("pr-resolve"), workspaceId(), "", attemptId, resolution, "")
+                    .catch((err) => { if (!disposed) convActionError.set(String(err)); });
+                }}
+                onAnswerRequest={(requestId, decision, answerJson) => {
+                  void ThreadHost.answerRequest(nextCommandId("pr-answer"), workspaceId(), "", requestId, decision, answerJson)
+                    .catch((err) => { if (!disposed) convActionError.set(String(err)); });
+                }}
+                onCreateTaskFromDraft={async () => ""}
+                onOpenDraftTask={async () => {}}
+              />
+            ) : (
+              <View class="flex-1 items-center justify-center p-4">
+                <Text class="text-[12px] text-[#7c7c8a]">Preparing PR review thread…</Text>
+              </View>
+            )}
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </View>
+    );
+  };
+
+  return (
+    <View class="min-h-0 flex-1">
+      {selectedPrId() ? renderReviewView() : renderListView()}
     </View>
   );
 }

@@ -35,7 +35,7 @@ Devcroft plan artifacts are the source of truth for delivery and milestone plans
 
 ## Verification
 
-Toolchain versions (Rust `1.98.0`, Zig `0.17.0`, NSH `0.6.1`) are pinned in `mise.toml`.
+Toolchain versions (Rust `1.98.0`, Zig `0.17.0`, NSH `0.7.1`) are pinned in `mise.toml`.
 
 ```sh
 # Rust workspace (protocol, client, host)

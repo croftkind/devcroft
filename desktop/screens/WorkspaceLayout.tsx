@@ -56,6 +56,7 @@ import {
   type SettingsSectionId,
 } from "./SettingsView";
 import { StartReviewDialog } from "./StartReviewDialog";
+import { PullRequestView, type PullRequestTarget } from "./PullRequestView";
 import { ConversationCleanupDialog, type CleanupTarget } from "./ConversationCleanupDialog";
 import { TaskDiff, type DiffModeOption } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
@@ -93,9 +94,6 @@ const globalDestinations = [
 
 type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
 
-const landingMessages = {
-  "pull-requests": "Workspace-wide pull request review isn’t available yet.",
-} as const;
 type HeaderDialog = "terminal" | "switcher" | "inbox";
 const timelinePageSize = 100;
 
@@ -281,6 +279,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const page = signal<Page>("threads");
   const generalChatTarget = signal<GeneralChatTarget>();
   let generalChatTargetNonce = 0;
+  const prTarget = signal<PullRequestTarget>();
+  let prTargetNonce = 0;
   const wikiTarget = signal<WikiTarget>();
   const wikiPasting = signal(false);
   const wikiMounted = computed(() => page() === "wiki" || wikiPasting());
@@ -1145,7 +1145,29 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     void loadConversationSnapshot(ws.summary.workspaceId, conversationId);
   };
 
+  const openPullRequest = async (workspaceId: string, pullRequestId: string) => {
+    if (!workspaceId || !pullRequestId) return;
+    if (activeWorkspaceIdRef !== workspaceId) {
+      const targetWs = await WorkspaceHost.get(workspaceId).catch(() => null);
+      if (!targetWs || disposed) return;
+      await openWorkspace(workspaceId, targetWs);
+    }
+    if (disposed) return;
+    batch(() => {
+      prTarget.set({ pullRequestId, nonce: ++prTargetNonce });
+      headerDialog.set(undefined);
+      page.set("pull-requests");
+    });
+  };
+
   const openAgentConversation = async (item: InboxItemDto | AgentSessionDto) => {
+    if ("sourceKind" in item && item.sourceKind === "pull_request_update" && item.workspaceId) {
+      const pullRequestId = item.sourceId.split(":")[0] ?? "";
+      if (pullRequestId) {
+        await openPullRequest(item.workspaceId, pullRequestId);
+        return;
+      }
+    }
     const { workspaceId, taskId, conversationId } = item;
     const startedIn = workspaceGen;
     const navigation = ++inboxNavigationGen;
@@ -1175,6 +1197,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       taskId ? ThreadHost.listConversations(workspaceId, "", taskId, "task_main").catch(() => []) : Promise.resolve([]),
     ]).catch(() => { throw new Error(unavailable); });
     if (disposed || workspaceGen !== startedIn || inboxNavigationGen !== navigation) return;
+    if (snapshot.summary.kind === "pr_review" && snapshot.summary.pullRequestId) {
+      await openPullRequest(workspaceId, snapshot.summary.pullRequestId);
+      return;
+    }
     if (task
       ? task.summary.cleanupPhase === "archived" || !taskContainsConversation(task, conversationId)
         || !workspace.tasks.some((entry) => entry.taskId === taskId)
@@ -1224,6 +1250,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const store = global ? inbox : agentActivity;
     if (!item.readAtMs) {
       void store.markRead(item, true).catch(() => {});
+    }
+
+    if (item.sourceKind === "pull_request_update" && item.workspaceId) {
+      const pullRequestId = item.sourceId.split(":")[0] ?? "";
+      if (pullRequestId) {
+        await openPullRequest(item.workspaceId, pullRequestId);
+        return;
+      }
     }
 
     if (item.conversationId) {
@@ -1566,7 +1600,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const created = await ThreadHost.createConversation(
         fromArtifact?.commandId ?? nextCommandId("new-chat"),
         wsId,
-        "", "", "",
+        "", "", "", "",
         "workspace_chat",
         "Workspace Chat",
         fromArtifact?.selection.providerInstanceId ?? "",
@@ -1985,7 +2019,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : defaultSelectionForInstances(profileInstances())}
         draft={drafts()[convId()] ?? ""}
         draftAnchors={draftAnchors()[convId()] ?? []}
-        onOpenArtifactAnchor={(anchor) => openArtifact(props.workspaceId, anchor.artifact_id, anchor.rev, anchor, convId())}
+        onOpenArtifactAnchor={(anchor) => {
+          if (anchor.kind === "artifact") {
+            openArtifact(props.workspaceId, anchor.artifact_id, anchor.rev, anchor, convId());
+          } else if (anchor.kind === "pr_diff") {
+            void openPullRequest(props.workspaceId, anchor.pull_request_id);
+          }
+        }}
         onOpenArtifact={(artifact) => openArtifact(props.workspaceId, artifact.artifactId, artifact.rev, undefined, convId())}
         onRemoveArtifactAnchor={(anchor) => draftAnchors.update((all) => ({
           ...all,
@@ -2728,10 +2768,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     );
                   }
                   if (destination === "pull-requests") {
+                    const ws = activeWorkspace();
+                    if (!ws) {
+                      return (
+                        <View class="flex-1 items-center justify-center p-6">
+                          <Text class="text-[13px] text-[#a3a3b0]">Select a workspace to review pull requests.</Text>
+                        </View>
+                      );
+                    }
                     return (
-                      <View class="flex-1 items-center justify-center p-6">
-                        <Text class="text-[13px] text-[#a3a3b0]">{landingMessages[destination]}</Text>
-                      </View>
+                      <PullRequestView
+                        workspace={ws}
+                        instances={activeProfile()?.providerInstances ?? []}
+                        target={prTarget()}
+                        onOpenWiki={openWikiEntry}
+                        onOpenArtifactRevision={(id, rev) => openArtifact(ws.summary.workspaceId, id, rev)}
+                      />
                     );
                   }
 
@@ -2916,6 +2968,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           onSelectConversation={(targetId) => selectTaskConversation(targetId)}
                           onNewChild={() => createChildDialog.set({})}
                           onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
+                          onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}
                           onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
                           onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
                           onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}

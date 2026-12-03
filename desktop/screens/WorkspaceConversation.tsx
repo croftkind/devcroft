@@ -17,7 +17,7 @@ import type {
 } from "devcroft-next/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
-import { parseArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
+import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
 import { RichMessage, messageMarkdownClasses } from "./RichMessage";
 import {
@@ -668,7 +668,7 @@ function TimelineEntry(props: {
   reviewConversations: readonly ConversationSummaryDto[];
   taskRepos: readonly TaskRepoDto[];
   onRetry?: (requestId: string) => void;
-  onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  onOpenArtifactAnchor: (anchor: MessageAnchor) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenThread?: (conversationId: string) => void;
@@ -695,7 +695,7 @@ function TimelineEntry(props: {
   const role = untracked(() => props.item.role);
   const isUser = role === "user";
   const hasContent = computed(() => !!props.item.content);
-  const anchors = computed(() => isUser ? parseArtifactAnchors(props.item.anchorsJson) : []);
+  const anchors = computed(() => isUser ? parseMessageAnchors(props.item.anchorsJson) : []);
   const isSystem = role === "system";
   const canRetry = () =>
     !!props.request &&
@@ -844,9 +844,9 @@ export function WorkspaceConversation(props: {
   instances: ProviderInstanceDto[];
   selection: ThreadModelSelection;
   draft: string;
-  draftAnchors: ArtifactAnchor[];
-  onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
-  onRemoveArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  draftAnchors: MessageAnchor[];
+  onOpenArtifactAnchor: (anchor: MessageAnchor) => void;
+  onRemoveArtifactAnchor: (anchor: MessageAnchor) => void;
   onOpenArtifact: (artifact: ArtifactPublicationDto) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
   onOpenWiki?: (slug: string) => void;

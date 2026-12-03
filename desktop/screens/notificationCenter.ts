@@ -45,6 +45,8 @@ export function buildSafeNotificationContent(
       return { title: "Agent needs attention", body: `Check an uncertain run${inWs}.` };
     case "attempt_completion":
       return { title: "Agent completed", body: `A turn finished${inWs}.` };
+    case "pull_request_update":
+      return { title: "Pull request updated", body: `A watched pull request has new activity${inWs}.` };
     default:
       return { title: "Devcroft Inbox", body: `New notification${inWs}.` };
   }

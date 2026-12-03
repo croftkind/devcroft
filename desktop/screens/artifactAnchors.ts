@@ -8,9 +8,42 @@ export type ArtifactAnchor = {
   rev: number;
   selection: MarkdownRange | ({ kind: "html" } & HtmlLocator);
 };
+export type PrDiffAnchor = {
+  kind: "pr_diff";
+  pull_request_id: string;
+  head_oid: string;
+  file_path: string;
+  side: "LEFT" | "RIGHT";
+  line_start: number;
+  line_end: number;
+  quote: string;
+};
+export type MessageAnchor = ArtifactAnchor | PrDiffAnchor;
 
 export const maxArtifactAnchors = 8;
 const maxQuoteBytes = 1024;
+
+export function truncateAnchorQuote(text: string, maxBytes = maxQuoteBytes): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  let bytes = 0;
+  let out = "";
+  for (const ch of trimmed) {
+    const code = ch.codePointAt(0)!;
+    const len = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes + len > maxBytes) break;
+    bytes += len;
+    out += ch;
+  }
+  return out;
+}
+
+export function formatPrDiffRange(anchor: Pick<PrDiffAnchor, "line_start" | "line_end" | "side">): string {
+  const prefix = anchor.side === "LEFT" ? "old " : "";
+  return anchor.line_start === anchor.line_end
+    ? `${prefix}L${anchor.line_start}`
+    : `${prefix}L${anchor.line_start}-L${anchor.line_end}`;
+}
 
 function utf8Length(text: string) {
   let bytes = 0;
@@ -30,25 +63,43 @@ export function isHtmlLocator(value: unknown): value is HtmlLocator {
     && utf8Length(quote) <= maxQuoteBytes;
 }
 
-export function parseArtifactAnchors(json: string): ArtifactAnchor[] {
+export function parseMessageAnchors(json: string): MessageAnchor[] {
   if (!json || json.length > 64 * 1024) return [];
   try {
     const entries: unknown = JSON.parse(json);
     if (!Array.isArray(entries) || entries.length > maxArtifactAnchors) return [];
-    return entries.filter((entry): entry is ArtifactAnchor => {
-      if (entry?.kind !== "artifact" || typeof entry.artifact_id !== "string"
-          || !/^art-[a-f0-9]{32}$/.test(entry.artifact_id)
-          || !Number.isSafeInteger(entry.rev) || entry.rev < 1 || entry.rev > 2147483647) return false;
-      const range = entry.selection;
-      if (range?.kind === "html") return isHtmlLocator(range);
-      return range?.kind === "markdown" && Number.isSafeInteger(range.start) && range.start >= 0
-        && Number.isSafeInteger(range.end) && typeof range.quote === "string"
-        && !!range.quote.trim() && range.quote.length <= maxQuoteBytes
-        && utf8Length(range.quote) === range.end - range.start && range.end - range.start <= maxQuoteBytes;
+    return entries.filter((entry): entry is MessageAnchor => {
+      if (!entry || typeof entry !== "object") return false;
+      if (entry.kind === "artifact") {
+        if (typeof entry.artifact_id !== "string"
+            || !/^art-[a-f0-9]{32}$/.test(entry.artifact_id)
+            || !Number.isSafeInteger(entry.rev) || entry.rev < 1 || entry.rev > 2147483647) return false;
+        const range = entry.selection;
+        if (range?.kind === "html") return isHtmlLocator(range);
+        return range?.kind === "markdown" && Number.isSafeInteger(range.start) && range.start >= 0
+          && Number.isSafeInteger(range.end) && typeof range.quote === "string"
+          && !!range.quote.trim() && range.quote.length <= maxQuoteBytes
+          && utf8Length(range.quote) === range.end - range.start && range.end - range.start <= maxQuoteBytes;
+      }
+      if (entry.kind === "pr_diff") {
+        const quote = typeof entry.quote === "string" ? entry.quote : "";
+        return typeof entry.pull_request_id === "string" && !!entry.pull_request_id.trim()
+          && typeof entry.head_oid === "string" && !!entry.head_oid.trim()
+          && typeof entry.file_path === "string" && !!entry.file_path.trim()
+          && (entry.side === "LEFT" || entry.side === "RIGHT")
+          && Number.isSafeInteger(entry.line_start) && entry.line_start >= 1
+          && Number.isSafeInteger(entry.line_end) && entry.line_end >= entry.line_start
+          && utf8Length(quote) <= maxQuoteBytes;
+      }
+      return false;
     });
   } catch {
     return [];
   }
+}
+
+export function parseArtifactAnchors(json: string): ArtifactAnchor[] {
+  return parseMessageAnchors(json).filter((entry): entry is ArtifactAnchor => entry.kind === "artifact");
 }
 
 function editorOffset(source: string, position: EditorPosition) {

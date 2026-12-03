@@ -130,17 +130,18 @@ Devcroft provides two clear terminal scopes, both backed by persistent host PTYs
 - **Direct & batched GitHub actions:** Developers can post single comments or approve directly, batch inline comments into a GitHub pending review (`Approve` / `Request Changes` / `Comment`), and ask the PR agent to **draft** suggested review comments that the developer explicitly reviews before anything is posted to GitHub.
 
 ### General Chats
-- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory).
+- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory) with inline rename and delete support.
+- Runs **without filesystem sandboxing** (`Host access (unsandboxed)` badge in the header) so agents can inspect and fix issues anywhere on the machine while keeping profile credential isolation, interactive approval prompts (`on-request` by default), and Wiki MCP access.
 - Uses the same rich chat UI (Markdown, tables, Mermaid, Wiki references, local file/image attachments, approvals) without workspace artifacts, task, git, or child-thread machinery.
 
 ### Wiki (Versioned Personal Knowledge Base)
-- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with full built-in Devcroft UI for reading, organizing, searching, and editing directly.
+- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with a built-in NSH `RichEditor` UI (formatting bubble menu, `[[wiki-link]]` autocomplete, structured title/tags frontmatter header, optional Raw Markdown view toggle, backlinks panel, and history drawer).
 - **Shared by human and agents with effortless undo:** Both the developer and agents can search, read, and write to the Wiki directly (agents update Wiki entries directly without blocking on approval prompts). Every edit—human, external editor, or agent—is **versioned** with clean attribution (never bundling unrelated external edits into an agent's change), making it easy to inspect history/diffs and undo any change in one click.
 - Developers can reference Wiki entries in conversations, and agents can search the Wiki automatically when relevant.
 - *(Future)* The Wiki extends cleanly to remote workspaces via Git sync or a reachable Wiki endpoint.
 
 ### Tools
-- Dedicated, easy-to-discover destination for everyday developer utilities (JSON formatter, diff checker, Base64 encoder/decoder, etc.).
+- Dedicated, easy-to-discover destination for everyday developer utilities: **JSON Formatter & Inspector**, **Diff Checker** (side-by-side or unified `<DiffView>`), and **Base64** (UTF-8 & URL-safe encode/decode with file encoding).
 
 ### Header activity
 - The right side of the header shows **Terminal**, **Quick Switcher**, **Agents**, and **Inbox** in that order.

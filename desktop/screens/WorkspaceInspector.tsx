@@ -322,6 +322,7 @@ export function WorkspaceInspector(props: {
   onSelectConversation: (conversationId: string) => void;
   onNewChild?: () => void;
   onOpenArtifact: (artifact: TaskArtifactLinkDto) => void;
+  onOpenPullRequest?: (pullRequestId: string) => void;
   onOpenRepoDiff: (repo: TaskRepoDto) => void;
   onOpenRepoEditor: (repo: TaskRepoDto) => void;
   onStartRepoReview: (repo: TaskRepoDto) => void;
@@ -519,6 +520,7 @@ export function WorkspaceInspector(props: {
           activeRepos={props.activeRepos}
           open={prsOpen()}
           onToggle={() => props.onToggleSection("prs")}
+          onOpenReview={props.onOpenPullRequest}
           onProjectionChanged={props.onProjectionChanged}
         />
       </Scroll>

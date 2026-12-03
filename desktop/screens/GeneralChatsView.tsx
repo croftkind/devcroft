@@ -336,6 +336,7 @@ export function GeneralChatsView(props: {
         profile.profileId,
         "",
         "",
+        "",
         "general",
         "New general chat",
         piId,

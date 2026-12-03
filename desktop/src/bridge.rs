@@ -35,9 +35,13 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    InboxItem, InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest,
-    ListInboxRequest, MarkInboxReadRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
-    UnlinkTaskPullRequestRequest,
+    DiscardPrDraftCommentRequest, GetPullRequestDiffRequest, GetPullRequestRequest, InboxItem,
+    InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest,
+    ListPrDraftCommentsRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
+    MarkInboxReadRequest, MaterializePrCheckoutRequest, PrDiffFile, PrDraftCommentRecord,
+    PrGitHubComment, PullRequestRecord, SetPullRequestWatchedRequest, SubmitPrReviewRequest,
+    SubscribeInboxRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
+    UpsertPrDraftCommentRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -459,6 +463,191 @@ pub struct ArtifactRevisionDto {
     pub summary: String,
     pub created_at_ms: i64,
     pub author_kind: String,
+}
+
+#[derive(JsObject)]
+pub struct PullRequestDto {
+    pub pull_request_id: String,
+    pub workspace_id: String,
+    pub workspace_repo_id: String,
+    pub pr_number: i64,
+    pub title: String,
+    pub author: String,
+    pub state: String,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub base_oid: String,
+    pub head_oid: String,
+    pub watched: bool,
+    pub task_id: String,
+    pub checks_json: String,
+    pub synced_at_ms: i64,
+    pub url: String,
+    pub refresh_error: String,
+    pub body: String,
+    pub is_draft: bool,
+    pub review_decision: String,
+    pub participating: bool,
+    pub repo_name: String,
+    pub updated_at_ms: i64,
+}
+
+impl From<PullRequestRecord> for PullRequestDto {
+    fn from(pr: PullRequestRecord) -> Self {
+        Self {
+            pull_request_id: pr.pull_request_id,
+            workspace_id: pr.workspace_id,
+            workspace_repo_id: pr.workspace_repo_id,
+            pr_number: pr.pr_number,
+            title: pr.title,
+            author: pr.author,
+            state: pr.state,
+            base_ref: pr.base_ref,
+            head_ref: pr.head_ref,
+            base_oid: pr.base_oid,
+            head_oid: pr.head_oid,
+            watched: pr.watched,
+            task_id: pr.task_id,
+            checks_json: pr.checks_json,
+            synced_at_ms: pr.synced_at_ms,
+            url: pr.url,
+            refresh_error: pr.refresh_error,
+            body: pr.body,
+            is_draft: pr.is_draft,
+            review_decision: pr.review_decision,
+            participating: pr.participating,
+            repo_name: pr.repo_name,
+            updated_at_ms: pr.updated_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct PrDiffFileDto {
+    pub path: String,
+    pub old_path: String,
+    pub status: String,
+    pub additions: i32,
+    pub deletions: i32,
+    pub patch: String,
+}
+
+impl From<PrDiffFile> for PrDiffFileDto {
+    fn from(file: PrDiffFile) -> Self {
+        Self {
+            path: file.path,
+            old_path: file.old_path,
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+            patch: file.patch,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct PullRequestDiffDto {
+    pub pull_request_id: String,
+    pub base_oid: String,
+    pub head_oid: String,
+    pub diff_text: String,
+    pub files: Vec<PrDiffFileDto>,
+}
+
+#[derive(JsObject)]
+pub struct PrGitHubCommentDto {
+    pub comment_id: String,
+    pub review_id: String,
+    pub thread_id: String,
+    pub author: String,
+    pub kind: String,
+    pub state: String,
+    pub file_path: String,
+    pub line: i32,
+    pub side: String,
+    pub body: String,
+    pub created_at_ms: i64,
+    pub url: String,
+    pub outdated: bool,
+    pub resolved: bool,
+}
+
+impl From<PrGitHubComment> for PrGitHubCommentDto {
+    fn from(comment: PrGitHubComment) -> Self {
+        Self {
+            comment_id: comment.comment_id,
+            review_id: comment.review_id,
+            thread_id: comment.thread_id,
+            author: comment.author,
+            kind: comment.kind,
+            state: comment.state,
+            file_path: comment.file_path,
+            line: comment.line,
+            side: comment.side,
+            body: comment.body,
+            created_at_ms: comment.created_at_ms,
+            url: comment.url,
+            outdated: comment.outdated,
+            resolved: comment.resolved,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct PrDraftCommentDto {
+    pub draft_id: String,
+    pub pull_request_id: String,
+    pub author_kind: String,
+    pub head_oid: String,
+    pub file_path: String,
+    pub line_start: i32,
+    pub line_end: i32,
+    pub side: String,
+    pub body: String,
+    pub status: String,
+    pub created_at_ms: i64,
+    pub submit_command_id: String,
+    pub github_comment_id: String,
+    pub github_review_id: String,
+    pub submit_error: String,
+    pub updated_at_ms: i64,
+}
+
+impl From<PrDraftCommentRecord> for PrDraftCommentDto {
+    fn from(draft: PrDraftCommentRecord) -> Self {
+        Self {
+            draft_id: draft.draft_id,
+            pull_request_id: draft.pull_request_id,
+            author_kind: draft.author_kind,
+            head_oid: draft.head_oid,
+            file_path: draft.file_path,
+            line_start: draft.line_start,
+            line_end: draft.line_end,
+            side: draft.side,
+            body: draft.body,
+            status: draft.status,
+            created_at_ms: draft.created_at_ms,
+            submit_command_id: draft.submit_command_id,
+            github_comment_id: draft.github_comment_id,
+            github_review_id: draft.github_review_id,
+            submit_error: draft.submit_error,
+            updated_at_ms: draft.updated_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct MaterializePrCheckoutDto {
+    pub checkout_path: String,
+    pub head_oid: String,
+    pub already_materialized: bool,
+}
+
+#[derive(JsObject)]
+pub struct SubmitPrReviewResultDto {
+    pub drafts: Vec<PrDraftCommentDto>,
+    pub github_review_id: String,
+    pub deduplicated: bool,
 }
 
 #[derive(JsObject)]
@@ -1227,7 +1416,7 @@ impl ThreadHost {
         conversation_snapshot_to_dto(snap)
     }
 
-    /// Creates a new conversation (such as a workspace chat).
+    /// Creates a new conversation (such as a workspace chat, general chat, or PR review).
     #[allow(clippy::too_many_arguments)]
     pub async fn create_conversation(
         command_id: String,
@@ -1235,6 +1424,7 @@ impl ThreadHost {
         profile_id: String,
         task_id: String,
         parent_conversation_id: String,
+        pull_request_id: String,
         kind: String,
         title: String,
         provider_instance_id: String,
@@ -1249,7 +1439,7 @@ impl ThreadHost {
                     profile_id,
                     task_id,
                     parent_conversation_id,
-                    pull_request_id: String::new(),
+                    pull_request_id,
                     kind: kind_val,
                     title,
                     provider_instance_id,
@@ -1743,6 +1933,293 @@ impl ContentHost {
             Ok(())
         })
         .await
+    }
+
+    /// Lists pull requests in a workspace with optional filters.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_pull_requests(
+        workspace_id: String,
+        state: String,
+        watched_only: bool,
+        task_id: String,
+        author: String,
+        participating_only: bool,
+        workspace_repo_id: String,
+    ) -> Result<Vec<PullRequestDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_pull_requests(ListPullRequestsRequest {
+                    workspace_id,
+                    state,
+                    watched_only,
+                    task_id,
+                    author,
+                    participating_only,
+                    workspace_repo_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.pull_requests.into_iter().map(Into::into).collect())
+    }
+
+    /// Loads a single pull request record.
+    pub async fn get_pull_request(
+        workspace_id: String,
+        pull_request_id: String,
+    ) -> Result<PullRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .get_pull_request(GetPullRequestRequest {
+                    workspace_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Discovers and refreshes pull requests across the workspace (or a single task).
+    pub async fn sync_pull_requests(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+    ) -> Result<Vec<PullRequestDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .sync_pull_requests(SyncPullRequestsRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.pull_requests.into_iter().map(Into::into).collect())
+    }
+
+    /// Toggles watch notifications for a pull request.
+    pub async fn set_pull_request_watched(
+        command_id: String,
+        workspace_id: String,
+        pull_request_id: String,
+        watched: bool,
+    ) -> Result<PullRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .set_pull_request_watched(SetPullRequestWatchedRequest {
+                    command_id,
+                    workspace_id,
+                    pull_request_id,
+                    watched,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Fetches the unified diff and per-file patches for a pull request.
+    pub async fn get_pull_request_diff(
+        workspace_id: String,
+        pull_request_id: String,
+    ) -> Result<PullRequestDiffDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .get_pull_request_diff(GetPullRequestDiffRequest {
+                    workspace_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(PullRequestDiffDto {
+            pull_request_id: resp.pull_request_id,
+            base_oid: resp.base_oid,
+            head_oid: resp.head_oid,
+            diff_text: resp.diff_text,
+            files: resp.files.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Lists GitHub comments and reviews on a pull request.
+    pub async fn list_pull_request_comments(
+        workspace_id: String,
+        pull_request_id: String,
+    ) -> Result<Vec<PrGitHubCommentDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_pull_request_comments(ListPullRequestCommentsRequest {
+                    workspace_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.comments.into_iter().map(Into::into).collect())
+    }
+
+    /// Lists local user and agent draft comments for a pull request.
+    pub async fn list_pr_draft_comments(
+        workspace_id: String,
+        pull_request_id: String,
+    ) -> Result<Vec<PrDraftCommentDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_pr_draft_comments(ListPrDraftCommentsRequest {
+                    workspace_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.drafts.into_iter().map(Into::into).collect())
+    }
+
+    /// Creates or updates a local pull request draft comment.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_pr_draft_comment(
+        command_id: String,
+        workspace_id: String,
+        pull_request_id: String,
+        draft_id: String,
+        author_kind: String,
+        head_oid: String,
+        file_path: String,
+        line_start: i32,
+        line_end: i32,
+        side: String,
+        body: String,
+    ) -> Result<PrDraftCommentDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .upsert_pr_draft_comment(UpsertPrDraftCommentRequest {
+                    command_id,
+                    workspace_id,
+                    pull_request_id,
+                    draft_id,
+                    author_kind,
+                    head_oid,
+                    file_path,
+                    line_start,
+                    line_end,
+                    side,
+                    body,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Discards a local pull request draft comment.
+    pub async fn discard_pr_draft_comment(
+        command_id: String,
+        workspace_id: String,
+        pull_request_id: String,
+        draft_id: String,
+    ) -> Result<PrDraftCommentDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .discard_pr_draft_comment(DiscardPrDraftCommentRequest {
+                    command_id,
+                    workspace_id,
+                    pull_request_id,
+                    draft_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Submits a single comment, direct review, or pending review to GitHub.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_pr_review(
+        command_id: String,
+        workspace_id: String,
+        pull_request_id: String,
+        draft_ids: Vec<String>,
+        event: String,
+        body: String,
+        mode: String,
+    ) -> Result<SubmitPrReviewResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .submit_pr_review(SubmitPrReviewRequest {
+                    command_id,
+                    workspace_id,
+                    pull_request_id,
+                    draft_ids,
+                    event,
+                    body,
+                    mode,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(SubmitPrReviewResultDto {
+            drafts: resp.drafts.into_iter().map(Into::into).collect(),
+            github_review_id: resp.github_review_id,
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Materializes a read-only checkout of the pull request head commit.
+    pub async fn materialize_pr_checkout(
+        command_id: String,
+        workspace_id: String,
+        pull_request_id: String,
+    ) -> Result<MaterializePrCheckoutDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .materialize_pr_checkout(MaterializePrCheckoutRequest {
+                    command_id,
+                    workspace_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(MaterializePrCheckoutDto {
+            checkout_path: resp.checkout_path,
+            head_oid: resp.head_oid,
+            already_materialized: resp.already_materialized,
+        })
     }
 
     /// Lists workspace artifact metadata, including records that have been archived.

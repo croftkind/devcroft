@@ -29,6 +29,7 @@ function PullRequestCard(props: {
   pr: TaskPullRequestSummaryDto;
   repoName: string;
   busy: boolean;
+  onOpenReview?: () => void;
   onUnlink: () => void;
   onError: (message: string) => void;
 }) {
@@ -64,6 +65,11 @@ function PullRequestCard(props: {
         <Text role="alert" class="ml-[17px] text-[10.5px] text-[#d9a441]">Stale · {props.pr.refreshError}</Text>
       )}
       <View class="ml-[13px] flex-row flex-wrap items-center gap-1">
+        {props.onOpenReview && (
+          <Button class={actionClass} accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`} onPress={props.onOpenReview}>
+            <Text class="text-[11px] font-medium text-[#8ad9bc]">Open Review</Text>
+          </Button>
+        )}
         {!!props.pr.url && (
           <Button class={actionClass} accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
             <Text class={actionText}>GitHub</Text>
@@ -108,6 +114,7 @@ export function TaskPullRequests(props: {
   activeRepos: readonly WorkspaceRepoDto[];
   open: boolean;
   onToggle: () => void;
+  onOpenReview?: (pullRequestId: string) => void;
   onProjectionChanged: (taskId: string) => Promise<void>;
 }) {
   const adding = signal(false);
@@ -264,6 +271,7 @@ export function TaskPullRequests(props: {
                 pr={pr()}
                 repoName={props.task.repos.find((repo) => repo.workspaceRepoId === pr().workspaceRepoId)?.repoName ?? "Repository"}
                 busy={!!busy()}
+                onOpenReview={props.onOpenReview ? () => props.onOpenReview?.(pr().pullRequestId) : undefined}
                 onUnlink={() => unlink(pr())}
                 onError={(message) => error.set(message)}
               />

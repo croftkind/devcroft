@@ -11,8 +11,12 @@ import type {
   EventEnvelopeDto,
   InboxCursorDto,
   InboxItemDto,
+  PrDraftCommentDto,
+  PrGitHubCommentDto,
   ProfileDto,
   ProviderModelsResultDto,
+  PullRequestDiffDto,
+  PullRequestDto,
   TaskDiffResultDto,
   TaskDto,
   TerminalInfoDto,
@@ -26,7 +30,8 @@ import {
   buildArtifactHostHtml,
   parseArtifactMessage,
 } from "./screens/artifactSandbox";
-import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
+import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, parseMessageAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
+import { buildSafeNotificationContent } from "./screens/notificationCenter";
 import { renderWikiLinks, wikiLinkTarget } from "./screens/wikiLinks";
 import { parseUnifiedPatch } from "./screens/hostUtils";
 import {
@@ -985,7 +990,7 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.createConversation": async (...args: unknown[]) => {
       record("ThreadHost.createConversation", args);
-      const [, wsId, profId, taskId, parentConversationId, kind, title, providerInstanceId] = args as string[];
+      const [, wsId, profId, taskId, parentConversationId, pullRequestId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
       const snap: ConversationSnapshotDto = {
         summary: {
@@ -994,7 +999,7 @@ function buildNativeMocks(state: MockState) {
           profileId: profId || "",
           taskId: taskId || "",
           parentConversationId: parentConversationId || "",
-          pullRequestId: "",
+          pullRequestId: pullRequestId || "",
           kind,
           title,
           providerInstanceId,
@@ -1368,6 +1373,17 @@ function buildNativeMocks(state: MockState) {
       state.files[key] = { content, sha: nextSha, readOnly: false, lockedByAttemptId: "" };
       return { relPath, contentSha256: nextSha, deduplicated: false };
     },
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
 
     "TerminalHost.open": async (
       scope: string,
@@ -1531,6 +1547,17 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
       return approval;
     },
     "ContentHost.listArtifacts": async () => [],
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
   };
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
@@ -3128,7 +3155,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.press("label:New Workspace Chat");
   await app.waitFor("label:Workspace Chat");
   const created = state.calls.find((call) => call.name === "ThreadHost.createConversation");
-  expect(created?.args[7]).toBe("");
+  expect(created?.args[8]).toBe("");
 
   await app.press("label:Model");
   await app.waitFor("label:Gemini 4 Neon");
@@ -4501,6 +4528,17 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
           return agentItems.find((i) => i.inboxItemId === id) ?? liveApproval;
         },
         "ContentHost.listArtifacts": async () => [],
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
       },
     },
   });
@@ -4586,6 +4624,17 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
           return globalItems[0] ?? prNotice;
         },
         "ContentHost.listArtifacts": async () => [],
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
       },
     },
   });
@@ -4637,6 +4686,17 @@ test("switches workspaces on a single click and does not leave a stray empty Cre
           return created;
         },
         "ContentHost.listArtifacts": async () => [],
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
       },
     },
   });
@@ -4684,6 +4744,17 @@ test("configures profile agent roles and routing rules in Settings and applies r
       "devcroft-next/native": {
         ...buildNativeMocks(state),
         "ContentHost.listArtifacts": async () => [],
+    "ContentHost.listPullRequests": async () => [],
+    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+    "ContentHost.syncPullRequests": async () => [],
+    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
       },
     },
   });
@@ -4798,7 +4869,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests");
-  await app.waitFor("Workspace-wide pull request review isn’t available yet.");
+  await app.waitFor("Sync PRs");
   await app.press("label:General Chats");
   await app.waitFor("Host access (unsandboxed)");
   await app.keyboard.press("mod+j");
@@ -4945,7 +5016,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   const createCall = state.calls.find((c) => c.name === "ThreadHost.createConversation");
   expect(createCall?.args[1]).toBe("");
   expect(createCall?.args[2]).toBe("prof-work");
-  expect(createCall?.args[5]).toBe("general");
+  expect(createCall?.args[6]).toBe("general");
 
   await app.type("label:Message", "Inspect /etc/hosts");
   await app.keyboard.press("enter");
@@ -4963,4 +5034,229 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   await app.press("label:Delete New general chat — Diagnostics");
   await app.waitFor("No general chats in this profile yet.");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(true);
+});
+
+test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submits PRs", async () => {
+  const state = createFixtureState();
+  const prRecord: PullRequestDto = {
+    pullRequestId: "pr-42",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-1",
+    prNumber: 42,
+    title: "Enforce token bucket burst limit",
+    author: "alice",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/burst-limit",
+    baseOid: "aaaa1111bbbb2222",
+    headOid: "cccc3333dddd4444",
+    watched: false,
+    taskId: "task-1",
+    checksJson: JSON.stringify([{ name: "ci/build", status: "passed" }]),
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/42",
+    refreshError: "",
+    body: "Adds burst limit handling.",
+    isDraft: false,
+    reviewDecision: "REVIEW_REQUIRED",
+    participating: true,
+    repoName: "api-server",
+    updatedAtMs: Date.now(),
+  };
+  const prDiff: PullRequestDiffDto = {
+    pullRequestId: "pr-42",
+    baseOid: prRecord.baseOid,
+    headOid: prRecord.headOid,
+    diffText: "",
+    files: [
+      {
+        path: "src/limiter.rs",
+        oldPath: "",
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        patch: [
+          "diff --git a/src/limiter.rs b/src/limiter.rs",
+          "--- a/src/limiter.rs",
+          "+++ b/src/limiter.rs",
+          "@@ -1,3 +1,6 @@",
+          " pub fn check_limit(tokens: u32) -> bool {",
+          "-    tokens > 0",
+          "+    if tokens == 0 {",
+          "+        return false;",
+          "+    }",
+          "+    true",
+          " }",
+        ].join("\n"),
+      },
+    ],
+  };
+  const ghComments: PrGitHubCommentDto[] = [
+    {
+      commentId: "gh-1",
+      reviewId: "rev-1",
+      threadId: "th-1",
+      author: "bob",
+      kind: "review_comment",
+      state: "",
+      filePath: "src/limiter.rs",
+      line: 3,
+      side: "RIGHT",
+      body: "Should zero tokens emit a metric?",
+      createdAtMs: Date.now(),
+      url: "",
+      outdated: false,
+      resolved: false,
+    },
+  ];
+  let drafts: PrDraftCommentDto[] = [
+    {
+      draftId: "draft-agent-1",
+      pullRequestId: "pr-42",
+      authorKind: "agent",
+      headOid: "cccc3333dddd4444",
+      filePath: "src/limiter.rs",
+      lineStart: 4,
+      lineEnd: 4,
+      side: "RIGHT",
+      body: "Consider checking burst cap before decrementing.",
+      status: "draft",
+      createdAtMs: Date.now(),
+      submitCommandId: "",
+      githubCommentId: "",
+      githubReviewId: "",
+      submitError: "",
+      updatedAtMs: Date.now(),
+    },
+    {
+      draftId: "draft-stale-2",
+      pullRequestId: "pr-42",
+      authorKind: "user",
+      headOid: "old0000000000000",
+      filePath: "src/limiter.rs",
+      lineStart: 2,
+      lineEnd: 2,
+      side: "RIGHT",
+      body: "Stale draft from previous commit.",
+      status: "draft",
+      createdAtMs: Date.now(),
+      submitCommandId: "",
+      githubCommentId: "",
+      githubReviewId: "",
+      submitError: "",
+      updatedAtMs: Date.now(),
+    },
+  ];
+  const prCalls: { name: string; args: unknown[] }[] = [];
+
+  const mocks = {
+    ...buildNativeMocks(state),
+    "ContentHost.listPullRequests": async (...args: unknown[]) => {
+      prCalls.push({ name: "listPullRequests", args });
+      return [{ ...prRecord }];
+    },
+    "ContentHost.syncPullRequests": async (...args: unknown[]) => {
+      prCalls.push({ name: "syncPullRequests", args });
+      return [{ ...prRecord }];
+    },
+    "ContentHost.getPullRequest": async () => ({ ...prRecord }),
+    "ContentHost.setPullRequestWatched": async (_cmd: string, _ws: string, _prId: string, watched: boolean) => {
+      prCalls.push({ name: "setPullRequestWatched", args: [watched] });
+      prRecord.watched = watched;
+      return { ...prRecord };
+    },
+    "ContentHost.getPullRequestDiff": async () => ({ ...prDiff }),
+    "ContentHost.listPullRequestComments": async () => [...ghComments],
+    "ContentHost.listPrDraftComments": async () => [...drafts],
+    "ContentHost.discardPrDraftComment": async (_cmd: string, _ws: string, _prId: string, draftId: string) => {
+      prCalls.push({ name: "discardPrDraftComment", args: [draftId] });
+      drafts = drafts.map((d) => d.draftId === draftId ? { ...d, status: "discarded" } : d);
+      return drafts.find((d) => d.draftId === draftId)!;
+    },
+    "ContentHost.submitPrReview": async (...args: unknown[]) => {
+      prCalls.push({ name: "submitPrReview", args });
+      const submittedIds = args[3] as string[];
+      drafts = drafts.map((d) => submittedIds.includes(d.draftId) ? { ...d, status: "submitted" } : d);
+      prRecord.reviewDecision = "APPROVED";
+      return { drafts: [...drafts], githubReviewId: "rev-99", deduplicated: false };
+    },
+    "ContentHost.materializePrCheckout": async () => {
+      prCalls.push({ name: "materializePrCheckout", args: [] });
+      return { checkoutPath: "/tmp/ws/pr-checkouts/api-server/42", headOid: prRecord.headOid, alreadyMaterialized: false };
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1280, height: 820, platform: "macos", host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Pull Requests >> nth=0");
+  await app.waitFor("Enforce token bucket burst limit");
+
+  // Sync and watch toggle
+  await app.press("label:Sync pull requests");
+  expect(prCalls.some((c) => c.name === "syncPullRequests")).toBe(true);
+  await app.press("label:Watch PR #42");
+  await app.waitFor("Watching");
+  expect(prCalls.some((c) => c.name === "setPullRequestWatched" && c.args[0] === true)).toBe(true);
+
+  // Open PR into split review surface
+  await app.press("label:Open PR #42 Enforce token bucket burst limit");
+  await app.waitFor("src/limiter.rs");
+  await app.waitFor("Agent draft");
+  await app.waitFor("Outdated");
+
+  // Verify pr_review conversation was created with pullRequestId
+  const prConvCreate = state.calls.find((c) => c.name === "ThreadHost.createConversation" && c.args[6] === "pr_review");
+  expect(prConvCreate?.args[5]).toBe("pr-42");
+
+  // Materialize checkout
+  await app.press("label:Materialize read-only PR checkout");
+  await app.waitFor("Checkout ready");
+  expect(prCalls.some((c) => c.name === "materializePrCheckout")).toBe(true);
+
+  // Discard stale draft, then submit pending review with remaining agent draft
+  await app.press("label:Discard draft draft-stale-2");
+  expect(prCalls.some((c) => c.name === "discardPrDraftComment" && c.args[0] === "draft-stale-2")).toBe(true);
+
+  await app.press("label:Open submit review bar");
+  await app.type("label:PR review summary", "Looks solid after burst check.");
+  await app.press("label:Submit approve review");
+  await app.waitFor("Approved pull request with 1 comment.");
+  const submitCall = prCalls.find((c) => c.name === "submitPrReview");
+  expect(submitCall?.args[3]).toEqual(["draft-agent-1"]);
+  expect(submitCall?.args[4]).toBe("APPROVE");
+  expect(submitCall?.args[6]).toBe("pending_review");
+
+  // Verify pr_diff anchor parsing and pull_request_update notification copy
+  const parsedAnchors = parseMessageAnchors(JSON.stringify([{
+    kind: "pr_diff",
+    pull_request_id: "pr-42",
+    head_oid: prRecord.headOid,
+    file_path: "src/limiter.rs",
+    side: "RIGHT",
+    line_start: 3,
+    line_end: 5,
+    quote: "if tokens == 0",
+  }]));
+  expect(parsedAnchors.length).toBe(1);
+  expect(parsedAnchors[0].kind).toBe("pr_diff");
+  const notif = buildSafeNotificationContent({
+    inboxItemId: "inbox-pr-1",
+    workspaceId: "ws-1",
+    taskId: "",
+    conversationId: "",
+    sourceKind: "pull_request_update",
+    sourceId: "pr-42:abcdef",
+    severity: "info",
+    title: "PR #42 updated",
+    body: "New push",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  }, "Backend");
+  expect(notif.title).toBe("Pull request updated");
 });
