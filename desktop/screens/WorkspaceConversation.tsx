@@ -670,6 +670,7 @@ function TimelineEntry(props: {
   onRetry?: (requestId: string) => void;
   onOpenArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
+  onOpenWiki?: (slug: string) => void;
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
@@ -727,6 +728,7 @@ function TimelineEntry(props: {
               markdown={props.item.content}
               workspaceId={props.workspaceId}
               variant="user"
+              onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifactRevision}
             />
           </View>
@@ -755,6 +757,7 @@ function TimelineEntry(props: {
           <RichMessage
             markdown={props.item.content}
             workspaceId={props.workspaceId}
+            onOpenWiki={props.onOpenWiki}
             onOpenArtifact={props.onOpenArtifactRevision}
             class="text-[12.5px] text-[#a6a6b4]"
           />
@@ -786,6 +789,7 @@ function TimelineEntry(props: {
         <RichMessage
           markdown={props.item.content}
           workspaceId={props.workspaceId}
+          onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifactRevision}
         />
       </If>
@@ -845,6 +849,7 @@ export function WorkspaceConversation(props: {
   onRemoveArtifactAnchor: (anchor: ArtifactAnchor) => void;
   onOpenArtifact: (artifact: ArtifactPublicationDto) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
+  onOpenWiki?: (slug: string) => void;
   onLoadEarlier: () => Promise<void>;
   compact: boolean;
   streamingText: string;
@@ -1335,6 +1340,7 @@ export function WorkspaceConversation(props: {
                   taskRepos={props.taskRepos ?? []}
                   onRetry={props.onRetryRequest}
                   onOpenArtifactAnchor={props.onOpenArtifactAnchor}
+                  onOpenWiki={props.onOpenWiki}
                   onOpenArtifactRevision={props.onOpenArtifactRevision}
                   onOpenThread={props.onOpenThread}
                   onOpenCheckpointDiff={props.onOpenCheckpointDiff}
@@ -1384,6 +1390,7 @@ export function WorkspaceConversation(props: {
                 <RichMessage
                   markdown={props.streamingText}
                   workspaceId={props.workspaceId}
+                  onOpenWiki={props.onOpenWiki}
                   onOpenArtifact={props.onOpenArtifactRevision}
                   streaming
                 />

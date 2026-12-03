@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proto_root.join("devcroft/v1/workspace.proto"),
         proto_root.join("devcroft/v1/terminal.proto"),
         proto_root.join("devcroft/v1/content.proto"),
+        proto_root.join("devcroft/v1/wiki.proto"),
     ];
 
     println!("cargo:rerun-if-changed={}", proto_root.display());

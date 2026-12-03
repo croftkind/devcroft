@@ -1,5 +1,5 @@
 pub const CHANNEL: &str = "next";
-pub const PROTOCOL_MAJOR: u32 = 5;
+pub const PROTOCOL_MAJOR: u32 = 6;
 
 pub mod v1 {
     tonic::include_proto!("devcroft.v1");

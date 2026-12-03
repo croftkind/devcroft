@@ -116,6 +116,10 @@ impl Paths {
         Ok(paths)
     }
 
+    pub fn wiki_dir(&self) -> PathBuf {
+        self.root.join("wiki")
+    }
+
     pub fn create_runtime(&self) -> Result<()> {
         self.validate_runtime(true)
     }

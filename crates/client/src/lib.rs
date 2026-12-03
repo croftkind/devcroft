@@ -17,6 +17,7 @@ use devcroft_next_protocol::{
         host_service_client::HostServiceClient, inbox_service_client::InboxServiceClient,
         profile_service_client::ProfileServiceClient,
         terminal_service_client::TerminalServiceClient, thread_service_client::ThreadServiceClient,
+        wiki_service_client::WikiServiceClient,
         workspace_content_service_client::WorkspaceContentServiceClient,
         workspace_service_client::WorkspaceServiceClient,
     },
@@ -65,6 +66,10 @@ impl HostClient {
         TerminalServiceClient::new(self.channel.clone())
     }
 
+    pub fn wiki_service(&self) -> WikiServiceClient<Channel> {
+        WikiServiceClient::new(self.channel.clone())
+    }
+
     pub fn content_service(&self) -> WorkspaceContentServiceClient<Channel> {
         WorkspaceContentServiceClient::new(self.channel.clone())
     }
@@ -87,6 +92,7 @@ impl HostClient {
 
         let endpoint = Endpoint::try_from("http://[::]:50051")
             .context("construct local gRPC endpoint")?
+            .http2_max_header_list_size(2 * 1024 * 1024)
             .connect_timeout(IO_TIMEOUT);
 
         let channel = match endpoint

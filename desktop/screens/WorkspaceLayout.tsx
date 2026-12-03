@@ -75,6 +75,7 @@ import {
   reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
+import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
@@ -93,7 +94,6 @@ type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifa
 
 const landingMessages = {
   "general-chats": "General chats aren’t available yet.",
-  "wiki": "The wiki isn’t available yet.",
   "pull-requests": "Workspace-wide pull request review isn’t available yet.",
 } as const;
 type HeaderDialog = "terminal" | "switcher" | "inbox";
@@ -279,6 +279,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Navigation & selection ---
   const page = signal<Page>("threads");
+  const wikiTarget = signal<WikiTarget>();
+  const wikiPasting = signal(false);
+  const wikiMounted = computed(() => page() === "wiki" || wikiPasting());
+  const wikiDrafts = new Map<string, WikiPageDraft>();
   const settingsSection = signal<SettingsSectionId>("Data Directory");
   const selectedEntryId = signal<string>("");
   const selectedRepoId = signal<string>("");
@@ -1837,6 +1841,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return () => { chat(); taskKey(); };
   });
 
+  const openWikiEntry = (slug: string) => batch(() => {
+    wikiTarget.set({ slug });
+    navigate("wiki");
+  });
+
   const switcherGroups = (): SwitcherGroup[] => {
     const surfaces: SwitcherGroup["entries"] = [];
     const currentTask = activeTask();
@@ -1951,6 +1960,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
         workspaceId={props.workspaceId}
         onLoadEarlier={() => loadEarlierTimeline(props.workspaceId, convId())}
+        onOpenWiki={openWikiEntry}
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
         sidePane={props.sidePane}
         instances={profileInstances()}
@@ -2658,7 +2668,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]"
             >
               <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
+                {wikiMounted() && (
+                  <View class={page() === "wiki" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
+                    <WikiView target={wikiTarget()} drafts={wikiDrafts} onPastePending={wikiPasting.set} />
+                  </View>
+                )}
                 {() => {
+                  if (page() === "wiki") return null;
                   if (page() === "settings" || page() === "workspace-settings") {
                     return (
                       <SettingsView
@@ -2679,7 +2695,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
                   const destination = page();
                   if (destination === "tools") return <ToolsView />;
-                  if (destination === "general-chats" || destination === "wiki" || destination === "pull-requests") {
+                  if (destination === "general-chats" || destination === "pull-requests") {
                     return (
                       <View class="flex-1 items-center justify-center p-6">
                         <Text class="text-[13px] text-[#a3a3b0]">{landingMessages[destination]}</Text>
@@ -2905,7 +2921,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       />
 
       {() => headerDialog() === "switcher" && (
-        <WorkspaceQuickSwitcher groups={switcherGroups()} onClose={() => closeHeaderDialog("switcher")} />
+        <WorkspaceQuickSwitcher groups={switcherGroups()} onOpenWiki={openWikiEntry} onClose={() => closeHeaderDialog("switcher")} />
       )}
 
       {() => artifactChatOpen() && (

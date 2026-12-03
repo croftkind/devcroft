@@ -2571,6 +2571,7 @@ impl Orchestrator {
             }
 
             let mcp_lease = match self.mcp.register_attempt(McpAttemptContext {
+                provider: dispatch.driver.as_str().into(),
                 workspace_id: dispatch.workspace_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: dispatch.conversation_kind.clone(),

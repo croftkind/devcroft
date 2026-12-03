@@ -3,6 +3,7 @@ mod artifact_webview;
 mod bridge;
 mod mermaid;
 mod terminal;
+mod wiki;
 mod workspaces;
 
 use nsh_core::prelude::*;
@@ -34,6 +35,7 @@ fn native(registry: &mut Registry) {
     registry.module::<ThreadHost>();
     registry.module::<ContentHost>();
     registry.module::<TerminalHost>();
+    registry.module::<wiki::WikiHost>();
     registry.module::<mermaid::DiagramRenderer>();
     registry.class::<EventSubscription>();
     registry.register::<GhosttyTerminal>();

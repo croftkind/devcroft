@@ -1,3 +1,4 @@
+import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
 import { Image, Text, computed, effect, openUrl, signal } from "nsh";
 import { TextView, type MarkdownExtension, type TextViewCustomNode, type TextViewImage } from "nsh/base";
 import { ContentHost, DiagramRenderer } from "devcroft-next/native";
@@ -139,6 +140,7 @@ export function RichMessage(props: {
   class?: string;
   variant?: "assistant" | "user";
   streaming?: boolean;
+  onOpenWiki?: (slug: string) => void;
   onOpenArtifact?: (artifactId: string, rev: number) => void;
 }) {
   const renderImage = (image: TextViewImage) => <AttachmentImage image={image} workspaceId={props.workspaceId} />;
@@ -148,13 +150,18 @@ export function RichMessage(props: {
       selectable
       class={props.class ?? (props.variant === "user" ? "text-[13.5px] text-[#eef3ff]" : "text-[13.5px] text-[#d8d8e0]")}
       classes={props.variant === "user" ? userMessageMarkdownClasses : messageMarkdownClasses}
-      markdown={props.markdown}
+      markdown={props.onOpenWiki ? renderWikiLinks(props.markdown) : props.markdown}
       options={{ html: false, math: false, streaming: props.streaming }}
       extensions={mermaidExtension}
       renderCustom={renderCustom}
       renderImage={renderImage}
       links="report"
       onLinkPress={({ url }) => {
+        const wiki = wikiLinkTarget(url);
+        if (wiki) {
+          props.onOpenWiki?.(wiki);
+          return;
+        }
         const artifact = artifactTarget(url);
         if (artifact && !artifact.path) {
           props.onOpenArtifact?.(artifact.artifactId, artifact.rev);

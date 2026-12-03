@@ -1,5 +1,6 @@
-import { Scroll, Text, View, batch, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Scroll, Text, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
+import { WikiHost } from "devcroft-next/native";
 import { Icon, type IconName } from "./workspaceUI";
 
 export const quickSwitcherShortcut = "mod+j";
@@ -15,18 +16,37 @@ type SwitcherEntry = {
 
 export type SwitcherGroup = { title: string; entries: SwitcherEntry[] };
 
-export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose: () => void }) {
+export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose: () => void; onOpenWiki?: (slug: string) => void }) {
   const query = signal("");
   const selected = signal(0);
+  const wikiEntries = signal<SwitcherEntry[]>([]);
+  effect(() => {
+    const term = query().trim();
+    const open = props.onOpenWiki;
+    wikiEntries.set([]);
+    if (!term || !open) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void WikiHost.search(term, "", 15).then((matches) => {
+        if (!active) return;
+        wikiEntries.set(matches.map((entry) => ({
+          id: `wiki:${entry.slug}`, title: entry.title, detail: entry.slug,
+          icon: "book", open: () => open(entry.slug),
+        })));
+      }).catch(() => {});
+    }, 90);
+    return () => { active = false; clearTimeout(timer); };
+  });
   const groups = computed(() => {
     const words = query().toLowerCase().trim().split(/\s+/).filter(Boolean);
-    return props.groups.map(({ title, entries }) => ({
+    const local = props.groups.map(({ title, entries }) => ({
       title,
       entries: entries.filter((entry) => {
         const text = `${title} ${entry.title} ${entry.detail ?? ""} ${entry.status?.label ?? ""}`.toLowerCase();
         return words.every((word) => text.includes(word));
       }),
     })).filter(({ entries }) => entries.length);
+    return wikiEntries().length ? [...local, { title: "Wiki Pages", entries: wikiEntries() }] : local;
   });
   const results = computed(() => groups().flatMap(({ entries }) => entries));
   const selectedIndex = () => Math.min(selected(), results().length - 1);
@@ -66,7 +86,7 @@ export function WorkspaceQuickSwitcher(props: { groups: SwitcherGroup[]; onClose
           <Icon name="command" size={14} color="#83abf5" />
           <Input ref={(node) => { input = node; }} autoFocus autoCorrect={false} submitBehavior="submit" accessibilityLabel="Search Quick Switcher"
             class="h-full min-w-0 flex-1 text-[13px] text-[#ededf2] placeholder:text-[#898997]"
-            placeholder="Jump to a workspace, destination, or thread…"
+            placeholder="Jump to a workspace, thread, or Wiki page…"
             value={query()} onChange={({ value }) => search(value)} onSubmit={() => openEntry(active())} />
           <Button accessibilityLabel="Close Quick Switcher" class="justify-center rounded border border-[#29292f] px-1.5 py-0.5 hover:bg-[#222229]" onPress={props.onClose}>
             <Text class="font-mono text-[10px] text-[#9b9bab]">Esc</Text>

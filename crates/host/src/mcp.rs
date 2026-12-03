@@ -23,11 +23,13 @@ use crate::{
     content::ContentManager,
     error::HostError,
     orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
+    wiki::WikiManager,
     workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
 
 mod artifacts;
 mod stdio;
+mod wiki;
 
 pub use stdio::{run_stdio_bridge, stdio_bridge};
 
@@ -41,6 +43,7 @@ const MAX_REVOKED_TOKENS_TRACKED: usize = 2048;
 
 #[derive(Debug, Clone)]
 pub struct McpAttemptContext {
+    pub provider: String,
     pub workspace_id: String,
     pub conversation_id: String,
     pub conversation_kind: String,
@@ -185,6 +188,7 @@ impl Drop for InFlightCallGuard {
 pub struct McpServer {
     workspaces: Arc<WorkspaceManager>,
     content: Arc<ContentManager>,
+    wiki: Arc<WikiManager>,
     orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
@@ -193,10 +197,15 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    pub fn new(workspaces: Arc<WorkspaceManager>, content: Arc<ContentManager>) -> Arc<Self> {
+    pub fn new(
+        workspaces: Arc<WorkspaceManager>,
+        content: Arc<ContentManager>,
+        wiki: Arc<WikiManager>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
             content,
+            wiki,
             orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
@@ -593,6 +602,7 @@ impl McpServer {
                     server: Arc::clone(self),
                     conversation_id: conversation_id.clone(),
                     context: McpAttemptContext {
+                        provider: String::new(),
                         workspace_id,
                         conversation_id,
                         conversation_kind,
@@ -791,13 +801,13 @@ impl McpServer {
                         }),
                     );
                 }
-                if tool_name == "publish_artifact" && !guard.attempt_scoped {
+                if requires_attempt(tool_name) && !guard.attempt_scoped {
                     return jsonrpc_http_response(
                         200,
                         "OK",
                         Some(token.to_owned()),
                         json!({"jsonrpc": "2.0", "id": id, "error": {
-                            "code": -32601, "message": "publish_artifact requires an attempt-scoped lease"
+                            "code": -32601, "message": format!("{tool_name} requires an attempt-scoped lease")
                         }}),
                     );
                 }
@@ -825,6 +835,7 @@ impl McpServer {
                 let tool_call_id = extract_tool_call_id(&params, &arguments, &id);
                 let workspaces = Arc::clone(&self.workspaces);
                 let content = Arc::clone(&self.content);
+                let wiki = Arc::clone(&self.wiki);
                 let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
                 let tool_name_owned = tool_name.to_owned();
@@ -862,6 +873,7 @@ impl McpServer {
                         execute_mcp_tool(
                             &workspaces,
                             &content,
+                            &wiki,
                             orchestrator.as_deref(),
                             &ctx,
                             &tool_name_owned,
@@ -986,8 +998,11 @@ fn host_error_code_and_message(err: &HostError) -> (&'static str, String) {
 }
 
 pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
+    macro_rules! tools {
+        ($($tool:literal),* $(,)?) => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE, $($tool),*] }
+    }
     match conversation_kind {
-        "workspace_chat" => &[
+        "workspace_chat" => tools![
             "query_repo_index",
             "refresh_repo_index",
             "git_status",
@@ -1000,7 +1015,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact_asset",
             "publish_artifact",
         ],
-        "task_main" => &[
+        "task_main" => tools![
             "query_repo_index",
             "acquire_repo_write_lock",
             "delegate_child",
@@ -1012,7 +1027,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact_asset",
             "publish_artifact",
         ],
-        "task_child" => &[
+        "task_child" => tools![
             "query_repo_index",
             "acquire_repo_write_lock",
             "report_progress",
@@ -1022,12 +1037,13 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact_asset",
             "publish_artifact",
         ],
-        "task_review" => &[
+        "task_review" => tools![
             "read_task_diff",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
         ],
+        "general" | "pr_review" => tools![],
         _ => &[],
     }
 }
@@ -1036,16 +1052,21 @@ fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool {
     allowed_tool_names(conversation_kind).contains(&tool_name)
 }
 
+fn requires_attempt(name: &str) -> bool {
+    matches!(name, "publish_artifact" | wiki::UPSERT | wiki::DELETE)
+}
+
 fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) -> Vec<Value> {
     allowed_tool_names(conversation_kind)
         .iter()
-        .filter(|&&name| attempt_scoped || name != "publish_artifact")
+        .filter(|&&name| attempt_scoped || !requires_attempt(name))
         .map(|name| tool_schema(name))
         .collect()
 }
 
 fn tool_schema(name: &str) -> Value {
     match name {
+        wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
         "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
             artifacts::tool_schema(name)
         }
@@ -1513,9 +1534,11 @@ fn tool_schema(name: &str) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_mcp_tool(
     workspaces: &WorkspaceManager,
     content: &ContentManager,
+    wiki: &WikiManager,
     orchestrator: Option<&Orchestrator>,
     ctx: &McpAttemptContext,
     tool_name: &str,
@@ -1526,6 +1549,9 @@ fn execute_mcp_tool(
     // same call ID for a different tool or different arguments produces `command_conflict`.
     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
     match tool_name {
+        wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
+            wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
+        }
         "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
             artifacts::execute(content, ctx, tool_name, args, shared_command_id)
         }

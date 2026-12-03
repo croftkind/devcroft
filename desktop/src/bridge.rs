@@ -480,7 +480,7 @@ pub struct EventSubscription {
 }
 
 impl EventSubscription {
-    fn from_stream(
+    pub(crate) fn from_stream(
         mut stream: impl tokio_stream::Stream<Item = Result<EventEnvelope, String>>
         + Unpin
         + Send

@@ -18,6 +18,8 @@ import type {
   TerminalInfoDto,
   WorkspaceChatDriftResultDto,
   WorkspaceDto,
+  WikiEntryDto,
+  WikiSummaryDto,
 } from "devcroft-next/native";
 import {
   SAMPLE_ARTIFACT_INNER_HTML,
@@ -25,6 +27,7 @@ import {
   parseArtifactMessage,
 } from "./screens/artifactSandbox";
 import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
+import { renderWikiLinks, wikiLinkTarget } from "./screens/wikiLinks";
 import { parseUnifiedPatch } from "./screens/hostUtils";
 import {
   ensureModelsLoadedForConfig,
@@ -526,6 +529,9 @@ function buildNativeMocks(state: MockState) {
   return { workRequest: null, attempt: null, userItem: null, conversationRevision: 1, deduplicated: false };
   };
   return {
+    "WikiHost.list": async () => [],
+    "WikiHost.search": async () => [],
+    "WikiHost.subscribe": async () => ({ close: () => {} }),
     "InboxHost.list": async () => ({ items: [], unreadCount: 0, highWaterSeq: 0 }),
     "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
     "InboxHost.subscribe": async () => ({ close: () => {} }),
@@ -4783,7 +4789,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.keyboard.press("mod+j");
   await app.type("label:Search Quick Switcher", "wiki");
   await app.keyboard.press("enter");
-  await app.waitFor("The wiki isn’t available yet.");
+  await app.waitFor("Choose an entry or create a new one.");
   await app.keyboard.press("mod+j");
   await app.type("label:Search Quick Switcher", "Billing");
   await app.keyboard.press("enter");
@@ -4835,4 +4841,74 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   await app.waitFor("Usage reporting unavailable.");
   await app.press("label:Refresh provider usage");
   await app.waitFor("43% used");
+});
+
+test("Wiki opens full-text matches, retains raw source, and resolves stale saves against the disk hash", async () => {
+  const state = createFixtureState();
+  const summary: WikiSummaryDto = { slug: "guide/install", title: "Install", tags: ["setup"] };
+  const original = "---\ntitle: Install\ntags: [setup]\ncustom: keep\n---\nUse the quartz connector.\n";
+  const disk = { summary, source: original.replace("quartz", "opal"), markdown: "Use the opal connector.\n", contentSha256: "disk-hash", backlinks: [] };
+  let page: WikiEntryDto = { summary, source: original, markdown: "Use the quartz connector.\n", contentSha256: "loaded-hash", backlinks: [] };
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "WikiHost.list": async () => [summary],
+      "WikiHost.search": async (query: string) => query.startsWith("quar") ? [summary] : [],
+      "WikiHost.get": async (slug: string) => slug === summary.slug ? page : null,
+      "WikiHost.inspect": async (_slug: string, source: string, draft: { markdown: string } | null) => ({
+        ...page,
+        source: draft ? source.slice(0, source.lastIndexOf("---") + 4) + draft.markdown : source,
+      }),
+      "WikiHost.save": async (commandId: string, slug: string, source: string, expected: string) => {
+        state.calls.push({ name: "WikiHost.save", args: [commandId, slug, source, expected] });
+        if (expected !== "disk-hash") return { commitOid: "", conflict: true, entry: disk };
+        page = { ...page, source, contentSha256: "saved-hash" };
+        return { commitOid: "saved", conflict: false, entry: page };
+      },
+      "WikiHost.history": async () => [{
+        commitOid: "aabbccddeeff", committedAtMs: 1, change: "edited", authorKind: "agent",
+        provider: "codex", workspaceId: "ws-1", taskId: "", conversationId: "wiki-thread", attemptId: "wiki-attempt", revertsOid: "",
+      }],
+      "WikiHost.diff": async () => ({ oldSource: original, newSource: page.source }),
+    } },
+  });
+
+  await app.keyboard.press("mod+j");
+  await app.type("label:Search Quick Switcher", "quartz");
+  await app.waitFor("WIKI PAGES");
+  await app.press("label:Install");
+  await app.waitFor("label:Wiki rich editor");
+  await app.press("Raw Markdown");
+  const raw = "label:Wiki raw Markdown";
+  await app.waitFor(raw);
+  expect(app.value(raw)).toBe(original);
+  await app.type(raw, "Changed");
+  expect(String(app.value(raw)).includes("Changed")).toBe(true);
+  await app.press("Save");
+  await app.waitFor("Wiki entry changed on disk");
+  await app.press("Compare");
+  await app.press("Force Save");
+  await app.waitFor("Saved");
+  const saves = state.calls.filter((call) => call.name === "WikiHost.save");
+  expect(saves.map((call) => call.args[3])).toEqual(["loaded-hash", "disk-hash"]);
+  expect(String(saves[1].args[2]).includes("custom: keep")).toBe(true);
+  expect(String(saves[1].args[2]).includes("Changed")).toBe(true);
+
+  await app.press("History");
+  await app.waitFor("edited · aabbccdd");
+  await app.press("edited · aabbccdd");
+  await app.waitFor("Restore Version");
+  await app.waitFor("Undo Change");
+});
+
+test("Wiki link conversion preserves literal code and rejects unsafe slugs", () => {
+  const input = [
+    "[[guides/setup]] and [notes](devcroft:wiki/notes)",
+    "`[[literal]]` and \\[[escaped]] and [[../unsafe]]",
+    "```md", "[[fenced]]", "```",
+  ].join("\n");
+  expect(renderWikiLinks(input)).toBe(input.replace("[[guides/setup]]", "[guides/setup](devcroft:wiki/guides/setup)"));
+  expect(wikiLinkTarget("devcroft:wiki/guides/setup")).toBe("guides/setup");
+  expect(wikiLinkTarget("devcroft:wiki/../secret")).toBe(undefined);
 });

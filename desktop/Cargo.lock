@@ -1638,6 +1638,7 @@ dependencies = [
  "nsh-platform-apple",
  "nsh-platform-macos",
  "objc2-web-kit",
+ "prost",
  "resvg",
  "serde",
  "serde_json",

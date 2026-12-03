@@ -423,6 +423,13 @@ impl LaunchContextMaterializer {
             sections.push(lines.join("\n"));
         }
 
+        if input.conversation_kind.is_some() {
+            sections.push(
+                "## Devcroft Wiki\n\nUse the `devcroft` MCP tools `search_wiki` and `read_wiki_entry` for shared notes. Use `upsert_wiki_entry` and `delete_wiki_entry` to make versioned changes. Read an entry before editing it and preserve relevant Markdown and YAML frontmatter. Use `[[folder/slug]]` to link entries."
+                    .to_owned(),
+            );
+        }
+
         if let Some(extra) = input
             .extra_instructions_md
             .as_deref()

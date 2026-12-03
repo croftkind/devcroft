@@ -11,6 +11,7 @@ publish = false
 base64 = "0.22"
 nsh-core = "=0.7.1"
 nsh-base = "=0.7.1"
+prost = "0.14"
 devcroft-next-client = { path = "../crates/client" }
 devcroft-next-protocol = { path = "../crates/protocol" }
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false }

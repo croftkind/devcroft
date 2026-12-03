@@ -101,7 +101,11 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         );
-        let mcp = McpServer::new(Arc::clone(&workspaces), Arc::clone(&content));
+        let mcp = McpServer::new(
+            Arc::clone(&workspaces),
+            Arc::clone(&content),
+            devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+        );
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
             Arc::clone(&registry),
@@ -5734,6 +5738,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let task_id = task.summary.unwrap().task_id;
     let conversation_id = task.main_conversation_id;
     let context = McpAttemptContext {
+        provider: "scripted".to_owned(),
         workspace_id: workspace_id.clone(),
         conversation_id: conversation_id.clone(),
         conversation_kind: "task_main".to_owned(),
@@ -6246,6 +6251,10 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
     assert_eq!(
         tool_names,
         vec![
+            "search_wiki",
+            "read_wiki_entry",
+            "upsert_wiki_entry",
+            "delete_wiki_entry",
             "query_repo_index",
             "refresh_repo_index",
             "git_status",
@@ -6264,6 +6273,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
     let task_main_lease = harness
         .mcp
         .register_attempt(McpAttemptContext {
+            provider: "scripted".to_owned(),
             workspace_id: ws_id.clone(),
             conversation_id: existing_task.main_conversation_id.clone(),
             conversation_kind: "task_main".to_owned(),
@@ -6286,6 +6296,10 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
     assert_eq!(
         tm_tools,
         vec![
+            "search_wiki",
+            "read_wiki_entry",
+            "upsert_wiki_entry",
+            "delete_wiki_entry",
             "query_repo_index",
             "acquire_repo_write_lock",
             "delegate_child",
@@ -8421,6 +8435,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
         harness
             .mcp
             .register_attempt(McpAttemptContext {
+                provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 conversation_id: chat_id.clone(),
                 conversation_kind: "workspace_chat".to_owned(),
@@ -11987,6 +12002,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         .orchestrator
         .mcp_read_child_result(
             &McpAttemptContext {
+                provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
@@ -12067,6 +12083,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         .orchestrator
         .mcp_read_child_result(
             &McpAttemptContext {
+                provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
@@ -14528,6 +14545,10 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     assert_eq!(
         rev_tool_names,
         vec![
+            "search_wiki",
+            "read_wiki_entry",
+            "upsert_wiki_entry",
+            "delete_wiki_entry",
             "read_task_diff",
             "list_artifacts",
             "read_artifact",
@@ -16072,4 +16093,125 @@ async fn m2_9_review_pending_sibling_from_add_workspace_repo_during_root_writabl
     )
     .await;
     harness.mcp.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
+    let harness = HostHarness::new();
+    let addr = harness.mcp.start().await.unwrap();
+    let context = McpAttemptContext {
+        provider: "scripted".into(),
+        workspace_id: "ws-wiki".into(),
+        task_id: Some("task-wiki".into()),
+        conversation_id: "conv-wiki".into(),
+        conversation_kind: "task_review".into(),
+        attempt_id: "attempt-wiki".into(),
+    };
+    let lease = harness.mcp.register_attempt(context.clone()).unwrap();
+    let call = |id: u32, name: &str, arguments: serde_json::Value| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments }
+        })
+    };
+    let save = json!({ "slug": "welcome", "source": "# Welcome\nagent addition\n", "tool_call_id": "save" });
+    let (_, initial) = mcp_post_json(addr, &lease.token, call(1, "search_wiki", json!({}))).await;
+    assert_eq!(initial["result"]["isError"], false, "{initial}");
+    let root = harness.data_root.join("wiki");
+    fs::write(root.join("entries/welcome.md"), "# External draft\n").unwrap();
+
+    let (_, result) = mcp_post_json(
+        addr,
+        &lease.token,
+        call(2, "upsert_wiki_entry", save.clone()),
+    )
+    .await;
+    assert_eq!(result["result"]["isError"], false, "{result}");
+    let edit = &result["result"]["structuredContent"];
+    let output = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(
+        output(&["show", "HEAD^:entries/welcome.md"]),
+        "# External draft\n"
+    );
+    assert!(
+        output(&["show", "-s", "--format=%B", "HEAD^"]).contains("Devcroft-Author-Kind: external")
+    );
+    let trailers = output(&["show", "-s", "--format=%B", "HEAD"]);
+    for trailer in [
+        "Devcroft-Author-Kind: agent",
+        "Devcroft-Provider: scripted",
+        "Devcroft-Workspace-Id: ws-wiki",
+        "Devcroft-Task-Id: task-wiki",
+        "Devcroft-Conversation-Id: conv-wiki",
+        "Devcroft-Attempt-Id: attempt-wiki",
+    ] {
+        assert!(trailers.contains(trailer), "{trailer} absent in {trailers}");
+    }
+    let (_, replay) = mcp_post_json(addr, &lease.token, call(3, "upsert_wiki_entry", save)).await;
+    let replay = &replay["result"]["structuredContent"];
+    assert_eq!(replay["deduplicated"], true);
+    assert_eq!(replay["commit_oid"], edit["commit_oid"]);
+    let (_, read) = mcp_post_json(
+        addr,
+        &lease.token,
+        call(4, "read_wiki_entry", json!({ "slug": "welcome" })),
+    )
+    .await;
+    assert_eq!(
+        read["result"]["structuredContent"]["source"],
+        "# Welcome\nagent addition\n"
+    );
+    fs::write(root.join("entries/welcome.md"), "# External update\n").unwrap();
+    let (_, deleted) = mcp_post_json(
+        addr,
+        &lease.token,
+        call(5, "delete_wiki_entry", json!({ "slug": "welcome" })),
+    )
+    .await;
+    assert_eq!(deleted["result"]["isError"], false, "{deleted}");
+    assert!(!root.join("entries/welcome.md").exists());
+    assert_eq!(
+        output(&["show", "HEAD^:entries/welcome.md"]),
+        "# External update\n"
+    );
+
+    for kind in [
+        "workspace_chat",
+        "task_main",
+        "task_child",
+        "task_review",
+        "general",
+        "pr_review",
+    ] {
+        let names = devcroft_next_host::mcp::allowed_tool_names(kind);
+        for tool in [
+            "search_wiki",
+            "read_wiki_entry",
+            "upsert_wiki_entry",
+            "delete_wiki_entry",
+        ] {
+            assert!(names.contains(&tool), "{kind} does not have {tool}");
+        }
+    }
+    harness
+        .mcp
+        .fence_attempt_immediate(&context.conversation_id, &context.attempt_id, false);
+    let (status, _) = mcp_post_json(
+        addr,
+        &lease.token,
+        call(6, "delete_wiki_entry", json!({ "slug": "welcome" })),
+    )
+    .await;
+    assert!(matches!(status, 401 | 403 | 404 | 410), "{status}");
 }

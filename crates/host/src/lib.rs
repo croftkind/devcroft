@@ -11,4 +11,5 @@ mod pull_requests;
 pub mod server;
 pub mod terminal;
 pub mod threads;
+pub mod wiki;
 pub mod workspaces;

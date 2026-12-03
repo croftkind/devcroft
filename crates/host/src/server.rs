@@ -56,6 +56,7 @@ use devcroft_next_protocol::{
         terminal_output::Payload as OutputPayload,
         terminal_service_server::{TerminalService, TerminalServiceServer},
         thread_service_server::{ThreadService, ThreadServiceServer},
+        wiki_service_server::WikiServiceServer,
         workspace_content_service_server::{
             WorkspaceContentService, WorkspaceContentServiceServer,
         },
@@ -84,6 +85,7 @@ use crate::{
     pull_requests::PullRequestManager,
     terminal::{TerminalManager, broadcast_to_output},
     threads::ThreadManager,
+    wiki::{WikiManager, service::WikiServiceImpl},
     workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
@@ -159,7 +161,12 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&event_bus),
         Arc::clone(&checkout_io_locks),
     );
-    let mcp_server = McpServer::new(Arc::clone(&workspace_manager), Arc::clone(&content_manager));
+    let wiki = WikiManager::new(paths.wiki_dir(), Arc::clone(&event_bus));
+    let mcp_server = McpServer::new(
+        Arc::clone(&workspace_manager),
+        Arc::clone(&content_manager),
+        Arc::clone(&wiki),
+    );
     let orchestrator = Orchestrator::new(
         host_id.clone(),
         Arc::clone(&registry),
@@ -258,6 +265,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .add_service(ThreadServiceServer::new(thread_svc))
             .add_service(TerminalServiceServer::new(terminal_svc))
             .add_service(WorkspaceContentServiceServer::new(content_svc))
+            .add_service(WikiServiceServer::new(WikiServiceImpl(wiki)))
             .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
                 server_shutdown.notified().await;
             });

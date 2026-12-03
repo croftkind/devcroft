@@ -1,0 +1,148 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+import "devcroft/v1/host.proto";
+
+message WikiEntrySummary {
+  string slug = 1;
+  string title = 2;
+  repeated string tags = 3;
+}
+
+message WikiEntry {
+  WikiEntrySummary summary = 1;
+  string source = 2;
+  string markdown = 3;
+  string content_sha256 = 4;
+  repeated WikiEntrySummary backlinks = 5;
+}
+
+message ListWikiEntriesRequest {
+  string tag = 1;
+}
+
+message SearchWikiRequest {
+  string query = 1;
+  string tag = 2;
+  uint32 limit = 3;
+}
+
+message WikiEntriesResponse {
+  repeated WikiEntrySummary entries = 1;
+}
+
+message GetWikiEntryRequest {
+  string slug = 1;
+}
+
+// An empty expected hash admits creation only. Conflicts carry WikiEntryConflict in gRPC details.
+message UpsertWikiEntryRequest {
+  string command_id = 1;
+  string slug = 2;
+  string source = 3;
+  string expected_content_sha256 = 4;
+}
+
+message DeleteWikiEntryRequest {
+  string command_id = 1;
+  string slug = 2;
+  string expected_content_sha256 = 3;
+}
+
+message WikiEntryConflict {
+  // Absent if the entry no longer exists on disk.
+  WikiEntry current = 1;
+  bool stale = 2;
+}
+
+message WikiMutationResponse {
+  string commit_oid = 1;
+  bool deduplicated = 2;
+  // The entry at this commit, absent if the commit deleted it.
+  WikiEntry entry = 3;
+}
+
+message ListWikiEntryHistoryRequest {
+  string slug = 1;
+}
+
+message WikiEntryVersion {
+  string commit_oid = 1;
+  int64 committed_at_ms = 2;
+  string change = 3;
+  string author_kind = 4;
+  string provider = 5;
+  string workspace_id = 6;
+  string task_id = 7;
+  string conversation_id = 8;
+  string attempt_id = 9;
+  string reverts_oid = 10;
+}
+
+message WikiEntryHistoryResponse {
+  repeated WikiEntryVersion versions = 1;
+}
+
+message DiffWikiEntryVersionRequest {
+  string slug = 1;
+  string commit_oid = 2;
+}
+
+message WikiEntryDiff {
+  string old_source = 1;
+  string new_source = 2;
+}
+
+message RevertWikiEntryRequest {
+  string command_id = 1;
+  string slug = 2;
+  string commit_oid = 3;
+  // When undoing a change, restore the selected commit's parent version.
+  bool undo_change = 4;
+  string expected_content_sha256 = 5;
+}
+
+message WikiDraft {
+  string title = 1;
+  repeated string tags = 2;
+  string markdown = 3;
+}
+
+message InspectWikiDraftRequest {
+  string slug = 1;
+  string source = 2;
+  // When present, apply the structured fields to source's existing frontmatter.
+  WikiDraft draft = 3;
+}
+
+message PutWikiImageRequest {
+  bytes content = 1;
+}
+
+message GetWikiImageRequest {
+  string name = 1;
+}
+
+message WikiImage {
+  string name = 1;
+  string mime_type = 2;
+  bytes content = 3;
+}
+
+message SubscribeWikiEventsRequest {}
+
+service WikiService {
+  rpc ListEntries(ListWikiEntriesRequest) returns (WikiEntriesResponse);
+  rpc GetEntry(GetWikiEntryRequest) returns (WikiEntry);
+  rpc UpsertEntry(UpsertWikiEntryRequest) returns (WikiMutationResponse);
+  rpc DeleteEntry(DeleteWikiEntryRequest) returns (WikiMutationResponse);
+  rpc SearchWiki(SearchWikiRequest) returns (WikiEntriesResponse);
+  rpc ListEntryHistory(ListWikiEntryHistoryRequest) returns (WikiEntryHistoryResponse);
+  rpc DiffEntryVersion(DiffWikiEntryVersionRequest) returns (WikiEntryDiff);
+  rpc RevertEntry(RevertWikiEntryRequest) returns (WikiMutationResponse);
+  rpc InspectDraft(InspectWikiDraftRequest) returns (WikiEntry);
+  rpc PutImage(PutWikiImageRequest) returns (WikiImage);
+  rpc GetImage(GetWikiImageRequest) returns (WikiImage);
+  rpc SubscribeWikiEvents(SubscribeWikiEventsRequest) returns (stream EventEnvelope);
+}

@@ -4445,7 +4445,7 @@ for line in sys.stdin:
     assert_eq!(logs[0]["sandbox"], "read-only");
     assert_eq!(logs[0]["init_status"], 200);
     assert_eq!(logs[0]["notif_status"], 202);
-    assert_eq!(logs[0]["tool_count"], 11);
+    assert_eq!(logs[0]["tool_count"], 15);
     assert_eq!(logs[0]["draft_guidance"], true);
     assert_eq!(logs[0]["draft_id"], logs[0]["draft_retry_id"]);
     assert_eq!(logs[0]["refresh_stale"], false);
@@ -7741,6 +7741,10 @@ for line in sys.stdin:
         assert_eq!(
             e["tool_names"],
             serde_json::json!([
+                "search_wiki",
+                "read_wiki_entry",
+                "upsert_wiki_entry",
+                "delete_wiki_entry",
                 "read_task_diff",
                 "list_artifacts",
                 "read_artifact",
@@ -9930,4 +9934,217 @@ fi
         .remove(0);
     assert_eq!(personal.head_oid, "e".repeat(40));
     assert_eq!(personal.checks_json, "[]");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_wiki_versions_conflicts_events_and_index_rebuild() {
+    use devcroft_next_protocol::v1::*;
+    use prost::Message;
+
+    let fixture = GrpcFixture::new(None);
+    let (host, client) = fixture.start_and_connect().await;
+    let host = ChildGuard(Some(host));
+    let root = fixture.paths().wiki_dir();
+    let mut wiki = client.wiki_service();
+    let mut events = wiki
+        .subscribe_wiki_events(SubscribeWikiEventsRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(events.message().await.unwrap().unwrap().resnapshot_required);
+    assert!(
+        wiki.list_entries(ListWikiEntriesRequest::default())
+            .await
+            .unwrap()
+            .into_inner()
+            .entries
+            .is_empty()
+    );
+
+    fs::write(root.join("staged.txt"), "external staging").unwrap();
+    git(&root, &["add", "staged.txt"]);
+    let source = "---\ntitle: Setup\ntags: [onboarding]\n---\nUse the quartz connector.\n";
+    let slug = "handbook/setup";
+    let create = UpsertWikiEntryRequest {
+        command_id: "wiki-create".into(),
+        slug: slug.into(),
+        source: source.into(),
+        ..Default::default()
+    };
+    let created = wiki
+        .upsert_entry(create.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        git(&root, &["show", "--format=", "--name-only", "HEAD"]).trim(),
+        "entries/handbook/setup.md"
+    );
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).trim(),
+        "staged.txt"
+    );
+    let change = tokio::time::timeout(Duration::from_secs(2), events.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.kind, "wiki_entry_changed");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&change.payload_json).unwrap()["slug"],
+        slug
+    );
+    let created_hash = created.entry.unwrap().content_sha256;
+
+    wiki.upsert_entry(UpsertWikiEntryRequest {
+        command_id: "wiki-links".into(),
+        slug: "links".into(),
+        source: "[[handbook/setup]] and [setup](devcroft:wiki/handbook/setup).\n".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let current = wiki
+        .get_entry(GetWikiEntryRequest { slug: slug.into() })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        current
+            .backlinks
+            .iter()
+            .map(|entry| entry.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["links"]
+    );
+    assert_eq!(current.markdown, "Use the quartz connector.\n");
+
+    let external = format!("{source}{}", "outside ".repeat(12_000));
+    fs::write(root.join("entries/handbook/setup.md"), &external).unwrap();
+    let save = UpsertWikiEntryRequest {
+        command_id: "wiki-edit".into(),
+        slug: slug.into(),
+        source: "# Edited\n".into(),
+        expected_content_sha256: created_hash,
+    };
+    let error = wiki.upsert_entry(save.clone()).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let details = WikiEntryConflict::decode(error.details()).unwrap();
+    assert!(details.stale);
+    let observed = details.current.unwrap();
+    assert_eq!(observed.source, external);
+    let edited = wiki
+        .upsert_entry(UpsertWikiEntryRequest {
+            expected_content_sha256: observed.content_sha256,
+            ..save
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let versions = wiki
+        .list_entry_history(ListWikiEntryHistoryRequest { slug: slug.into() })
+        .await
+        .unwrap()
+        .into_inner()
+        .versions;
+    assert_eq!(
+        versions
+            .iter()
+            .map(|version| version.change.as_str())
+            .collect::<Vec<_>>(),
+        ["edited", "created"]
+    );
+    assert!(
+        versions
+            .iter()
+            .all(|version| version.author_kind == "human")
+    );
+    let diff = wiki
+        .diff_entry_version(DiffWikiEntryVersionRequest {
+            slug: slug.into(),
+            commit_oid: edited.commit_oid.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(diff.old_source, source);
+    assert_eq!(diff.new_source, "# Edited\n");
+
+    let undo = wiki
+        .revert_entry(RevertWikiEntryRequest {
+            command_id: "wiki-undo".into(),
+            slug: slug.into(),
+            commit_oid: edited.commit_oid.clone(),
+            undo_change: true,
+            expected_content_sha256: edited.entry.unwrap().content_sha256,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_ne!(undo.commit_oid, created.commit_oid);
+    assert_eq!(undo.entry.unwrap().source, source);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).trim(),
+        "staged.txt"
+    );
+
+    drop(events);
+    drop(host);
+    fs::remove_file(root.join(".devcroft-wiki.db")).unwrap();
+    let (host, client) = fixture.start_and_connect().await;
+    let _host = ChildGuard(Some(host));
+    let mut wiki = client.wiki_service();
+    let replayed = wiki
+        .upsert_entry(create.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(replayed.deduplicated);
+    assert_eq!(replayed.commit_oid, created.commit_oid);
+    let conflict = wiki
+        .upsert_entry(UpsertWikiEntryRequest {
+            source: "different".into(),
+            ..create
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), tonic::Code::InvalidArgument);
+    let results = wiki
+        .search_wiki(SearchWikiRequest {
+            query: "quar conn".into(),
+            tag: "onboarding".into(),
+            limit: 10,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(results.entries[0].slug, slug);
+    let version = wiki
+        .get_entry(GetWikiEntryRequest { slug: slug.into() })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(version.backlinks[0].slug, "links");
+    let removed = wiki
+        .delete_entry(DeleteWikiEntryRequest {
+            command_id: "wiki-delete".into(),
+            slug: slug.into(),
+            expected_content_sha256: version.content_sha256,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(removed.entry.is_none());
+    let restored = wiki
+        .revert_entry(RevertWikiEntryRequest {
+            command_id: "wiki-restore".into(),
+            slug: slug.into(),
+            commit_oid: removed.commit_oid,
+            undo_change: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(restored.entry.unwrap().source, source);
 }
