@@ -9871,6 +9871,7 @@ fi
         content
             .list_pull_requests(ListPullRequestsRequest {
                 workspace_id: workspace_id.clone(),
+                task_id: task_id.clone(),
                 ..Default::default()
             })
             .await
@@ -9879,6 +9880,17 @@ fi
             .pull_requests
             .is_empty()
     );
+    let workspace_prs_after_unlink = content
+        .list_pull_requests(ListPullRequestsRequest {
+            workspace_id: workspace_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .pull_requests;
+    assert_eq!(workspace_prs_after_unlink.len(), 1);
+    assert!(workspace_prs_after_unlink[0].task_id.is_empty());
     assert_eq!(
         content
             .link_task_pull_request(move_link)

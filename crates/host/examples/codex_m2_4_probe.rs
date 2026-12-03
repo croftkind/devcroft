@@ -98,10 +98,18 @@ async fn main() -> Result<()> {
         Arc::clone(&events),
         Arc::clone(&checkout_io_locks),
     );
+    let pull_requests =
+        std::sync::Arc::new(devcroft_next_host::pull_requests::PullRequestManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&inbox),
+            Arc::clone(&events),
+        ));
     let mcp = devcroft_next_host::mcp::McpServer::new(
         Arc::clone(&workspaces),
         content,
         devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+        pull_requests,
     );
     let orchestrator = Orchestrator::new(
         "live-m24-probe".to_owned(),

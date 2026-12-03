@@ -357,6 +357,11 @@ impl LaunchContextMaterializer {
                     "## Devcroft Runtime Context\n- Conversation kind: `general`\n- Execution scope: Unsandboxed host access (starting in your profile scratch directory; you may inspect and fix files anywhere on this machine subject to user approval prompts)."
                         .to_owned(),
                 );
+            } else if kind == ConversationKindContext::PrReview {
+                sections.push(
+                    "## Devcroft PR Review Context\n- Conversation kind: `pr_review` (read-only)\n- Use `read_pr_diff` and `read_pr_comments` to inspect the pull request diff and existing GitHub review threads.\n- Use `materialize_pr_checkout` only when you need full repository context beyond the diff; it populates your read-only working directory at the PR head commit.\n- Use `draft_pr_comment` to create local review comment drafts pinned to the current `head_oid`. Drafts are NEVER auto-posted to GitHub; the user must review and explicitly confirm posting."
+                        .to_owned(),
+                );
             } else {
                 sections.push(format!(
                     "## Devcroft Runtime Context\n- Conversation kind: `{}`",

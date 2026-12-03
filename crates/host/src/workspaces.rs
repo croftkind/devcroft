@@ -637,10 +637,7 @@ impl WorkspaceManager {
         }
         self.host_db.with_tx_post_commit(
             |tx| {
-                let mut evts = Vec::new();
-                if let Some(inbox_evt) = resolve_for_workspace_in_tx(tx, &pending.workspace_id)? {
-                    evts.push(inbox_evt);
-                }
+                let mut evts = resolve_for_workspace_in_tx(tx, &pending.workspace_id)?;
                 if !pending.command_id.is_empty()
                     && lookup_receipt(
                         tx,
@@ -1089,10 +1086,7 @@ impl WorkspaceManager {
                      ) VALUES (?1, ?2, ?3, ?4)",
                     params![workspace_id, command_id, payload_hash, now_ms()],
                 )?;
-                let mut evts = Vec::new();
-                if let Some(inbox_evt) = resolve_for_workspace_in_tx(tx, workspace_id)? {
-                    evts.push(inbox_evt);
-                }
+                let mut evts = resolve_for_workspace_in_tx(tx, workspace_id)?;
                 insert_receipt(
                     tx,
                     command_id,
@@ -1411,6 +1405,10 @@ impl WorkspaceManager {
             if fs::symlink_metadata(&discovery_path).is_ok() {
                 fs::remove_dir_all(&discovery_path)
                     .context("remove workspace repository discovery clone")?;
+            }
+            let pr_checkouts_repo_dir = ws_db.workspace_dir().join("pr-checkouts").join(&repo_name);
+            if fs::symlink_metadata(&pr_checkouts_repo_dir).is_ok() {
+                let _ = fs::remove_dir_all(&pr_checkouts_repo_dir);
             }
 
             ws_db.with_tx_post_commit(

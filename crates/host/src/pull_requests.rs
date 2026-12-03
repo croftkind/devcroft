@@ -1,21 +1,29 @@
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command as StdCommand,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use devcroft_next_protocol::v1::{
-    EventEnvelope, LinkTaskPullRequestRequest, LinkTaskPullRequestResponse,
-    ListPullRequestsRequest, ListPullRequestsResponse, PullRequestRecord, SyncPullRequestsRequest,
-    SyncPullRequestsResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
+    DiscardPrDraftCommentRequest, EventEnvelope, GetPullRequestDiffRequest,
+    GetPullRequestDiffResponse, GetPullRequestRequest, LinkTaskPullRequestRequest,
+    LinkTaskPullRequestResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
+    ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
+    ListPullRequestsResponse, MaterializePrCheckoutRequest, MaterializePrCheckoutResponse,
+    PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PullRequestRecord,
+    SetPullRequestWatchedRequest, SubmitPrReviewRequest, SubmitPrReviewResponse,
+    SyncPullRequestsRequest, SyncPullRequestsResponse, UnlinkTaskPullRequestRequest,
+    UnlinkTaskPullRequestResponse, UpsertPrDraftCommentRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    sync::OwnedMutexGuard,
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    sync::{Notify, OwnedMutexGuard},
     time::timeout,
 };
 use uuid::Uuid;
@@ -27,39 +35,73 @@ use crate::{
     },
     error::{HostError, hash_payload, now_ms, require_text},
     github::GitHubCli,
+    inbox::InboxManager,
     profiles::ProfileManager,
 };
 
-const PR_FIELDS: &str =
-    "number,url,title,author,state,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup";
+const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments";
 const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, author, state,
                          base_ref, head_ref, base_oid, head_oid, watched, task_id, checks_json,
-                         synced_at_ms, url, refresh_error";
-const MAX_GH_OUTPUT: usize = 2 * 1024 * 1024;
+                         synced_at_ms, url, refresh_error, body, is_draft, review_decision,
+                         participating, repo_name, updated_at_ms";
+const DRAFT_COLUMNS: &str = "draft_id, pull_request_id, author_kind, head_oid, file_path,
+                             line_start, line_end, side, body, status, created_at_ms,
+                             submit_command_id, github_comment_id, github_review_id,
+                             submit_error, updated_at_ms";
+const MAX_GH_OUTPUT: usize = 4 * 1024 * 1024;
+const MAX_GH_DIFF_OUTPUT: usize = 8 * 1024 * 1024;
 const LINK: &str = "link_task_pull_request";
 const UNLINK: &str = "unlink_task_pull_request";
+const SET_WATCHED: &str = "set_pull_request_watched";
+const UPSERT_DRAFT: &str = "upsert_pr_draft_comment";
+const DISCARD_DRAFT: &str = "discard_pr_draft_comment";
+const SUBMIT_REVIEW: &str = "submit_pr_review";
+const PR_UPDATE_SOURCE: &str = "pull_request_update";
 
 type PullRequestKey = (String, String, i64);
 
-pub(crate) struct PullRequestManager {
+#[doc(hidden)]
+#[derive(Default)]
+pub struct PullRequestTestHooks {
+    /// Invoked right after GitHub accepts a `SubmitPrReview` POST and before SQLite transitions
+    /// the `'submitting'` drafts to `'submitted'`. Returning `Err(...)` simulates a host crash.
+    pub after_github_submit_before_commit:
+        Option<Arc<dyn Fn(&str, &str) -> Result<(), HostError> + Send + Sync>>,
+}
+
+pub struct PullRequestManager {
     registry: Arc<WorkspaceRegistry>,
     profiles: Arc<ProfileManager>,
+    inbox: Arc<InboxManager>,
     events: Arc<EventBus>,
     locks: Mutex<HashMap<PullRequestKey, Weak<tokio::sync::Mutex<()>>>>,
+    test_hooks: Mutex<Option<Arc<PullRequestTestHooks>>>,
 }
 
 impl PullRequestManager {
     pub fn new(
         registry: Arc<WorkspaceRegistry>,
         profiles: Arc<ProfileManager>,
+        inbox: Arc<InboxManager>,
         events: Arc<EventBus>,
     ) -> Self {
         Self {
             registry,
             profiles,
+            inbox,
             events,
             locks: Mutex::default(),
+            test_hooks: Mutex::default(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_hooks(&self, hooks: Option<Arc<PullRequestTestHooks>>) {
+        *self.test_hooks.lock().expect("pr test hooks") = hooks;
+    }
+
+    fn test_hooks(&self) -> Option<Arc<PullRequestTestHooks>> {
+        self.test_hooks.lock().expect("pr test hooks").clone()
     }
 
     pub fn list(
@@ -73,9 +115,26 @@ impl PullRequestManager {
                 "Invalid pull request state".into(),
             ));
         }
-        Ok(ListPullRequestsResponse {
-            pull_requests: list_linked(&db, req.task_id.trim(), state, req.watched_only)?,
-        })
+        let task_id = req.task_id.trim();
+        let author = req.author.trim();
+        let repo_id = req.workspace_repo_id.trim();
+        let pull_requests = list_filtered(
+            &db,
+            task_id,
+            state,
+            req.watched_only,
+            author,
+            req.participating_only,
+            repo_id,
+        )?;
+        Ok(ListPullRequestsResponse { pull_requests })
+    }
+
+    pub fn get(&self, req: GetPullRequestRequest) -> Result<PullRequestRecord, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        db.with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
+            .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))
     }
 
     pub async fn link(
@@ -95,13 +154,12 @@ impl PullRequestManager {
                 pull_request_id: serde_json::from_str(&id)?,
             });
         }
-        let origin = db.with_conn(|conn| task_repo_origin(conn, task_id, repo_id))?;
+        let (origin, repo_name) =
+            db.with_conn(|conn| task_repo_origin_and_name(conn, task_id, repo_id))?;
         let repo = GitHubRepo::from_origin(&origin)?;
         let number = repo.parse_input(input)?;
         let _guard = self.lock(&req.workspace_id, repo_id, number).await;
 
-        // Reuse a link before making a network request. The transaction below rechecks the
-        // task, registered origin, and any existing owner after GitHub responds.
         let existing = db.with_conn(|conn| {
             let pr = find_pr(conn, &req.workspace_id, repo_id, number)?;
             validate_link_owner(pr.as_ref(), task_id)?;
@@ -110,52 +168,86 @@ impl PullRequestManager {
         let snapshot = match existing {
             Some(_) => None,
             None => Some(
-                self.fetch(&db, &repo, number)
+                self.fetch(&db, &repo, number, None)
                     .await
                     .map_err(HostError::FailedPrecondition)?,
             ),
         };
 
-        let pull_request_id = db.with_tx_post_commit(
-            |tx| {
-                if let Some(id) = lookup_receipt(tx, command_id, LINK, &payload_hash)? {
-                    return Ok((serde_json::from_str(&id)?, None));
-                }
-                if task_repo_origin(tx, task_id, repo_id)? != origin {
-                    return Err(HostError::FailedPrecondition("The task repository origin changed. Try linking again.".into()));
-                }
-                let existing = find_pr(tx, &req.workspace_id, repo_id, number)?;
-                validate_link_owner(existing.as_ref(), task_id)?;
-                let (id, event) = if let Some(pr) = existing.as_ref().filter(|pr| pr.task_id == task_id) {
-                    (pr.pull_request_id.clone(), None)
-                } else {
-                    let snapshot = snapshot.as_ref().ok_or_else(|| {
-                        HostError::FailedPrecondition("The PR link changed. Try linking again.".into())
-                    })?;
-                    let id = existing.map(|pr| pr.pull_request_id)
-                        .unwrap_or_else(|| format!("pr-{}", Uuid::new_v4()));
-                    tx.execute(
-                        "INSERT INTO pull_requests (
-                            pull_request_id, workspace_repo_id, pr_number, task_id, title, author, state,
-                            base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-                         ON CONFLICT(pull_request_id) DO UPDATE SET
-                            task_id = excluded.task_id, title = excluded.title, author = excluded.author,
-                            state = excluded.state, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
-                            base_oid = excluded.base_oid, head_oid = excluded.head_oid, checks_json = excluded.checks_json,
-                            synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = ''",
-                        params![id, repo_id, number, task_id, snapshot.title, snapshot.author, snapshot.state,
-                            snapshot.base_ref, snapshot.head_ref, snapshot.base_oid, snapshot.head_oid,
-                            snapshot.checks_json, now_ms(), snapshot.url],
-                    )?;
-                    let event = pr_event(tx, &req.workspace_id, task_id, &id, "pull_request_linked")?;
-                    (id, Some(event))
-                };
-                insert_receipt(tx, command_id, LINK, &payload_hash, &serde_json::to_string(&id)?)?;
-                Ok((id, event))
-            },
-            |(_, event)| self.publish(&req.workspace_id, event.as_ref()),
-        )?.0;
+        let pull_request_id = db
+            .with_tx_post_commit(
+                |tx| {
+                    if let Some(id) = lookup_receipt(tx, command_id, LINK, &payload_hash)? {
+                        return Ok((serde_json::from_str(&id)?, None));
+                    }
+                    if task_repo_origin_and_name(tx, task_id, repo_id)?.0 != origin {
+                        return Err(HostError::FailedPrecondition(
+                            "The task repository origin changed. Try linking again.".into(),
+                        ));
+                    }
+                    let existing = find_pr(tx, &req.workspace_id, repo_id, number)?;
+                    validate_link_owner(existing.as_ref(), task_id)?;
+                    let (id, event) =
+                        if let Some(pr) = existing.as_ref().filter(|pr| pr.task_id == task_id) {
+                            (pr.pull_request_id.clone(), None)
+                        } else {
+                            let snapshot = snapshot.as_ref().ok_or_else(|| {
+                                HostError::FailedPrecondition(
+                                    "The PR link changed. Try linking again.".into(),
+                                )
+                            })?;
+                            let id = existing
+                                .map(|pr| pr.pull_request_id)
+                                .unwrap_or_else(|| format!("pr-{}", Uuid::new_v4()));
+                            let now = now_ms();
+                            tx.execute(
+                                "INSERT INTO pull_requests (
+                                    pull_request_id, workspace_repo_id, pr_number, task_id, title, author, state,
+                                    base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
+                                    body, is_draft, review_decision, participating, repo_name, updated_at_ms,
+                                    notification_fingerprint
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?13, ?20)
+                                 ON CONFLICT(pull_request_id) DO UPDATE SET
+                                    task_id = excluded.task_id, title = excluded.title, author = excluded.author,
+                                    state = excluded.state, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
+                                    base_oid = excluded.base_oid, head_oid = excluded.head_oid, checks_json = excluded.checks_json,
+                                    synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = '',
+                                    body = excluded.body, is_draft = excluded.is_draft, review_decision = excluded.review_decision,
+                                    participating = excluded.participating, repo_name = excluded.repo_name,
+                                    updated_at_ms = excluded.updated_at_ms",
+                                params![
+                                    id,
+                                    repo_id,
+                                    number,
+                                    task_id,
+                                    snapshot.title,
+                                    snapshot.author,
+                                    snapshot.state,
+                                    snapshot.base_ref,
+                                    snapshot.head_ref,
+                                    snapshot.base_oid,
+                                    snapshot.head_oid,
+                                    snapshot.checks_json,
+                                    now,
+                                    snapshot.url,
+                                    snapshot.body,
+                                    snapshot.is_draft,
+                                    snapshot.review_decision,
+                                    snapshot.participating,
+                                    repo_name,
+                                    snapshot.fingerprint(),
+                                ],
+                            )?;
+                            let event =
+                                pr_event(tx, &req.workspace_id, task_id, &id, "pull_request_linked")?;
+                            (id, Some(event))
+                        };
+                    insert_receipt(tx, command_id, LINK, &payload_hash, &serde_json::to_string(&id)?)?;
+                    Ok((id, event))
+                },
+                |(_, event)| self.publish(&req.workspace_id, event.as_ref()),
+            )?
+            .0;
         Ok(LinkTaskPullRequestResponse { pull_request_id })
     }
 
@@ -175,14 +267,15 @@ impl PullRequestManager {
                 unlinked: result == "true",
             });
         }
-        let (repo, number) =
-            db.with_conn(|conn| {
-                conn.query_row(
+        let (repo, number) = db.with_conn(|conn| {
+            conn.query_row(
                 "SELECT workspace_repo_id, pr_number FROM pull_requests WHERE pull_request_id = ?1",
                 [id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            ).optional()?.ok_or_else(|| HostError::NotFound("Pull request not found".into()))
-            })?;
+            )
+            .optional()?
+            .ok_or_else(|| HostError::NotFound("Pull request not found".into()))
+        })?;
         let _guard = self.lock(&req.workspace_id, &repo, number).await;
         let (unlinked, _) = db.with_tx_post_commit(
             |tx| {
@@ -221,73 +314,1166 @@ impl PullRequestManager {
         Ok(UnlinkTaskPullRequestResponse { unlinked })
     }
 
+    pub fn set_watched(
+        &self,
+        req: SetPullRequestWatchedRequest,
+    ) -> Result<PullRequestRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let db = self.registry.open(&req.workspace_id)?;
+        let payload_hash = hash_payload(&json!([id, req.watched]));
+        let (pr, _) = db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, SET_WATCHED, &payload_hash)?.is_some() {
+                    let pr = find_pr_by_id(tx, db.workspace_id(), id)?
+                        .ok_or_else(|| HostError::NotFound("Pull request not found".into()))?;
+                    return Ok((pr, None));
+                }
+                let updated = tx.execute(
+                    "UPDATE pull_requests SET watched = ?1, updated_at_ms = ?2 WHERE pull_request_id = ?3",
+                    params![req.watched, now_ms(), id],
+                )?;
+                if updated == 0 {
+                    return Err(HostError::NotFound("Pull request not found".into()));
+                }
+                let pr = find_pr_by_id(tx, db.workspace_id(), id)?
+                    .ok_or_else(|| HostError::NotFound("Pull request not found".into()))?;
+                insert_receipt(tx, command_id, SET_WATCHED, &payload_hash, "{}")?;
+                let evt = pr_event(
+                    tx,
+                    db.workspace_id(),
+                    &pr.task_id,
+                    &pr.pull_request_id,
+                    "pull_request_watched_changed",
+                )?;
+                Ok((pr, Some(evt)))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(pr)
+    }
+
     pub async fn sync(
         &self,
         req: SyncPullRequestsRequest,
     ) -> Result<SyncPullRequestsResponse, HostError> {
         let db = self.registry.open(&req.workspace_id)?;
         let task_id = req.task_id.trim();
-        for pr in list_linked(&db, task_id, "", false)? {
-            self.refresh(&db, pr).await?;
+
+        if !task_id.is_empty() {
+            for pr in list_filtered(&db, task_id, "", false, "", false, "")? {
+                self.refresh(&db, pr, None).await?;
+            }
+            return Ok(SyncPullRequestsResponse {
+                pull_requests: list_filtered(&db, task_id, "", false, "", false, "")?,
+            });
         }
+
+        let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
+
+        // Workspace-wide discovery across all active workspace GitHub repos.
+        let active_repos: Vec<(String, String, String)> = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id, repo_name, clone_url
+                 FROM workspace_repos
+                 WHERE removed_at_ms IS NULL
+                 ORDER BY repo_name ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+
+        let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
+        for (repo_id, repo_name, clone_url) in &active_repos {
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+                continue;
+            };
+            let Ok(discovered) = self.list_repo_prs(&db, &gh_repo, viewer.as_deref()).await else {
+                continue;
+            };
+            for snapshot in discovered {
+                seen_keys.insert((repo_id.clone(), snapshot.number));
+                self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot)
+                    .await?;
+            }
+        }
+
+        // Refresh any already-tracked PRs (watched, task-linked, or previously open) that were not
+        // returned in the open list (e.g. closed or merged since last sync).
+        let existing = list_filtered(&db, "", "", false, "", false, "")?;
+        for pr in existing {
+            if !seen_keys.contains(&(pr.workspace_repo_id.clone(), pr.pr_number))
+                && (pr.watched || !pr.task_id.is_empty() || pr.state == "open")
+            {
+                self.refresh(&db, pr, viewer.as_deref()).await?;
+            }
+        }
+
         Ok(SyncPullRequestsResponse {
-            pull_requests: list_linked(&db, task_id, "", false)?,
+            pull_requests: list_filtered(&db, "", "", false, "", false, "")?,
         })
     }
 
-    async fn refresh(&self, db: &WorkspaceDb, pr: PullRequestRecord) -> Result<(), HostError> {
+    /// Polls all watched PRs across all readable workspaces and emits `pull_request_update`
+    /// items into Global Inbox when meaningful changes occur.
+    pub async fn poll_watched_prs_once(&self) -> Result<usize, HostError> {
+        let scan = self.registry.scan_workspaces()?;
+        let mut refreshed = 0usize;
+        for ws_db in scan.opened {
+            let watched = list_filtered(&ws_db, "", "", true, "", false, "")?;
+            if watched.is_empty() {
+                continue;
+            }
+            let viewer = self
+                .viewer_login(&ws_db)
+                .await
+                .ok()
+                .filter(|v| !v.is_empty());
+            for pr in watched {
+                if self.refresh(&ws_db, pr, viewer.as_deref()).await.is_ok() {
+                    refreshed += 1;
+                }
+            }
+        }
+        Ok(refreshed)
+    }
+
+    pub fn spawn_watched_pr_poller(self: &Arc<Self>, shutdown: Arc<Notify>) {
+        let manager = Arc::clone(self);
+        let interval_secs = std::env::var("DEVCROFT_NEXT_PR_POLL_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v >= 5)
+            .unwrap_or(60);
+        tokio::spawn(async move {
+            let mut backoff_mult = 1u64;
+            loop {
+                let wait = Duration::from_secs(interval_secs.saturating_mul(backoff_mult));
+                tokio::select! {
+                    _ = shutdown.notified() => break,
+                    _ = tokio::time::sleep(wait) => {
+                        match manager.poll_watched_prs_once().await {
+                            Ok(_) => backoff_mult = 1,
+                            Err(_) => backoff_mult = (backoff_mult * 2).min(8),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn get_diff(
+        &self,
+        req: GetPullRequestDiffRequest,
+    ) -> Result<GetPullRequestDiffResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let pr = db
+            .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
+            .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))?;
+        let origin = db
+            .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "The repository is no longer registered in this workspace".into(),
+                )
+            })?;
+        let repo = GitHubRepo::from_origin(&origin)?;
+        let gh = self.gh_for_workspace(&db)?;
+        let repo_arg = format!("github.com/{}", repo.0);
+        let output = run_gh_read(
+            self.registry.data_root(),
+            &gh,
+            &["pr", "diff", &pr.pr_number.to_string(), "--repo", &repo_arg],
+            MAX_GH_DIFF_OUTPUT,
+        )
+        .await
+        .map_err(HostError::FailedPrecondition)?;
+        let diff_text = String::from_utf8_lossy(&output).into_owned();
+        let files = parse_unified_diff(&diff_text);
+        Ok(GetPullRequestDiffResponse {
+            pull_request_id: pr.pull_request_id,
+            base_oid: pr.base_oid,
+            head_oid: pr.head_oid,
+            diff_text,
+            files,
+        })
+    }
+
+    pub async fn list_comments(
+        &self,
+        req: ListPullRequestCommentsRequest,
+    ) -> Result<ListPullRequestCommentsResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let pr = db
+            .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
+            .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))?;
+        let origin = db
+            .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "The repository is no longer registered in this workspace".into(),
+                )
+            })?;
+        let repo = GitHubRepo::from_origin(&origin)?;
+        let gh = self.gh_for_workspace(&db)?;
+        let comments = fetch_pr_comments(self.registry.data_root(), &gh, &repo, pr.pr_number)
+            .await
+            .map_err(HostError::FailedPrecondition)?;
+        Ok(ListPullRequestCommentsResponse { comments })
+    }
+
+    pub async fn materialize_checkout(
+        &self,
+        req: MaterializePrCheckoutRequest,
+    ) -> Result<MaterializePrCheckoutResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let pr = db
+            .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
+            .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))?;
         let _guard = self
             .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
             .await;
-        let origin = db.with_conn(|conn| {
-            let Some(current) =
-                find_pr(conn, db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)?
+
+        let (repo_name, discovery_rel_path, clone_url): (String, String, String) =
+            db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT repo_name, discovery_rel_path, clone_url
+                     FROM workspace_repos
+                     WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
+                    [&pr.workspace_repo_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    HostError::FailedPrecondition(
+                        "The repository is no longer registered in this workspace".into(),
+                    )
+                })
+            })?;
+
+        let checkout_dir = pr_checkout_dir(db.workspace_dir(), &repo_name, pr.pr_number);
+        let discovery_dir = db.workspace_dir().join(&discovery_rel_path);
+        let head_oid = pr.head_oid.clone();
+        let pr_number = pr.pr_number;
+
+        let already_materialized = tokio::task::spawn_blocking(move || {
+            materialize_pr_checkout_blocking(
+                &checkout_dir,
+                &discovery_dir,
+                &clone_url,
+                pr_number,
+                &head_oid,
+            )
+        })
+        .await
+        .map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("materialize PR checkout join: {err}"))
+        })??;
+
+        let checkout_path = pr_checkout_dir(db.workspace_dir(), &repo_name, pr.pr_number)
+            .to_string_lossy()
+            .into_owned();
+        Ok(MaterializePrCheckoutResponse {
+            checkout_path,
+            head_oid: pr.head_oid,
+            already_materialized,
+        })
+    }
+
+    pub fn list_draft_comments(
+        &self,
+        req: ListPrDraftCommentsRequest,
+    ) -> Result<ListPrDraftCommentsResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let pr_id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let drafts = db.with_conn(|conn| list_drafts_conn(conn, pr_id))?;
+        Ok(ListPrDraftCommentsResponse { drafts })
+    }
+
+    pub fn upsert_draft_comment(
+        &self,
+        req: UpsertPrDraftCommentRequest,
+    ) -> Result<PrDraftCommentRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let pr_id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let file_path = require_text(&req.file_path, "file_path is required")?;
+        let body = require_text(&req.body, "body is required")?;
+        let author_kind = match req.author_kind.trim() {
+            "" | "user" => "user",
+            "agent" => "agent",
+            other => {
+                return Err(HostError::InvalidArgument(format!(
+                    "invalid author_kind '{other}'"
+                )));
+            }
+        };
+        let side = match req.side.trim() {
+            "" | "RIGHT" => "RIGHT",
+            "LEFT" => "LEFT",
+            other => {
+                return Err(HostError::InvalidArgument(format!(
+                    "invalid diff side '{other}'"
+                )));
+            }
+        };
+        let line_start = req.line_start;
+        let line_end = if req.line_end <= 0 {
+            line_start
+        } else {
+            req.line_end
+        };
+        if line_start < 1 || line_end < line_start {
+            return Err(HostError::InvalidArgument(
+                "line_start must be >= 1 and line_end >= line_start".into(),
+            ));
+        }
+
+        let db = self.registry.open(&req.workspace_id)?;
+        let requested_draft_id = req.draft_id.trim();
+        let requested_head_oid = req.head_oid.trim();
+        let payload_hash = hash_payload(&json!([
+            pr_id,
+            requested_draft_id,
+            author_kind,
+            requested_head_oid,
+            file_path,
+            line_start,
+            line_end,
+            side,
+            body
+        ]));
+
+        let (draft, _) = db.with_tx_post_commit(
+            |tx| {
+                if let Some(receipt) = lookup_receipt(tx, command_id, UPSERT_DRAFT, &payload_hash)?
+                {
+                    let draft_id: String = serde_json::from_str(&receipt)?;
+                    let draft = load_draft_conn(tx, &draft_id)?;
+                    return Ok((draft, None));
+                }
+                let pr = find_pr_by_id(tx, db.workspace_id(), pr_id)?
+                    .ok_or_else(|| HostError::NotFound(format!("Pull request '{pr_id}' not found")))?;
+                let head_oid = if requested_head_oid.is_empty() {
+                    pr.head_oid.as_str()
+                } else {
+                    requested_head_oid
+                };
+                let now = now_ms();
+                let draft_id = if requested_draft_id.is_empty() {
+                    let id = format!("draft-{}", Uuid::new_v4());
+                    tx.execute(
+                        "INSERT INTO pr_draft_comments (
+                             draft_id, pull_request_id, author_kind, head_oid, file_path,
+                             line_start, line_end, side, body, status, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'draft', ?10, ?10)",
+                        params![
+                            id,
+                            pr_id,
+                            author_kind,
+                            head_oid,
+                            file_path,
+                            line_start,
+                            line_end,
+                            side,
+                            body,
+                            now
+                        ],
+                    )?;
+                    id
+                } else {
+                    let existing_status: Option<String> = tx
+                        .query_row(
+                            "SELECT status FROM pr_draft_comments WHERE draft_id = ?1 AND pull_request_id = ?2",
+                            params![requested_draft_id, pr_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    match existing_status.as_deref() {
+                        None => {
+                            return Err(HostError::NotFound(format!(
+                                "draft comment '{requested_draft_id}' not found"
+                            )));
+                        }
+                        Some("draft") => {}
+                        Some(other) => {
+                            return Err(HostError::FailedPrecondition(format!(
+                                "draft comment '{requested_draft_id}' in status '{other}' cannot be edited"
+                            )));
+                        }
+                    }
+                    tx.execute(
+                        "UPDATE pr_draft_comments
+                         SET head_oid = ?1, file_path = ?2, line_start = ?3, line_end = ?4,
+                             side = ?5, body = ?6, submit_error = '', updated_at_ms = ?7
+                         WHERE draft_id = ?8",
+                        params![
+                            head_oid,
+                            file_path,
+                            line_start,
+                            line_end,
+                            side,
+                            body,
+                            now,
+                            requested_draft_id
+                        ],
+                    )?;
+                    requested_draft_id.to_owned()
+                };
+                insert_receipt(
+                    tx,
+                    command_id,
+                    UPSERT_DRAFT,
+                    &payload_hash,
+                    &serde_json::to_string(&draft_id)?,
+                )?;
+                let evt = pr_event(
+                    tx,
+                    db.workspace_id(),
+                    &pr.task_id,
+                    pr_id,
+                    "pr_draft_comment_updated",
+                )?;
+                let draft = load_draft_conn(tx, &draft_id)?;
+                Ok((draft, Some(evt)))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(draft)
+    }
+
+    pub fn discard_draft_comment(
+        &self,
+        req: DiscardPrDraftCommentRequest,
+    ) -> Result<PrDraftCommentRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let pr_id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let draft_id = require_text(&req.draft_id, "draft_id is required")?;
+        let db = self.registry.open(&req.workspace_id)?;
+        let payload_hash = hash_payload(&json!([pr_id, draft_id]));
+
+        let (draft, _) = db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, DISCARD_DRAFT, &payload_hash)?.is_some() {
+                    return Ok((load_draft_conn(tx, draft_id)?, None));
+                }
+                let status: Option<String> = tx
+                    .query_row(
+                        "SELECT status FROM pr_draft_comments WHERE draft_id = ?1 AND pull_request_id = ?2",
+                        params![draft_id, pr_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match status.as_deref() {
+                    None => {
+                        return Err(HostError::NotFound(format!(
+                            "draft comment '{draft_id}' not found"
+                        )));
+                    }
+                    Some("draft") | Some("discarded") => {}
+                    Some(other) => {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "draft comment '{draft_id}' in status '{other}' cannot be discarded"
+                        )));
+                    }
+                }
+                tx.execute(
+                    "UPDATE pr_draft_comments SET status = 'discarded', updated_at_ms = ?1 WHERE draft_id = ?2",
+                    params![now_ms(), draft_id],
+                )?;
+                insert_receipt(tx, command_id, DISCARD_DRAFT, &payload_hash, "{}")?;
+                let evt = pr_event(tx, db.workspace_id(), "", pr_id, "pr_draft_comment_updated")?;
+                Ok((load_draft_conn(tx, draft_id)?, Some(evt)))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(draft)
+    }
+
+    pub async fn submit_review(
+        &self,
+        req: SubmitPrReviewRequest,
+    ) -> Result<SubmitPrReviewResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let pr_id = require_text(&req.pull_request_id, "pull_request_id is required")?;
+        let db = self.registry.open(&req.workspace_id)?;
+
+        let event = req.event.trim().to_ascii_uppercase();
+        let body = req.body.trim().to_owned();
+        let mode = req.mode.trim().to_ascii_lowercase();
+        let draft_ids: Vec<String> = req
+            .draft_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+
+        let is_single_comment = mode == "single_comment"
+            || (mode.is_empty() && draft_ids.len() == 1 && event.is_empty() && body.is_empty());
+
+        if is_single_comment {
+            if draft_ids.len() != 1 {
+                return Err(HostError::InvalidArgument(
+                    "single_comment submission requires exactly one draft_id".into(),
+                ));
+            }
+        } else {
+            if !matches!(event.as_str(), "COMMENT" | "APPROVE" | "REQUEST_CHANGES") {
+                return Err(HostError::InvalidArgument(
+                    "event must be COMMENT, APPROVE, or REQUEST_CHANGES".into(),
+                ));
+            }
+            if event == "COMMENT" && body.is_empty() && draft_ids.is_empty() {
+                return Err(HostError::InvalidArgument(
+                    "COMMENT review requires a body or at least one draft comment".into(),
+                ));
+            }
+        }
+
+        let payload_hash = hash_payload(&json!([pr_id, draft_ids, event, body, mode]));
+        if let Some(receipt_json) =
+            db.with_conn(|conn| lookup_receipt(conn, command_id, SUBMIT_REVIEW, &payload_hash))?
+        {
+            let parsed: Value = serde_json::from_str(&receipt_json)?;
+            let github_review_id = parsed["github_review_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let drafts = db.with_conn(|conn| list_drafts_conn(conn, pr_id))?;
+            return Ok(SubmitPrReviewResponse {
+                drafts,
+                github_review_id,
+                deduplicated: true,
+            });
+        }
+
+        let pr = db
+            .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), pr_id))?
+            .ok_or_else(|| HostError::NotFound(format!("Pull request '{pr_id}' not found")))?;
+        let _guard = self
+            .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
+            .await;
+
+        // Reconcile any prior `'submitting'` drafts on this PR before accepting a new submission.
+        let _ = self.reconcile_submitting_drafts_for_pr(&db, pr_id).await;
+
+        let origin = db
+            .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "The repository is no longer registered in this workspace".into(),
+                )
+            })?;
+        let repo = GitHubRepo::from_origin(&origin)?;
+        let gh = self.gh_for_workspace(&db)?;
+
+        // Durable write-ahead transition: `draft` -> `submitting`.
+        let now = now_ms();
+        let target_drafts: Vec<PrDraftCommentRecord> = db.with_tx(|tx| {
+            let current_pr = find_pr_by_id(tx, db.workspace_id(), pr_id)?
+                .ok_or_else(|| HostError::NotFound(format!("Pull request '{pr_id}' not found")))?;
+            let mut loaded = Vec::with_capacity(draft_ids.len());
+            for draft_id in &draft_ids {
+                let d = load_draft_conn(tx, draft_id)?;
+                if d.pull_request_id != pr_id {
+                    return Err(HostError::InvalidArgument(format!(
+                        "draft '{draft_id}' does not belong to pull request '{pr_id}'"
+                    )));
+                }
+                if d.status != "draft" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "draft '{draft_id}' is in status '{}', expected 'draft'",
+                        d.status
+                    )));
+                }
+                if d.head_oid != current_pr.head_oid {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "draft '{draft_id}' is outdated (pinned to {}, current head is {})",
+                        d.head_oid, current_pr.head_oid
+                    )));
+                }
+                loaded.push(d);
+            }
+            for d in &loaded {
+                tx.execute(
+                    "UPDATE pr_draft_comments
+                     SET status = 'submitting', submit_command_id = ?1,
+                         submit_error = '', submitting_started_at_ms = ?2, updated_at_ms = ?2
+                     WHERE draft_id = ?3",
+                    params![command_id, now, d.draft_id],
+                )?;
+            }
+            Ok(loaded)
+        })?;
+
+        // Call GitHub API outside SQLite transaction.
+        let post_result: Result<(String, HashMap<String, String>), String> = if is_single_comment {
+            let draft = &target_drafts[0];
+            let mut payload = json!({
+                "body": draft.body,
+                "commit_id": draft.head_oid,
+                "path": draft.file_path,
+                "line": draft.line_end,
+                "side": draft.side,
+            });
+            if draft.line_start != draft.line_end {
+                payload["start_line"] = json!(draft.line_start);
+                payload["start_side"] = json!(draft.side);
+            }
+            let endpoint = format!("repos/{}/pulls/{}/comments", repo.0, pr.pr_number);
+            run_gh_write_json(self.registry.data_root(), &gh, &endpoint, &payload)
+                .await
+                .map(|val| {
+                    let comment_id = val["id"]
+                        .as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| val["id"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let mut map = HashMap::new();
+                    map.insert(draft.draft_id.clone(), comment_id);
+                    (String::new(), map)
+                })
+        } else {
+            let comments_json: Vec<Value> = target_drafts
+                .iter()
+                .map(|d| {
+                    let mut item = json!({
+                        "path": d.file_path,
+                        "line": d.line_end,
+                        "side": d.side,
+                        "body": d.body,
+                    });
+                    if d.line_start != d.line_end {
+                        item["start_line"] = json!(d.line_start);
+                        item["start_side"] = json!(d.side);
+                    }
+                    item
+                })
+                .collect();
+            let mut payload = json!({
+                "commit_id": pr.head_oid,
+                "event": event,
+                "body": body,
+            });
+            if !comments_json.is_empty() {
+                payload["comments"] = Value::Array(comments_json);
+            }
+            let endpoint = format!("repos/{}/pulls/{}/reviews", repo.0, pr.pr_number);
+            run_gh_write_json(self.registry.data_root(), &gh, &endpoint, &payload)
+                .await
+                .map(|val| {
+                    let review_id = val["id"]
+                        .as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| val["id"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    (review_id, HashMap::new())
+                })
+        };
+
+        match post_result {
+            Ok((review_id, comment_ids)) => {
+                if let Some(hook) = self
+                    .test_hooks()
+                    .and_then(|h| h.after_github_submit_before_commit.clone())
+                {
+                    hook(pr_id, command_id)?;
+                }
+
+                let (drafts, _) = db.with_tx_post_commit(
+                    |tx| {
+                        let done_at = now_ms();
+                        for d in &target_drafts {
+                            let gh_comment_id =
+                                comment_ids.get(&d.draft_id).cloned().unwrap_or_default();
+                            tx.execute(
+                                "UPDATE pr_draft_comments
+                                 SET status = 'submitted', github_comment_id = ?1,
+                                     github_review_id = ?2, submit_error = '', updated_at_ms = ?3
+                                 WHERE draft_id = ?4",
+                                params![gh_comment_id, review_id, done_at, d.draft_id],
+                            )?;
+                        }
+                        insert_receipt(
+                            tx,
+                            command_id,
+                            SUBMIT_REVIEW,
+                            &payload_hash,
+                            &json!({ "github_review_id": review_id }).to_string(),
+                        )?;
+                        let evt = pr_event(
+                            tx,
+                            db.workspace_id(),
+                            &pr.task_id,
+                            pr_id,
+                            "pr_review_submitted",
+                        )?;
+                        let all = list_drafts_conn(tx, pr_id)?;
+                        Ok((all, Some(evt)))
+                    },
+                    |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+                )?;
+                Ok(SubmitPrReviewResponse {
+                    drafts,
+                    github_review_id: review_id,
+                    deduplicated: false,
+                })
+            }
+            Err(err_msg) => {
+                let _ = db.with_tx(|tx| {
+                    let failed_at = now_ms();
+                    for d in &target_drafts {
+                        tx.execute(
+                            "UPDATE pr_draft_comments
+                             SET status = 'draft', submit_error = ?1, updated_at_ms = ?2
+                             WHERE draft_id = ?3 AND status = 'submitting'",
+                            params![err_msg, failed_at, d.draft_id],
+                        )?;
+                    }
+                    Ok(())
+                });
+                Err(HostError::FailedPrecondition(err_msg))
+            }
+        }
+    }
+
+    /// Reconciles any `'submitting'` drafts across all readable workspaces on host startup.
+    pub async fn reconcile_submitting_drafts_on_startup(&self) -> Result<usize, HostError> {
+        let scan = self.registry.scan_workspaces()?;
+        let mut reconciled = 0usize;
+        for ws_db in scan.opened {
+            let pr_ids: Vec<String> = ws_db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT pull_request_id FROM pr_draft_comments WHERE status = 'submitting'",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })?;
+            for pr_id in pr_ids {
+                if let Ok(count) = self
+                    .reconcile_submitting_drafts_for_pr(&ws_db, &pr_id)
+                    .await
+                {
+                    reconciled += count;
+                }
+            }
+        }
+        Ok(reconciled)
+    }
+
+    /// Reconciles `'submitting'` drafts on one PR against live GitHub PR review comments.
+    pub async fn reconcile_submitting_drafts_for_pr(
+        &self,
+        db: &WorkspaceDb,
+        pr_id: &str,
+    ) -> Result<usize, HostError> {
+        let submitting: Vec<(PrDraftCommentRecord, i64)> = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {DRAFT_COLUMNS}, submitting_started_at_ms
+                 FROM pr_draft_comments
+                 WHERE pull_request_id = ?1 AND status = 'submitting'"
+            ))?;
+            let rows = stmt
+                .query_map([pr_id], |r| Ok((decode_draft(r)?, r.get(16)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        if submitting.is_empty() {
+            return Ok(0);
+        }
+
+        let Some(pr) = db.with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), pr_id))? else {
+            return Ok(0);
+        };
+        let Some(origin) = db.with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
+        else {
+            return Ok(0);
+        };
+        let repo = GitHubRepo::from_origin(&origin)?;
+        let gh = self.gh_for_workspace(db)?;
+        let viewer = gh.account(self.registry.data_root()).await?;
+        let live_comments =
+            fetch_pr_review_comments_raw(self.registry.data_root(), &gh, &repo, pr.pr_number)
+                .await
+                .map_err(HostError::FailedPrecondition)?;
+
+        let count = submitting.len();
+        db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                for (draft, started_at_ms) in &submitting {
+                    let matched = live_comments.iter().find(|c| {
+                        c.commit_id == draft.head_oid
+                            && c.path == draft.file_path
+                            && c.line == draft.line_end
+                            && c.side.eq_ignore_ascii_case(&draft.side)
+                            && c.body.trim() == draft.body.trim()
+                            && (viewer.is_empty() || c.author.eq_ignore_ascii_case(&viewer))
+                            && (c.created_at_ms == 0
+                                || *started_at_ms == 0
+                                || c.created_at_ms >= started_at_ms.saturating_sub(60_000))
+                    });
+                    if let Some(m) = matched {
+                        tx.execute(
+                            "UPDATE pr_draft_comments
+                             SET status = 'submitted', github_comment_id = ?1,
+                                 github_review_id = ?2, submit_error = '', updated_at_ms = ?3
+                             WHERE draft_id = ?4 AND status = 'submitting'",
+                            params![m.comment_id, m.review_id, now, draft.draft_id],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "UPDATE pr_draft_comments
+                             SET status = 'draft',
+                                 submit_error = 'Recovered after interrupted submission; safe to retry',
+                                 updated_at_ms = ?1
+                             WHERE draft_id = ?2 AND status = 'submitting'",
+                            params![now, draft.draft_id],
+                        )?;
+                    }
+                }
+                let evt = pr_event(
+                    tx,
+                    db.workspace_id(),
+                    &pr.task_id,
+                    pr_id,
+                    "pr_draft_comment_updated",
+                )?;
+                Ok(Some(evt))
+            },
+            |evt| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(count)
+    }
+
+    /// Prunes orphaned `<workspace>/pr-checkouts/<repo>/<pr-number>/` directories on startup for
+    /// closed/merged/missing PRs or removed repos.
+    pub fn reconcile_orphaned_pr_checkouts_on_startup(&self) -> Result<usize, HostError> {
+        let scan = self.registry.scan_workspaces()?;
+        let mut removed = 0usize;
+        for ws_db in scan.opened {
+            let root = ws_db.workspace_dir().join("pr-checkouts");
+            if !root.is_dir() {
+                continue;
+            }
+            let open_keys: HashSet<(String, i64)> = ws_db
+                .with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT wr.repo_name, pr.pr_number
+                         FROM pull_requests pr
+                         JOIN workspace_repos wr ON wr.workspace_repo_id = pr.workspace_repo_id
+                         WHERE pr.state = 'open' AND wr.removed_at_ms IS NULL",
+                    )?;
+                    let rows = stmt
+                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                        .collect::<Result<HashSet<_>, _>>()?;
+                    Ok(rows)
+                })
+                .unwrap_or_default();
+
+            let Ok(repo_entries) = fs::read_dir(&root) else {
+                continue;
+            };
+            for repo_entry in repo_entries.flatten() {
+                let repo_path = repo_entry.path();
+                if !repo_path.is_dir() {
+                    continue;
+                }
+                let repo_name = repo_entry.file_name().to_string_lossy().into_owned();
+                let Ok(pr_entries) = fs::read_dir(&repo_path) else {
+                    continue;
+                };
+                for pr_entry in pr_entries.flatten() {
+                    let pr_path = pr_entry.path();
+                    let pr_num = pr_entry
+                        .file_name()
+                        .to_string_lossy()
+                        .parse::<i64>()
+                        .unwrap_or(-1);
+                    if !open_keys.contains(&(repo_name.clone(), pr_num)) {
+                        if fs::remove_dir_all(&pr_path).is_ok() {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn upsert_discovered_pr(
+        &self,
+        db: &WorkspaceDb,
+        repo_id: &str,
+        repo_name: &str,
+        snapshot: Snapshot,
+    ) -> Result<(), HostError> {
+        let _guard = self.lock(db.workspace_id(), repo_id, snapshot.number).await;
+        let new_fp = snapshot.fingerprint();
+        let notify: Option<(String, String, String, String)> = db
+            .with_tx_post_commit(
+                |tx| {
+                    let existing = find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
+                    let now = now_ms();
+                    let (pr_id, task_id, watched, old_fp, old_state, old_head) = match existing {
+                        Some((pr, fp)) => (
+                            pr.pull_request_id,
+                            pr.task_id,
+                            pr.watched,
+                            fp,
+                            pr.state,
+                            pr.head_oid,
+                        ),
+                        None => (
+                            format!("pr-{}", Uuid::new_v4()),
+                            String::new(),
+                            false,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ),
+                    };
+                    tx.execute(
+                        "INSERT INTO pull_requests (
+                             pull_request_id, workspace_repo_id, pr_number, title, author, state,
+                             base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
+                             refresh_error, body, is_draft, review_decision, participating, repo_name,
+                             updated_at_ms, notification_fingerprint
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?15, ?16, ?17, ?18, ?12, ?19)
+                         ON CONFLICT(workspace_repo_id, pr_number) DO UPDATE SET
+                             title = excluded.title, author = excluded.author, state = excluded.state,
+                             base_ref = excluded.base_ref, head_ref = excluded.head_ref,
+                             base_oid = excluded.base_oid, head_oid = excluded.head_oid,
+                             checks_json = excluded.checks_json, synced_at_ms = excluded.synced_at_ms,
+                             url = excluded.url, refresh_error = '', body = excluded.body,
+                             is_draft = excluded.is_draft, review_decision = excluded.review_decision,
+                             participating = excluded.participating, repo_name = excluded.repo_name,
+                             updated_at_ms = excluded.updated_at_ms,
+                             notification_fingerprint = excluded.notification_fingerprint",
+                        params![
+                            pr_id,
+                            repo_id,
+                            snapshot.number,
+                            snapshot.title,
+                            snapshot.author,
+                            snapshot.state,
+                            snapshot.base_ref,
+                            snapshot.head_ref,
+                            snapshot.base_oid,
+                            snapshot.head_oid,
+                            snapshot.checks_json,
+                            now,
+                            snapshot.url,
+                            snapshot.body,
+                            snapshot.is_draft,
+                            snapshot.review_decision,
+                            snapshot.participating,
+                            repo_name,
+                            new_fp,
+                        ],
+                    )?;
+                    let evt = pr_event(tx, db.workspace_id(), &task_id, &pr_id, "pull_request_refreshed")?;
+                    let pr_conv_id: String = tx
+                        .query_row(
+                            "SELECT conversation_id FROM conversations WHERE pull_request_id = ?1 AND kind = 'pr_review' LIMIT 1",
+                            [&pr_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .unwrap_or_default();
+                    let notification = if watched && !old_fp.is_empty() && old_fp != new_fp {
+                        let summary = describe_pr_change(
+                            repo_name,
+                            snapshot.number,
+                            &snapshot.title,
+                            &old_state,
+                            &snapshot.state,
+                            &old_head,
+                            &snapshot.head_oid,
+                            &snapshot.review_decision,
+                        );
+                        Some((pr_id, task_id, pr_conv_id, summary))
+                    } else {
+                        None
+                    };
+                    Ok((notification, Some(evt)))
+                },
+                |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+            )?
+            .0;
+
+        if snapshot.state != "open" {
+            prune_pr_checkout(db.workspace_dir(), repo_name, snapshot.number);
+        }
+        if let Some((pr_id, task_id, conv_id, summary)) = notify {
+            let source_id = format!("{pr_id}:{}", &new_fp[..new_fp.len().min(12)]);
+            let _ = self.inbox.upsert_live_item(
+                db.workspace_id(),
+                &task_id,
+                &conv_id,
+                PR_UPDATE_SOURCE,
+                &source_id,
+                "info",
+                &format!("PR #{} updated", snapshot.number),
+                &summary,
+            );
+        }
+        Ok(())
+    }
+
+    async fn refresh(
+        &self,
+        db: &WorkspaceDb,
+        pr: PullRequestRecord,
+        viewer: Option<&str>,
+    ) -> Result<(), HostError> {
+        let _guard = self
+            .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
+            .await;
+        let repo_meta = db.with_conn(|conn| {
+            let Some(current) = find_pr_with_fingerprint(
+                conn,
+                db.workspace_id(),
+                &pr.workspace_repo_id,
+                pr.pr_number,
+            )?
             else {
                 return Ok(None);
             };
-            if current.pull_request_id != pr.pull_request_id || current.task_id != pr.task_id {
+            if current.0.pull_request_id != pr.pull_request_id {
                 return Ok(None);
             }
-            registered_origin(conn, &pr.workspace_repo_id).map(Some)
+            let origin = registered_origin_and_name(conn, &pr.workspace_repo_id)?;
+            Ok(Some((current.0, current.1, origin)))
         })?;
-        let Some(origin) = origin else {
+        let Some((current_pr, old_fp, origin_and_name)) = repo_meta else {
             return Ok(());
         };
+        let origin = origin_and_name.as_ref().map(|(url, _)| url.clone());
+        let repo_name = origin_and_name
+            .as_ref()
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| current_pr.repo_name.clone());
+
         let snapshot = match origin.as_deref().map(GitHubRepo::from_origin) {
-            Some(Ok(repo)) => self.fetch(db, &repo, pr.pr_number).await,
+            Some(Ok(repo)) => self.fetch(db, &repo, pr.pr_number, viewer).await,
             Some(Err(error)) => Err(error.to_string()),
             None => Err("The repository is no longer registered in this workspace".into()),
         };
 
+        let mut new_state = current_pr.state.clone();
+        let mut notification: Option<(String, String, String, String)> = None;
         db.with_tx_post_commit(
             |tx| {
                 let active_origin = registered_origin(tx, &pr.workspace_repo_id)?;
-                let changed = match snapshot {
-                    Ok(snapshot) if active_origin == origin => tx.execute(
-                        "UPDATE pull_requests
-                         SET title = ?1, author = ?2, state = ?3, base_ref = ?4, head_ref = ?5, base_oid = ?6,
-                             head_oid = ?7, checks_json = ?8, synced_at_ms = ?9, url = ?10, refresh_error = ''
-                         WHERE pull_request_id = ?11 AND task_id = ?12",
-                        params![snapshot.title, snapshot.author, snapshot.state, snapshot.base_ref,
-                            snapshot.head_ref, snapshot.base_oid, snapshot.head_oid, snapshot.checks_json,
-                            now_ms(), snapshot.url, pr.pull_request_id, pr.task_id],
-                    )?,
+                let changed = match &snapshot {
+                    Ok(snap) if active_origin == origin => {
+                        let new_fp = snap.fingerprint();
+                        new_state = snap.state.clone();
+                        let now = now_ms();
+                        let updated = tx.execute(
+                            "UPDATE pull_requests
+                             SET title = ?1, author = ?2, state = ?3, base_ref = ?4, head_ref = ?5, base_oid = ?6,
+                                 head_oid = ?7, checks_json = ?8, synced_at_ms = ?9, url = ?10, refresh_error = '',
+                                 body = ?11, is_draft = ?12, review_decision = ?13, participating = ?14,
+                                 repo_name = ?15, updated_at_ms = ?9, notification_fingerprint = ?16
+                             WHERE pull_request_id = ?17",
+                            params![
+                                snap.title,
+                                snap.author,
+                                snap.state,
+                                snap.base_ref,
+                                snap.head_ref,
+                                snap.base_oid,
+                                snap.head_oid,
+                                snap.checks_json,
+                                now,
+                                snap.url,
+                                snap.body,
+                                snap.is_draft,
+                                snap.review_decision,
+                                snap.participating,
+                                repo_name,
+                                new_fp,
+                                pr.pull_request_id,
+                            ],
+                        )?;
+                        if current_pr.watched && !old_fp.is_empty() && old_fp != new_fp {
+                            let pr_conv_id: String = tx
+                                .query_row(
+                                    "SELECT conversation_id FROM conversations WHERE pull_request_id = ?1 AND kind = 'pr_review' LIMIT 1",
+                                    [&pr.pull_request_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?
+                                .unwrap_or_default();
+                            let summary = describe_pr_change(
+                                &repo_name,
+                                pr.pr_number,
+                                &snap.title,
+                                &current_pr.state,
+                                &snap.state,
+                                &current_pr.head_oid,
+                                &snap.head_oid,
+                                &snap.review_decision,
+                            );
+                            notification = Some((
+                                format!("{}:{}", pr.pull_request_id, &new_fp[..new_fp.len().min(12)]),
+                                pr_conv_id,
+                                format!("PR #{} updated", pr.pr_number),
+                                summary,
+                            ));
+                        }
+                        updated
+                    }
                     result => {
-                        let message = result.err().unwrap_or_else(|| "The registered repository changed during refresh".into());
+                        let message = result
+                            .as_ref()
+                            .err()
+                            .cloned()
+                            .unwrap_or_else(|| "The registered repository changed during refresh".into());
                         tx.execute(
                             "UPDATE pull_requests SET refresh_error = ?1
-                             WHERE pull_request_id = ?2 AND task_id = ?3 AND refresh_error != ?1",
-                            params![message, pr.pull_request_id, pr.task_id],
+                             WHERE pull_request_id = ?2 AND refresh_error != ?1",
+                            params![message, pr.pull_request_id],
                         )?
                     }
                 };
                 if changed == 0 {
                     return Ok(None);
                 }
-                Ok(Some(pr_event(tx, db.workspace_id(), &pr.task_id, &pr.pull_request_id, "pull_request_refreshed")?))
+                Ok(Some(pr_event(
+                    tx,
+                    db.workspace_id(),
+                    &current_pr.task_id,
+                    &pr.pull_request_id,
+                    "pull_request_refreshed",
+                )?))
             },
             |event| self.publish(db.workspace_id(), event.as_ref()),
         )?;
+
+        if new_state != "open" && !repo_name.is_empty() {
+            prune_pr_checkout(db.workspace_dir(), &repo_name, pr.pr_number);
+        }
+        if let Some((source_id, conv_id, title, body)) = notification {
+            let _ = self.inbox.upsert_live_item(
+                db.workspace_id(),
+                &current_pr.task_id,
+                &conv_id,
+                PR_UPDATE_SOURCE,
+                &source_id,
+                "info",
+                &title,
+                &body,
+            );
+        }
         Ok(())
     }
 
@@ -307,23 +1493,57 @@ impl PullRequestManager {
         lock.lock_owned().await
     }
 
+    fn gh_for_workspace(&self, db: &WorkspaceDb) -> Result<GitHubCli, HostError> {
+        let profile_id = db
+            .profile_id()?
+            .ok_or_else(|| HostError::FailedPrecondition("This workspace has no Profile".into()))?;
+        let profile = self.profiles.get(&profile_id)?;
+        GitHubCli::for_profile(self.registry.data_root(), &profile)
+    }
+
+    async fn viewer_login(&self, db: &WorkspaceDb) -> Result<String, HostError> {
+        let gh = self.gh_for_workspace(db)?;
+        gh.account(self.registry.data_root()).await
+    }
+
     async fn fetch(
         &self,
         db: &WorkspaceDb,
         repo: &GitHubRepo,
         number: i64,
+        viewer: Option<&str>,
     ) -> Result<Snapshot, String> {
-        let profile_id = db
-            .profile_id()
-            .map_err(|error| error.to_string())?
-            .ok_or("This workspace has no Profile")?;
-        let profile = self
-            .profiles
-            .get(&profile_id)
-            .map_err(|error| error.to_string())?;
-        let root = self.registry.data_root();
-        let gh = GitHubCli::for_profile(root, &profile).map_err(|error| error.to_string())?;
-        fetch_pr(root, &gh, repo, number).await
+        let gh = self.gh_for_workspace(db).map_err(|e| e.to_string())?;
+        fetch_pr(self.registry.data_root(), &gh, repo, number, viewer).await
+    }
+
+    async fn list_repo_prs(
+        &self,
+        db: &WorkspaceDb,
+        repo: &GitHubRepo,
+        viewer: Option<&str>,
+    ) -> Result<Vec<Snapshot>, String> {
+        let gh = self.gh_for_workspace(db).map_err(|e| e.to_string())?;
+        let repo_arg = format!("github.com/{}", repo.0);
+        let output = run_gh_read(
+            self.registry.data_root(),
+            &gh,
+            &[
+                "pr", "list", "--repo", &repo_arg, "--state", "open", "--limit", "50", "--json",
+                PR_FIELDS,
+            ],
+            MAX_GH_OUTPUT,
+        )
+        .await?;
+        let prs: Vec<GhPullRequest> = serde_json::from_slice(&output)
+            .map_err(|_| "GitHub CLI returned an unexpected PR list response")?;
+        let mut snapshots = Vec::with_capacity(prs.len());
+        for pr in prs {
+            if let Ok(snap) = snapshot_from_gh(repo, pr, viewer) {
+                snapshots.push(snap);
+            }
+        }
+        Ok(snapshots)
     }
 
     fn publish(&self, workspace: &str, event: Option<&EventEnvelope>) -> Result<(), HostError> {
@@ -332,6 +1552,142 @@ impl PullRequestManager {
         }
         Ok(())
     }
+}
+
+pub(crate) fn pr_checkout_dir(workspace_dir: &Path, repo_name: &str, pr_number: i64) -> PathBuf {
+    workspace_dir
+        .join("pr-checkouts")
+        .join(repo_name)
+        .join(pr_number.to_string())
+}
+
+pub(crate) fn ensure_empty_pr_checkout_dir(
+    workspace_dir: &Path,
+    repo_name: &str,
+    pr_number: i64,
+) -> Result<PathBuf, HostError> {
+    let dir = pr_checkout_dir(workspace_dir, repo_name, pr_number);
+    if !dir.exists() {
+        fs::create_dir_all(&dir).map_err(|err| {
+            HostError::Internal(anyhow::anyhow!(
+                "create PR checkout directory {}: {err}",
+                dir.display()
+            ))
+        })?;
+    }
+    Ok(dir)
+}
+
+fn prune_pr_checkout(workspace_dir: &Path, repo_name: &str, pr_number: i64) {
+    let dir = pr_checkout_dir(workspace_dir, repo_name, pr_number);
+    if fs::symlink_metadata(&dir).is_ok() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+fn materialize_pr_checkout_blocking(
+    checkout_dir: &Path,
+    discovery_dir: &Path,
+    clone_url: &str,
+    pr_number: i64,
+    head_oid: &str,
+) -> Result<bool, HostError> {
+    fs::create_dir_all(checkout_dir).map_err(|err| {
+        HostError::Internal(anyhow::anyhow!(
+            "create PR checkout dir {}: {err}",
+            checkout_dir.display()
+        ))
+    })?;
+
+    let git_dir = checkout_dir.join(".git");
+    if git_dir.exists() {
+        if let Ok(out) = StdCommand::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(checkout_dir)
+            .output()
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stdout).trim() == head_oid
+        {
+            return Ok(true);
+        }
+    } else {
+        run_git(checkout_dir, &["init", "-q"])?;
+        if discovery_dir.join(".git").exists() {
+            let objects = discovery_dir.join(".git/objects");
+            if objects.is_dir() {
+                let alternates = checkout_dir.join(".git/objects/info/alternates");
+                if let Some(parent) = alternates.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&alternates, format!("{}\n", objects.display()));
+            }
+        }
+        run_git(checkout_dir, &["remote", "add", "origin", clone_url])?;
+    }
+
+    let refspec = format!("+refs/pull/{pr_number}/head:refs/remotes/origin/pr-{pr_number}");
+    // Try fetching from origin first; if the test uses a local discovery clone that already has
+    // the commit object (e.g. fake GitHub URL), fall back to checking out directly when present.
+    let fetch_res = run_git(checkout_dir, &["fetch", "--no-tags", "origin", &refspec]);
+    if let Err(fetch_err) = fetch_res {
+        let has_obj = StdCommand::new("git")
+            .args(["cat-file", "-e", &format!("{head_oid}^{{commit}}")])
+            .current_dir(checkout_dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_obj {
+            return Err(fetch_err);
+        }
+    }
+    run_git(checkout_dir, &["checkout", "--detach", "--force", head_oid])?;
+    Ok(false)
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> Result<(), HostError> {
+    let out = StdCommand::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("run git {:?}: {err}", args)))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(HostError::FailedPrecondition(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn describe_pr_change(
+    repo_name: &str,
+    pr_number: i64,
+    title: &str,
+    old_state: &str,
+    new_state: &str,
+    old_head: &str,
+    new_head: &str,
+    review_decision: &str,
+) -> String {
+    let mut parts = Vec::new();
+    if !old_state.is_empty() && old_state != new_state {
+        parts.push(format!("state changed {old_state} -> {new_state}"));
+    }
+    if !old_head.is_empty() && old_head != new_head {
+        parts.push(format!("new commit {}", &new_head[..new_head.len().min(7)]));
+    }
+    if !review_decision.is_empty() {
+        parts.push(format!("review: {review_decision}"));
+    }
+    let detail = if parts.is_empty() {
+        "checks or comments updated".to_owned()
+    } else {
+        parts.join(", ")
+    };
+    format!("{repo_name}#{pr_number} ({title}): {detail}")
 }
 
 fn pr_event(
@@ -361,21 +1717,40 @@ fn validate_link_owner(pr: Option<&PullRequestRecord>, task_id: &str) -> Result<
 }
 
 fn registered_origin(conn: &Connection, repo: &str) -> Result<Option<String>, HostError> {
-    Ok(conn.query_row(
-        "SELECT clone_url FROM workspace_repos WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
-        [repo],
-        |row| row.get(0),
-    ).optional()?)
+    Ok(conn
+        .query_row(
+            "SELECT clone_url FROM workspace_repos WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
+            [repo],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
-fn task_repo_origin(conn: &Connection, task: &str, repo: &str) -> Result<String, HostError> {
+fn registered_origin_and_name(
+    conn: &Connection,
+    repo: &str,
+) -> Result<Option<(String, String)>, HostError> {
+    Ok(conn
+        .query_row(
+            "SELECT clone_url, repo_name FROM workspace_repos WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
+            [repo],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn task_repo_origin_and_name(
+    conn: &Connection,
+    task: &str,
+    repo: &str,
+) -> Result<(String, String), HostError> {
     conn.query_row(
-        "SELECT wr.clone_url FROM task_repos tr JOIN workspace_repos wr USING (workspace_repo_id)
+        "SELECT wr.clone_url, wr.repo_name FROM task_repos tr JOIN workspace_repos wr USING (workspace_repo_id)
          JOIN tasks t USING (task_id)
          WHERE tr.task_id = ?1 AND tr.workspace_repo_id = ?2 AND wr.removed_at_ms IS NULL
          AND t.cleanup_phase = 'active'",
         params![task, repo],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()?
     .ok_or_else(|| {
@@ -391,28 +1766,80 @@ fn find_pr(
     repo: &str,
     number: i64,
 ) -> Result<Option<PullRequestRecord>, HostError> {
-    Ok(conn.query_row(
-        &format!("SELECT {PR_COLUMNS} FROM pull_requests WHERE workspace_repo_id = ?1 AND pr_number = ?2"),
-        params![repo, number],
-        |row| decode_pr(workspace, row),
-    ).optional()?)
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {PR_COLUMNS} FROM pull_requests WHERE workspace_repo_id = ?1 AND pr_number = ?2"
+            ),
+            params![repo, number],
+            |row| decode_pr(workspace, row),
+        )
+        .optional()?)
 }
 
-fn list_linked(
+fn find_pr_with_fingerprint(
+    conn: &Connection,
+    workspace: &str,
+    repo: &str,
+    number: i64,
+) -> Result<Option<(PullRequestRecord, String)>, HostError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {PR_COLUMNS}, notification_fingerprint FROM pull_requests
+                 WHERE workspace_repo_id = ?1 AND pr_number = ?2"
+            ),
+            params![repo, number],
+            |row| Ok((decode_pr(workspace, row)?, row.get(22)?)),
+        )
+        .optional()?)
+}
+
+pub(crate) fn find_pr_by_id(
+    conn: &Connection,
+    workspace: &str,
+    pull_request_id: &str,
+) -> Result<Option<PullRequestRecord>, HostError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {PR_COLUMNS} FROM pull_requests WHERE pull_request_id = ?1"),
+            [pull_request_id],
+            |row| decode_pr(workspace, row),
+        )
+        .optional()?)
+}
+
+fn list_filtered(
     db: &WorkspaceDb,
     task: &str,
     state: &str,
     watched_only: bool,
+    author: &str,
+    participating_only: bool,
+    repo_id: &str,
 ) -> Result<Vec<PullRequestRecord>, HostError> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(&format!(
             "SELECT {PR_COLUMNS} FROM pull_requests
-             WHERE task_id IS NOT NULL AND (?1 = '' OR task_id = ?1) AND (?2 = '' OR state = ?2)
-             AND (?3 = 0 OR watched = 1) ORDER BY workspace_repo_id, pr_number"
+             WHERE (?1 = '' OR task_id = ?1)
+               AND (?2 = '' OR state = ?2)
+               AND (?3 = 0 OR watched = 1)
+               AND (?4 = '' OR LOWER(author) = LOWER(?4))
+               AND (?5 = 0 OR participating = 1)
+               AND (?6 = '' OR workspace_repo_id = ?6)
+             ORDER BY watched DESC, updated_at_ms DESC, workspace_repo_id, pr_number"
         ))?;
-        let records = stmt.query_map(params![task, state, watched_only], |row| {
-            decode_pr(db.workspace_id(), row)
-        })?;
+        let records = stmt.query_map(
+            params![
+                task,
+                state,
+                watched_only,
+                author,
+                participating_only,
+                repo_id
+            ],
+            |row| decode_pr(db.workspace_id(), row),
+        )?;
         Ok(records.collect::<Result<_, _>>()?)
     })
 }
@@ -436,6 +1863,58 @@ fn decode_pr(workspace: &str, row: &Row<'_>) -> rusqlite::Result<PullRequestReco
         synced_at_ms: row.get(13)?,
         url: row.get(14)?,
         refresh_error: row.get(15)?,
+        body: row.get(16)?,
+        is_draft: row.get(17)?,
+        review_decision: row.get(18)?,
+        participating: row.get(19)?,
+        repo_name: row.get(20)?,
+        updated_at_ms: row.get(21)?,
+    })
+}
+
+fn list_drafts_conn(
+    conn: &Connection,
+    pull_request_id: &str,
+) -> Result<Vec<PrDraftCommentRecord>, HostError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DRAFT_COLUMNS} FROM pr_draft_comments
+         WHERE pull_request_id = ?1
+         ORDER BY created_at_ms ASC, draft_id ASC"
+    ))?;
+    let rows = stmt
+        .query_map([pull_request_id], decode_draft)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn load_draft_conn(conn: &Connection, draft_id: &str) -> Result<PrDraftCommentRecord, HostError> {
+    conn.query_row(
+        &format!("SELECT {DRAFT_COLUMNS} FROM pr_draft_comments WHERE draft_id = ?1"),
+        [draft_id],
+        decode_draft,
+    )
+    .optional()?
+    .ok_or_else(|| HostError::NotFound(format!("draft comment '{draft_id}' not found")))
+}
+
+fn decode_draft(row: &Row<'_>) -> rusqlite::Result<PrDraftCommentRecord> {
+    Ok(PrDraftCommentRecord {
+        draft_id: row.get(0)?,
+        pull_request_id: row.get(1)?,
+        author_kind: row.get(2)?,
+        head_oid: row.get(3)?,
+        file_path: row.get(4)?,
+        line_start: row.get(5)?,
+        line_end: row.get(6)?,
+        side: row.get(7)?,
+        body: row.get(8)?,
+        status: row.get(9)?,
+        created_at_ms: row.get(10)?,
+        submit_command_id: row.get(11)?,
+        github_comment_id: row.get(12)?,
+        github_review_id: row.get(13)?,
+        submit_error: row.get(14)?,
+        updated_at_ms: row.get(15)?,
     })
 }
 
@@ -527,13 +2006,27 @@ struct GhPullRequest {
     number: i64,
     url: String,
     title: String,
+    #[serde(default)]
+    body: String,
     author: Option<GhAuthor>,
     state: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    review_decision: String,
     base_ref_name: String,
     head_ref_name: String,
     base_ref_oid: String,
     head_ref_oid: String,
     status_check_rollup: Option<Vec<GhCheck>>,
+    #[serde(default)]
+    assignees: Vec<GhAuthor>,
+    #[serde(default)]
+    review_requests: Vec<Value>,
+    #[serde(default)]
+    reviews: Vec<Value>,
+    #[serde(default)]
+    comments: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -601,15 +2094,95 @@ impl From<GhCheck> for Check {
 }
 
 struct Snapshot {
+    number: i64,
     url: String,
     title: String,
+    body: String,
     author: String,
     state: String,
+    is_draft: bool,
+    review_decision: String,
+    participating: bool,
     base_ref: String,
     head_ref: String,
     base_oid: String,
     head_oid: String,
     checks_json: String,
+    comment_count: usize,
+    review_count: usize,
+}
+
+impl Snapshot {
+    fn fingerprint(&self) -> String {
+        hash_payload(&json!([
+            self.state,
+            self.head_oid,
+            self.review_decision,
+            self.checks_json,
+            self.comment_count,
+            self.review_count
+        ]))
+    }
+}
+
+fn snapshot_from_gh(
+    repo: &GitHubRepo,
+    pr: GhPullRequest,
+    viewer: Option<&str>,
+) -> Result<Snapshot, String> {
+    let state = match pr.state.as_str() {
+        "OPEN" => "open",
+        "CLOSED" => "closed",
+        "MERGED" => "merged",
+        _ => return Err("GitHub CLI returned an unexpected PR state".into()),
+    };
+    if pr.head_ref_oid.is_empty() || pr.base_ref_oid.is_empty() {
+        return Err("GitHub CLI returned a PR without its base or head commit".into());
+    }
+    let author = pr.author.map(|a| a.login).unwrap_or_default();
+    let participating = viewer.is_some_and(|v| {
+        author.eq_ignore_ascii_case(v)
+            || pr.assignees.iter().any(|a| a.login.eq_ignore_ascii_case(v))
+            || pr.review_requests.iter().any(|r| {
+                r.get("login")
+                    .and_then(Value::as_str)
+                    .is_some_and(|l| l.eq_ignore_ascii_case(v))
+            })
+            || pr.reviews.iter().any(|r| {
+                r.pointer("/author/login")
+                    .and_then(Value::as_str)
+                    .is_some_and(|l| l.eq_ignore_ascii_case(v))
+            })
+            || pr.comments.iter().any(|c| {
+                c.pointer("/author/login")
+                    .and_then(Value::as_str)
+                    .is_some_and(|l| l.eq_ignore_ascii_case(v))
+            })
+    });
+    let checks: Vec<_> = pr
+        .status_check_rollup
+        .unwrap_or_default()
+        .into_iter()
+        .map(Check::from)
+        .collect();
+    Ok(Snapshot {
+        number: pr.number,
+        url: format!("https://github.com/{}/pull/{}", repo.0, pr.number),
+        title: pr.title,
+        body: pr.body,
+        author,
+        state: state.into(),
+        is_draft: pr.is_draft,
+        review_decision: pr.review_decision,
+        participating,
+        base_ref: pr.base_ref_name,
+        head_ref: pr.head_ref_name,
+        base_oid: pr.base_ref_oid,
+        head_oid: pr.head_ref_oid,
+        checks_json: serde_json::to_string(&checks).map_err(|_| "Could not encode PR checks")?,
+        comment_count: pr.comments.len(),
+        review_count: pr.reviews.len(),
+    })
 }
 
 async fn fetch_pr(
@@ -617,24 +2190,89 @@ async fn fetch_pr(
     gh: &GitHubCli,
     repo: &GitHubRepo,
     number: i64,
+    viewer: Option<&str>,
 ) -> Result<Snapshot, String> {
     let repo_arg = format!("github.com/{}", repo.0);
+    let output = run_gh_read(
+        cwd,
+        gh,
+        &[
+            "pr",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &repo_arg,
+            "--json",
+            PR_FIELDS,
+        ],
+        MAX_GH_OUTPUT,
+    )
+    .await?;
+    let pr: GhPullRequest = serde_json::from_slice(&output)
+        .map_err(|_| "GitHub CLI returned an unexpected PR response")?;
+    if pr.number != number
+        || !GitHubRepo::parse_url(&pr.url)
+            .is_some_and(|(target, found)| &target == repo && found == number)
+    {
+        return Err(
+            "GitHub CLI returned a PR from a different repository or with a different number"
+                .into(),
+        );
+    }
+    snapshot_from_gh(repo, pr, viewer)
+}
+
+async fn run_gh_read(
+    cwd: &Path,
+    gh: &GitHubCli,
+    args: &[&str],
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let mut command = gh
-        .read_command(
-            cwd,
-            &[
-                "pr",
-                "view",
-                &number.to_string(),
-                "--repo",
-                &repo_arg,
-                "--json",
-                PR_FIELDS,
-            ],
-        )
+        .read_command(cwd, args)
         .await
         .map_err(|error| error.to_string())?;
     let mut child = command.spawn().map_err(|_| "Could not start GitHub CLI")?;
+    let stdout = child.stdout.take().expect("piped GitHub stdout");
+    let stderr = child.stderr.take().expect("piped GitHub stderr");
+    let (status, output, diagnostics) = timeout(Duration::from_secs(20), async {
+        tokio::try_join!(
+            child.wait(),
+            read_prefix(stdout, max_bytes + 1),
+            read_prefix(stderr, 8192)
+        )
+    })
+    .await
+    .map_err(|_| "GitHub did not respond in time")?
+    .map_err(|_| "Could not read the GitHub CLI response")?;
+    if output.len() > max_bytes {
+        return Err("The GitHub response exceeded the supported size".into());
+    }
+    if !status.success() {
+        return Err(gh_error(status.code(), &diagnostics).into());
+    }
+    Ok(output)
+}
+
+async fn run_gh_write_json(
+    cwd: &Path,
+    gh: &GitHubCli,
+    endpoint: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    let mut command = gh
+        .write_command(cwd, &["api", "--method", "POST", endpoint, "--input", "-"])
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut child = command.spawn().map_err(|_| "Could not start GitHub CLI")?;
+    let mut stdin = child.stdin.take().expect("piped GitHub stdin");
+    let body_bytes = serde_json::to_vec(payload).map_err(|_| "Could not encode GitHub payload")?;
+    stdin
+        .write_all(&body_bytes)
+        .await
+        .map_err(|_| "Could not write payload to GitHub CLI")?;
+    drop(stdin);
+
     let stdout = child.stdout.take().expect("piped GitHub stdout");
     let stderr = child.stderr.take().expect("piped GitHub stderr");
     let (status, output, diagnostics) = timeout(Duration::from_secs(20), async {
@@ -647,49 +2285,241 @@ async fn fetch_pr(
     .await
     .map_err(|_| "GitHub did not respond in time")?
     .map_err(|_| "Could not read the GitHub CLI response")?;
-    if output.len() > MAX_GH_OUTPUT {
-        return Err("The GitHub response exceeded the supported size".into());
-    }
     if !status.success() {
         return Err(gh_error(status.code(), &diagnostics).into());
     }
-    let pr: GhPullRequest = serde_json::from_slice(&output)
-        .map_err(|_| "GitHub CLI returned an unexpected PR response")?;
-    if pr.number != number
-        || !GitHubRepo::parse_url(&pr.url)
-            .is_some_and(|(target, found)| &target == repo && found == number)
-    {
-        return Err(
-            "GitHub CLI returned a PR from a different repository or with a different number"
-                .into(),
-        );
-    }
-    let state = match pr.state.as_str() {
-        "OPEN" => "open",
-        "CLOSED" => "closed",
-        "MERGED" => "merged",
-        _ => return Err("GitHub CLI returned an unexpected PR state".into()),
-    };
-    if pr.head_ref_oid.is_empty() || pr.base_ref_oid.is_empty() {
-        return Err("GitHub CLI returned a PR without its base or head commit".into());
-    }
-    let checks: Vec<_> = pr
-        .status_check_rollup
-        .unwrap_or_default()
+    serde_json::from_slice(&output).map_err(|_| "GitHub CLI returned invalid JSON response".into())
+}
+
+struct RawReviewComment {
+    comment_id: String,
+    review_id: String,
+    author: String,
+    commit_id: String,
+    path: String,
+    line: i32,
+    side: String,
+    body: String,
+    created_at_ms: i64,
+    url: String,
+}
+
+async fn fetch_pr_review_comments_raw(
+    cwd: &Path,
+    gh: &GitHubCli,
+    repo: &GitHubRepo,
+    number: i64,
+) -> Result<Vec<RawReviewComment>, String> {
+    let endpoint = format!("repos/{}/pulls/{number}/comments", repo.0);
+    let out = run_gh_read(cwd, gh, &["api", &endpoint], MAX_GH_OUTPUT).await?;
+    let arr: Vec<Value> = serde_json::from_slice(&out).unwrap_or_default();
+    Ok(arr
         .into_iter()
-        .map(Check::from)
-        .collect();
-    Ok(Snapshot {
-        url: format!("https://github.com/{}/pull/{number}", repo.0),
-        title: pr.title,
-        author: pr.author.map(|author| author.login).unwrap_or_default(),
-        state: state.into(),
-        base_ref: pr.base_ref_name,
-        head_ref: pr.head_ref_name,
-        base_oid: pr.base_ref_oid,
-        head_oid: pr.head_ref_oid,
-        checks_json: serde_json::to_string(&checks).map_err(|_| "Could not encode PR checks")?,
-    })
+        .map(|v| RawReviewComment {
+            comment_id: json_id(&v["id"]),
+            review_id: json_id(&v["pull_request_review_id"]),
+            author: v
+                .pointer("/user/login")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            commit_id: v["commit_id"]
+                .as_str()
+                .or_else(|| v["original_commit_id"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            path: v["path"].as_str().unwrap_or_default().to_owned(),
+            line: v["line"]
+                .as_i64()
+                .or_else(|| v["original_line"].as_i64())
+                .unwrap_or(0) as i32,
+            side: v["side"].as_str().unwrap_or("RIGHT").to_owned(),
+            body: v["body"].as_str().unwrap_or_default().to_owned(),
+            created_at_ms: parse_iso_ms(v["created_at"].as_str()),
+            url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+        })
+        .collect())
+}
+
+async fn fetch_pr_comments(
+    cwd: &Path,
+    gh: &GitHubCli,
+    repo: &GitHubRepo,
+    number: i64,
+) -> Result<Vec<PrGitHubComment>, String> {
+    let mut all = Vec::new();
+
+    let issue_ep = format!("repos/{}/issues/{number}/comments", repo.0);
+    if let Ok(out) = run_gh_read(cwd, gh, &["api", &issue_ep], MAX_GH_OUTPUT).await
+        && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
+    {
+        for v in arr {
+            all.push(PrGitHubComment {
+                comment_id: json_id(&v["id"]),
+                review_id: String::new(),
+                thread_id: String::new(),
+                author: v
+                    .pointer("/user/login")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                kind: "issue_comment".to_owned(),
+                state: String::new(),
+                file_path: String::new(),
+                line: 0,
+                side: String::new(),
+                body: v["body"].as_str().unwrap_or_default().to_owned(),
+                created_at_ms: parse_iso_ms(v["created_at"].as_str()),
+                url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+                outdated: false,
+                resolved: false,
+            });
+        }
+    }
+
+    let reviews_ep = format!("repos/{}/pulls/{number}/reviews", repo.0);
+    if let Ok(out) = run_gh_read(cwd, gh, &["api", &reviews_ep], MAX_GH_OUTPUT).await
+        && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
+    {
+        for v in arr {
+            let body = v["body"].as_str().unwrap_or_default().to_owned();
+            let state = v["state"].as_str().unwrap_or_default().to_owned();
+            if body.trim().is_empty() && state.is_empty() {
+                continue;
+            }
+            all.push(PrGitHubComment {
+                comment_id: json_id(&v["id"]),
+                review_id: json_id(&v["id"]),
+                thread_id: String::new(),
+                author: v
+                    .pointer("/user/login")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                kind: "review".to_owned(),
+                state,
+                file_path: String::new(),
+                line: 0,
+                side: String::new(),
+                body,
+                created_at_ms: parse_iso_ms(v["submitted_at"].as_str()),
+                url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+                outdated: false,
+                resolved: false,
+            });
+        }
+    }
+
+    if let Ok(raw) = fetch_pr_review_comments_raw(cwd, gh, repo, number).await {
+        for c in raw {
+            all.push(PrGitHubComment {
+                comment_id: c.comment_id,
+                review_id: c.review_id,
+                thread_id: String::new(),
+                author: c.author,
+                kind: "review_comment".to_owned(),
+                state: String::new(),
+                file_path: c.path,
+                line: c.line,
+                side: c.side,
+                body: c.body,
+                created_at_ms: c.created_at_ms,
+                url: c.url,
+                outdated: false,
+                resolved: false,
+            });
+        }
+    }
+
+    all.sort_by_key(|c| c.created_at_ms);
+    Ok(all)
+}
+
+fn json_id(v: &Value) -> String {
+    v.as_i64()
+        .map(|n| n.to_string())
+        .or_else(|| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn parse_iso_ms(raw: Option<&str>) -> i64 {
+    let Some(s) = raw else { return 0 };
+    // Minimal RFC3339 parser (`YYYY-MM-DDTHH:MM:SSZ`) without extra crates.
+    let s = s.trim();
+    if s.len() < 19 {
+        return 0;
+    }
+    let y: i64 = s.get(0..4).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let m: i64 = s.get(5..7).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let d: i64 = s.get(8..10).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let hh: i64 = s.get(11..13).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mm: i64 = s.get(14..16).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let ss: i64 = s.get(17..19).and_then(|v| v.parse().ok()).unwrap_or(0);
+    if y < 1970 {
+        return 0;
+    }
+    let days = days_from_civil(y, m, d);
+    ((days * 86_400) + (hh * 3600) + (mm * 60) + ss) * 1000
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_unified_diff(diff: &str) -> Vec<PrDiffFile> {
+    let mut files = Vec::new();
+    let mut current: Option<PrDiffFile> = None;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(file) = current.take() {
+                files.push(file);
+            }
+            let mut parts = rest.split_whitespace();
+            let old_path = parts
+                .next()
+                .unwrap_or_default()
+                .strip_prefix("a/")
+                .unwrap_or_default()
+                .to_owned();
+            let new_path = parts
+                .next()
+                .unwrap_or_default()
+                .strip_prefix("b/")
+                .unwrap_or_default()
+                .to_owned();
+            current = Some(PrDiffFile {
+                path: new_path,
+                old_path,
+                status: "modified".to_owned(),
+                additions: 0,
+                deletions: 0,
+                patch: format!("{line}\n"),
+            });
+        } else if let Some(file) = current.as_mut() {
+            file.patch.push_str(line);
+            file.patch.push('\n');
+            if line.starts_with("new file mode") {
+                file.status = "added".to_owned();
+            } else if line.starts_with("deleted file mode") {
+                file.status = "deleted".to_owned();
+            } else if line.starts_with("rename from ") {
+                file.status = "renamed".to_owned();
+            } else if line.starts_with('+') && !line.starts_with("+++ ") {
+                file.additions += 1;
+            } else if line.starts_with('-') && !line.starts_with("--- ") {
+                file.deletions += 1;
+            }
+        }
+    }
+    if let Some(file) = current.take() {
+        files.push(file);
+    }
+    files
 }
 
 async fn read_prefix(reader: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<Vec<u8>> {

@@ -24,31 +24,35 @@ use devcroft_next_protocol::{
         CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
         DeleteGeneralChatRequest, DeleteGeneralChatResponse, DeleteProfileRequest,
         DeleteProfileResponse, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
-        DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse,
-        EventEnvelope, GetArtifactAssetRequest, GetArtifactAssetResponse, GetArtifactRequest,
-        GetArtifactResponse, GetConversationRequest, GetDataDirectoryRequest,
-        GetGitHubAccountRequest, GetGitHubAccountResponse, GetProfileRequest, GetTaskDiffRequest,
-        GetTaskDiffResponse, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
-        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
-        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListAgentSessionsRequest,
-        ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
-        ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
-        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
-        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
-        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
-        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
-        MarkInboxReadRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest,
-        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
-        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-        RenameConversationRequest, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
-        RetryAttemptRequest, RetryAttemptResponse, SaveFileRequest, SaveFileResponse,
-        SetDataDirectoryRequest, SetPullRequestWatchedRequest, StartReviewRequest,
-        StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest, SubmitPrReviewResponse,
-        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
-        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
-        UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpsertArtifactRequest,
-        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardPrDraftCommentRequest,
+        EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
+        GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
+        GetDataDirectoryRequest, GetGitHubAccountRequest, GetGitHubAccountResponse,
+        GetProfileRequest, GetPullRequestDiffRequest, GetPullRequestDiffResponse,
+        GetPullRequestRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
+        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
+        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
+        LinkTaskArtifactResponse, ListAgentSessionsRequest, ListAgentSessionsResponse,
+        ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
+        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
+        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
+        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
+        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
+        ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
+        ListPullRequestsResponse, ListTerminalsRequest, ListTerminalsResponse,
+        ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
+        MaterializePrCheckoutRequest, MaterializePrCheckoutResponse, OpenGitHubLoginRequest,
+        OpenProviderLoginRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
+        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
+        RemoveWorkspaceRepoRequest, RenameConversationRequest, ResolveUncertainAttemptRequest,
+        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
+        StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
+        SubmitPrReviewResponse, SubscribeEventsRequest, SubscribeInboxRequest,
+        SyncPullRequestsRequest, SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput,
+        TerminalOutput, UpdateTaskDescriptionRequest, UpdateTaskStateRequest,
+        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
+        UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -162,10 +166,17 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&checkout_io_locks),
     );
     let wiki = WikiManager::new(paths.wiki_dir(), Arc::clone(&event_bus));
+    let pull_request_manager = Arc::new(PullRequestManager::new(
+        Arc::clone(&registry),
+        Arc::clone(&profile_manager),
+        Arc::clone(&inbox_manager),
+        Arc::clone(&event_bus),
+    ));
     let mcp_server = McpServer::new(
         Arc::clone(&workspace_manager),
         Arc::clone(&content_manager),
         Arc::clone(&wiki),
+        Arc::clone(&pull_request_manager),
     );
     let orchestrator = Orchestrator::new(
         host_id.clone(),
@@ -201,6 +212,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
     if let Err(error) = reconcile_orphaned_scratch_dirs(&host_id, &host_db, &registry) {
         eprintln!("Skipped orphaned scratch temp directory cleanup: {error:#}");
     }
+    if let Err(error) = pull_request_manager.reconcile_orphaned_pr_checkouts_on_startup() {
+        eprintln!("Skipped orphaned PR checkout cleanup: {error:#}");
+    }
 
     let active_data_dir = paths.root.clone();
     let overridden_by_env = std::env::var_os("DEVCROFT_NEXT_DATA_DIR")
@@ -224,6 +238,13 @@ pub fn serve(paths: &Paths) -> Result<()> {
         tokio::spawn(async move {
             let _ = startup_threads.schedule_queued_work_after_startup().await;
         });
+        let startup_prs = Arc::clone(&pull_request_manager);
+        tokio::spawn(async move {
+            if let Err(error) = startup_prs.reconcile_submitting_drafts_on_startup().await {
+                eprintln!("Skipped PR submitting-draft reconciliation on startup: {error}");
+            }
+        });
+        pull_request_manager.spawn_watched_pr_poller(Arc::clone(&shutdown));
 
         let host_svc = HostServiceImpl {
             host_id,
@@ -250,11 +271,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         };
         let content_svc = WorkspaceContentServiceImpl {
             manager: Arc::clone(&content_manager),
-            pull_requests: Arc::new(PullRequestManager::new(
-                registry,
-                profile_manager,
-                event_bus,
-            )),
+            pull_requests: Arc::clone(&pull_request_manager),
         };
 
         let server_shutdown = Arc::clone(&shutdown);
@@ -1352,6 +1369,38 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
             .map_err(Status::from)
     }
 
+    async fn get_pull_request(
+        &self,
+        request: Request<GetPullRequestRequest>,
+    ) -> Result<Response<PullRequestRecord>, Status> {
+        self.pull_requests
+            .get(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn get_pull_request_diff(
+        &self,
+        request: Request<GetPullRequestDiffRequest>,
+    ) -> Result<Response<GetPullRequestDiffResponse>, Status> {
+        self.pull_requests
+            .get_diff(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn list_pull_request_comments(
+        &self,
+        request: Request<ListPullRequestCommentsRequest>,
+    ) -> Result<Response<ListPullRequestCommentsResponse>, Status> {
+        self.pull_requests
+            .list_comments(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
     async fn sync_pull_requests(
         &self,
         request: Request<SyncPullRequestsRequest>,
@@ -1387,37 +1436,63 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
 
     async fn set_pull_request_watched(
         &self,
-        _request: Request<SetPullRequestWatchedRequest>,
+        request: Request<SetPullRequestWatchedRequest>,
     ) -> Result<Response<PullRequestRecord>, Status> {
-        Err(Status::unimplemented(
-            "Pull requests are scheduled for Milestone 4",
-        ))
+        self.pull_requests
+            .set_watched(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn list_pr_draft_comments(
         &self,
-        _request: Request<ListPrDraftCommentsRequest>,
+        request: Request<ListPrDraftCommentsRequest>,
     ) -> Result<Response<ListPrDraftCommentsResponse>, Status> {
-        Err(Status::unimplemented(
-            "PR draft comments are scheduled for Milestone 4",
-        ))
+        self.pull_requests
+            .list_draft_comments(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn upsert_pr_draft_comment(
         &self,
-        _request: Request<UpsertPrDraftCommentRequest>,
+        request: Request<UpsertPrDraftCommentRequest>,
     ) -> Result<Response<PrDraftCommentRecord>, Status> {
-        Err(Status::unimplemented(
-            "PR draft comments are scheduled for Milestone 4",
-        ))
+        self.pull_requests
+            .upsert_draft_comment(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn discard_pr_draft_comment(
+        &self,
+        request: Request<DiscardPrDraftCommentRequest>,
+    ) -> Result<Response<PrDraftCommentRecord>, Status> {
+        self.pull_requests
+            .discard_draft_comment(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn materialize_pr_checkout(
+        &self,
+        request: Request<MaterializePrCheckoutRequest>,
+    ) -> Result<Response<MaterializePrCheckoutResponse>, Status> {
+        self.pull_requests
+            .materialize_checkout(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn submit_pr_review(
         &self,
-        _request: Request<SubmitPrReviewRequest>,
+        request: Request<SubmitPrReviewRequest>,
     ) -> Result<Response<SubmitPrReviewResponse>, Status> {
-        Err(Status::unimplemented(
-            "PR review submission is scheduled for Milestone 4",
-        ))
+        self.pull_requests
+            .submit_review(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 }

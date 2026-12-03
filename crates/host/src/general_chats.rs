@@ -1268,6 +1268,7 @@ impl Orchestrator {
                 provider: dispatch.driver.as_str().into(),
                 workspace_id: String::new(),
                 profile_id: Some(dispatch.profile_id.clone()),
+                pull_request_id: None,
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: "general".to_owned(),
                 task_id: None,

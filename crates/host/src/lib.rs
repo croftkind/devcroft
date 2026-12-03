@@ -8,7 +8,7 @@ pub mod inbox;
 pub mod mcp;
 pub mod orchestrator;
 pub mod profiles;
-mod pull_requests;
+pub mod pull_requests;
 pub mod server;
 pub mod terminal;
 pub mod threads;

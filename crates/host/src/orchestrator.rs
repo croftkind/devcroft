@@ -236,6 +236,7 @@ impl ActiveAttemptRuntime {
 struct PreparedDispatch {
     workspace_id: String,
     task_id: Option<String>,
+    pull_request_id: Option<String>,
     conversation_id: String,
     conversation_kind: String,
     request_id: String,
@@ -769,12 +770,8 @@ impl Orchestrator {
                     }
 
                     match conv_kind.as_str() {
-                        "task_main" | "task_child" | "task_review" | "workspace_chat" => {}
-                        "pr_review" => {
-                            return Err(HostError::Unimplemented(
-                                "pr_review execution is scheduled for Milestone 4".to_owned(),
-                            ));
-                        }
+                        "task_main" | "task_child" | "task_review" | "workspace_chat"
+                        | "pr_review" => {}
                         other => {
                             return Err(HostError::InvalidArgument(format!(
                                 "unsupported conversation kind '{other}'"
@@ -954,9 +951,16 @@ impl Orchestrator {
 
                     for anchor in &anchors {
                         validate_artifact_anchor(&ws_db, tx, anchor)?;
-                        if let Some(task_id) = task_id.as_deref() {
-                            let MessageAnchor::Artifact { artifact_id, .. } = anchor;
-                            link_task_artifact_in_tx(tx, task_id, artifact_id, TaskArtifactRelation::Consumed, now)?;
+                        if let Some(task_id) = task_id.as_deref()
+                            && let MessageAnchor::Artifact { artifact_id, .. } = anchor
+                        {
+                            link_task_artifact_in_tx(
+                                tx,
+                                task_id,
+                                artifact_id,
+                                TaskArtifactRelation::Consumed,
+                                now,
+                            )?;
                         }
                     }
 
@@ -2594,6 +2598,7 @@ impl Orchestrator {
                 provider: dispatch.driver.as_str().into(),
                 workspace_id: dispatch.workspace_id.clone(),
                 profile_id: None,
+                pull_request_id: dispatch.pull_request_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: dispatch.conversation_kind.clone(),
                 task_id: dispatch.task_id.clone(),
@@ -7581,9 +7586,61 @@ fn admit_conversation_locked(
 
     let ws_dir = ws_db.workspace_dir().to_path_buf();
 
-    // Non-task conversation (`workspace_chat`): read-only at `<workspace>/repos`.
+    // Non-task conversation (`workspace_chat` or `pr_review`): read-only, zero write locks.
     let Some(task_id) = candidate.task_id.clone() else {
-        let cwd = ws_dir.join("repos");
+        let (cwd, pr_instructions) = if candidate.conversation_kind == "pr_review" {
+            let pr_id = candidate
+                .pull_request_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    HostError::FailedPrecondition(
+                        "pr_review conversation is missing pull_request_id".to_owned(),
+                    )
+                })?;
+            let (pr, repo_name) = ws_db.with_conn(|conn| {
+                let pr = crate::pull_requests::find_pr_by_id(conn, workspace_id, pr_id)?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!("pull request '{pr_id}' was not found"))
+                    })?;
+                let repo_name: String = conn
+                    .query_row(
+                        "SELECT repo_name FROM workspace_repos WHERE workspace_repo_id = ?1",
+                        [&pr.workspace_repo_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| pr.repo_name.clone());
+                Ok((pr, repo_name))
+            })?;
+            let checkout_dir = crate::pull_requests::ensure_empty_pr_checkout_dir(
+                &ws_dir,
+                &repo_name,
+                pr.pr_number,
+            )?;
+            let instructions = format!(
+                "You are reviewing GitHub Pull Request #{num} in `{repo}`: \"{title}\" by @{author}.\n\
+                 - Pull Request ID: `{pr_id}`\n\
+                 - URL: {url}\n\
+                 - Base: `{base_ref}` ({base_oid}) <- Head: `{head_ref}` ({head_oid})\n\
+                 - State: `{state}`\n\n\
+                 Use `read_pr_diff`, `read_pr_comments`, `draft_pr_comment`, and (when full repo context is needed) `materialize_pr_checkout`. \
+                 Never claim comments were posted to GitHub; `draft_pr_comment` only saves local drafts for user approval.",
+                num = pr.pr_number,
+                repo = repo_name,
+                title = pr.title,
+                author = pr.author,
+                url = pr.url,
+                base_ref = pr.base_ref,
+                base_oid = pr.base_oid,
+                head_ref = pr.head_ref,
+                head_oid = pr.head_oid,
+                state = pr.state,
+            );
+            (checkout_dir, Some(instructions))
+        } else {
+            (ws_dir.join("repos"), None)
+        };
         let canonical_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
         let attempt_id = format!("att-{}", Uuid::new_v4());
         let (resume_session, handoff) = ws_db.with_conn(|conn| {
@@ -7745,11 +7802,12 @@ fn admit_conversation_locked(
                     .to_owned(),
             )
         } else {
-            None
+            pr_instructions
         };
         return Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
             task_id: None,
+            pull_request_id: candidate.pull_request_id,
             conversation_id: conversation_id.to_owned(),
             conversation_kind: candidate.conversation_kind,
             request_id: candidate.request_id,
@@ -8015,6 +8073,7 @@ fn admit_conversation_locked(
                 Ok(Some(PreparedDispatch {
                     workspace_id: workspace_id.to_owned(),
                     task_id: Some(task_id.clone()),
+                    pull_request_id: None,
                     conversation_id: conversation_id.to_owned(),
                     conversation_kind: candidate.conversation_kind,
                     request_id: candidate.request_id,
@@ -8435,6 +8494,7 @@ fn admit_conversation_locked(
         Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
             task_id: Some(task_id.clone()),
+            pull_request_id: None,
             conversation_id: conversation_id.to_owned(),
             conversation_kind: candidate.conversation_kind,
             request_id: candidate.request_id,
@@ -8943,6 +9003,7 @@ fn finalize_and_commit_attempt_settlement(
 struct AdmissionCandidate {
     conversation_kind: String,
     task_id: Option<String>,
+    pull_request_id: Option<String>,
     request_id: String,
     provider_instance_id: String,
     model: String,
@@ -8986,7 +9047,7 @@ fn load_admission_candidate(
     }
 
     conn.query_row(
-        "SELECT c.kind, c.task_id, wr.request_id, wr.provider_instance_id,
+        "SELECT c.kind, c.task_id, c.pull_request_id, wr.request_id, wr.provider_instance_id,
                 wr.model, wr.effort, wr.options_json, wr.target_repos_json, wr.prompt, wr.anchors_json
          FROM work_requests wr
          JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -8995,17 +9056,18 @@ fn load_admission_candidate(
          LIMIT 1",
         params![conversation_id],
         |row| {
-            let target_json: String = row.get(7)?;
+            let target_json: String = row.get(8)?;
             Ok(AdmissionCandidate {
                 conversation_kind: row.get(0)?,
                 task_id: row.get(1)?,
-                request_id: row.get(2)?,
-                provider_instance_id: row.get(3)?,
-                model: row.get(4)?,
-                effort: row.get(5)?,
-                options_json: row.get(6)?,
+                pull_request_id: row.get(2)?,
+                request_id: row.get(3)?,
+                provider_instance_id: row.get(4)?,
+                model: row.get(5)?,
+                effort: row.get(6)?,
+                options_json: row.get(7)?,
                 target_repos: serde_json::from_str(&target_json).unwrap_or_default(),
-                prompt: prompt_with_artifact_anchors(row.get(8)?, &row.get::<_, String>(9)?),
+                prompt: prompt_with_artifact_anchors(row.get(9)?, &row.get::<_, String>(10)?),
             })
         },
     )

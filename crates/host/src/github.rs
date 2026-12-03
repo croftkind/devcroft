@@ -88,6 +88,12 @@ impl GitHubCli {
         Ok(cmd)
     }
 
+    pub async fn write_command(&self, cwd: &Path, args: &[&str]) -> Result<Command, HostError> {
+        let mut cmd = self.read_command(cwd, args).await?;
+        cmd.stdin(Stdio::piped());
+        Ok(cmd)
+    }
+
     fn command(&self, cwd: &Path, args: &[&str]) -> Result<Command, HostError> {
         let argv = self.argv(args)?;
         let mut cmd = Command::new(&argv[0]);

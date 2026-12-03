@@ -1061,25 +1061,41 @@ fn append_item_event(
 pub fn resolve_for_workspace_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
-) -> Result<Option<EventEnvelope>, HostError> {
+) -> Result<Vec<EventEnvelope>, HostError> {
     let now = now_ms();
-    let updated = tx.execute(
+    let agent_sources = serde_json::to_string(AGENT_SOURCES)?;
+    let mut events = Vec::new();
+    let agent_updated = tx.execute(
         "UPDATE inbox_items
          SET resolved_at_ms = ?1, updated_at_ms = ?1
          WHERE workspace_id = ?2 AND resolved_at_ms IS NULL
            AND source_kind IN (SELECT value FROM json_each(?3))",
-        params![now, workspace_id, serde_json::to_string(AGENT_SOURCES)?],
+        params![now, workspace_id, agent_sources],
     )?;
-    if updated > 0 {
-        Ok(Some(append_stream_event(
+    if agent_updated > 0 {
+        events.push(append_stream_event(
             tx,
             AGENT_INBOX_SCOPE,
             "inbox_workspace_resolved",
-            &json!({ "workspace_id": workspace_id, "count": updated }),
-        )?))
-    } else {
-        Ok(None)
+            &json!({ "workspace_id": workspace_id, "count": agent_updated }),
+        )?);
     }
+    let global_updated = tx.execute(
+        "UPDATE inbox_items
+         SET resolved_at_ms = ?1, updated_at_ms = ?1
+         WHERE workspace_id = ?2 AND resolved_at_ms IS NULL
+           AND source_kind NOT IN (SELECT value FROM json_each(?3))",
+        params![now, workspace_id, agent_sources],
+    )?;
+    if global_updated > 0 {
+        events.push(append_stream_event(
+            tx,
+            GLOBAL_INBOX_SCOPE,
+            "inbox_workspace_resolved",
+            &json!({ "workspace_id": workspace_id, "count": global_updated }),
+        )?);
+    }
+    Ok(events)
 }
 
 pub fn resolve_for_task_in_tx(

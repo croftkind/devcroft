@@ -101,10 +101,17 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         );
+        let pull_requests = Arc::new(devcroft_next_host::pull_requests::PullRequestManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&inbox),
+            Arc::clone(&events),
+        ));
         let mcp = McpServer::new(
             Arc::clone(&workspaces),
             Arc::clone(&content),
             devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+            Arc::clone(&pull_requests),
         );
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
@@ -5742,6 +5749,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         provider: "scripted".to_owned(),
         workspace_id: workspace_id.clone(),
         profile_id: None,
+        pull_request_id: None,
         conversation_id: conversation_id.clone(),
         conversation_kind: "task_main".to_owned(),
         task_id: Some(task_id.clone()),
@@ -6278,6 +6286,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
             provider: "scripted".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: None,
+            pull_request_id: None,
             conversation_id: existing_task.main_conversation_id.clone(),
             conversation_kind: "task_main".to_owned(),
             task_id: Some(existing_task_id.clone()),
@@ -8441,6 +8450,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 profile_id: None,
+                pull_request_id: None,
                 conversation_id: chat_id.clone(),
                 conversation_kind: "workspace_chat".to_owned(),
                 task_id: None,
@@ -12009,6 +12019,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 profile_id: None,
+                pull_request_id: None,
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
                 task_id: Some(task_id.clone()),
@@ -12091,6 +12102,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
                 profile_id: None,
+                pull_request_id: None,
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
                 task_id: Some(task_id.clone()),
@@ -16109,6 +16121,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
         provider: "scripted".into(),
         workspace_id: "ws-wiki".into(),
         profile_id: None,
+        pull_request_id: None,
         task_id: Some("task-wiki".into()),
         conversation_id: "conv-wiki".into(),
         conversation_kind: "task_review".into(),
@@ -16624,6 +16637,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             provider: "scripted".into(),
             workspace_id: String::new(),
             profile_id: Some(profile_id.clone()),
+            pull_request_id: None,
             conversation_id: conv_id.clone(),
             conversation_kind: "general".into(),
             task_id: None,

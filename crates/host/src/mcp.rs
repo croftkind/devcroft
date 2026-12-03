@@ -23,11 +23,13 @@ use crate::{
     content::ContentManager,
     error::HostError,
     orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
+    pull_requests::PullRequestManager,
     wiki::WikiManager,
     workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
 };
 
 mod artifacts;
+mod pull_requests;
 mod stdio;
 mod wiki;
 
@@ -46,6 +48,7 @@ pub struct McpAttemptContext {
     pub provider: String,
     pub workspace_id: String,
     pub profile_id: Option<String>,
+    pub pull_request_id: Option<String>,
     pub conversation_id: String,
     pub conversation_kind: String,
     pub task_id: Option<String>,
@@ -190,6 +193,7 @@ pub struct McpServer {
     workspaces: Arc<WorkspaceManager>,
     content: Arc<ContentManager>,
     wiki: Arc<WikiManager>,
+    pull_requests: Arc<PullRequestManager>,
     orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
@@ -202,11 +206,13 @@ impl McpServer {
         workspaces: Arc<WorkspaceManager>,
         content: Arc<ContentManager>,
         wiki: Arc<WikiManager>,
+        pull_requests: Arc<PullRequestManager>,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
             content,
             wiki,
+            pull_requests,
             orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
@@ -606,6 +612,7 @@ impl McpServer {
                         provider: String::new(),
                         workspace_id,
                         profile_id: None,
+                        pull_request_id: None,
                         conversation_id,
                         conversation_kind,
                         task_id,
@@ -838,6 +845,7 @@ impl McpServer {
                 let workspaces = Arc::clone(&self.workspaces);
                 let content = Arc::clone(&self.content);
                 let wiki = Arc::clone(&self.wiki);
+                let pull_requests_mgr = Arc::clone(&self.pull_requests);
                 let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
                 let tool_name_owned = tool_name.to_owned();
@@ -845,7 +853,32 @@ impl McpServer {
                     .test_hooks()
                     .and_then(|h| h.before_tool_execute.clone());
 
-                let call_res = if tool_name == "start_review" {
+                let call_res = if matches!(
+                    tool_name,
+                    pull_requests::READ_DIFF
+                        | pull_requests::READ_COMMENTS
+                        | pull_requests::DRAFT_COMMENT
+                        | pull_requests::MATERIALIZE_CHECKOUT
+                ) {
+                    let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+                    if let Some(hook) = hook {
+                        let att_for_hook = ctx.attempt_id.clone();
+                        let name_for_hook = tool_name_owned.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            hook(&att_for_hook, &name_for_hook);
+                        })
+                        .await;
+                    }
+                    let res = pull_requests::execute(
+                        &pull_requests_mgr,
+                        &ctx,
+                        &tool_name_owned,
+                        &arguments,
+                        shared_command_id,
+                    )
+                    .await;
+                    Ok(res)
+                } else if tool_name == "start_review" {
                     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
                     if let Some(hook) = hook {
                         let att_for_hook = ctx.attempt_id.clone();
@@ -1045,7 +1078,17 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact",
             "read_artifact_asset",
         ],
-        "general" | "pr_review" => tools![],
+        "pr_review" => tools![
+            "read_pr_diff",
+            "read_pr_comments",
+            "draft_pr_comment",
+            "materialize_pr_checkout",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "publish_artifact",
+        ],
+        "general" => tools![],
         _ => &[],
     }
 }
@@ -1055,7 +1098,10 @@ fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool {
 }
 
 fn requires_attempt(name: &str) -> bool {
-    matches!(name, "publish_artifact" | wiki::UPSERT | wiki::DELETE)
+    matches!(
+        name,
+        "publish_artifact" | wiki::UPSERT | wiki::DELETE | pull_requests::DRAFT_COMMENT
+    )
 }
 
 fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) -> Vec<Value> {
@@ -1069,6 +1115,10 @@ fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) ->
 fn tool_schema(name: &str) -> Value {
     match name {
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
+        pull_requests::READ_DIFF
+        | pull_requests::READ_COMMENTS
+        | pull_requests::DRAFT_COMMENT
+        | pull_requests::MATERIALIZE_CHECKOUT => pull_requests::tool_schema(name),
         "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
             artifacts::tool_schema(name)
         }

@@ -217,6 +217,12 @@ message PullRequestRecord {
   int64 synced_at_ms = 15;
   string url = 16;
   string refresh_error = 17;
+  string body = 18;
+  bool is_draft = 19;
+  string review_decision = 20;
+  bool participating = 21;
+  string repo_name = 22;
+  int64 updated_at_ms = 23;
 }
 
 message PrDraftCommentRecord {
@@ -231,6 +237,11 @@ message PrDraftCommentRecord {
   string body = 9;
   string status = 10;
   int64 created_at_ms = 11;
+  string submit_command_id = 12;
+  string github_comment_id = 13;
+  string github_review_id = 14;
+  string submit_error = 15;
+  int64 updated_at_ms = 16;
 }
 
 message ListPullRequestsRequest {
@@ -238,10 +249,85 @@ message ListPullRequestsRequest {
   string state = 2;
   bool watched_only = 3;
   string task_id = 4;
+  string author = 5;
+  bool participating_only = 6;
+  string workspace_repo_id = 7;
 }
 
 message ListPullRequestsResponse {
   repeated PullRequestRecord pull_requests = 1;
+}
+
+message GetPullRequestRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+}
+
+message GetPullRequestDiffRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+}
+
+message PrDiffFile {
+  string path = 1;
+  string old_path = 2;
+  string status = 3;
+  int32 additions = 4;
+  int32 deletions = 5;
+  string patch = 6;
+}
+
+message GetPullRequestDiffResponse {
+  string pull_request_id = 1;
+  string base_oid = 2;
+  string head_oid = 3;
+  string diff_text = 4;
+  repeated PrDiffFile files = 5;
+}
+
+message ListPullRequestCommentsRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+}
+
+message PrGitHubComment {
+  string comment_id = 1;
+  string review_id = 2;
+  string thread_id = 3;
+  string author = 4;
+  string kind = 5;
+  string state = 6;
+  string file_path = 7;
+  int32 line = 8;
+  string side = 9;
+  string body = 10;
+  int64 created_at_ms = 11;
+  string url = 12;
+  bool outdated = 13;
+  bool resolved = 14;
+}
+
+message ListPullRequestCommentsResponse {
+  repeated PrGitHubComment comments = 1;
+}
+
+message DiscardPrDraftCommentRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string pull_request_id = 3;
+  string draft_id = 4;
+}
+
+message MaterializePrCheckoutRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string pull_request_id = 3;
+}
+
+message MaterializePrCheckoutResponse {
+  string checkout_path = 1;
+  string head_oid = 2;
+  bool already_materialized = 3;
 }
 
 message SyncPullRequestsRequest {
@@ -314,10 +400,13 @@ message SubmitPrReviewRequest {
   repeated string draft_ids = 4;
   string event = 5;
   string body = 6;
+  string mode = 7;
 }
 
 message SubmitPrReviewResponse {
   repeated PrDraftCommentRecord drafts = 1;
+  string github_review_id = 2;
+  bool deduplicated = 3;
 }
 
 service WorkspaceContentService {
@@ -333,11 +422,16 @@ service WorkspaceContentService {
   rpc ArchiveArtifact(ArchiveArtifactRequest) returns (ArtifactRecord);
   rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
   rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
+  rpc GetPullRequest(GetPullRequestRequest) returns (PullRequestRecord);
+  rpc GetPullRequestDiff(GetPullRequestDiffRequest) returns (GetPullRequestDiffResponse);
+  rpc ListPullRequestComments(ListPullRequestCommentsRequest) returns (ListPullRequestCommentsResponse);
   rpc SyncPullRequests(SyncPullRequestsRequest) returns (SyncPullRequestsResponse);
   rpc LinkTaskPullRequest(LinkTaskPullRequestRequest) returns (LinkTaskPullRequestResponse);
   rpc UnlinkTaskPullRequest(UnlinkTaskPullRequestRequest) returns (UnlinkTaskPullRequestResponse);
   rpc SetPullRequestWatched(SetPullRequestWatchedRequest) returns (PullRequestRecord);
   rpc ListPrDraftComments(ListPrDraftCommentsRequest) returns (ListPrDraftCommentsResponse);
   rpc UpsertPrDraftComment(UpsertPrDraftCommentRequest) returns (PrDraftCommentRecord);
+  rpc DiscardPrDraftComment(DiscardPrDraftCommentRequest) returns (PrDraftCommentRecord);
+  rpc MaterializePrCheckout(MaterializePrCheckoutRequest) returns (MaterializePrCheckoutResponse);
   rpc SubmitPrReview(SubmitPrReviewRequest) returns (SubmitPrReviewResponse);
 }

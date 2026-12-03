@@ -116,7 +116,10 @@ pub(super) fn execute(
     args: &Value,
     command_id: String,
 ) -> Result<Value, HostError> {
-    let task_id = if ctx.conversation_kind == "workspace_chat" {
+    let task_id = if matches!(
+        ctx.conversation_kind.as_str(),
+        "workspace_chat" | "pr_review"
+    ) {
         None
     } else {
         Some(
