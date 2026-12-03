@@ -3,7 +3,6 @@ import {
   ThreadHost,
   type EventEnvelopeDto,
   type EventSubscription,
-  type FileEntryDto,
   type RepoDiffDto,
 } from "devcroft-next/native";
 
@@ -332,28 +331,6 @@ export function parseUnifiedPatch(repoDiff: RepoDiffDto): ParsedDiffFile[] {
   }
 
   return parsed;
-}
-
-export type GroupedFileFolder = {
-  folder: string;
-  files: { path: string; name: string; sizeBytes: number }[];
-};
-
-export function groupFileEntries(entries: FileEntryDto[]): GroupedFileFolder[] {
-  const groups = new Map<string, { path: string; name: string; sizeBytes: number }[]>();
-  for (const entry of entries) {
-    if (entry.isDir) continue;
-    const idx = entry.relPath.lastIndexOf("/");
-    const folder = idx >= 0 ? entry.relPath.slice(0, idx) : ".";
-    const name = idx >= 0 ? entry.relPath.slice(idx + 1) : entry.relPath;
-    const list = groups.get(folder);
-    const item = { path: entry.relPath, name, sizeBytes: entry.sizeBytes };
-    if (list) list.push(item);
-    else groups.set(folder, [item]);
-  }
-  return [...groups.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([folder, files]) => ({ folder, files }));
 }
 
 export type RepoClonePhase = "queued" | "cloning" | "completed" | "failed";

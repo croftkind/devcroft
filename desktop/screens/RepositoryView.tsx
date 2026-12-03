@@ -1,8 +1,9 @@
-import { Scroll, Text, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, Text, View, cleanup, computed, effect, keymap, windowSize } from "nsh";
 import { Button, DiffView, Editor } from "nsh/base";
 import type { WorkspaceRepoDto } from "devcroft-next/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
-import { groupFileEntries } from "./hostUtils";
+import { EditorFileList } from "./EditorFileList";
+import { createFolderExpansion } from "./FileTree";
 import { Icon, StatusDot } from "./workspaceUI";
 
 export function RepositoryView(props: {
@@ -11,13 +12,13 @@ export function RepositoryView(props: {
   store: EditorStore;
   onDirtyChange?: (dirty: boolean, save: () => void) => void;
 }) {
-  const collapsedFolders = signal(new Set<string>());
   const targetRepoId = computed(() => props.repo?.workspaceRepoId ?? "");
   const targetDisplayName = computed(() => props.repo?.repoName ?? "Workspace Root");
 
   const activeRepoKey = computed(() =>
     repoKeyFor("workspace_root", props.workspaceId, "", targetRepoId()),
   );
+  const folderExpansion = createFolderExpansion(activeRepoKey);
 
   effect(() => {
     const key = activeRepoKey();
@@ -27,7 +28,6 @@ export function RepositoryView(props: {
   });
 
   const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
-  const folderGroups = computed(() => groupFileEntries(fileListState()?.entries ?? []));
   const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
   const activePath = computed(() => {
     const saved = props.store.activeTabByRepo()[activeRepoKey()];
@@ -62,21 +62,13 @@ export function RepositoryView(props: {
 
   cleanup(keymap.bind("mod+s", () => saveActive(), { when: "always", overFocused: true }));
 
-  const toggleFolder = (folder: string) =>
-    collapsedFolders.update((prev) => {
-      const key = `${activeRepoKey()}/${folder}`;
-      const next = new Set(prev);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-
   const showExplorer = computed(() => windowSize().width >= 720);
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
     <View accessibilityLabel="Repository editor" class="min-h-0 min-w-0 flex-1 flex-row bg-[#0b0b0e]">
       {() => showExplorer() && (
-        <View accessibilityLabel="Repository explorer" class="w-[224px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
+        <View accessibilityLabel="Repository explorer" class="w-[252px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
           <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
             <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
             <Text class="font-mono text-[10px] text-[#6d6d7b]">
@@ -84,57 +76,17 @@ export function RepositoryView(props: {
             </Text>
           </View>
 
-          <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-1.5 pb-2">
-            {() => {
-              const state = fileListState();
-              if (state?.error) return <Text class="px-2 py-2 text-[11px] text-[#f09a9e]">{state.error}</Text>;
-              if (state?.loading && folderGroups().length === 0) {
-                return <Text class="px-2 py-2 text-[11px] text-[#7c7c8a]">Loading files…</Text>;
-              }
-              if (folderGroups().length === 0) {
-                return <Text class="px-2 py-2 text-[11px] text-[#7c7c8a]">No files found.</Text>;
-              }
-              return folderGroups().map(({ folder, files }) => {
-                const folderKey = `${activeRepoKey()}/${folder}`;
-                const open = () => !collapsedFolders().has(folderKey);
-                return (
-                  <View class="gap-0.5">
-                    <View
-                      role="button"
-                      accessibilityLabel={`Repo folder ${folder}`}
-                      accessibilityState={{ expanded: open() }}
-                      onPress={() => toggleFolder(folder)}
-                      class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#17171e]"
-                    >
-                      <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
-                      <Icon name="folder" size={12} color="#7c7c8b" />
-                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#8d8d9c]">{folder}</Text>
-                    </View>
-                    {open() && files.map((file) => {
-                      const selected = () => activePath() === file.path;
-                      const bKey = bufferKeyFor("workspace_root", props.workspaceId, "", targetRepoId(), file.path);
-                      const buf = () => props.store.buffers()[bKey];
-                      const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
-                      return (
-                        <Button
-                          accessibilityLabel={`Open repo file ${file.name}`}
-                          selected={selected()}
-                          onPress={() => props.store.openFile("workspace_root", props.workspaceId, "", targetRepoId(), file.path)}
-                          class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent pl-5 pr-2 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31]"
-                        >
-                          <Icon name="file" size={12} color={selected() ? "#7da5f8" : "#6e6e7c"} />
-                          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
-                            {file.name}
-                          </Text>
-                          {dirty() && <StatusDot color="#e9b343" />}
-                        </Button>
-                      );
-                    })}
-                  </View>
-                );
-              });
+          <EditorFileList
+            state={fileListState()}
+            expansion={folderExpansion}
+            repository
+            activePath={activePath()}
+            isDirty={(path) => {
+              const buffer = props.store.buffers()[bufferKeyFor("workspace_root", props.workspaceId, "", targetRepoId(), path)];
+              return !!buffer && buffer.content !== buffer.savedContent;
             }}
-          </Scroll>
+            onOpen={(path) => props.store.openFile("workspace_root", props.workspaceId, "", targetRepoId(), path)}
+          />
         </View>
       )}
 

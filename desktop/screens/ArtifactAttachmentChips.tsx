@@ -15,20 +15,21 @@ export function ArtifactAttachmentChips(props: {
           const baseName = anchor.file_path.split("/").pop() || anchor.file_path;
           const rangeLabel = formatPrDiffRange(anchor);
           return (
-            <View class="max-w-full flex-row items-center rounded-lg border border-[#344956] bg-[#16232b]">
+            <View class="max-w-full flex-row items-center rounded-md border border-[#344463] bg-[#171b25]">
               <Button
                 accessibilityLabel={`Open PR diff selection ${anchor.file_path} ${rangeLabel}`}
-                class="min-w-0 max-w-[320px] flex-row items-center gap-1.5 px-2 py-1 hover:bg-[#1f323d]"
+                class="min-w-0 max-w-[330px] shrink flex-row items-center gap-1 px-1.5 py-0.5 hover:bg-[#242c3e]"
                 onPress={() => props.onOpen(anchor)}
               >
-                <Icon name="branch" size={11} color="#68c2a3" />
-                <Text class="shrink-0 font-mono text-[10px] text-[#8ad9bc]">{baseName} {rangeLabel}</Text>
-                {!!anchor.quote && (
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#d6ebe3]">{anchor.quote}</Text>
+                <Icon name="code" size={11} color="#9bb8f5" />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10px] text-[#9bb8f5]">{baseName}</Text>
+                <Text class="shrink-0 font-mono text-[10px] text-[#9bb8f5]">{rangeLabel}</Text>
+                {!props.onRemove && !!anchor.quote && (
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#cdd6ea]">{anchor.quote}</Text>
                 )}
               </Button>
               {props.onRemove && (
-                <IconButton label="Remove PR diff selection" icon="close" size={11} onPress={() => props.onRemove?.(anchor)} />
+                <IconButton label="Remove PR diff selection" icon="close" size={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
               )}
             </View>
           );

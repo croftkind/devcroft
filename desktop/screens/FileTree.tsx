@@ -1,0 +1,94 @@
+import { Text, View, signal } from "nsh";
+import type { JSX } from "nsh/jsx-runtime";
+import { Icon } from "./workspaceUI";
+
+type Branch<T> = {
+  folders: Folder<T>[];
+  files: { name: string; file: T }[];
+};
+
+type Folder<T> = Branch<T> & { name: string; path: string };
+
+export function buildFileTree<T>(files: readonly T[], pathFor: (file: T) => string): Branch<T> {
+  const root: Branch<T> = { folders: [], files: [] };
+  const foldersByPath = new Map<string, Folder<T>>();
+
+  for (const file of files) {
+    const segments = pathFor(file).split("/");
+    const name = segments.pop()!;
+    let parent = root;
+    let path = "";
+    for (const segment of segments) {
+      path = path ? `${path}/${segment}` : segment;
+      let folder = foldersByPath.get(path);
+      if (!folder) {
+        folder = { name: segment, path, folders: [], files: [] };
+        foldersByPath.set(path, folder);
+        parent.folders.push(folder);
+      }
+      parent = folder;
+    }
+    parent.files.push({ name, file });
+  }
+
+  const compareNames = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+  for (const branch of [root, ...foldersByPath.values()]) {
+    branch.folders.sort(compareNames);
+    branch.files.sort(compareNames);
+  }
+  return root;
+}
+
+export function createFolderExpansion(scope: () => string) {
+  const collapsed = signal(new Set<string>());
+  const keyFor = (path: string) => JSON.stringify([scope(), path]);
+  return {
+    isOpen: (path: string) => !collapsed().has(keyFor(path)),
+    toggle(path: string) {
+      const key = keyFor(path);
+      collapsed.update((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      });
+    },
+  };
+}
+
+export type FolderExpansion = ReturnType<typeof createFolderExpansion>;
+
+export function FileTree<T>(props: {
+  branch: Branch<T>;
+  expansion: FolderExpansion;
+  folderLabel: string;
+  renderFile: (file: T, name: string) => JSX.Element;
+}) {
+  return (
+    <View class="min-w-0 gap-0.5">
+      {props.branch.folders.map((folder) => {
+        const open = () => props.expansion.isOpen(folder.path);
+        return (
+          <View class="min-w-0 gap-0.5">
+            <View
+              role="button"
+              accessibilityLabel={`${props.folderLabel} ${folder.path}`}
+              accessibilityState={{ expanded: open() }}
+              onPress={() => props.expansion.toggle(folder.path)}
+              class="h-7 min-w-0 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#17171e]"
+            >
+              <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
+              <Icon name="folder" size={12} color="#858591" />
+              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#a2a2ae]">{folder.name}</Text>
+            </View>
+            {() => open() && (
+              <View class="ml-2 min-w-0 border-l border-[#24242a] pl-0.5">
+                <FileTree branch={folder} expansion={props.expansion} folderLabel={props.folderLabel} renderFile={props.renderFile} />
+              </View>
+            )}
+          </View>
+        );
+      })}
+      {props.branch.files.map(({ file, name }) => props.renderFile(file, name))}
+    </View>
+  );
+}

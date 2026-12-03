@@ -841,6 +841,9 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
+  emptyState?: JSX.Element;
+  composerActions?: JSX.Element;
+  composerFocusRequest?: number;
   instances: ProviderInstanceDto[];
   selection: ThreadModelSelection;
   draft: string;
@@ -900,10 +903,13 @@ export function WorkspaceConversation(props: {
     loadingHistory.set(false);
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
-    if (untracked(() => (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
+    if (untracked(() => !props.emptyState && (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
   });
   effect(() => {
     if (props.inboxFocus) followingLatest = false;
+  });
+  effect(() => {
+    if (props.composerFocusRequest) input?.focus();
   });
 
   const loadEarlier = async () => {
@@ -949,12 +955,14 @@ export function WorkspaceConversation(props: {
   });
   const isTaskChild = () => kind() === "task_child";
   const isTaskReview = () => kind() === "task_review";
+  const isPrReview = () => kind() === "pr_review";
   const activeAttempt = computed(() =>
     [...(props.snapshot?.attempts ?? [])]
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
   const showLiveResponse = computed(() => !!activeAttempt() || !!props.streamingText);
+  const showEmptyState = computed(() => !!props.emptyState && transcript().length === 0 && !showLiveResponse());
   const activeRunStatus = () => {
     switch (activeAttempt()?.status) {
       case "dispatching": return "Starting…";
@@ -1061,6 +1069,7 @@ export function WorkspaceConversation(props: {
   };
 
   const composerPlaceholder = () => {
+    if (isPrReview()) return "Ask about this PR…";
     if (isGeneralChat()) {
       return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
     }
@@ -1269,13 +1278,15 @@ export function WorkspaceConversation(props: {
         accessibilityLabel="Conversation messages"
         class="min-h-0 flex-1"
         scrollbar={false}
+        contentClass={showEmptyState() ? "grow items-center justify-center p-3" : undefined}
         onScroll={({ offset, contentSize, size }) => {
           scrollOffset = offset.y;
           followingLatest = contentSize.height - offset.y - size.height <= 32;
         }}
       >
+        {showEmptyState() && props.emptyState}
         <View
-          class={`${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 pt-1`}
+          class={showEmptyState() ? "hidden" : `${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 pt-1`}
           onLayout={({ bounds: { size: { height } } }) => {
             transcriptHeight = height;
             if (historyPosition && firstSeq() < historyPosition.firstSeq) {
@@ -1353,7 +1364,7 @@ export function WorkspaceConversation(props: {
               );
             }}
           </Each>
-          {transcript().length === 0 && (
+          {transcript().length === 0 && !props.emptyState && (
             <Text class="py-5 text-[13px] text-[#9696a1]">
               {isGeneralChat()
                 ? "Start a general chat with full host access (no workspace repository context; actions require approval)."
@@ -1435,6 +1446,7 @@ export function WorkspaceConversation(props: {
         {props.actionError ? (
           <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError}</Text>
         ) : null}
+        {props.composerActions}
         <View testID="conversation-composer" class="gap-1.5 rounded-2xl border border-[#2a2a33] bg-[#141418] px-3.5 pb-2.5 pt-2.5">
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips

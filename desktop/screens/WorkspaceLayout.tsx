@@ -523,6 +523,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const currentGlobalDestination = computed(() => globalDestinations.find(({ id }) => id === page()));
   const workspacePage = computed(() => !currentGlobalDestination() || page() === "threads");
   const usesSidebar = computed(() => workspacePage() || page() === "settings");
+  const prSurface = computed(() => page() === "pull-requests" && !!activeWorkspace());
   const sidebarOpen = computed(() => usesSidebar()
     && (sidebarOverride() ?? (sidebarDocked() && !taskSurfaceOpen() && !onboardingActive())));
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
@@ -1157,6 +1158,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       prTarget.set({ pullRequestId, nonce: ++prTargetNonce });
       headerDialog.set(undefined);
       page.set("pull-requests");
+      if (!sidebarDocked()) sidebarOverride.set(false);
     });
   };
 
@@ -2135,6 +2137,73 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
+  const WorkspaceSidebarHeader = () => (
+    <WorkspaceSwitcher
+      workspace={activeWorkspace()?.summary ?? null}
+      workspaces={workspaces()}
+      profiles={profiles()}
+      onSelect={(id) => void openWorkspace(id)}
+      onNew={() => createWorkspaceOpen.set(true)}
+    />
+  );
+
+  const WorkspaceSidebarFooter = () => (
+    <View class="shrink-0 gap-1 border-t border-[#242428] bg-[#111115] p-2">
+      {activeWorkspace() && (
+        <Menu
+          placement="top"
+          open={newMenuOpen()}
+          onOpenChange={({ open }) => newMenuOpen.set(open)}
+          offset={6}
+          popupClass={`${workspaceSurfaceClass} w-[242px] gap-1 rounded-xl p-1.5 shadow-lg`}
+          trigger={
+            <View role="button" accessibilityLabel="New conversation" class="h-[31px] flex-row items-center gap-2 rounded-[9px] border border-[#33333a] bg-[#19191f] px-2.5 hover:bg-[#222229]">
+              <View class="h-4 w-4 items-center justify-center rounded bg-[#303038]"><Icon name="plus" size={11} color="#dedee6" /></View>
+              <Text class="flex-1 text-[12px] font-semibold text-[#e5e5eb]">New</Text>
+              <Text class={shortcutClass}>⌘N</Text>
+              <Icon name="chevron" size={11} />
+            </View>
+          }
+        >
+          <Text class="px-2 py-1 text-[10px] font-semibold uppercase text-[#9696a1]">
+            New in {activeWorkspace()!.summary.name}
+          </Text>
+          <MenuItem
+            accessibilityLabel="New Task"
+            class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
+            onSelect={() => { newMenuOpen.set(false); createTaskOpen.set(true); }}
+          >
+            <Icon name="plus" color="#6dc39e" size={15} />
+            <View class="flex-1 gap-0.5">
+              <Text class="text-xs font-semibold text-[#ededf1]">New Task</Text>
+              <Text class="text-[10px] text-[#9696a1]">Isolated multi-repo checkouts</Text>
+            </View>
+            <Text class={shortcutClass}>T</Text>
+          </MenuItem>
+          <MenuItem
+            accessibilityLabel="New Workspace Chat"
+            class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
+            onSelect={() => void startNewWorkspaceChat()}
+          >
+            <Icon name="bubble" color="#7ea9f4" size={15} />
+            <View class="flex-1 gap-0.5">
+              <Text class="text-xs font-semibold text-[#ededf1]">New Workspace Chat</Text>
+              <Text class="text-[10px] text-[#9696a1]">Read-only workspace exploration</Text>
+            </View>
+            <Text class={shortcutClass}>C</Text>
+          </MenuItem>
+        </Menu>
+      )}
+      <View class="flex-row items-center justify-around">
+        <IconButton label="Threads" icon="bubble" size={14} selected={page() === "threads"} onPress={() => navigate("threads")} />
+        <IconButton label="Workspace Repositories" icon="folder" size={14} selected={page() === "repositories"} onPress={() => navigate("repositories")} />
+        {activeWorkspace() && <IconButton label="Workspace Artifacts" icon="layers" size={14} selected={page() === "artifacts"} onPress={() => navigate("artifacts")} />}
+        {activeWorkspace() && <IconButton label="Pull Requests" icon="branch" size={14} selected={page() === "pull-requests"} onPress={() => navigate("pull-requests")} />}
+        <IconButton label="Workspace Settings" icon="settings" size={14} selected={page() === "workspace-settings"} onPress={() => navigate("workspace-settings")} />
+      </View>
+    </View>
+  );
+
   return (
     <View class="min-h-0 flex-1 bg-[#0b0b0d]">
       <View
@@ -2220,7 +2289,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             ))}
           </View>
 
-          {() => sidebarOpen() && (
+          {() => sidebarOpen() && !prSurface() && (
             <View class={`w-[258px] shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] ${sidebarDocked() ? "" : "absolute bottom-0 left-[44px] top-10 z-10"}`}>
               {page() === "settings" ? (
                 <View class="flex-row items-center gap-2 px-3 py-3">
@@ -2228,13 +2297,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   <Text class="text-[13px] font-semibold text-[#efeff2]">Settings</Text>
                 </View>
               ) : (
-                <WorkspaceSwitcher
-                  workspace={activeWorkspace()?.summary ?? null}
-                  workspaces={workspaces()}
-                  profiles={profiles()}
-                  onSelect={(id) => void openWorkspace(id)}
-                  onNew={() => createWorkspaceOpen.set(true)}
-                />
+                <WorkspaceSidebarHeader />
               )}
 
               {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
@@ -2391,66 +2454,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               </Scroll>
 
               {page() !== "settings" && (
-                <View class="shrink-0 gap-1 border-t border-[#242428] bg-[#111115] p-2">
-                  {activeWorkspace() && (
-                    <Menu
-                      placement="top"
-                      open={newMenuOpen()}
-                      onOpenChange={({ open }) => newMenuOpen.set(open)}
-                      offset={6}
-                      popupClass={`${workspaceSurfaceClass} w-[242px] gap-1 rounded-xl p-1.5 shadow-lg`}
-                      trigger={
-                        <View role="button" accessibilityLabel="New conversation" class="h-[31px] flex-row items-center gap-2 rounded-[9px] border border-[#33333a] bg-[#19191f] px-2.5 hover:bg-[#222229]">
-                          <View class="h-4 w-4 items-center justify-center rounded bg-[#303038]"><Icon name="plus" size={11} color="#dedee6" /></View>
-                          <Text class="flex-1 text-[12px] font-semibold text-[#e5e5eb]">New</Text>
-                          <Text class={shortcutClass}>⌘N</Text>
-                          <Icon name="chevron" size={11} />
-                        </View>
-                      }
-                    >
-                      <Text class="px-2 py-1 text-[10px] font-semibold uppercase text-[#9696a1]">
-                        New in {activeWorkspace()!.summary.name}
-                      </Text>
-                      <MenuItem
-                        accessibilityLabel="New Task"
-                        class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-                        onSelect={() => { newMenuOpen.set(false); createTaskOpen.set(true); }}
-                      >
-                        <Icon name="plus" color="#6dc39e" size={15} />
-                        <View class="flex-1 gap-0.5">
-                          <Text class="text-xs font-semibold text-[#ededf1]">New Task</Text>
-                          <Text class="text-[10px] text-[#9696a1]">Isolated multi-repo checkouts</Text>
-                        </View>
-                        <Text class={shortcutClass}>T</Text>
-                      </MenuItem>
-                      <MenuItem
-                        accessibilityLabel="New Workspace Chat"
-                        class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-                        onSelect={() => void startNewWorkspaceChat()}
-                      >
-                        <Icon name="bubble" color="#7ea9f4" size={15} />
-                        <View class="flex-1 gap-0.5">
-                          <Text class="text-xs font-semibold text-[#ededf1]">New Workspace Chat</Text>
-                          <Text class="text-[10px] text-[#9696a1]">Read-only workspace exploration</Text>
-                        </View>
-                        <Text class={shortcutClass}>C</Text>
-                      </MenuItem>
-                    </Menu>
-                  )}
-                  <View class="flex-row items-center justify-around">
-                    <IconButton label="Threads" icon="bubble" size={14} selected={page() === "threads"} onPress={() => navigate("threads")} />
-                    <IconButton label="Workspace Repositories" icon="folder" size={14} selected={page() === "repositories"} onPress={() => navigate("repositories")} />
-                    {activeWorkspace() && <IconButton label="Workspace Artifacts" icon="layers" size={14} selected={page() === "artifacts"} onPress={() => navigate("artifacts")} />}
-                    {activeWorkspace() && <IconButton label="Pull Requests" icon="branch" size={14} selected={page() === "pull-requests"} onPress={() => navigate("pull-requests")} />}
-                    <IconButton label="Workspace Settings" icon="settings" size={14} selected={page() === "workspace-settings"} onPress={() => navigate("workspace-settings")} />
-                  </View>
-                </View>
+                <WorkspaceSidebarFooter />
               )}
             </View>
           )}
 
           <View class="min-h-0 min-w-0 flex-1">
-            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3">
+            <View class={prSurface() ? "hidden" : "h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3"}>
               {() => {
                 const ws = activeWorkspace();
                 if (page() === "artifacts" && ws) {
@@ -2768,8 +2778,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     );
                   }
                   if (destination === "pull-requests") {
-                    const ws = activeWorkspace();
-                    if (!ws) {
+                    // Keep the review mounted when workspace events replace its snapshot.
+                    if (!prSurface()) {
                       return (
                         <View class="flex-1 items-center justify-center p-6">
                           <Text class="text-[13px] text-[#a3a3b0]">Select a workspace to review pull requests.</Text>
@@ -2778,11 +2788,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     }
                     return (
                       <PullRequestView
-                        workspace={ws}
+                        workspace={activeWorkspace()!}
                         instances={activeProfile()?.providerInstances ?? []}
                         target={prTarget()}
+                        width={windowSize().width}
+                        sidebarOpen={sidebarOpen()}
+                        sidebarHeader={<WorkspaceSidebarHeader />}
+                        sidebarFooter={<WorkspaceSidebarFooter />}
+                        onSidebarOpen={(open) => sidebarOverride.set(open)}
                         onOpenWiki={openWikiEntry}
-                        onOpenArtifactRevision={(id, rev) => openArtifact(ws.summary.workspaceId, id, rev)}
+                        onOpenArtifactRevision={(id, rev) => {
+                          const workspaceId = activeWorkspace()?.summary.workspaceId;
+                          if (workspaceId) openArtifact(workspaceId, id, rev);
+                        }}
                       />
                     );
                   }

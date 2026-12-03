@@ -1698,6 +1698,7 @@ test("renders uncertain attempt resolution banner and releases locks via Resolve
 
 test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows saving unlocked repo", async () => {
   const state = createFixtureState();
+  state.files["task_repo:task-1:repo-api:src/generated/schema.rs"] = { content: "", sha: "sha-schema" };
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
@@ -1709,6 +1710,16 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
   await app.press("label:Editor");
   await app.waitFor("label:Task editor");
   await app.waitFor("label:Write lock warning");
+  await app.waitFor("label:Open file schema.rs");
+  await app.press("label:Folder src/generated");
+  await app.waitUntil(() => !app.shows("label:Open file schema.rs"));
+  expect(app.shows("label:Open file limiter.rs")).toBe(true);
+  await app.press("label:Folder src");
+  await app.waitUntil(() => !app.shows("label:Folder src/generated"));
+  await app.press("label:Folder src");
+  expect(app.shows("label:Open file schema.rs")).toBe(false);
+  await app.press("label:Folder src/generated");
+  await app.waitFor("label:Open file schema.rs");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
   await app.waitFor("Read-only (Agent Lock)");
@@ -2381,6 +2392,8 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.press("label:Workspace Repositories");
   await app.press("label:api");
   await app.waitFor("label:Open repo file README.md");
+  await app.press("label:Repo folder src");
+  await app.waitUntil(() => !app.shows("label:Open repo file limiter.rs"));
   await app.press("label:Open repo file README.md");
   await app.waitFor("Workspace Root");
 
@@ -4869,7 +4882,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests");
-  await app.waitFor("Sync PRs");
+  await app.waitFor("label:Sync pull requests");
   await app.press("label:General Chats");
   await app.waitFor("Host access (unsandboxed)");
   await app.keyboard.press("mod+j");
@@ -5073,8 +5086,8 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
         path: "src/limiter.rs",
         oldPath: "",
         status: "modified",
-        additions: 3,
-        deletions: 1,
+        additions: 8,
+        deletions: 2,
         patch: [
           "diff --git a/src/limiter.rs b/src/limiter.rs",
           "--- a/src/limiter.rs",
@@ -5087,6 +5100,34 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
           "+    }",
           "+    true",
           " }",
+          "@@ -630,5 +734,8 @@ fn refill() {",
+          "     let reuse = false;",
+          "-    let reuse_key = legacy_reuse_key();",
+          "+    let tokens = existing_tokens();",
+          "+    let reuse_key = reuse_key(tokens);",
+          "+    let old_limit = read_limit();",
+          "+    check_limit(tokens);",
+          "     let setup = setup_refill();",
+          "     store(setup);",
+          " }",
+        ].join("\n"),
+      },
+      {
+        path: "src/tests/limiter_test.rs",
+        oldPath: "",
+        status: "added",
+        additions: 4,
+        deletions: 0,
+        patch: [
+          "diff --git a/src/tests/limiter_test.rs b/src/tests/limiter_test.rs",
+          "new file mode 100644",
+          "--- /dev/null",
+          "+++ b/src/tests/limiter_test.rs",
+          "@@ -0,0 +1,4 @@",
+          "+#[test]",
+          "+fn rejects_empty_bucket() {",
+          "+    assert!(!check_limit(0));",
+          "+}",
         ].join("\n"),
       },
     ],
@@ -5100,13 +5141,29 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
       kind: "review_comment",
       state: "",
       filePath: "src/limiter.rs",
-      line: 3,
+      line: 736,
       side: "RIGHT",
       body: "Should zero tokens emit a metric?",
       createdAtMs: Date.now(),
       url: "",
       outdated: false,
       resolved: false,
+    },
+    {
+      commentId: "gh-2",
+      reviewId: "rev-1",
+      threadId: "th-2",
+      author: "sam",
+      kind: "review_comment",
+      state: "",
+      filePath: "src/tests/limiter_test.rs",
+      line: 3,
+      side: "RIGHT",
+      body: "Should the test check the boundary above zero?",
+      createdAtMs: Date.now(),
+      url: "",
+      outdated: false,
+      resolved: true,
     },
   ];
   let drafts: PrDraftCommentDto[] = [
@@ -5148,26 +5205,62 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     },
   ];
   const prCalls: { name: string; args: unknown[] }[] = [];
+  const draftPr: PullRequestDto = {
+    ...prRecord,
+    pullRequestId: "pr-43",
+    prNumber: 43,
+    title: "Measure rejected requests",
+    isDraft: true,
+    headRef: "feat/rejection-metrics",
+  };
 
   const mocks = {
     ...buildNativeMocks(state),
     "ContentHost.listPullRequests": async (...args: unknown[]) => {
       prCalls.push({ name: "listPullRequests", args });
-      return [{ ...prRecord }];
+      return [{ ...prRecord }, { ...draftPr }];
     },
     "ContentHost.syncPullRequests": async (...args: unknown[]) => {
       prCalls.push({ name: "syncPullRequests", args });
-      return [{ ...prRecord }];
+      return [{ ...prRecord }, { ...draftPr }];
     },
-    "ContentHost.getPullRequest": async () => ({ ...prRecord }),
+    "ContentHost.getPullRequest": async (_workspaceId: string, prId: string) => ({ ...(prId === draftPr.pullRequestId ? draftPr : prRecord) }),
     "ContentHost.setPullRequestWatched": async (_cmd: string, _ws: string, _prId: string, watched: boolean) => {
       prCalls.push({ name: "setPullRequestWatched", args: [watched] });
       prRecord.watched = watched;
       return { ...prRecord };
     },
-    "ContentHost.getPullRequestDiff": async () => ({ ...prDiff }),
-    "ContentHost.listPullRequestComments": async () => [...ghComments],
-    "ContentHost.listPrDraftComments": async () => [...drafts],
+    "ContentHost.getPullRequestDiff": async (_workspaceId: string, prId: string) => {
+      if (prId === draftPr.pullRequestId) return { ...prDiff, pullRequestId: prId, files: [prDiff.files[1]] };
+      return { ...prDiff, headOid: prRecord.headOid };
+    },
+    "ContentHost.listPullRequestComments": async (_workspaceId: string, prId: string) => prId === prRecord.pullRequestId ? [...ghComments] : [],
+    "ContentHost.listPrDraftComments": async (_workspaceId: string, prId: string) => prId === prRecord.pullRequestId ? [...drafts] : [],
+    "ContentHost.upsertPrDraftComment": async (
+      _cmd: string, _ws: string, prId: string, draftId: string, authorKind: string,
+      headOid: string, filePath: string, lineStart: number, lineEnd: number, side: string, body: string,
+    ) => {
+      const saved = {
+        draftId: draftId || "draft-user-3",
+        pullRequestId: prId,
+        authorKind,
+        headOid,
+        filePath,
+        lineStart,
+        lineEnd,
+        side,
+        body,
+        status: "draft",
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+        submitCommandId: "",
+        githubCommentId: "",
+        githubReviewId: "",
+        submitError: "",
+      };
+      drafts = [...drafts.filter((draft) => draft.draftId !== saved.draftId), saved];
+      return saved;
+    },
     "ContentHost.discardPrDraftComment": async (_cmd: string, _ws: string, _prId: string, draftId: string) => {
       prCalls.push({ name: "discardPrDraftComment", args: [draftId] });
       drafts = drafts.map((d) => d.draftId === draftId ? { ...d, status: "discarded" } : d);
@@ -5194,6 +5287,11 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests >> nth=0");
   await app.waitFor("Enforce token bucket burst limit");
+  await app.press("label:Filter PRs: draft");
+  await app.waitFor("Measure rejected requests");
+  await app.waitUntil(() => !app.texts().includes("Enforce token bucket burst limit"));
+  await app.press("label:Filter PRs: all");
+  await app.waitFor("Enforce token bucket burst limit");
 
   // Sync and watch toggle
   await app.press("label:Sync pull requests");
@@ -5202,33 +5300,134 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.waitFor("Watching");
   expect(prCalls.some((c) => c.name === "setPullRequestWatched" && c.args[0] === true)).toBe(true);
 
-  // Open PR into split review surface
+  // The review keeps both PRs and both file cards available.
   await app.press("label:Open PR #42 Enforce token bucket burst limit");
+  await app.waitFor("label:Open PR #43 Measure rejected requests");
   await app.waitFor("src/limiter.rs");
+  await app.waitFor("label:File diff src/tests/limiter_test.rs");
   await app.waitFor("Agent draft");
   await app.waitFor("Outdated");
+  await app.press("label:PR folder src/tests");
+  await app.waitUntil(() => !app.shows("label:View diff file src/tests/limiter_test.rs"));
+  expect(app.shows("label:View diff file src/limiter.rs")).toBe(true);
+  await app.press("label:PR folder src");
+  await app.waitUntil(() => !app.shows("label:PR folder src/tests"));
+  await app.press("label:PR folder src");
+  expect(app.shows("label:View diff file src/tests/limiter_test.rs")).toBe(false);
+  await app.press("label:PR folder src/tests");
+  await app.press("label:View diff file src/tests/limiter_test.rs");
+  await app.press("label:Mark src/tests/limiter_test.rs as viewed");
+  await app.waitFor("1/2 viewed");
+  await app.press("label:Show resolved comments in src/tests/limiter_test.rs");
+  await app.waitFor("Should the test check the boundary above zero?");
+  await app.press("label:Unresolved threads");
+  await app.press("label:Open thread by bob in src/limiter.rs");
+  await app.waitFor("label:Add draft comment on selected diff lines");
+  const selectedLines = "label:Selected diff lines";
+  const diffHeader = app.layout("label:Collapse diff src/limiter.rs")!;
+  expect(app.layout(selectedLines)!.y).toBeGreaterThan(diffHeader.y + diffHeader.height + 3 * 21);
+  await app.press("label:Clear selected diff lines");
+  await app.press("id:diff-line:old:631");
+  await app.waitFor("Selected old L631");
+  expect(app.shows("label:Inline review comment composer")).toBe(false);
+  await app.press("label:Clear selected diff lines");
+  await app.press("id:diff-line:new:736");
+  await app.waitFor("Selected L736");
+  expect(app.shows("label:Inline review comment composer")).toBe(false);
+  await app.press("label:Reference selected diff lines in chat");
+  await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
+  expect(state.calls.some((call) => call.name === "ThreadHost.enqueueWork")).toBe(false);
+
+  await app.press("label:Clear selected diff lines");
+  await app.waitUntil(() => !app.shows(selectedLines));
+  await app.press("label:Open PR diff selection src/limiter.rs L736");
+  await app.press("label:Add draft comment on selected diff lines");
+  await app.waitFor("label:Inline review comment composer");
+  expect(app.shows(selectedLines)).toBe(false);
+  await app.press("label:Cancel new draft comment");
+  await app.press("label:Add draft comment on selected diff lines");
+  await app.type("label:Draft comment body", "Could we explain this threshold?");
+  await app.press("label:Save draft comment");
+  await app.waitFor("label:Draft comment draft-user-3");
+  await app.waitFor("Could we explain this threshold?");
+  await app.waitFor("3 comments queued for GitHub review");
+  expect(drafts.find((draft) => draft.draftId === "draft-user-3")).toMatchObject({
+    headOid: prDiff.headOid,
+    filePath: "src/limiter.rs",
+    lineStart: 736,
+    lineEnd: 736,
+    side: "RIGHT",
+    status: "draft",
+  });
+  expect(app.shows("label:Inline review comment composer")).toBe(false);
+  expect(prCalls.some((call) => call.name === "submitPrReview")).toBe(false);
+
+  // Background workspace snapshots must leave the current review and draft in place.
+  await app.type("label:Message", "Question about the limiter");
+  state.workspaces[0].summary.name = "Updated workspace";
+  await app.host.send("devcroft:event", {
+    seq: 1,
+    scope: "workspace:ws-1",
+    kind: "task_updated",
+    payloadJson: "{}",
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Updated workspace");
+  expect(app.shows("PR #42 Review Chat")).toBe(true);
+  expect(app.shows("1/2 viewed")).toBe(true);
+  expect(app.shows("label:Open PR diff selection src/limiter.rs L736")).toBe(true);
+  expect(app.value("label:Message")).toBe("Question about the limiter");
+  await app.clear("label:Message");
 
   // Verify pr_review conversation was created with pullRequestId
   const prConvCreate = state.calls.find((c) => c.name === "ThreadHost.createConversation" && c.args[6] === "pr_review");
   expect(prConvCreate?.args[5]).toBe("pr-42");
+  await app.press("label:Summarize PR");
+  expect(state.calls.some((call) => call.name === "ThreadHost.enqueueWork" && String(call.args[8]).startsWith("Summarize this pull request"))).toBe(true);
+  await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
 
   // Materialize checkout
   await app.press("label:Materialize read-only PR checkout");
   await app.waitFor("Checkout ready");
   expect(prCalls.some((c) => c.name === "materializePrCheckout")).toBe(true);
 
-  // Discard stale draft, then submit pending review with remaining agent draft
+  // Discard the stale draft, then submit the agent and user drafts together.
   await app.press("label:Discard draft draft-stale-2");
   expect(prCalls.some((c) => c.name === "discardPrDraftComment" && c.args[0] === "draft-stale-2")).toBe(true);
 
   await app.press("label:Open submit review bar");
   await app.type("label:PR review summary", "Looks solid after burst check.");
   await app.press("label:Submit approve review");
-  await app.waitFor("Approved pull request with 1 comment.");
+  await app.waitFor("Approved pull request with 2 comments.");
   const submitCall = prCalls.find((c) => c.name === "submitPrReview");
-  expect(submitCall?.args[3]).toEqual(["draft-agent-1"]);
+  expect(submitCall?.args[3]).toEqual(["draft-agent-1", "draft-user-3"]);
   expect(submitCall?.args[4]).toBe("APPROVE");
   expect(submitCall?.args[6]).toBe("pending_review");
+
+  await app.press("label:Open PR #43 Measure rejected requests");
+  await app.waitFor("PR #43 Review Chat");
+  await app.waitFor("0/1 viewed");
+  await app.waitUntil(() => !app.texts().includes("Checkout ready"));
+  await app.press("label:Open PR #42 Enforce token bucket burst limit");
+  await app.waitFor("1/2 viewed");
+
+  // The list can learn about a push before the open diff has been refreshed.
+  prRecord.headOid = "dddd4444eeee5555";
+  await app.press("label:Filter PRs: open");
+  await app.press("label:Reference comment by bob");
+  await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
+  await app.type("label:Message", "Explain this line");
+  await app.submit("label:Message");
+  const lineRequest = state.calls.find((call) => call.name === "ThreadHost.enqueueWork" && call.args[8] === "Explain this line");
+  expect(JSON.parse(String(lineRequest?.args[10]))).toMatchObject([{
+    kind: "pr_diff",
+    head_oid: prDiff.headOid,
+    line_start: 736,
+    line_end: 736,
+    quote: "let reuse_key = reuse_key(tokens);",
+  }]);
+  await app.press("label:Sync pull requests");
+  await app.waitFor("0/2 viewed");
 
   // Verify pr_diff anchor parsing and pull_request_update notification copy
   const parsedAnchors = parseMessageAnchors(JSON.stringify([{
