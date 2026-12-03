@@ -10148,3 +10148,156 @@ async fn grpc_wiki_versions_conflicts_events_and_index_rebuild() {
         .into_inner();
     assert_eq!(restored.entry.unwrap().source, source);
 }
+
+#[tokio::test]
+async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
+    use devcroft_next_protocol::v1::{DeleteGeneralChatRequest, ProviderInstanceInput};
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+
+    let profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-gc-prof".to_owned(),
+            profile_id: String::new(),
+            name: "GeneralOps".to_owned(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Scripted as i32,
+                display_name: "Scripted".to_owned(),
+                default_model: "scripted-1".to_owned(),
+                default_effort: String::new(),
+                config_json: "{}".to_owned(),
+                role_bindings: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let profile_id = profile.profile_id.clone();
+    let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+
+    let mut threads = client.thread_service();
+    let created = threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-gc-create-grpc".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::General as i32,
+            title: "System check".to_owned(),
+            provider_instance_id: pi_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let conv_id = created.summary.unwrap().conversation_id;
+
+    let enq = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-gc-enq-grpc".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: pi_id,
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: serde_json::json!({
+                "script_spec": { "chunks": [{ "text": "Host looks healthy.", "delay_ms": 5 }] }
+            })
+            .to_string(),
+            prompt: "Check host health".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!enq.deduplicated);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = threads
+            .get_conversation(GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 50,
+                before_item_seq: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        if snap
+            .attempts
+            .last()
+            .is_some_and(|a| a.status == AttemptStatus::Completed as i32)
+        {
+            assert_eq!(snap.work_requests.len(), 1);
+            assert!(
+                snap.items
+                    .iter()
+                    .any(|i| i.content.contains("Host looks healthy."))
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "gRPC general chat timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Rename general chat via RenameConversation RPC.
+    let renamed = threads
+        .rename_conversation(devcroft_next_protocol::v1::RenameConversationRequest {
+            command_id: "cmd-gc-rename-grpc".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            title: "Host Diagnostics".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(renamed.title, "Host Diagnostics");
+
+    // DeleteProfile is blocked while the general chat exists.
+    let blocked = client
+        .profile_service()
+        .delete_profile(DeleteProfileRequest {
+            command_id: "cmd-gc-del-prof-1".to_owned(),
+            profile_id: profile_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code(), tonic::Code::FailedPrecondition);
+
+    // DeleteGeneralChat succeeds and unblocks DeleteProfile.
+    let deleted = threads
+        .delete_general_chat(DeleteGeneralChatRequest {
+            command_id: "cmd-gc-del-grpc".to_owned(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(deleted.deleted);
+
+    let prof_deleted = client
+        .profile_service()
+        .delete_profile(DeleteProfileRequest {
+            command_id: "cmd-gc-del-prof-2".to_owned(),
+            profile_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(prof_deleted.deleted);
+}

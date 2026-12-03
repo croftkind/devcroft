@@ -180,6 +180,7 @@ impl ProviderAdapter for ScriptedProvider {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        req.validate_sandbox_policy()?;
         let spec = ScriptSpec::parse_or_default(&req.options_json, &req.prompt, &req.sandbox)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let force_killed = Arc::new(AtomicBool::new(false));
@@ -495,18 +496,21 @@ fn apply_script_file_write(
     let target = normalize_lexical(&cwd.join(&write.rel_path));
     let canonical_cwd = fs::canonicalize(cwd)
         .with_context(|| format!("canonicalize scripted cwd {}", cwd.display()))?;
-    let allowed_roots: Vec<std::path::PathBuf> = match sandbox {
+    let allowed_roots: Option<Vec<std::path::PathBuf>> = match sandbox {
         SandboxMode::ReadOnly { .. } => bail!("cannot write in read-only sandbox"),
         SandboxMode::WorkspaceWrite { writable_roots, .. } => {
             if writable_roots.is_empty() {
-                vec![canonical_cwd.clone()]
+                Some(vec![canonical_cwd.clone()])
             } else {
-                writable_roots
-                    .iter()
-                    .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-                    .collect()
+                Some(
+                    writable_roots
+                        .iter()
+                        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+                        .collect(),
+                )
             }
         }
+        SandboxMode::FullHostAccess => None,
     };
     let parent = target
         .parent()
@@ -537,9 +541,10 @@ fn apply_script_file_write(
         )
     };
 
-    if !allowed_roots
-        .iter()
-        .any(|root| resolved_parent.starts_with(root) && resolved_target.starts_with(root))
+    if let Some(allowed_roots) = allowed_roots
+        && !allowed_roots
+            .iter()
+            .any(|root| resolved_parent.starts_with(root) && resolved_target.starts_with(root))
     {
         bail!(
             "scripted write target '{}' escapes writable roots",

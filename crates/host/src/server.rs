@@ -22,33 +22,33 @@ use devcroft_next_protocol::{
         CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
         CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
         CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
-        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceChatRequest,
-        DeleteWorkspaceChatResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
-        EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
-        GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
-        GetDataDirectoryRequest, GetGitHubAccountRequest, GetGitHubAccountResponse,
-        GetProfileRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
-        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
-        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
-        LinkTaskArtifactResponse, ListAgentSessionsRequest, ListAgentSessionsResponse,
-        ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
-        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
-        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
-        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
-        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
-        ListPullRequestsRequest, ListPullRequestsResponse, ListTerminalsRequest,
-        ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
-        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest,
-        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
-        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, ResolveUncertainAttemptRequest,
-        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
-        StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
-        SubmitPrReviewResponse, SubscribeEventsRequest, SubscribeInboxRequest,
-        SyncPullRequestsRequest, SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput,
-        TerminalOutput, UpdateTaskDescriptionRequest, UpdateTaskStateRequest,
-        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
-        UsageSummaryResponse, Workspace,
+        DeleteGeneralChatRequest, DeleteGeneralChatResponse, DeleteProfileRequest,
+        DeleteProfileResponse, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
+        DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnqueueWorkRequest, EnqueueWorkResponse,
+        EventEnvelope, GetArtifactAssetRequest, GetArtifactAssetResponse, GetArtifactRequest,
+        GetArtifactResponse, GetConversationRequest, GetDataDirectoryRequest,
+        GetGitHubAccountRequest, GetGitHubAccountResponse, GetProfileRequest, GetTaskDiffRequest,
+        GetTaskDiffResponse, GetTaskRequest, GetUsageSummaryRequest, GetWorkspaceChatDriftRequest,
+        GetWorkspaceChatDriftResponse, GetWorkspaceRequest, HealthRequest, HealthResponse,
+        InboxItem, LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListAgentSessionsRequest,
+        ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
+        ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
+        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
+        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
+        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
+        ListProviderModelsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
+        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
+        MarkInboxReadRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest,
+        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
+        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        RenameConversationRequest, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
+        RetryAttemptRequest, RetryAttemptResponse, SaveFileRequest, SaveFileResponse,
+        SetDataDirectoryRequest, SetPullRequestWatchedRequest, StartReviewRequest,
+        StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest, SubmitPrReviewResponse,
+        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+        SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput, TerminalOutput,
+        UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpsertArtifactRequest,
+        UpsertPrDraftCommentRequest, UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -169,6 +169,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
     );
     let orchestrator = Orchestrator::new(
         host_id.clone(),
+        Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profile_manager),
         Arc::clone(&workspace_manager),
@@ -880,6 +881,26 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<DeleteWorkspaceChatResponse>, Status> {
         self.manager
             .delete_workspace_chat(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn delete_general_chat(
+        &self,
+        request: Request<DeleteGeneralChatRequest>,
+    ) -> Result<Response<DeleteGeneralChatResponse>, Status> {
+        self.manager
+            .delete_general_chat(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn rename_conversation(
+        &self,
+        request: Request<RenameConversationRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::ConversationSummary>, Status> {
+        self.manager
+            .rename_conversation(request.into_inner())
             .map(Response::new)
             .map_err(Status::from)
     }

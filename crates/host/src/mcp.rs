@@ -41,10 +41,11 @@ const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REVOKED_TOKENS_TRACKED: usize = 2048;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct McpAttemptContext {
     pub provider: String,
     pub workspace_id: String,
+    pub profile_id: Option<String>,
     pub conversation_id: String,
     pub conversation_kind: String,
     pub task_id: Option<String>,
@@ -604,6 +605,7 @@ impl McpServer {
                     context: McpAttemptContext {
                         provider: String::new(),
                         workspace_id,
+                        profile_id: None,
                         conversation_id,
                         conversation_kind,
                         task_id,

@@ -42,12 +42,13 @@ impl AntigravityAdapter {
     }
 
     fn command(&self, req: &DispatchTurnRequest, scratch: &Path) -> Result<(Command, String)> {
-        let (roots, network_access) = match &req.sandbox {
-            SandboxMode::ReadOnly { network_access } => (&[][..], *network_access),
+        let (roots, network_access, full_host_access) = match &req.sandbox {
+            SandboxMode::ReadOnly { network_access } => (&[][..], *network_access, false),
             SandboxMode::WorkspaceWrite {
                 writable_roots,
                 network_access,
-            } => (writable_roots.as_slice(), *network_access),
+            } => (writable_roots.as_slice(), *network_access, false),
+            SandboxMode::FullHostAccess => (&[][..], true, true),
         };
         ensure!(
             network_access,
@@ -77,6 +78,7 @@ impl AntigravityAdapter {
                 home,
                 state,
                 req.account.login_generation,
+                full_host_access,
                 repo_roots,
                 network_access,
                 req.approval_policy,
@@ -89,6 +91,7 @@ impl AntigravityAdapter {
             &req.cwd,
             scratch,
             &repo_roots,
+            full_host_access,
             env,
         )?;
         Ok((cmd, reuse_key))
@@ -128,7 +131,7 @@ impl AntigravityAdapter {
         let scratch = ScratchTempDir::create(None, None)?;
         let cwd = canonical_directory(scratch.path())?;
         let paths = account_paths(account, &self.data_root, [&cwd as &Path])?;
-        let mut child = acp_command(account, &paths, &cwd, &cwd, &[], &BTreeMap::new())?
+        let mut child = acp_command(account, &paths, &cwd, &cwd, &[], false, &BTreeMap::new())?
             .spawn()
             .context("launch Antigravity to list models")?;
         let pid = child.id().context("Antigravity process has no PID")?;
@@ -177,23 +180,29 @@ fn acp_command(
     cwd: &Path,
     scratch: &Path,
     repo_roots: &[PathBuf],
+    full_host_access: bool,
     env_vars: &BTreeMap<String, String>,
 ) -> Result<Command> {
-    ensure!(
-        cfg!(target_os = "macos") && Path::new(SEATBELT).is_file(),
-        "Antigravity requires macOS Seatbelt"
-    );
-    let writable_account = account.managed_home.as_deref().unwrap_or(state);
-    let mut cmd = seatbelt_command(repo_roots, scratch, writable_account);
-    cmd.arg(resolve_binary()?)
-        .args([
-            "acp",
-            "--stdio",
-            "--disable-telemetry",
-            "--include-default-customizations=false",
-        ])
-        .arg("--log-file")
-        .arg(scratch.join("agy.log"));
+    let mut cmd = if full_host_access {
+        Command::new(resolve_binary()?)
+    } else {
+        ensure!(
+            cfg!(target_os = "macos") && Path::new(SEATBELT).is_file(),
+            "Antigravity requires macOS Seatbelt"
+        );
+        let writable_account = account.managed_home.as_deref().unwrap_or(state);
+        let mut wrapped = seatbelt_command(repo_roots, scratch, writable_account);
+        wrapped.arg(resolve_binary()?);
+        wrapped
+    };
+    cmd.args([
+        "acp",
+        "--stdio",
+        "--disable-telemetry",
+        "--include-default-customizations=false",
+    ])
+    .arg("--log-file")
+    .arg(scratch.join("agy.log"));
     cmd.current_dir(cwd);
     let mut env = ScrubbedEnv::build(account, Some(scratch), env_vars);
     env.set
@@ -400,6 +409,7 @@ impl ProviderAdapter for AntigravityAdapter {
         mut req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        req.validate_sandbox_policy()?;
         req.cwd = req
             .cwd
             .canonicalize()

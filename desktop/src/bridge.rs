@@ -12,19 +12,21 @@ use devcroft_next_protocol::{
     HostInfo,
     v1::{
         AgentRole, AgentRoleBinding, AnswerRequestRequest, ArtifactRecord, AttemptRecord,
-        AttemptStatus, CancelAttemptRequest,
-        CloseTerminalRequest, ConversationKind, ConversationSnapshot, ConversationSummary,
-        CreateConversationRequest, DataDirectoryInfo, DelegateChildRequest, DelegationRecord,
-        DelegationStatus, DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest,
-        EventEnvelope, FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
-        GetDataDirectoryRequest, GetGitHubAccountRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
-        ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListTerminalsRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
+        AttemptStatus, CancelAttemptRequest, CloseTerminalRequest, ConversationKind,
+        ConversationSnapshot, ConversationSummary, CreateConversationRequest, DataDirectoryInfo,
+        DelegateChildRequest, DelegationRecord, DelegationStatus, DeleteGeneralChatRequest,
+        DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest, EventEnvelope,
+        FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
+        GetDataDirectoryRequest, GetGitHubAccountRequest, ListArtifactRevisionsRequest,
+        ListArtifactsRequest, ListConversationsRequest, ListFilesRequest, ListProfilesRequest,
+        ListProviderModelsRequest, ListProviderModelsResponse, ListTerminalsRequest,
+        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
         ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
-        ProviderKind, ProviderModelInfo, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
-        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, StartTaskRequest,
-        SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
-        TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
+        ProviderKind, ProviderModelInfo, ReadFileRequest, RenameConversationRequest,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
+        RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SetDataDirectoryRequest,
+        StartReviewRequest, StartTaskRequest, SubscribeEventsRequest, TerminalInfo, TerminalScope,
+        TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
         WorkRequestStatus, WorkspaceFileRef,
     },
 };
@@ -33,9 +35,9 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    InboxItem, InboxPageCursor,
-    LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest, MarkInboxReadRequest,
-    SubscribeInboxRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
+    InboxItem, InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest,
+    ListInboxRequest, MarkInboxReadRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+    UnlinkTaskPullRequestRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -1293,6 +1295,68 @@ impl ThreadHost {
         Ok(response.artifacts.into_iter().map(Into::into).collect())
     }
 
+    /// Permanently deletes a standalone general chat when no attempt is active or uncertain.
+    pub async fn delete_general_chat(
+        command_id: String,
+        profile_id: String,
+        conversation_id: String,
+    ) -> Result<bool, String> {
+        let response = call_host(move |client| async move {
+            client
+                .thread_service()
+                .delete_general_chat(DeleteGeneralChatRequest {
+                    command_id,
+                    profile_id,
+                    conversation_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| {
+                    let message = e.message().trim();
+                    if message.is_empty() {
+                        e.code().description().to_owned()
+                    } else {
+                        message.to_owned()
+                    }
+                })
+        })
+        .await?;
+        Ok(response.deleted)
+    }
+
+    /// Renames a conversation (general chat when `workspace_id` is empty).
+    pub async fn rename_conversation(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        conversation_id: String,
+        title: String,
+    ) -> Result<ConversationSummaryDto, String> {
+        let summary = call_host(move |client| async move {
+            client
+                .thread_service()
+                .rename_conversation(RenameConversationRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    conversation_id,
+                    title,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| {
+                    let message = e.message().trim();
+                    if message.is_empty() {
+                        e.code().description().to_owned()
+                    } else {
+                        message.to_owned()
+                    }
+                })
+        })
+        .await?;
+        Ok(conversation_summary_to_dto(summary))
+    }
+
     /// Enqueues a user prompt on a conversation and dispatches a provider turn.
     #[allow(clippy::too_many_arguments)]
     pub async fn enqueue_work(
@@ -1350,10 +1414,21 @@ impl ThreadHost {
         effort: String,
     ) -> Result<(), String> {
         call_host(move |client| async move {
-            client.thread_service().start_task(StartTaskRequest {
-                command_id, workspace_id, conversation_id, provider_instance_id, model, effort,
-            }).await.map(|_| ()).map_err(|e| e.message().to_owned())
-        }).await
+            client
+                .thread_service()
+                .start_task(StartTaskRequest {
+                    command_id,
+                    workspace_id,
+                    conversation_id,
+                    provider_instance_id,
+                    model,
+                    effort,
+                })
+                .await
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await
     }
 
     /// Requests cooperative cancellation of a running attempt.

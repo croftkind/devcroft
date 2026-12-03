@@ -207,7 +207,27 @@ impl EventBus {
     }
 
     pub fn publish_host(&self, event: EventEnvelope) {
+        let should_notify_sessions = matches!(
+            event.kind.as_str(),
+            "attempt_started"
+                | "attempt_acknowledged"
+                | "attempt_cancelling"
+                | "attempt_uncertain"
+                | "attempt_settled"
+                | "runtime_request_created"
+                | "runtime_request_answered"
+                | "general_chat_deleted"
+        );
         let _ = self.host_tx.send(event);
+        if should_notify_sessions {
+            let _ = self.host_tx.send(EventEnvelope {
+                seq: 0,
+                scope: AGENT_INBOX_SCOPE.to_owned(),
+                kind: AGENT_SESSIONS_CHANGED.to_owned(),
+                payload_json: "{}".to_owned(),
+                resnapshot_required: false,
+            });
+        }
     }
 
     pub fn publish_workspace(&self, workspace_id: &str, event: EventEnvelope) {

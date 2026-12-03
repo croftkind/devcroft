@@ -108,6 +108,7 @@ impl HostHarness {
         );
         let orchestrator = Orchestrator::new(
             "test-host".to_owned(),
+            Arc::clone(&host_db),
             Arc::clone(&registry),
             Arc::clone(&profiles),
             Arc::clone(&workspaces),
@@ -5740,6 +5741,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let context = McpAttemptContext {
         provider: "scripted".to_owned(),
         workspace_id: workspace_id.clone(),
+        profile_id: None,
         conversation_id: conversation_id.clone(),
         conversation_kind: "task_main".to_owned(),
         task_id: Some(task_id.clone()),
@@ -6275,6 +6277,7 @@ async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
         .register_attempt(McpAttemptContext {
             provider: "scripted".to_owned(),
             workspace_id: ws_id.clone(),
+            profile_id: None,
             conversation_id: existing_task.main_conversation_id.clone(),
             conversation_kind: "task_main".to_owned(),
             task_id: Some(existing_task_id.clone()),
@@ -8437,6 +8440,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
             .register_attempt(McpAttemptContext {
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
+                profile_id: None,
                 conversation_id: chat_id.clone(),
                 conversation_kind: "workspace_chat".to_owned(),
                 task_id: None,
@@ -12004,6 +12008,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
             &McpAttemptContext {
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
+                profile_id: None,
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
                 task_id: Some(task_id.clone()),
@@ -12085,6 +12090,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
             &McpAttemptContext {
                 provider: "scripted".to_owned(),
                 workspace_id: ws_id.clone(),
+                profile_id: None,
                 conversation_id: main_conv_id.clone(),
                 conversation_kind: "task_main".to_owned(),
                 task_id: Some(task_id.clone()),
@@ -16102,6 +16108,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
     let context = McpAttemptContext {
         provider: "scripted".into(),
         workspace_id: "ws-wiki".into(),
+        profile_id: None,
         task_id: Some("task-wiki".into()),
         conversation_id: "conv-wiki".into(),
         conversation_kind: "task_review".into(),
@@ -16214,4 +16221,463 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
     )
     .await;
     assert!(matches!(status, 401 | 403 | 404 | 410), "{status}");
+}
+
+#[tokio::test]
+async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
+    use devcroft_next_protocol::v1::DeleteGeneralChatRequest;
+    let harness = HostHarness::new();
+    let (profile_id, pi_id) = harness.create_scripted_profile("MachineOps");
+
+    // 1. Create General Chat.
+    let created = harness
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "cmd-gc-create".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            task_id: String::new(),
+            parent_conversation_id: String::new(),
+            pull_request_id: String::new(),
+            kind: ConversationKind::General as i32,
+            title: "Fix local config".to_owned(),
+            provider_instance_id: pi_id.clone(),
+        })
+        .unwrap();
+    let conv_id = created.summary.as_ref().unwrap().conversation_id.clone();
+
+    // 2. Unsandboxed host write outside general-scratch/<profile-id> succeeds.
+    let external_dir = tempfile::tempdir().unwrap();
+    let external_file = external_dir.path().join("patched.conf");
+    let options = json!({
+        "script_spec": {
+            "chunks": [{ "text": "Patched host file.", "delay_ms": 5 }],
+            "write_files": [{
+                "rel_path": external_file.to_string_lossy(),
+                "content": "patched=true\n"
+            }]
+        }
+    })
+    .to_string();
+    let enq = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-gc-enq-1".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: pi_id.clone(),
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: options,
+            prompt: "Patch the config".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    assert!(!enq.deduplicated);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .last()
+            .is_some_and(|a| a.status == AttemptStatus::Completed as i32)
+        {
+            assert_eq!(snap.work_requests.len(), 1);
+            assert_eq!(snap.attempts.len(), 1);
+            assert!(
+                snap.items
+                    .iter()
+                    .any(|i| i.content.contains("Patched host file."))
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "general chat turn timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(&external_file).unwrap(),
+        "patched=true\n"
+    );
+    assert!(
+        harness
+            .data_root
+            .join("general-scratch")
+            .join(&profile_id)
+            .is_dir()
+    );
+
+    // 3. Interactive RuntimeRequest -> ListAgentSessions + Inbox + AnswerRequest.
+    let req_options = json!({
+        "script_spec": {
+            "requests": [{
+                "native_request_id": "req-gc-perm-1",
+                "kind": "permission",
+                "title": "Allow system edit?",
+                "detail": "Modify /etc/hosts",
+                "options": ["allow", "deny"]
+            }],
+            "post_request_chunks": [{ "text": "Approved and completed.", "delay_ms": 5 }]
+        }
+    })
+    .to_string();
+    let enq2 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-gc-enq-2".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: pi_id.clone(),
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: req_options,
+            prompt: "Need approval".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let req2_id = enq2.work_request.as_ref().unwrap().request_id.clone();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let rr_id = loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if let Some(rr) = snap.pending_requests.first() {
+            break rr.runtime_request_id.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting for pending request"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    // Active general chat appears in ListAgentSessions and Inbox.
+    let sessions = harness.inbox.list_agent_sessions().unwrap();
+    assert!(
+        sessions
+            .sessions
+            .iter()
+            .any(|s| s.workspace_id.is_empty() && s.conversation_id == conv_id),
+        "expected general chat in ListAgentSessions: {:?}",
+        sessions.sessions
+    );
+    harness.inbox.reconcile_on_startup().unwrap();
+    assert!(
+        sessions
+            .attention
+            .iter()
+            .any(|i| i.workspace_id.is_empty() && i.source_id == rr_id)
+    );
+
+    // DeleteGeneralChat must reject while active.
+    assert!(
+        harness
+            .threads
+            .delete_general_chat(DeleteGeneralChatRequest {
+                command_id: "cmd-gc-del-blocked".to_owned(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+            })
+            .is_err()
+    );
+
+    // Answer request and wait for completion.
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "cmd-gc-ans-1".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            runtime_request_id: rr_id,
+            decision: "allow".to_owned(),
+            answer_json: "{}".to_owned(),
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap
+            .work_requests
+            .iter()
+            .find(|w| w.request_id == req2_id)
+            .is_some_and(|w| w.status == WorkRequestStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting for answered turn"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 4. CancelAttempt + RetryAttempt.
+    let slow_options = json!({
+        "script_spec": {
+            "chunks": [{ "text": "Working...", "delay_ms": 5000 }]
+        }
+    })
+    .to_string();
+    let enq3 = harness
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-gc-enq-3".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: pi_id.clone(),
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            options_json: slow_options,
+            prompt: "Cancel me".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    let req3_id = enq3.work_request.as_ref().unwrap().request_id.clone();
+    let att3_id = enq3.attempt.as_ref().unwrap().attempt_id.clone();
+
+    harness
+        .threads
+        .cancel_attempt(CancelAttemptRequest {
+            command_id: "cmd-gc-cancel-3".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            attempt_id: att3_id.clone(),
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == att3_id)
+            .is_some_and(|a| a.status == AttemptStatus::Cancelled as i32)
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "waiting for cancel");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Update request options to fast completion before retrying so retry completes quickly.
+    harness
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE general_work_requests SET options_json = ?1 WHERE request_id = ?2",
+                rusqlite::params![
+                    json!({ "script_spec": { "chunks": [{ "text": "Retried cleanly.", "delay_ms": 5 }] } }).to_string(),
+                    req3_id
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let retried = harness
+        .threads
+        .retry_attempt(RetryAttemptRequest {
+            command_id: "cmd-gc-retry-3".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            request_id: req3_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(retried.attempt.is_some());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = harness
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: String::new(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                before_item_seq: 0,
+            })
+            .unwrap();
+        if snap
+            .work_requests
+            .iter()
+            .find(|w| w.request_id == req3_id)
+            .is_some_and(|w| w.status == WorkRequestStatus::Completed as i32)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting for retry completion"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 5. Host restart recovery -> uncertain -> ResolveUncertainAttempt.
+    harness
+        .host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO general_work_requests (
+                     request_id, command_id, conversation_id, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES ('gwr-crash', 'cmd-gwr-crash', ?1, ?2, 'scripted-1', 'crashed', 'running', 9999, 9999)",
+                rusqlite::params![conv_id, pi_id],
+            )?;
+            tx.execute(
+                "INSERT INTO general_attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                     created_at_ms, launch_started_at_ms
+                 ) VALUES ('att-gc-crash', 'gwr-crash', 1, 'dispatching', '/tmp', '', 9999, 9999)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let rec = harness.threads.recover_attempts_on_startup().unwrap();
+    assert_eq!(rec.uncertain, 1);
+
+    // DeleteGeneralChat still blocked while uncertain.
+    assert!(
+        harness
+            .threads
+            .delete_general_chat(DeleteGeneralChatRequest {
+                command_id: "cmd-gc-del-uncertain".to_owned(),
+                profile_id: profile_id.clone(),
+                conversation_id: conv_id.clone(),
+            })
+            .is_err()
+    );
+
+    let resolved = harness
+        .threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-gc-resolve".to_owned(),
+            workspace_id: String::new(),
+            profile_id: profile_id.clone(),
+            attempt_id: "att-gc-crash".to_owned(),
+            resolution: "failed".to_owned(),
+            note: "Verified stopped".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved.attempt.as_ref().unwrap().status,
+        AttemptStatus::Failed as i32
+    );
+
+    // 6. Wiki MCP access from general chat context.
+    let addr = harness.mcp.start().await.unwrap();
+    let lease = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            provider: "scripted".into(),
+            workspace_id: String::new(),
+            profile_id: Some(profile_id.clone()),
+            conversation_id: conv_id.clone(),
+            conversation_kind: "general".into(),
+            task_id: None,
+            attempt_id: "att-gc-wiki".into(),
+        })
+        .unwrap();
+    let (_, saved) = mcp_post_json(
+        addr,
+        &lease.token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_wiki_entry",
+                "arguments": {
+                    "slug": "ops/general-note",
+                    "source": "# General Note\nWritten from general chat.\n"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(saved["result"]["isError"], false, "{saved}");
+    harness
+        .mcp
+        .fence_attempt_immediate(&conv_id, "att-gc-wiki", true);
+
+    // 7. DeleteProfile blocked until DeleteGeneralChat succeeds.
+    assert!(
+        harness
+            .profiles
+            .delete(DeleteProfileRequest {
+                command_id: "cmd-del-prof-blocked".to_owned(),
+                profile_id: profile_id.clone(),
+            })
+            .is_err()
+    );
+    let del = harness
+        .threads
+        .delete_general_chat(DeleteGeneralChatRequest {
+            command_id: "cmd-gc-del-ok".to_owned(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+        })
+        .unwrap();
+    assert!(del.deleted);
+
+    let prof_del = harness
+        .profiles
+        .delete(DeleteProfileRequest {
+            command_id: "cmd-del-prof-ok".to_owned(),
+            profile_id,
+        })
+        .unwrap();
+    assert!(prof_del.deleted);
 }

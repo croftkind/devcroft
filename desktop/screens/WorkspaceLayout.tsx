@@ -31,6 +31,7 @@ import { maxArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
 import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
+import { GeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
 import { OnboardingView } from "./OnboardingView";
 import { createEditorStore } from "./editorStore";
 import { createInboxStore, type InboxStore } from "./inboxStore";
@@ -93,7 +94,6 @@ const globalDestinations = [
 type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
 
 const landingMessages = {
-  "general-chats": "General chats aren’t available yet.",
   "pull-requests": "Workspace-wide pull request review isn’t available yet.",
 } as const;
 type HeaderDialog = "terminal" | "switcher" | "inbox";
@@ -279,6 +279,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Navigation & selection ---
   const page = signal<Page>("threads");
+  const generalChatTarget = signal<GeneralChatTarget>();
+  let generalChatTargetNonce = 0;
   const wikiTarget = signal<WikiTarget>();
   const wikiPasting = signal(false);
   const wikiMounted = computed(() => page() === "wiki" || wikiPasting());
@@ -1149,6 +1151,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const navigation = ++inboxNavigationGen;
     const unavailable = "This agent conversation is no longer available.";
     if (!conversationId) throw new Error(unavailable);
+
+    if (!workspaceId) {
+      const snapshot = await ThreadHost.getConversation("", "", conversationId, timelinePageSize, 0)
+        .catch(() => { throw new Error(unavailable); });
+      if (disposed || inboxNavigationGen !== navigation) return;
+      batch(() => {
+        generalChatTarget.set({
+          profileId: snapshot.summary.profileId,
+          conversationId,
+          nonce: ++generalChatTargetNonce,
+        });
+        headerDialog.set(undefined);
+        page.set("general-chats");
+      });
+      return;
+    }
 
     const [workspace, task, snapshot, main] = await Promise.all([
       WorkspaceHost.get(workspaceId),
@@ -2695,7 +2713,21 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
                   const destination = page();
                   if (destination === "tools") return <ToolsView />;
-                  if (destination === "general-chats" || destination === "pull-requests") {
+                  if (destination === "general-chats") {
+                    return (
+                      <GeneralChatsView
+                        profiles={profiles()}
+                        defaultProfileId={activeProfile()?.profileId ?? ""}
+                        target={generalChatTarget()}
+                        onOpenWiki={openWikiEntry}
+                        onOpenProfiles={() => batch(() => {
+                          settingsSection.set("Profiles & Providers");
+                          navigate("settings");
+                        })}
+                      />
+                    );
+                  }
+                  if (destination === "pull-requests") {
                     return (
                       <View class="flex-1 items-center justify-center p-6">
                         <Text class="text-[13px] text-[#a3a3b0]">{landingMessages[destination]}</Text>

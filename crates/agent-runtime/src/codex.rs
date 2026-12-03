@@ -478,6 +478,7 @@ impl ProviderAdapter for CodexAdapter {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        req.validate_sandbox_policy()?;
         let effective_cwd = canonical_or_normalized(&req.cwd);
         let effective_temp_dir = req.temp_dir.as_deref().map(canonical_or_normalized);
         let scrubbed_env = ScrubbedEnv::build(
@@ -1213,8 +1214,15 @@ async fn setup_codex_turn(
     let sandbox_str = match req.sandbox {
         SandboxMode::ReadOnly { .. } => "read-only",
         SandboxMode::WorkspaceWrite { .. } => "workspace-write",
+        SandboxMode::FullHostAccess => "danger-full-access",
     };
-    let approval_policy = build_codex_approval_policy(req.approval_policy);
+    let approval_policy = if matches!(req.sandbox, SandboxMode::FullHostAccess)
+        && req.approval_policy == ApprovalPolicy::OnRequest
+    {
+        Value::String("on-request".to_owned())
+    } else {
+        build_codex_approval_policy(req.approval_policy)
+    };
     let config_obj = build_codex_thread_config(&req.account, &req.mcp_servers);
 
     let resume_candidate = req
@@ -1387,6 +1395,9 @@ fn codex_path_allowed(sandbox: &SandboxMode, cwd: &Path, raw: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
+    if matches!(sandbox, SandboxMode::FullHostAccess) {
+        return true;
+    }
     let SandboxMode::WorkspaceWrite { writable_roots, .. } = sandbox else {
         return false;
     };
@@ -1414,6 +1425,9 @@ fn codex_request_violates_boundary(
     method: &str,
     params: &Value,
 ) -> bool {
+    if matches!(sandbox, SandboxMode::FullHostAccess) {
+        return false;
+    }
     match method {
         "item/permissions/requestApproval" => {
             if let Some(writes) = params
@@ -1510,6 +1524,9 @@ pub fn build_codex_sandbox_policy(
                 "excludeSlashTmp": true,
             })
         }
+        SandboxMode::FullHostAccess => json!({
+            "type": "dangerFullAccess",
+        }),
     }
 }
 

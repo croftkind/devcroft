@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
     );
     let orchestrator = Orchestrator::new(
         "live-m24-probe".to_owned(),
+        Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profiles),
         Arc::clone(&workspaces),

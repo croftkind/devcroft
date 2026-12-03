@@ -120,6 +120,10 @@ impl Paths {
         self.root.join("wiki")
     }
 
+    pub fn general_scratch_dir(&self, profile_id: &str) -> PathBuf {
+        self.root.join("general-scratch").join(profile_id)
+    }
+
     pub fn create_runtime(&self) -> Result<()> {
         self.validate_runtime(true)
     }

@@ -227,6 +227,24 @@ message DeleteWorkspaceChatResponse {
   repeated CleanupArtifact artifacts = 2;
 }
 
+message DeleteGeneralChatRequest {
+  string command_id = 1;
+  string profile_id = 2;
+  string conversation_id = 3;
+}
+
+message DeleteGeneralChatResponse {
+  bool deleted = 1;
+}
+
+message RenameConversationRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string conversation_id = 4;
+  string title = 5;
+}
+
 message CreateConversationRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -374,6 +392,8 @@ service ThreadService {
   rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
   rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
   rpc DeleteWorkspaceChat(DeleteWorkspaceChatRequest) returns (DeleteWorkspaceChatResponse);
+  rpc DeleteGeneralChat(DeleteGeneralChatRequest) returns (DeleteGeneralChatResponse);
+  rpc RenameConversation(RenameConversationRequest) returns (ConversationSummary);
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
   rpc StartTask(StartTaskRequest) returns (EnqueueWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);

@@ -346,6 +346,92 @@ impl InboxManager {
             }
         }
 
+        // Also reconcile actionable General Chat states from `host.db`.
+        let general_signals = self.host_db.with_conn(|conn| {
+            let mut collected = Vec::new();
+
+            // 1. Pending general approval/question runtime_requests
+            let mut req_stmt = conn.prepare(
+                "SELECT rr.runtime_request_id, rr.conversation_id, rr.kind, rr.title, rr.detail
+                 FROM general_runtime_requests rr
+                 WHERE rr.status = 'pending'",
+            )?;
+            let mut rows = req_stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let kind: String = row.get(2)?;
+                let raw_title: String = row.get(3)?;
+                let title = if raw_title.trim().is_empty() {
+                    format!("Pending {kind} request")
+                } else {
+                    raw_title
+                };
+                collected.push(ReconciledSignal {
+                    workspace_id: String::new(),
+                    task_id: String::new(),
+                    conversation_id: row.get(1)?,
+                    source_kind: "runtime_request",
+                    source_id: row.get(0)?,
+                    severity: "attention",
+                    title,
+                    body: row.get(4)?,
+                    created_at_ms: None,
+                });
+            }
+
+            // 2. Uncertain general attempts
+            let mut att_stmt = conn.prepare(
+                "SELECT a.attempt_id, wr.conversation_id, a.error_message
+                 FROM general_attempts a
+                 JOIN general_work_requests wr ON wr.request_id = a.request_id
+                 WHERE a.status = 'uncertain'",
+            )?;
+            let mut rows = att_stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let err_msg: String = row.get(2)?;
+                let body = if !err_msg.trim().is_empty() {
+                    err_msg
+                } else {
+                    "General chat attempt stopped in uncertain state".to_owned()
+                };
+                collected.push(ReconciledSignal {
+                    workspace_id: String::new(),
+                    task_id: String::new(),
+                    conversation_id: row.get(1)?,
+                    source_kind: "uncertain_attempt",
+                    source_id: row.get(0)?,
+                    severity: "error",
+                    title: "Uncertain attempt requires resolution".to_owned(),
+                    body,
+                    created_at_ms: None,
+                });
+            }
+
+            // 3. Completed general attempts
+            let mut completed = conn.prepare(
+                "SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms
+                 FROM general_attempts a
+                 JOIN general_work_requests wr ON wr.request_id = a.request_id
+                 WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL",
+            )?;
+            let mut rows = completed.query([])?;
+            while let Some(row) = rows.next()? {
+                collected.push(ReconciledSignal {
+                    workspace_id: String::new(),
+                    task_id: String::new(),
+                    conversation_id: row.get(1)?,
+                    source_kind: COMPLETION_SOURCE,
+                    source_id: row.get(0)?,
+                    severity: "info",
+                    title: COMPLETION_TITLE.to_owned(),
+                    body: row.get(2)?,
+                    created_at_ms: row.get(3)?,
+                });
+            }
+
+            Ok(collected)
+        })?;
+        live_signals.extend(general_signals);
+
         let live_keys: HashSet<(String, String, String)> = live_signals
             .iter()
             .map(|sig| {
@@ -575,6 +661,33 @@ impl InboxManager {
                 }
             }
         }
+        let general_sessions = self.host_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT c.conversation_id, c.title, a.attempt_id, a.status,
+                        wr.provider_instance_id, wr.model, a.created_at_ms
+                 FROM general_attempts a
+                 JOIN general_work_requests wr ON wr.request_id = a.request_id
+                 JOIN general_conversations c ON c.conversation_id = wr.conversation_id
+                 WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+            )?;
+            Ok(stmt
+                .query_map([], |row| {
+                    Ok(AgentSession {
+                        workspace_id: String::new(),
+                        task_id: String::new(),
+                        conversation_id: row.get(0)?,
+                        title: row.get(1)?,
+                        attempt_id: row.get(2)?,
+                        status: row.get(3)?,
+                        provider_instance_id: row.get(4)?,
+                        model: row.get(5)?,
+                        locked_repos: Vec::new(),
+                        created_at_ms: row.get(6)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?)
+        })?;
+        sessions.extend(general_sessions);
         sessions.sort_by(|a, b| {
             b.created_at_ms
                 .cmp(&a.created_at_ms)

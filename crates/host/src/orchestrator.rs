@@ -46,7 +46,7 @@ use crate::{
         prompt_with_artifact_anchors, validate_artifact_anchor,
     },
     db::{
-        AttemptCheckpointRow, EventBus, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
+        AttemptCheckpointRow, EventBus, HostDb, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
         append_stream_event, insert_receipt, lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
@@ -70,7 +70,7 @@ const DEFAULT_REVIEW_PROMPT: &str =
 const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
-const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
+pub(crate) const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
 
 #[derive(Debug, Clone)]
 pub struct DelegateChildInput {
@@ -126,29 +126,29 @@ pub struct PinnedReviewRepo {
     pub review_ref: Option<String>,
 }
 
-struct ActiveAttemptRuntime {
-    workspace_id: String,
-    task_id: Option<String>,
-    conversation_id: String,
-    request_id: String,
-    attempt_id: String,
-    driver: ProviderDriver,
-    cancel_grace_ms: u64,
-    handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
-    process_pid: Mutex<Option<(u32, i64)>>,
-    cancel_requested: AtomicBool,
-    force_kill_requested: AtomicBool,
-    watchdog_started: AtomicBool,
-    settled: AtomicBool,
+pub(crate) struct ActiveAttemptRuntime {
+    pub(crate) workspace_id: String,
+    pub(crate) task_id: Option<String>,
+    pub(crate) conversation_id: String,
+    pub(crate) request_id: String,
+    pub(crate) attempt_id: String,
+    pub(crate) driver: ProviderDriver,
+    pub(crate) cancel_grace_ms: u64,
+    pub(crate) handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
+    pub(crate) process_pid: Mutex<Option<(u32, i64)>>,
+    pub(crate) cancel_requested: AtomicBool,
+    pub(crate) force_kill_requested: AtomicBool,
+    pub(crate) watchdog_started: AtomicBool,
+    pub(crate) settled: AtomicBool,
     /// Transitions to `true` only once the in-process dispatcher / provider loop has either
     /// aborted before calling `dispatch_turn` or observed the provider's terminal stop / channel
     /// close. Until `true`, `runtime` remains in `Orchestrator::active_attempts` so
     /// `ResolveUncertainAttempt` refuses to release repository write locks prematurely.
-    stopped_tx: watch::Sender<bool>,
+    pub(crate) stopped_tx: watch::Sender<bool>,
 }
 
 impl ActiveAttemptRuntime {
-    fn set_handle(&self, handle: Box<dyn ProviderTurnHandle>) {
+    pub(crate) fn set_handle(&self, handle: Box<dyn ProviderTurnHandle>) {
         if let Some(pid) = handle.process_pid().filter(|&p| p > 0) {
             let start_ms = process_start_time_ms(pid).unwrap_or_else(now_ms);
             *self.process_pid.lock().expect("process_pid lock") = Some((pid, start_ms));
@@ -164,17 +164,17 @@ impl ActiveAttemptRuntime {
         *guard = Some(handle);
     }
 
-    fn record_process(&self, pid: u32, start_ms: i64) {
+    pub(crate) fn record_process(&self, pid: u32, start_ms: i64) {
         if pid > 0 {
             *self.process_pid.lock().expect("process_pid lock") = Some((pid, start_ms));
         }
     }
 
-    fn process_info(&self) -> Option<(u32, i64)> {
+    pub(crate) fn process_info(&self) -> Option<(u32, i64)> {
         *self.process_pid.lock().expect("process_pid lock")
     }
 
-    fn request_cancel(&self) {
+    pub(crate) fn request_cancel(&self) {
         let guard = self.handle.lock().expect("turn handle lock");
         self.cancel_requested.store(true, Ordering::Release);
         if let Some(handle) = guard.as_ref() {
@@ -182,7 +182,7 @@ impl ActiveAttemptRuntime {
         }
     }
 
-    fn request_force_kill(&self) {
+    pub(crate) fn request_force_kill(&self) {
         let guard = self.handle.lock().expect("turn handle lock");
         self.force_kill_requested.store(true, Ordering::Release);
         self.cancel_requested.store(true, Ordering::Release);
@@ -191,7 +191,7 @@ impl ActiveAttemptRuntime {
         }
     }
 
-    fn answer_request(
+    pub(crate) fn answer_request(
         &self,
         native_request_id: &str,
         decision: &str,
@@ -209,19 +209,19 @@ impl ActiveAttemptRuntime {
             .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))
     }
 
-    fn try_claim_settlement(&self) -> bool {
+    pub(crate) fn try_claim_settlement(&self) -> bool {
         !self.settled.swap(true, Ordering::AcqRel)
     }
 
-    fn is_settled(&self) -> bool {
+    pub(crate) fn is_settled(&self) -> bool {
         self.settled.load(Ordering::Acquire)
     }
 
-    fn mark_provider_stopped(&self) {
+    pub(crate) fn mark_provider_stopped(&self) {
         let _ = self.stopped_tx.send(true);
     }
 
-    async fn wait_provider_stopped(&self, timeout: Duration) -> bool {
+    pub(crate) async fn wait_provider_stopped(&self, timeout: Duration) -> bool {
         let mut rx = self.stopped_tx.subscribe();
         if *rx.borrow_and_update() {
             return true;
@@ -270,7 +270,7 @@ struct PreparedDispatch {
 }
 
 #[derive(Debug, Clone)]
-enum SettlementOutcome {
+pub(crate) enum SettlementOutcome {
     Completed {
         final_text: String,
     },
@@ -287,7 +287,7 @@ enum SettlementOutcome {
 }
 
 impl SettlementOutcome {
-    fn status_str(&self) -> &'static str {
+    pub(crate) fn status_str(&self) -> &'static str {
         match self {
             Self::Completed { .. } => "completed",
             Self::Failed { .. } => "failed",
@@ -296,7 +296,7 @@ impl SettlementOutcome {
         }
     }
 
-    fn is_clean_completion(&self) -> bool {
+    pub(crate) fn is_clean_completion(&self) -> bool {
         matches!(self, Self::Completed { .. })
     }
 }
@@ -325,19 +325,20 @@ pub struct OrchestratorTestHooks {
 }
 
 pub struct Orchestrator {
-    host_id: String,
-    workspaces: Arc<WorkspaceRegistry>,
-    profiles: Arc<ProfileManager>,
+    pub(crate) host_id: String,
+    pub(crate) host_db: Arc<HostDb>,
+    pub(crate) workspaces: Arc<WorkspaceRegistry>,
+    pub(crate) profiles: Arc<ProfileManager>,
     workspace_manager: Arc<WorkspaceManager>,
-    inbox: Arc<InboxManager>,
-    events: Arc<EventBus>,
+    pub(crate) inbox: Arc<InboxManager>,
+    pub(crate) events: Arc<EventBus>,
     checkout_io_locks: Arc<CheckoutIoLocks>,
-    mcp: Arc<McpServer>,
-    scripted: ScriptedProvider,
-    codex: CodexAdapter,
-    claude: ClaudeAdapter,
-    antigravity: AntigravityAdapter,
-    active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
+    pub(crate) mcp: Arc<McpServer>,
+    pub(crate) scripted: ScriptedProvider,
+    pub(crate) codex: CodexAdapter,
+    pub(crate) claude: ClaudeAdapter,
+    pub(crate) antigravity: AntigravityAdapter,
+    pub(crate) active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
     command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
 }
@@ -346,6 +347,7 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host_id: String,
+        host_db: Arc<HostDb>,
         workspaces: Arc<WorkspaceRegistry>,
         profiles: Arc<ProfileManager>,
         workspace_manager: Arc<WorkspaceManager>,
@@ -357,6 +359,7 @@ impl Orchestrator {
         let antigravity = AntigravityAdapter::new(workspaces.data_root().to_path_buf());
         let orch = Arc::new(Self {
             host_id,
+            host_db,
             workspaces,
             profiles,
             workspace_manager,
@@ -478,6 +481,7 @@ impl Orchestrator {
                 }
             }
         }
+        admitted += self.schedule_queued_general_work_after_startup().await;
         admitted
     }
 
@@ -600,6 +604,7 @@ impl Orchestrator {
             }
         }
 
+        self.recover_general_attempts_on_startup(&mut summary)?;
         Ok(summary)
     }
 
@@ -647,9 +652,12 @@ impl Orchestrator {
         };
         let ws_id = req.workspace_id.trim().to_owned();
         if ws_id.is_empty() {
-            return Err(HostError::Unimplemented(
-                "General chat execution is scheduled for Milestone 4".to_owned(),
-            ));
+            if start_task {
+                return Err(HostError::InvalidArgument(
+                    "workspace_id is required for StartTask".to_owned(),
+                ));
+            }
+            return self.enqueue_general_work(req).await;
         }
 
         let options_json = validate_json_object(&req.options_json, "options_json")?;
@@ -1107,7 +1115,10 @@ impl Orchestrator {
     ) -> Result<CancelAttemptResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let attempt_id = require_text(&req.attempt_id, "attempt_id is required")?.to_owned();
-        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let ws_id = req.workspace_id.trim().to_owned();
+        if ws_id.is_empty() {
+            return self.cancel_general_attempt(req).await;
+        }
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ws_id,
@@ -1256,7 +1267,10 @@ impl Orchestrator {
     ) -> Result<RetryAttemptResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let request_id = require_text(&req.request_id, "request_id is required")?.to_owned();
-        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let ws_id = req.workspace_id.trim().to_owned();
+        if ws_id.is_empty() {
+            return self.retry_general_attempt(req).await;
+        }
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ws_id,
@@ -1504,7 +1518,10 @@ impl Orchestrator {
     ) -> Result<ResolveUncertainAttemptResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let attempt_id = require_text(&req.attempt_id, "attempt_id is required")?.to_owned();
-        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let ws_id = req.workspace_id.trim().to_owned();
+        if ws_id.is_empty() {
+            return self.resolve_uncertain_general_attempt(req).await;
+        }
         let target_status = parse_uncertain_resolution(&req.resolution)?;
         let note = req.note.trim().to_owned();
 
@@ -2012,7 +2029,10 @@ impl Orchestrator {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let runtime_request_id =
             require_text(&req.runtime_request_id, "runtime_request_id is required")?.to_owned();
-        let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let ws_id = req.workspace_id.trim().to_owned();
+        if ws_id.is_empty() {
+            return self.answer_general_request(req).await;
+        }
         let decision = req.decision.trim().to_owned();
         let answer_json = validate_json_value_or_empty(&req.answer_json, "answer_json")?;
         if decision.is_empty() && answer_json == "{}" {
@@ -2573,6 +2593,7 @@ impl Orchestrator {
             let mcp_lease = match self.mcp.register_attempt(McpAttemptContext {
                 provider: dispatch.driver.as_str().into(),
                 workspace_id: dispatch.workspace_id.clone(),
+                profile_id: None,
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: dispatch.conversation_kind.clone(),
                 task_id: dispatch.task_id.clone(),
@@ -7509,7 +7530,7 @@ struct SettledResult {
     inbox_upserts: Vec<PendingInboxUpsert>,
 }
 
-fn mcp_drain_timeout() -> Duration {
+pub(crate) fn mcp_drain_timeout() -> Duration {
     std::env::var("DEVCROFT_NEXT_MCP_DRAIN_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -9367,7 +9388,7 @@ fn resolve_target_repos(
     Ok(normalized)
 }
 
-fn resolve_conversation_provider_instance<'a>(
+pub(crate) fn resolve_conversation_provider_instance<'a>(
     profile: &'a Profile,
     pinned_pi_id: &str,
     requested_pi_id: &str,
@@ -9440,7 +9461,7 @@ fn resolve_conversation_provider_instance<'a>(
     })
 }
 
-fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostError> {
+pub(crate) fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostError> {
     match ProviderKind::try_from(raw).unwrap_or(ProviderKind::Unspecified) {
         ProviderKind::Codex => Ok(ProviderDriver::Codex),
         ProviderKind::Claude => Ok(ProviderDriver::Claude),
@@ -9452,7 +9473,10 @@ fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostError> {
     }
 }
 
-fn resolve_approval_policy(options_json: &str, instance: &ProviderInstance) -> ApprovalPolicy {
+pub(crate) fn resolve_approval_policy(
+    options_json: &str,
+    instance: &ProviderInstance,
+) -> ApprovalPolicy {
     let parse_str = |raw: &str| -> Option<ApprovalPolicy> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "never" => Some(ApprovalPolicy::Never),
@@ -9476,7 +9500,7 @@ fn resolve_approval_policy(options_json: &str, instance: &ProviderInstance) -> A
     ApprovalPolicy::OnRequest
 }
 
-fn execution_supported(driver: ProviderDriver) -> bool {
+pub(crate) fn execution_supported(driver: ProviderDriver) -> bool {
     match driver {
         ProviderDriver::Codex | ProviderDriver::Claude | ProviderDriver::Scripted => true,
         ProviderDriver::Antigravity => cfg!(target_os = "macos"),
@@ -9501,7 +9525,7 @@ fn resolve_network_access(
     matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude)
 }
 
-fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
+pub(crate) fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
     if let Ok(val) = serde_json::from_str::<Value>(options_json)
         && let Some(ms) = val.get("cancel_grace_ms").and_then(Value::as_u64)
         && ms > 0
@@ -9521,7 +9545,7 @@ fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
     }
 }
 
-fn parse_uncertain_resolution(raw: &str) -> Result<&'static str, HostError> {
+pub(crate) fn parse_uncertain_resolution(raw: &str) -> Result<&'static str, HostError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "interrupted" | "mark_interrupted" | "release_locks" | "force_kill" => {
             Ok("interrupted")
@@ -9537,7 +9561,7 @@ fn parse_uncertain_resolution(raw: &str) -> Result<&'static str, HostError> {
 
 /// Checks whether a persisted attempt process (or any descendant in its process group) is still
 /// alive, distinguishing the original process from an OS-recycled PID using `expected_start_ms`.
-fn is_attempt_process_still_alive(pid: u32, expected_start_ms: Option<i64>) -> bool {
+pub(crate) fn is_attempt_process_still_alive(pid: u32, expected_start_ms: Option<i64>) -> bool {
     if pid == 0 {
         return false;
     }
@@ -9673,7 +9697,7 @@ fn load_resolve_receipt_response(
     })
 }
 
-fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
+pub(crate) fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok("{}".to_owned());
@@ -9688,7 +9712,7 @@ fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
     Ok(parsed.to_string())
 }
 
-fn validate_json_value_or_empty(raw: &str, field: &str) -> Result<String, HostError> {
+pub(crate) fn validate_json_value_or_empty(raw: &str, field: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok("{}".to_owned());
@@ -9698,7 +9722,7 @@ fn validate_json_value_or_empty(raw: &str, field: &str) -> Result<String, HostEr
     Ok(parsed.to_string())
 }
 
-fn non_empty(value: &str) -> Option<&str> {
+pub(crate) fn non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         None
@@ -9707,7 +9731,7 @@ fn non_empty(value: &str) -> Option<&str> {
     }
 }
 
-fn truncate_summary(text: &str) -> String {
+pub(crate) fn truncate_summary(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= 240 {
         trimmed.to_owned()
@@ -10381,7 +10405,7 @@ struct ResolvedDelegatedTarget<'a> {
     effort: String,
 }
 
-fn profile_context_fields(
+pub(crate) fn profile_context_fields(
     profile: &Profile,
 ) -> (Vec<AgentRoleSpec>, String, Vec<ProviderRoutingSummary>) {
     let roles = profile

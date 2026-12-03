@@ -211,6 +211,7 @@ impl ProviderAdapter for ClaudeAdapter {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        req.validate_sandbox_policy()?;
         let scratch = match req.temp_dir.as_ref() {
             Some(dir) => canonical_or_normalized(dir),
             None => canonical_or_normalized(ScratchTempDir::create(None, None)?.path()),
@@ -378,12 +379,16 @@ async fn read_bounded_line(
 #[derive(Debug, Clone)]
 struct ContainmentPolicy {
     read_only: bool,
+    full_host_access: bool,
     cwd: PathBuf,
     writable_roots: Vec<PathBuf>,
 }
 
 impl ContainmentPolicy {
     fn check_write_path(&self, raw_path: &str) -> Result<(), String> {
+        if self.full_host_access {
+            return Ok(());
+        }
         if self.read_only {
             return Err("Denied by host policy: read-only sandbox".to_owned());
         }
@@ -463,12 +468,13 @@ fn build_turn_command(
     scratch: &Path,
 ) -> Result<(Command, ContainmentPolicy, String, Option<String>)> {
     let cwd = canonical_or_normalized(&req.cwd);
-    let (read_only, raw_roots, network_access) = match &req.sandbox {
-        SandboxMode::ReadOnly { network_access } => (true, &[][..], *network_access),
+    let (read_only, full_host_access, raw_roots, network_access) = match &req.sandbox {
+        SandboxMode::ReadOnly { network_access } => (true, false, &[][..], *network_access),
         SandboxMode::WorkspaceWrite {
             writable_roots,
             network_access,
-        } => (false, writable_roots.as_slice(), *network_access),
+        } => (false, false, writable_roots.as_slice(), *network_access),
+        SandboxMode::FullHostAccess => (false, true, &[][..], true),
     };
     ensure!(
         network_access,
@@ -484,7 +490,7 @@ fn build_turn_command(
     repo_roots.dedup();
 
     let mut writable_roots = repo_roots.clone();
-    if !read_only && !writable_roots.contains(&scratch.to_path_buf()) {
+    if !read_only && !full_host_access && !writable_roots.contains(&scratch.to_path_buf()) {
         writable_roots.push(scratch.to_path_buf());
     }
     writable_roots.sort();
@@ -492,23 +498,36 @@ fn build_turn_command(
 
     let policy = ContainmentPolicy {
         read_only,
+        full_host_access,
         cwd: cwd.clone(),
         writable_roots: writable_roots.clone(),
     };
 
     let account_home = req.account.home_dir.as_deref().map(canonical_or_normalized);
-    let sibling_roots: Vec<PathBuf> = discover_sibling_roots(
-        &cwd,
-        req.launch_context
-            .env_vars
-            .get("DEVCROFT_TASK_ROOT")
-            .map(Path::new),
-        &writable_roots,
-    )
-    .into_iter()
-    .filter(|p| account_home.as_ref() != Some(p))
-    .collect();
-    let settings = build_claude_settings(read_only, &writable_roots, scratch, &sibling_roots);
+    let sibling_roots: Vec<PathBuf> = if full_host_access {
+        Vec::new()
+    } else {
+        discover_sibling_roots(
+            &cwd,
+            req.launch_context
+                .env_vars
+                .get("DEVCROFT_TASK_ROOT")
+                .map(Path::new),
+            &writable_roots,
+        )
+        .into_iter()
+        .filter(|p| account_home.as_ref() != Some(p))
+        .collect()
+    };
+    let settings = if full_host_access {
+        json!({
+            "sandbox": {
+                "enabled": false,
+            }
+        })
+    } else {
+        build_claude_settings(read_only, &writable_roots, scratch, &sibling_roots)
+    };
     let mcp_config = build_mcp_config(&req.mcp_servers, &req.launch_context.env_vars);
 
     let reuse_key = format!(
@@ -517,6 +536,7 @@ fn build_turn_command(
             req.account.home_dir,
             req.account.login_generation,
             read_only,
+            full_host_access,
             repo_roots,
             network_access,
             req.approval_policy,
@@ -1077,8 +1097,8 @@ fn evaluate_can_use_tool(
         }
     }
 
-    // Enforce sandbox confinement on Bash tool requests.
-    if tool_name == "Bash" {
+    // Enforce sandbox confinement on Bash tool requests unless FullHostAccess is enabled.
+    if tool_name == "Bash" && !policy.full_host_access {
         if input["dangerouslyDisableSandbox"].as_bool() == Some(true) {
             return ToolPermissionAction::AutoDeny(
                 "Denied by host policy: unsandboxed Bash execution is disabled".to_owned(),
@@ -1528,6 +1548,7 @@ mod tests {
         let canonical_api = canonical_or_normalized(&api);
         let policy = ContainmentPolicy {
             read_only: false,
+            full_host_access: false,
             cwd: canonical_api.clone(),
             writable_roots: vec![canonical_api.clone()],
         };
@@ -1558,6 +1579,7 @@ mod tests {
         // Read-only mode blocks even local writes
         let ro_policy = ContainmentPolicy {
             read_only: true,
+            full_host_access: false,
             cwd: canonical_api,
             writable_roots: Vec::new(),
         };
@@ -1620,6 +1642,7 @@ mod tests {
         });
         let policy = ContainmentPolicy {
             read_only: true,
+            full_host_access: false,
             cwd: PathBuf::from("/tmp"),
             writable_roots: Vec::new(),
         };
@@ -1691,6 +1714,7 @@ mod tests {
         // 2. Review snapshot policy allows snapshot + scratch, blocks canonical direct/symlink + .git.
         let rev_policy = ContainmentPolicy {
             read_only: false,
+            full_host_access: false,
             cwd: canon_snap.clone(),
             writable_roots: vec![canon_snap.clone(), canon_scratch.clone()],
         };

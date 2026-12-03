@@ -4,9 +4,10 @@ use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
     ConversationSummary, CreateConversationRequest, DelegateChildRequest, DelegateChildResponse,
-    DelegationRecord, DelegationStatus, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
-    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
-    ListConversationsRequest, ListConversationsResponse, ResolveUncertainAttemptRequest,
+    DelegationRecord, DelegationStatus, DeleteGeneralChatRequest, DeleteGeneralChatResponse,
+    DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse, EnqueueWorkRequest,
+    EnqueueWorkResponse, EventEnvelope, GetConversationRequest, ListConversationsRequest,
+    ListConversationsResponse, RenameConversationRequest, ResolveUncertainAttemptRequest,
     ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
     RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
     StartTaskRequest, SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource,
@@ -26,6 +27,10 @@ use crate::{
         lookup_receipt, scope_matches,
     },
     error::{HostError, hash_payload, now_ms, require_text},
+    general_chats::{
+        load_general_attempts_for_conversation, load_general_work_requests_for_conversation,
+        load_pending_general_runtime_requests,
+    },
     orchestrator::{AttemptRecoverySummary, Orchestrator},
     profiles::ProfileManager,
 };
@@ -299,6 +304,213 @@ impl ThreadManager {
         )?;
         remove_deleted_artifact_storage(&ws, &removed_artifacts);
         Ok(response)
+    }
+
+    pub fn delete_general_chat(
+        &self,
+        req: DeleteGeneralChatRequest,
+    ) -> Result<DeleteGeneralChatResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
+        let requested_profile_id = req.profile_id.trim();
+        let command_kind = "delete_general_chat";
+        let payload_hash = hash_payload(&json!({
+            "profile_id": requested_profile_id,
+            "conversation_id": conv_id,
+        }));
+
+        let (response, _) = self.host_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
+                    return Ok((DeleteGeneralChatResponse { deleted: true }, Vec::new()));
+                }
+                let profile_id: Option<String> = tx
+                    .query_row(
+                        "SELECT profile_id FROM general_conversations WHERE conversation_id = ?1",
+                        params![conv_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(profile_id) = profile_id else {
+                    return Err(HostError::NotFound(format!(
+                        "general chat '{conv_id}' was not found"
+                    )));
+                };
+                if !requested_profile_id.is_empty() && requested_profile_id != profile_id {
+                    return Err(HostError::InvalidArgument(format!(
+                        "general chat '{conv_id}' belongs to profile '{profile_id}', not '{requested_profile_id}'"
+                    )));
+                }
+                let has_active_attempts: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM general_attempts a
+                        JOIN general_work_requests w ON w.request_id = a.request_id
+                        WHERE w.conversation_id = ?1
+                          AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                     )",
+                    params![conv_id],
+                    |row| row.get(0),
+                )?;
+                if has_active_attempts {
+                    return Err(HostError::FailedPrecondition(
+                        "Finish, cancel, or resolve the active turn before deleting this general chat."
+                            .to_owned(),
+                    ));
+                }
+                let now = now_ms();
+                let resolved_inbox = tx.execute(
+                    "UPDATE inbox_items
+                     SET resolved_at_ms = ?1, updated_at_ms = ?1
+                     WHERE workspace_id = '' AND conversation_id = ?2 AND resolved_at_ms IS NULL",
+                    params![now, conv_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM general_conversations WHERE conversation_id = ?1",
+                    params![conv_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM stream_events WHERE scope = ?1",
+                    params![format!("conversation:{conv_id}")],
+                )?;
+                insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+                let mut events = vec![append_stream_event(
+                    tx,
+                    &format!("profile:{profile_id}"),
+                    "general_chat_deleted",
+                    &json!({ "conversation_id": conv_id, "profile_id": profile_id }),
+                )?];
+                if resolved_inbox > 0 {
+                    events.push(append_stream_event(
+                        tx,
+                        "inbox",
+                        "inbox_updated",
+                        &json!({ "workspace_id": "", "conversation_id": conv_id }),
+                    )?);
+                }
+                Ok((DeleteGeneralChatResponse { deleted: true }, events))
+            },
+            |(_, events)| {
+                for evt in events {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(response)
+    }
+
+    pub fn rename_conversation(
+        &self,
+        req: RenameConversationRequest,
+    ) -> Result<ConversationSummary, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
+        let title = require_text(&req.title, "title is required")?;
+        let ws_id = req.workspace_id.trim();
+        let requested_profile_id = req.profile_id.trim();
+        let command_kind = "rename_conversation";
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "profile_id": requested_profile_id,
+            "conversation_id": conv_id,
+            "title": title,
+        }));
+
+        if ws_id.is_empty() {
+            let (summary, _) = self.host_db.with_tx_post_commit(
+                |tx| {
+                    if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
+                        let snap = load_general_conversation_snapshot(tx, conv_id, 1, 0)?;
+                        return Ok((snap.summary.expect("summary"), None));
+                    }
+                    let profile_id: Option<String> = tx
+                        .query_row(
+                            "SELECT profile_id FROM general_conversations WHERE conversation_id = ?1",
+                            params![conv_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(profile_id) = profile_id else {
+                        return Err(HostError::NotFound(format!(
+                            "general conversation '{conv_id}' was not found"
+                        )));
+                    };
+                    if !requested_profile_id.is_empty() && requested_profile_id != profile_id {
+                        return Err(HostError::InvalidArgument(format!(
+                            "general conversation '{conv_id}' belongs to profile '{profile_id}', not '{requested_profile_id}'"
+                        )));
+                    }
+                    let now = now_ms();
+                    tx.execute(
+                        "UPDATE general_conversations
+                         SET title = ?1, revision = revision + 1, updated_at_ms = ?2
+                         WHERE conversation_id = ?3",
+                        params![title, now, conv_id],
+                    )?;
+                    insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+                    let evt = append_stream_event(
+                        tx,
+                        &format!("conversation:{conv_id}"),
+                        "conversation_renamed",
+                        &json!({
+                            "conversation_id": conv_id,
+                            "profile_id": profile_id,
+                            "title": title,
+                        }),
+                    )?;
+                    let snap = load_general_conversation_snapshot(tx, conv_id, 1, 0)?;
+                    Ok((snap.summary.expect("summary"), Some(evt)))
+                },
+                |(_, evt)| {
+                    if let Some(evt) = evt {
+                        self.events.publish_host(evt.clone());
+                    }
+                    Ok(())
+                },
+            )?;
+            return Ok(summary);
+        }
+
+        let ws_db = self.workspaces.open(ws_id)?;
+        let (summary, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
+                    let snap = load_workspace_conversation_snapshot(tx, ws_id, conv_id, 1, 0)?;
+                    return Ok((snap.summary.expect("summary"), None));
+                }
+                let updated = tx.execute(
+                    "UPDATE conversations
+                     SET title = ?1, revision = revision + 1, updated_at_ms = ?2
+                     WHERE conversation_id = ?3",
+                    params![title, now_ms(), conv_id],
+                )?;
+                if updated == 0 {
+                    return Err(HostError::NotFound(format!(
+                        "conversation '{conv_id}' was not found"
+                    )));
+                }
+                insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conv_id}"),
+                    "conversation_renamed",
+                    &json!({
+                        "workspace_id": ws_id,
+                        "conversation_id": conv_id,
+                        "title": title,
+                    }),
+                )?;
+                let snap = load_workspace_conversation_snapshot(tx, ws_id, conv_id, 1, 0)?;
+                Ok((snap.summary.expect("summary"), Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(summary)
     }
 
     pub fn create_conversation(
@@ -1109,13 +1321,17 @@ fn load_general_conversation_snapshot(
     }
     items.reverse();
 
+    let work_requests = load_general_work_requests_for_conversation(conn, conversation_id)?;
+    let attempts = load_general_attempts_for_conversation(conn, conversation_id)?;
+    let pending_requests = load_pending_general_runtime_requests(conn, conversation_id)?;
+
     Ok(ConversationSnapshot {
         summary: Some(summary),
         high_water_seq,
         items,
-        work_requests: Vec::new(),
-        attempts: Vec::new(),
-        pending_requests: Vec::new(),
+        work_requests,
+        attempts,
+        pending_requests,
         pending_child_request_ids: Vec::new(),
         delegations: Vec::new(),
         artifact_publications: Vec::new(),

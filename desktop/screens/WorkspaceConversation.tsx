@@ -927,6 +927,7 @@ export function WorkspaceConversation(props: {
 
   const kind = () => props.snapshot?.summary.kind ?? "workspace_chat";
   const isWorkspaceChat = () => kind() === "workspace_chat";
+  const isGeneralChat = () => kind() === "general";
   const transcript = computed(() => {
     const snap = props.snapshot;
     if (!snap) return [];
@@ -1060,6 +1061,9 @@ export function WorkspaceConversation(props: {
   };
 
   const composerPlaceholder = () => {
+    if (isGeneralChat()) {
+      return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
+    }
     if (isWorkspaceChat()) {
       return "Ask anything across workspace repositories (read-only)...";
     }
@@ -1351,13 +1355,15 @@ export function WorkspaceConversation(props: {
           </Each>
           {transcript().length === 0 && (
             <Text class="py-5 text-[13px] text-[#9696a1]">
-              {isWorkspaceChat()
-                ? "Ask across workspace repositories (read-only exploration) or spawn tasks from here."
-                : isTaskReview()
-                  ? "This independent review runs in a disposable snapshot with no implementation history."
-                  : isTaskChild()
-                    ? "Send a focused prompt to run this child thread asynchronously."
-                    : "Write a prompt to start working in this task's isolated checkouts."}
+              {isGeneralChat()
+                ? "Start a general chat with full host access (no workspace repository context; actions require approval)."
+                : isWorkspaceChat()
+                  ? "Ask across workspace repositories (read-only exploration) or spawn tasks from here."
+                  : isTaskReview()
+                    ? "This independent review runs in a disposable snapshot with no implementation history."
+                    : isTaskChild()
+                      ? "Send a focused prompt to run this child thread asynchronously."
+                      : "Write a prompt to start working in this task's isolated checkouts."}
             </Text>
           )}
 

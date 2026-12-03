@@ -191,12 +191,33 @@ impl ProfileManager {
             .chain(args.iter().map(|arg| (*arg).to_owned()))
             .collect();
         let login_lock = managed_account::begin_login(&home, || {
-            let (deleting, committed_creations) = self.host_db.with_conn(|conn| {
-                Ok((
-                    query_pending_workspace_deletion_ids(conn)?,
-                    query_committed_creation_workspace_ids(conn)?,
-                ))
-            })?;
+            let (deleting, committed_creations, blocking_general) =
+                self.host_db.with_conn(|conn| {
+                    let blocking_general = conn
+                        .query_row(
+                            "SELECT a.attempt_id
+                         FROM general_attempts a JOIN general_work_requests wr USING (request_id)
+                         WHERE wr.provider_instance_id = ?1
+                           AND (a.status = 'uncertain'
+                                OR (a.launch_started_at_ms IS NOT NULL AND a.status IN (
+                                    'dispatching', 'running', 'waiting_for_input', 'cancelling'
+                                )))
+                         LIMIT 1",
+                            [provider_instance_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    Ok((
+                        query_pending_workspace_deletion_ids(conn)?,
+                        query_committed_creation_workspace_ids(conn)?,
+                        blocking_general,
+                    ))
+                })?;
+            if let Some(attempt_id) = blocking_general {
+                return Err(HostError::FailedPrecondition(format!(
+                    "Wait for attempt '{attempt_id}' to finish or resolve it before signing in to this provider."
+                )));
+            }
             for workspace in self
                 .workspaces
                 .open_all_strict_with_state(&deleting, &committed_creations)?

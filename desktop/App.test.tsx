@@ -953,13 +953,28 @@ function buildNativeMocks(state: MockState) {
       }
       return [];
     },
-    "ThreadHost.listConversations": async (_wsId: string, _profId: string, taskId: string, kind: string) =>
+    "ThreadHost.deleteGeneralChat": async (...args: unknown[]) => {
+      record("ThreadHost.deleteGeneralChat", args);
+      const [, , convId] = args as string[];
+      delete state.conversations[convId];
+      return true;
+    },
+    "ThreadHost.renameConversation": async (...args: unknown[]) => {
+      record("ThreadHost.renameConversation", args);
+      const [, , , convId, title] = args as string[];
+      const snap = state.conversations[convId];
+      snap.summary = { ...snap.summary, title, revision: snap.summary.revision + 1 };
+      return clone(snap.summary);
+    },
+    "ThreadHost.listConversations": async (wsId: string, profId: string, taskId: string, kind: string) =>
       clone(
         Object.values(state.conversations)
           .map((c) => c.summary)
           .filter(
             (s) =>
-              (!taskId || s.taskId === taskId)
+              (!wsId || s.workspaceId === wsId)
+              && (!profId || s.profileId === profId)
+              && (!taskId || s.taskId === taskId)
               && (!kind || s.kind === kind),
           ),
       ),
@@ -970,13 +985,13 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.createConversation": async (...args: unknown[]) => {
       record("ThreadHost.createConversation", args);
-      const [, wsId, , taskId, parentConversationId, kind, title, providerInstanceId] = args as string[];
+      const [, wsId, profId, taskId, parentConversationId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
       const snap: ConversationSnapshotDto = {
         summary: {
           conversationId: convId,
           workspaceId: wsId,
-          profileId: "",
+          profileId: profId || "",
           taskId: taskId || "",
           parentConversationId: parentConversationId || "",
           pullRequestId: "",
@@ -4785,7 +4800,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.press("label:Pull Requests");
   await app.waitFor("Workspace-wide pull request review isn’t available yet.");
   await app.press("label:General Chats");
-  await app.waitFor("General chats aren’t available yet.");
+  await app.waitFor("Host access (unsandboxed)");
   await app.keyboard.press("mod+j");
   await app.type("label:Search Quick Switcher", "wiki");
   await app.keyboard.press("enter");
@@ -4911,4 +4926,41 @@ test("Wiki link conversion preserves literal code and rejects unsafe slugs", () 
   expect(renderWikiLinks(input)).toBe(input.replace("[[guides/setup]]", "[guides/setup](devcroft:wiki/guides/setup)"));
   expect(wikiLinkTarget("devcroft:wiki/guides/setup")).toBe("guides/setup");
   expect(wikiLinkTarget("devcroft:wiki/../secret")).toBe(undefined);
+});
+
+test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:General Chats");
+  await app.waitFor("Host access (unsandboxed)");
+  await app.waitFor("No general chats in this profile yet.");
+
+  await app.press("label:New General Chat");
+  await app.waitFor("Start a general chat with full host access (no workspace repository context; actions require approval).");
+  const createCall = state.calls.find((c) => c.name === "ThreadHost.createConversation");
+  expect(createCall?.args[1]).toBe("");
+  expect(createCall?.args[2]).toBe("prof-work");
+  expect(createCall?.args[5]).toBe("general");
+
+  await app.type("label:Message", "Inspect /etc/hosts");
+  await app.keyboard.press("enter");
+  await app.waitFor("Inspect /etc/hosts");
+  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
+  expect(enqueueCall?.args[1]).toBe("");
+  expect(enqueueCall?.args[2]).toBe("prof-work");
+
+  await app.press("label:Rename chat");
+  await app.type("label:Rename general chat", " — Diagnostics");
+  await app.press("label:Save chat name");
+  await app.waitFor("New general chat — Diagnostics");
+  expect(state.calls.some((c) => c.name === "ThreadHost.renameConversation")).toBe(true);
+
+  await app.press("label:Delete New general chat — Diagnostics");
+  await app.waitFor("No general chats in this profile yet.");
+  expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(true);
 });

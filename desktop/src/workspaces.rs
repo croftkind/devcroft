@@ -1,12 +1,12 @@
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
-    CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest, GetTaskDiffRequest,
-    GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
+    CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
+    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
     GetWorkspaceChatDriftResponse, GetWorkspaceRequest, ListWorkspacesRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
-    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo,
-    WorkspaceSummary,
+    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace,
+    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
 
@@ -471,10 +471,19 @@ impl WorkspaceHost {
         description: String,
     ) -> Result<TaskDto, String> {
         let task = call_host(move |client| async move {
-            client.workspace_service().update_task_description(UpdateTaskDescriptionRequest {
-                command_id, workspace_id, task_id, description,
-            }).await.map(|r| r.into_inner()).map_err(|e| e.message().to_owned())
-        }).await?;
+            client
+                .workspace_service()
+                .update_task_description(UpdateTaskDescriptionRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    description,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
         task_dto(task)
     }
 

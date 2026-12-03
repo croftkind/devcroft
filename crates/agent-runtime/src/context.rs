@@ -213,6 +213,7 @@ pub struct MaterializedLaunchContext {
     pub skills: Vec<DiscoveredSkill>,
     pub skill_roots: Vec<PathBuf>,
     pub env_vars: BTreeMap<String, String>,
+    pub conversation_kind: Option<ConversationKindContext>,
 }
 
 impl MaterializedLaunchContext {
@@ -351,10 +352,17 @@ impl LaunchContextMaterializer {
             };
             sections.push(scope_lines.join("\n"));
         } else if let Some(kind) = input.conversation_kind {
-            sections.push(format!(
-                "## Devcroft Runtime Context\n- Conversation kind: `{}`",
-                kind.as_str()
-            ));
+            if kind == ConversationKindContext::General {
+                sections.push(
+                    "## Devcroft Runtime Context\n- Conversation kind: `general`\n- Execution scope: Unsandboxed host access (starting in your profile scratch directory; you may inspect and fix files anywhere on this machine subject to user approval prompts)."
+                        .to_owned(),
+                );
+            } else {
+                sections.push(format!(
+                    "## Devcroft Runtime Context\n- Conversation kind: `{}`",
+                    kind.as_str()
+                ));
+            }
         }
 
         let profile_md = input.profile_instructions_md.trim();
@@ -453,6 +461,7 @@ impl LaunchContextMaterializer {
             skills,
             skill_roots,
             env_vars,
+            conversation_kind: input.conversation_kind,
         })
     }
 }
