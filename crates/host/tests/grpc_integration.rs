@@ -2121,7 +2121,10 @@ async fn wait_grpc_attempt_status(
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for attempt {attempt_id} to reach {expected:?}"
+            "timed out waiting for attempt {attempt_id} to reach {expected:?}: {:?}",
+            snap.attempts
+                .iter()
+                .find(|attempt| attempt.attempt_id == attempt_id)
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -3603,6 +3606,171 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
         "after-uncertain-resolve\n"
     );
 
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
+async fn grpc_usage_summary_persists_only_for_the_reporting_instance() {
+    use devcroft_next_protocol::v1::GetUsageSummaryRequest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (repos, _) = fixture.seed_git_repos(&["api"]);
+    let fake_codex = fixture._temp.path().join("usage-codex");
+    fs::write(
+        &fake_codex,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(**message):
+    print(json.dumps(message), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method in ("initialize", "skills/extraRoots/set"):
+        send(id=request["id"], result={})
+    elif method == "account/rateLimits/read":
+        send(id=request["id"], result={"rateLimits": {
+            "limitId": "codex", "planType": "plus", "primary": {
+                "usedPercent": 42, "resetsAt": 1795275000, "windowDurationMins": 300
+            }
+        }})
+    elif method == "thread/start":
+        send(id=request["id"], result={"thread": {"id": "thread-1"}})
+    elif method == "turn/start":
+        send(id=request["id"], result={"turn": {"id": "turn-1"}})
+        tokens = {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
+        send(method="thread/tokenUsage/updated", params={
+            "threadId": "thread-1", "turnId": "turn-1",
+            "tokenUsage": {"last": tokens, "total": tokens},
+        })
+        send(method="turn/completed", params={"turn": {"id": "turn-1", "status": "completed"}})
+        break
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let env = [("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())];
+    let (child, client) = fixture.start_and_connect_with_env(&env).await;
+    let _child = ChildGuard(Some(child));
+    let mut profiles = client.profile_service();
+    let profile = profiles
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "usage-profile".into(),
+            name: "Usage accounts".into(),
+            provider_instances: ["Codex Used", "Codex Idle"]
+                .into_iter()
+                .map(|name| ProviderInstanceInput {
+                    provider: ProviderKind::Codex as i32,
+                    display_name: name.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let used_id = profile
+        .provider_instances
+        .iter()
+        .find(|item| item.display_name == "Codex Used")
+        .unwrap()
+        .provider_instance_id
+        .clone();
+    let request = GetUsageSummaryRequest {
+        profile_id: profile.profile_id.clone(),
+    };
+    let before = profiles
+        .get_usage_summary(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(before.entries.len(), 2);
+    assert!(before.entries.iter().all(|entry| entry.status == "pending"));
+
+    let workspace = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "usage-workspace".into(),
+            profile_id: profile.profile_id,
+            name: "Usage test".into(),
+            clone_urls: repos,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut threads = client.thread_service();
+    let chat = threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "usage-chat".into(),
+            workspace_id: workspace.clone(),
+            kind: ConversationKind::WorkspaceChat as i32,
+            provider_instance_id: used_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let attempt = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "usage-turn".into(),
+            workspace_id: workspace.clone(),
+            conversation_id: chat.clone(),
+            provider_instance_id: used_id.clone(),
+            prompt: "Record the test turn".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .attempt
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        &workspace,
+        &chat,
+        &attempt.attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+
+    stop_async(&fixture.paths()).await.unwrap();
+    let (child, client) = fixture.start_and_connect().await;
+    let _child = ChildGuard(Some(child));
+    let after = client
+        .profile_service()
+        .get_usage_summary(request.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(after.profile_id, request.profile_id);
+    let used = after
+        .entries
+        .iter()
+        .find(|entry| entry.provider_instance_id == used_id)
+        .unwrap();
+    assert_eq!(used.status, "observed");
+    assert!(used.updated_at_ms > 0);
+    let snapshot: serde_json::Value = serde_json::from_str(&used.summary_json).unwrap();
+    assert_eq!(snapshot["plan"], "plus");
+    assert_eq!(snapshot["windows"][0]["usedPercent"], 42.0);
+    assert_eq!(snapshot["turn"]["totalTokens"], 15);
+    let idle = after
+        .entries
+        .iter()
+        .find(|entry| entry.provider_instance_id != used_id)
+        .unwrap();
+    assert_eq!(idle.status, "pending");
+    assert!(idle.summary_json.is_empty());
     stop_async(&fixture.paths()).await.unwrap();
 }
 

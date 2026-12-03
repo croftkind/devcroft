@@ -3055,6 +3055,15 @@ impl Orchestrator {
                         &options,
                     );
                 }
+                ProviderEvent::UsageUpdated(usage) => {
+                    if let Err(error) = self.profiles.record_usage(
+                        &dispatch.provider_instance_id,
+                        dispatch.driver,
+                        usage,
+                    ) {
+                        eprintln!("Could not store provider usage: {error}");
+                    }
+                }
                 ProviderEvent::Completed { final_text } => {
                     let text = if final_text.is_empty() {
                         streamed_text.clone()

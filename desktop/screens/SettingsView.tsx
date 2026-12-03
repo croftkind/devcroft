@@ -31,9 +31,12 @@ import {
 } from "./workspaceModels";
 import { Icon, IconButton, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
 
+import { ProviderUsageSettings } from "./ProviderUsageSettings";
+
 export const globalSettingsSectionMeta = [
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
+  { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
@@ -652,6 +655,8 @@ export function SettingsView(props: {
               </View>
             </View>
           </View>
+        ) : props.section === "Provider Usage" ? (
+          <ProviderUsageSettings profiles={props.profiles} />
         ) : props.section === "Profiles & Providers" ? (
           <View class="gap-4">
             <View class="flex-row flex-wrap items-center gap-2">

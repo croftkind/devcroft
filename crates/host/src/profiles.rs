@@ -9,12 +9,13 @@ use std::{
 use devcroft_next_agent_runtime::{
     AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProviderAvailabilityReport,
     ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
+    usage::ProviderUsage,
 };
 use devcroft_next_protocol::v1::{
     AgentRole, AgentRoleBinding, DeleteProfileRequest, DeleteProfileResponse,
     ListProviderModelsRequest, ListProviderModelsResponse, Profile, ProviderAvailability,
     ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo,
-    UpsertProfileRequest, UsageSummaryResponse,
+    ProviderUsageEntry, UpsertProfileRequest, UsageSummaryResponse,
 };
 
 mod managed_account;
@@ -224,6 +225,13 @@ impl ProfileManager {
             }
             Ok(())
         })?;
+        self.host_db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM provider_usage_snapshots WHERE provider_instance_id = ?1",
+                [provider_instance_id],
+            )?;
+            Ok(())
+        })?;
         Ok((home, command, env, login_lock))
     }
 
@@ -412,6 +420,13 @@ impl ProfileManager {
                     )?;
 
                     if owner.is_some() {
+                        tx.execute(
+                            "DELETE FROM provider_usage_snapshots
+                             WHERE provider_instance_id = ?1
+                               AND EXISTS (SELECT 1 FROM provider_instances
+                                           WHERE provider_instance_id = ?1 AND provider <> ?2)",
+                            params![instance_id, instance.provider_db],
+                        )?;
                         tx.execute(
                             "UPDATE provider_instances
                              SET provider = ?1, display_name = ?2, default_model = ?3, default_effort = ?4,
@@ -602,10 +617,73 @@ impl ProfileManager {
     }
 
     pub fn usage_summary(&self, profile_id: &str) -> Result<UsageSummaryResponse, HostError> {
-        let profile = self.get(profile_id)?;
-        Ok(UsageSummaryResponse {
-            profile_id: profile.profile_id,
-            entries: Vec::new(),
+        let profile_id = require_text(profile_id, "profile_id is required")?;
+        self.host_db.with_conn(|conn| {
+            let profile = load_profile(conn, profile_id)?.ok_or_else(|| {
+                HostError::NotFound(format!("profile '{profile_id}' was not found"))
+            })?;
+            let mut stmt = conn.prepare(
+                "SELECT summary_json, updated_at_ms FROM provider_usage_snapshots
+                 WHERE provider_instance_id = ?1",
+            )?;
+            let mut entries = Vec::with_capacity(profile.provider_instances.len());
+            for instance in profile.provider_instances {
+                let snapshot: Option<(String, i64)> = stmt
+                    .query_row([&instance.provider_instance_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()?;
+                let (status, summary_json, updated_at_ms) = match snapshot {
+                    Some((summary, observed)) => ("observed", summary, observed),
+                    None if instance.provider == ProviderKind::Scripted as i32 => {
+                        ("unavailable", String::new(), 0)
+                    }
+                    None => ("pending", String::new(), 0),
+                };
+                entries.push(ProviderUsageEntry {
+                    provider_instance_id: instance.provider_instance_id,
+                    provider: instance.provider,
+                    status: status.into(),
+                    summary_json,
+                    updated_at_ms,
+                });
+            }
+            Ok(UsageSummaryResponse {
+                profile_id: profile.profile_id,
+                entries,
+            })
+        })
+    }
+
+    pub(crate) fn record_usage(
+        &self,
+        instance_id: &str,
+        driver: ProviderDriver,
+        update: ProviderUsage,
+    ) -> Result<(), HostError> {
+        self.host_db.with_tx(|tx| {
+            let json: Option<String> = tx
+                .query_row(
+                    "SELECT summary_json FROM provider_usage_snapshots WHERE provider_instance_id = ?1",
+                    [instance_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut snapshot: ProviderUsage = json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            snapshot.merge(update);
+            tx.execute(
+                "INSERT INTO provider_usage_snapshots (provider_instance_id, summary_json, updated_at_ms)
+                 SELECT provider_instance_id, ?3, ?4 FROM provider_instances
+                 WHERE provider_instance_id = ?1 AND provider = ?2
+                 ON CONFLICT(provider_instance_id) DO UPDATE SET
+                     summary_json = excluded.summary_json, updated_at_ms = excluded.updated_at_ms",
+                params![instance_id, driver.as_str(), serde_json::to_string(&snapshot)?, now_ms()],
+            )?;
+            Ok(())
         })
     }
 

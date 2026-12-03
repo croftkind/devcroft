@@ -58,6 +58,7 @@ import { StartReviewDialog } from "./StartReviewDialog";
 import { ConversationCleanupDialog, type CleanupTarget } from "./ConversationCleanupDialog";
 import { TaskDiff, type DiffModeOption } from "./TaskDiff";
 import { TaskEditor } from "./TaskEditor";
+import { ToolsView } from "./ToolsView";
 import {
   buildAddressReviewPrompt,
   extractFullReviewFindings,
@@ -80,7 +81,21 @@ import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDi
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
-type Page = "threads" | "repositories" | "artifacts" | "workspace-settings" | "settings";
+const globalDestinations = [
+  { id: "threads", label: "Workspaces", icon: "grid" },
+  { id: "general-chats", label: "General Chats", icon: "chat" },
+  { id: "wiki", label: "Wiki", icon: "book" },
+  { id: "tools", label: "Tools", icon: "tool" },
+  { id: "settings", label: "Settings", icon: "settings" },
+] as const;
+
+type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
+
+const landingMessages = {
+  "general-chats": "General chats aren’t available yet.",
+  "wiki": "The wiki isn’t available yet.",
+  "pull-requests": "Workspace-wide pull request review isn’t available yet.",
+} as const;
 type HeaderDialog = "terminal" | "switcher" | "inbox";
 const timelinePageSize = 100;
 
@@ -499,7 +514,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const taskDiffOpen = computed(() => isTaskSelected() && tool() === "diff");
   const taskSurfaceOpen = computed(() => taskEditorOpen() || taskDiffOpen());
   const onboardingActive = computed(() => !connecting() && !connectionError() && !activeWorkspace() && page() === "threads");
-  const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !taskSurfaceOpen() && !onboardingActive()));
+  const currentGlobalDestination = computed(() => globalDestinations.find(({ id }) => id === page()));
+  const workspacePage = computed(() => !currentGlobalDestination() || page() === "threads");
+  const usesSidebar = computed(() => workspacePage() || page() === "settings");
+  const sidebarOpen = computed(() => usesSidebar()
+    && (sidebarOverride() ?? (sidebarDocked() && !taskSurfaceOpen() && !onboardingActive())));
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
   const chatInspectorOpen = computed(() => chatInspectorOverride() ?? inspectorDocked());
   const selectedChatId = computed(() => {
@@ -1792,6 +1811,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (headerDialog() === dialog) headerDialog.set(undefined);
   };
   const focusSearch = () => {
+    if (!usesSidebar() || page() === "pull-requests") return;
     const input = sidebarOpen() ? searchInput : undefined;
     focusSearchOnMount = !input;
     sidebarOverride.set(true);
@@ -1829,16 +1849,37 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         { id: "task-terminal", title: "Toggle Task Terminal", detail: "Scoped to task checkouts", icon: "terminal", open: () => taskTerminalOpen.update((v) => !v) },
       );
     }
-    surfaces.push(
-      { id: "ws-terminal", title: "Open Workspace Terminal", detail: "Persistent PTY at workspace/repos", icon: "terminal", open: () => headerDialog.set("terminal") },
-      { id: "repos", title: "Open Workspace Repositories", detail: "Workspace-root editor", icon: "folder", open: () => navigate("repositories") },
-      { id: "settings", title: "Open Settings", detail: "Data directory, Profiles & Workspace repos", icon: "settings", open: () => navigate("settings") },
-    );
     const workspaceId = artifactWorkspaceId();
     if (workspaceId) {
-      surfaces.push({ id: "artifacts", title: "Open Artifact Gallery", icon: "layers", open: () => navigate("artifacts") });
+      surfaces.push(
+        { id: "ws-terminal", title: "Open Workspace Terminal", detail: "Persistent PTY at workspace/repos", icon: "terminal", open: () => headerDialog.set("terminal") },
+        { id: "repos", title: "Open Workspace Repositories", detail: "Workspace-root editor", icon: "folder", open: () => navigate("repositories") },
+        { id: "artifacts", title: "Open Artifact Gallery", icon: "layers", open: () => navigate("artifacts") },
+        { id: "pull-requests", title: "Open Pull Requests", icon: "branch", open: () => navigate("pull-requests") },
+      );
     }
-    const groups: SwitcherGroup[] = [{ title: "Surfaces", entries: surfaces }];
+    const groups: SwitcherGroup[] = [
+      {
+        title: "Global",
+        entries: globalDestinations.map(({ id, label, icon }) => ({
+          id: `global:${id}`, title: `Open ${label}`, icon, open: () => navigate(id),
+        })),
+      },
+      {
+        title: "Switch Workspace",
+        entries: workspaces().map((workspace) => ({
+          id: `workspace:${workspace.workspaceId}`,
+          title: workspace.name,
+          detail: workspaceProfileName(workspace.workspaceId),
+          icon: "grid",
+          open: () => {
+            navigate("threads");
+            if (workspace.workspaceId !== activeWorkspaceIdRef) void openWorkspace(workspace.workspaceId);
+          },
+        })),
+      },
+      { title: "Surfaces", entries: surfaces },
+    ];
     if (isTaskSelected() && currentTask) {
       const threadEntries: SwitcherGroup["entries"] = [
         {
@@ -2033,13 +2074,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         desktop={{ windowDrag: true }}
         style={{ height: titleBar().height || 34, paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
       >
-        <IconButton
+        {usesSidebar() && <IconButton
           label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
           icon="panelLeft"
           size={14}
           class="h-6 w-6"
           onPress={() => sidebarOverride.set(!sidebarOpen())}
-        />
+        />}
         {windowSize().width >= 720 && (
           <View class="pointer-events-none absolute inset-0 items-center justify-center">
             <Text class="text-[12px] font-semibold text-[#aaaab4]">Devcroft Next</Text>
@@ -2103,9 +2144,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ) : (
         <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
           <View class="z-20 w-[44px] shrink-0 items-center gap-1.5 border-r border-[#1f1f24] bg-[#0c0c0f] pb-2 pt-1.5">
-            <IconButton label="Workspaces" icon="grid" size={16} selected={page() !== "settings"} onPress={() => navigate("threads")} />
-            <View class="flex-1" />
-            <IconButton label="Settings" icon="settings" size={16} selected={page() === "settings"} onPress={() => navigate("settings")} />
+            {globalDestinations.map(({ id, label, icon }) => (
+              <View class={id === "settings" ? "mt-auto" : ""}>
+                <IconButton label={label} icon={icon} size={16}
+                  selected={id === "threads" ? workspacePage() : page() === id} onPress={() => navigate(id)} />
+              </View>
+            ))}
           </View>
 
           {() => sidebarOpen() && (
@@ -2125,7 +2169,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 />
               )}
 
-              <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
+              {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
                 <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
                   <Icon name="search" size={13} />
                   <Input
@@ -2143,7 +2187,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <Text class={shortcutClass}>⌘K</Text>
                   )}
                 </View>
-              </View>
+              </View>}
 
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
                 {() => {
@@ -2258,6 +2302,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     );
                   }
 
+                  if (page() === "pull-requests") return null;
                   const items = sidebarEntries().filter((entry) => filterText(entry.title));
                   const readySet = unreadReadyEntryIds();
                   return items.length > 0 ? (
@@ -2328,6 +2373,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <IconButton label="Threads" icon="bubble" size={14} selected={page() === "threads"} onPress={() => navigate("threads")} />
                     <IconButton label="Workspace Repositories" icon="folder" size={14} selected={page() === "repositories"} onPress={() => navigate("repositories")} />
                     {activeWorkspace() && <IconButton label="Workspace Artifacts" icon="layers" size={14} selected={page() === "artifacts"} onPress={() => navigate("artifacts")} />}
+                    {activeWorkspace() && <IconButton label="Pull Requests" icon="branch" size={14} selected={page() === "pull-requests"} onPress={() => navigate("pull-requests")} />}
                     <IconButton label="Workspace Settings" icon="settings" size={14} selected={page() === "workspace-settings"} onPress={() => navigate("workspace-settings")} />
                   </View>
                 </View>
@@ -2373,6 +2419,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <Text class="text-[12px] text-[#4e4e5a]">/</Text>
                       <Text class="text-[12px] font-semibold text-[#efeff4]">Artifacts</Text>
                       {artifactOriginError() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">Originating conversation unavailable</Text>}
+                    </View>
+                  );
+                }
+                if (!usesSidebar() || page() === "pull-requests") {
+                  const destination = currentGlobalDestination();
+                  return (
+                    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                      <Icon name={destination?.icon ?? "branch"} size={13} color="#7aa2f7" />
+                      <Text class="text-[12px] font-semibold text-[#efeff4]">{destination?.label ?? "Pull Requests"}</Text>
                     </View>
                   );
                 }
@@ -2619,6 +2674,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           page.set("threads");
                         }}
                       />
+                    );
+                  }
+
+                  const destination = page();
+                  if (destination === "tools") return <ToolsView />;
+                  if (destination === "general-chats" || destination === "wiki" || destination === "pull-requests") {
+                    return (
+                      <View class="flex-1 items-center justify-center p-6">
+                        <Text class="text-[13px] text-[#a3a3b0]">{landingMessages[destination]}</Text>
+                      </View>
                     );
                   }
 

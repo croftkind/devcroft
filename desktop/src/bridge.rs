@@ -7,6 +7,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use devcroft_next_client::{HostClient, Paths};
+use devcroft_next_protocol::v1::GetUsageSummaryRequest;
 use devcroft_next_protocol::{
     HostInfo,
     v1::{
@@ -130,6 +131,14 @@ pub struct ProviderInstanceDto {
     pub config_json: String,
     pub role_bindings: Vec<AgentRoleBindingDto>,
     pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct ProviderUsageEntryDto {
+    pub provider_instance_id: String,
+    pub status: String,
+    pub summary_json: String,
     pub updated_at_ms: i64,
 }
 
@@ -789,6 +798,31 @@ impl HostBridge {
         })
         .await?;
         Ok(resp.profiles.into_iter().map(profile_to_dto).collect())
+    }
+
+    /// Reads the latest provider-reported usage for each account in a profile.
+    pub async fn get_usage_summary(
+        profile_id: String,
+    ) -> Result<Vec<ProviderUsageEntryDto>, String> {
+        let response = call_host(move |client| async move {
+            client
+                .profile_service()
+                .get_usage_summary(GetUsageSummaryRequest { profile_id })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response
+            .entries
+            .into_iter()
+            .map(|entry| ProviderUsageEntryDto {
+                provider_instance_id: entry.provider_instance_id,
+                status: entry.status,
+                summary_json: entry.summary_json,
+                updated_at_ms: entry.updated_at_ms,
+            })
+            .collect())
     }
 
     /// Creates or updates a profile and its provider instances.

@@ -7,6 +7,7 @@ pub mod layout;
 pub mod process;
 pub mod scratch;
 pub mod scripted;
+pub mod usage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -173,8 +174,9 @@ pub struct NativeSessionRecord {
     pub coverage_item_seq: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
+    UsageUpdated(usage::ProviderUsage),
     ProcessStarted {
         process_pid: u32,
         process_start_ms: i64,

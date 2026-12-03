@@ -587,6 +587,7 @@ fn stdio_servers(servers: &[McpServerSpec]) -> Result<(Vec<Value>, BTreeSet<Stri
 struct Session {
     id: String,
     reused: bool,
+    usage: crate::usage::ProviderUsage,
     approved_tools: BTreeSet<String>,
 }
 
@@ -742,9 +743,9 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
         None
     };
     let mut options;
-    let (id, reused) = if let (Some(id), Some(result)) = (session_id, loaded) {
+    let (id, reused, usage) = if let (Some(id), Some(result)) = (session_id, loaded) {
         options = result["configOptions"].clone();
-        (id.to_owned(), true)
+        (id.to_owned(), true, crate::usage::antigravity_plan(&result))
     } else {
         let result = acp
             .rpc("session/new", json!({"cwd":req.cwd,"mcpServers":servers}))
@@ -756,6 +757,7 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
                 .context("Antigravity did not return a session ID")?
                 .to_owned(),
             false,
+            crate::usage::antigravity_plan(&result),
         )
     };
     set_config_option(acp, &id, &mut options, "mode", "default").await?;
@@ -771,6 +773,7 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
     Ok(Session {
         id,
         reused,
+        usage,
         approved_tools,
     })
 }
@@ -978,6 +981,7 @@ async fn run(
             result = tokio::time::timeout(SETUP_TIMEOUT, setup(&mut acp, &req, &key)) => result,
         };
         let session = result.context("Antigravity ACP setup timed out")??;
+        crate::usage::report(&events, session.usage);
         let turn_id = Uuid::new_v4().to_string();
         let prompt = req.launch_context.instructions_for_session(!session.reused)
             .map_or_else(|| req.prompt.clone(), |context| format!("{context}\n\n## User request\n\n{}", req.prompt));
@@ -1026,6 +1030,9 @@ async fn run(
                     let method = packet["method"].as_str();
                     if method.is_none() && packet["id"].as_u64() == Some(id) {
                         let response = rpc_result(packet, "session/prompt");
+                        if let Ok(result) = &response {
+                            crate::usage::report(&events, crate::usage::antigravity_turn(&result["usage"]));
+                        }
                         break match response {
                             Ok(result) if cancel_deadline.is_some() || result["stopReason"] == "cancelled" => ProviderEvent::Cancelled,
                             Ok(result) if result["stopReason"] == "end_turn" => ProviderEvent::Completed { final_text: text },
@@ -1036,6 +1043,9 @@ async fn run(
                     if method == Some("session/update") && packet["params"]["sessionId"] == session.id {
                         let update = &packet["params"]["update"];
                         match update["sessionUpdate"].as_str() {
+                            Some("usage_update") => {
+                                crate::usage::report(&events, crate::usage::antigravity_context(update));
+                            }
                             Some("agent_message_chunk") => {
                                 if let Some(chunk) = update["content"]["text"].as_str() {
                                     ensure!(text.len() + chunk.len() <= MAX_FRAME, "Antigravity exceeded the turn text limit");

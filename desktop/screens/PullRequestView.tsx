@@ -2,7 +2,6 @@ import { Scroll, Text, View, batch, computed, effect, signal, windowSize, type I
 import { Button, Input, TextView } from "nsh/base";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import type { ModelSelection } from "./workspaceModels";
-import type { InspectorItem } from "./workspacePreview";
 import { Icon, IconButton } from "./workspaceUI";
 
 type PrComment = {
@@ -588,7 +587,15 @@ function PrFileCard(props: {
 }
 
 export function PullRequestView(props: {
-  item: InspectorItem;
+  item: {
+    id: string;
+    title: string;
+    detail: string;
+    subtitle?: string;
+    additions?: string;
+    deletions?: string;
+    checkpoint?: string;
+  };
   resolvedComments: string[];
   chatOpen: boolean;
   onResolve: (id: string) => void;

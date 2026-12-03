@@ -4699,3 +4699,140 @@ test("configures profile agent roles and routing rules in Settings and applies r
   expect(savedRoles.some((r) => r.name === "docs-writer" && r.description === "Documentation updates")).toBe(true);
   expect(upsertCall.args[12]).toBe("Use docs-writer for README edits.");
 });
+
+test("Milestone 4.1 Tools formats losslessly, compares text, and validates Base64", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    clipboard: '{"duplicated": 1, "duplicated": 2}',
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("label:Tools");
+  await app.press("label:Tools");
+  const json = "label:JSON input";
+  await app.type(json, '{"z":1e999,"2":9007199254740993,"10":null}');
+  await app.waitFor("label:JSON Inspector");
+  await app.press("4 spaces");
+  await app.press("Sort Keys");
+  expect(app.value(json)).toBe('{\n    "10": null,\n    "2": 9007199254740993,\n    "z": 1e999\n}');
+  await app.press("Minify");
+  expect(app.value(json)).toBe('{"10":null,"2":9007199254740993,"z":1e999}');
+  await app.clear(json);
+  await app.type(json, "[1,]");
+  await app.waitFor("Line 1, column 4. Expected a JSON value.");
+  expect(app.enabled("Format")).toBe(false);
+  await app.press("Paste");
+  await app.press("Minify");
+  await app.press("Copy");
+  expect(app.clipboard()).toBe('{"duplicated":1,"duplicated":2}');
+
+  await app.press("Diff Checker");
+  const original = "label:Original text";
+  const modified = "label:Modified text";
+  await app.type(original, "before");
+  await app.type(modified, "after");
+  await app.press("Unified");
+  await app.waitFor("Changes");
+  expect(app.texts().filter((text) => text === "before").length).toBe(2);
+  await app.press("Swap");
+  expect(app.value(original)).toBe("after");
+  expect(app.value(modified)).toBe("before");
+  await app.press("Clear");
+  expect(app.value(original)).toBe("");
+  expect(app.value(modified)).toBe("");
+
+  await app.press("Base64");
+  const input = "label:Base64 tool input";
+  const output = "label:Base64 tool output";
+  await app.type(input, "💡");
+  expect(app.value(output)).toBe("8J+SoQ==");
+  await app.press("URL-safe");
+  expect(app.value(output)).toBe("8J-SoQ");
+  await app.press("Swap");
+  expect(app.value(input)).toBe("8J-SoQ");
+  expect(app.value(output)).toBe("💡");
+  await app.clear(input);
+  await app.type(input, "!");
+  await app.waitFor("Enter valid Base64 for the selected alphabet.");
+  expect(app.enabled("Copy Output")).toBe(false);
+  await app.clear(input);
+  await app.type(input, "_w");
+  await app.waitFor("This Base64 contains binary data. Text decoding requires UTF-8.");
+  await app.press("JSON Formatter");
+  expect(app.value(json)).toBe('{"duplicated":1,"duplicated":2}');
+});
+
+test("Milestone 4.1 shell switches global destinations and workspaces", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({
+    ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing", activeTaskCount: 0 },
+    tasks: [], workspaceChats: [],
+  });
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Pull Requests");
+  await app.waitFor("Workspace-wide pull request review isn’t available yet.");
+  await app.press("label:General Chats");
+  await app.waitFor("General chats aren’t available yet.");
+  await app.keyboard.press("mod+j");
+  await app.type("label:Search Quick Switcher", "wiki");
+  await app.keyboard.press("enter");
+  await app.waitFor("The wiki isn’t available yet.");
+  await app.keyboard.press("mod+j");
+  await app.type("label:Search Quick Switcher", "Billing");
+  await app.keyboard.press("enter");
+  await app.waitFor("Start exploring Billing or create a task.");
+});
+
+test("Milestone 4.1 Settings shows account usage and unavailable readings", async () => {
+  const state = createFixtureState();
+  const profile = state.profiles[0];
+  profile.providerInstances.push({
+    ...profile.providerInstances[0], provider: "antigravity",
+    providerInstanceId: "pi-agy", displayName: "Antigravity Work",
+  });
+  let loads = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "HostBridge.getUsageSummary": async (profileId: string) => {
+        expect(profileId).toBe("prof-work");
+        const usedPercent = loads++ === 0 ? 42 : 43;
+        return [
+          {
+            providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
+            summaryJson: JSON.stringify({
+              plan: "plus",
+              windows: [{ durationMinutes: 300, usedPercent, resetsAtMs: Date.now() + 3600_000 }],
+              turn: { inputTokens: 20, outputTokens: 5, totalTokens: 25, costUsd: null },
+            }),
+          },
+          {
+            providerInstanceId: "pi-agy", status: "observed", updatedAtMs: Date.now(),
+            summaryJson: JSON.stringify({
+              plan: "Google AI Pro", context: { usedTokens: 120, capacityTokens: 200 },
+            }),
+          },
+          { providerInstanceId: "pi-scripted-1", status: "unavailable", updatedAtMs: 0, summaryJson: "" },
+        ];
+      },
+    } },
+  });
+  await app.waitFor("label:Settings");
+  await app.press("label:Settings");
+  await app.press("label:Provider Usage");
+  await app.waitFor("42% used");
+  await app.waitFor("25 total tokens");
+  await app.waitFor("Subscription quota unavailable.");
+  await app.waitFor("Context · 120 / 200 tokens");
+  await app.waitFor("Usage reporting unavailable.");
+  await app.press("label:Refresh provider usage");
+  await app.waitFor("43% used");
+});

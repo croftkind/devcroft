@@ -1180,7 +1180,7 @@ async fn run_turn(
                 return Ok(ProviderEvent::Cancelled);
             }
         };
-        let _ = init_res;
+        crate::usage::report(&events, crate::usage::claude_plan(&init_res));
 
         // 2. Build prompt (include handoff context when not resuming a native session).
         let prompt_text = if resumed_session_id.is_none()
@@ -1412,7 +1412,11 @@ async fn run_turn(
                         }
                     }
                 }
+                "rate_limit_event" => {
+                    crate::usage::report(&events, crate::usage::claude_limits(&msg["rate_limit_info"]));
+                }
                 "result" => {
+                    crate::usage::report(&events, crate::usage::claude_turn(&msg));
                     if !acknowledged
                         && let Some(sid) = msg["session_id"].as_str().filter(|s| !s.is_empty())
                     {

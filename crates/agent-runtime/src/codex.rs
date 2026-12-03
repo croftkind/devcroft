@@ -749,7 +749,7 @@ async fn run_codex_turn(
     )
     .await;
 
-    let (thread_id, turn_id) = match setup_result {
+    let (thread_id, turn_id, limits_request) = match setup_result {
         Ok(ids) => ids,
         Err(err) => {
             let stop_confirmed = shutdown_child(
@@ -790,6 +790,7 @@ async fn run_codex_turn(
     });
 
     let mut pending_requests: HashMap<String, PendingCodexRequest> = HashMap::new();
+    let mut turn_usage = crate::usage::CodexTurnUsage::default();
     let mut streamed_text = String::new();
     let mut final_answer_text: Option<String> = None;
     let mut last_agent_text: Option<String> = None;
@@ -916,12 +917,32 @@ async fn run_codex_turn(
                     continue;
                 }
 
+                if limits_request.is_some() && msg["id"].as_i64() == limits_request {
+                    let result = &msg["result"];
+                    let limits = result["rateLimitsByLimitId"].get("codex")
+                        .unwrap_or(&result["rateLimits"]);
+                    crate::usage::report(&events, crate::usage::codex_limits(limits));
+                    continue;
+                }
+
                 // Server notification (has `method`, no `id`).
                 let Some(method) = msg.get("method").and_then(Value::as_str) else {
                     continue;
                 };
                 let params = msg.get("params").unwrap_or(&Value::Null);
                 match method {
+                    "account/updated" => {
+                        crate::usage::report(&events, crate::usage::codex_plan(params));
+                    }
+                    "account/rateLimits/updated" => {
+                        crate::usage::report(&events, crate::usage::codex_limits(&params["rateLimits"]));
+                    }
+                    "thread/tokenUsage/updated"
+                        if params["threadId"].as_str() == Some(&thread_id)
+                            && params["turnId"].as_str() == Some(&turn_id) =>
+                    {
+                        turn_usage.observe(&params["tokenUsage"]);
+                    }
                     "item/agentMessage/delta" => {
                         if let Some(delta) = params.get("delta").and_then(Value::as_str)
                             && !delta.is_empty()
@@ -993,6 +1014,9 @@ async fn run_codex_turn(
                     }
                     "turn/completed" => {
                         let turn = params.get("turn").unwrap_or(&Value::Null);
+                        if turn["id"].as_str().is_some_and(|id| id != turn_id) {
+                            continue;
+                        }
                         let status = turn
                             .get("status")
                             .and_then(Value::as_str)
@@ -1031,6 +1055,7 @@ async fn run_codex_turn(
             }
         }
     };
+    crate::usage::report(&events, turn_usage.finish());
 
     let force_shutdown = matches!(outcome, TurnOutcome::Cancelled { force: true });
     let stop_confirmed = shutdown_child(
@@ -1131,7 +1156,7 @@ async fn setup_codex_turn(
     force_killed: &AtomicBool,
     events: &mpsc::UnboundedSender<ProviderEvent>,
     timeout: Duration,
-) -> Result<(String, String)> {
+) -> Result<(String, String, Option<i64>)> {
     // 1. Handshake
     let init_id = rpc
         .send_request(
@@ -1155,6 +1180,11 @@ async fn setup_codex_turn(
         Err(err) => bail!("Codex initialize failed: {err}"),
     }
     rpc.send_notification("initialized", json!({})).await?;
+    // Read account quota alongside startup. Unsupported servers do not delay the turn.
+    let limits_request = rpc
+        .send_request("account/rateLimits/read", Value::Null)
+        .await
+        .ok();
 
     // 2. Register external skill roots (Profile + Workspace skills) natively when present.
     if !req.launch_context.skill_roots.is_empty() {
@@ -1327,7 +1357,7 @@ async fn setup_codex_turn(
         .context("missing turn.id in Codex turn/start response")?
         .to_owned();
 
-    Ok((thread_id, turn_id))
+    Ok((thread_id, turn_id, limits_request))
 }
 
 /// Maps Devcroft's `ApprovalPolicy` to Codex v2 `AskForApproval`.
