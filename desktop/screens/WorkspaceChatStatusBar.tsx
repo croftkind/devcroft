@@ -1,4 +1,5 @@
-import { Text, View, computed } from "nsh";
+import { View, computed } from "nsh";
+import { Text } from "./fontScale";
 import type { WorkspaceChatDriftResultDto } from "devcroft-next/native";
 import { shortSha } from "./hostUtils";
 import { Icon } from "./workspaceUI";

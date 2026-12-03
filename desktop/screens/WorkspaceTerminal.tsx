@@ -1,4 +1,5 @@
-import { Scroll, Text, View, batch, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, batch, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
 import {
   GhosttyTerminal,
@@ -470,6 +471,7 @@ export function TaskTerminal(props: {
             {() => activeTab() ? (
               <GhosttyTerminal
                 terminalId={activeTab()!.terminalId}
+                fontSize={scaleFont(13)}
                 scrollback={2000}
                 onStatusChange={({ status: next }) => status.set(next)}
                 onExit={() => status.set("exited")}

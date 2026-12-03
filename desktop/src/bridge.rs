@@ -35,13 +35,15 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    DiscardPrDraftCommentRequest, GetPullRequestDiffRequest, GetPullRequestRequest, InboxItem,
-    InboxPageCursor, LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest,
-    ListPrDraftCommentsRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
+    AddPullRequestRequest, DeletePrWatchRuleRequest, DiscardPrDraftCommentRequest,
+    DiscoverOpenPullRequestsRequest, DiscoveredPullRequest, GetPullRequestDiffRequest,
+    GetPullRequestRequest, InboxItem, InboxPageCursor, LinkTaskPullRequestRequest,
+    ListAgentSessionsRequest, ListInboxRequest, ListPrDraftCommentsRequest,
+    ListPrWatchRulesRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
     MarkInboxReadRequest, MaterializePrCheckoutRequest, PrDiffFile, PrDraftCommentRecord,
-    PrGitHubComment, PullRequestRecord, SetPullRequestWatchedRequest, SubmitPrReviewRequest,
-    SubscribeInboxRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
-    UpsertPrDraftCommentRequest,
+    PrGitHubComment, PrWatchRuleRecord, PullRequestRecord, SetPullRequestWatchedRequest,
+    SubmitPrReviewRequest, SubscribeInboxRequest, SyncPrWatchRulesRequest, SyncPullRequestsRequest,
+    UnlinkTaskPullRequestRequest, UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -520,6 +522,85 @@ impl From<PullRequestRecord> for PullRequestDto {
             updated_at_ms: pr.updated_at_ms,
         }
     }
+}
+
+#[derive(JsObject)]
+pub struct DiscoveredPullRequestDto {
+    pub workspace_repo_id: String,
+    pub repo_name: String,
+    pub pr_number: i64,
+    pub title: String,
+    pub author: String,
+    pub url: String,
+    pub is_draft: bool,
+    pub review_requested: bool,
+    pub labels: Vec<String>,
+    pub already_tracked: bool,
+    pub already_watched: bool,
+    pub pull_request_id: String,
+}
+
+impl From<DiscoveredPullRequest> for DiscoveredPullRequestDto {
+    fn from(pr: DiscoveredPullRequest) -> Self {
+        Self {
+            workspace_repo_id: pr.workspace_repo_id,
+            repo_name: pr.repo_name,
+            pr_number: pr.pr_number,
+            title: pr.title,
+            author: pr.author,
+            url: pr.url,
+            is_draft: pr.is_draft,
+            review_requested: pr.review_requested,
+            labels: pr.labels,
+            already_tracked: pr.already_tracked,
+            already_watched: pr.already_watched,
+            pull_request_id: pr.pull_request_id,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct DiscoverOpenPullRequestsDto {
+    pub pull_requests: Vec<DiscoveredPullRequestDto>,
+    pub viewer_login: String,
+}
+
+#[derive(JsObject)]
+pub struct PrWatchRuleDto {
+    pub rule_id: String,
+    pub workspace_id: String,
+    pub rule_kind: String,
+    pub workspace_repo_id: String,
+    pub match_value: String,
+    pub auto_watch: bool,
+    pub include_drafts: bool,
+    pub enabled: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<PrWatchRuleRecord> for PrWatchRuleDto {
+    fn from(rule: PrWatchRuleRecord) -> Self {
+        Self {
+            rule_id: rule.rule_id,
+            workspace_id: rule.workspace_id,
+            rule_kind: rule.rule_kind,
+            workspace_repo_id: rule.workspace_repo_id,
+            match_value: rule.match_value,
+            auto_watch: rule.auto_watch,
+            include_drafts: rule.include_drafts,
+            enabled: rule.enabled,
+            created_at_ms: rule.created_at_ms,
+            updated_at_ms: rule.updated_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct SyncPrWatchRulesDto {
+    pub pull_requests: Vec<PullRequestDto>,
+    pub added_count: i32,
+    pub watched_count: i32,
 }
 
 #[derive(JsObject)]
@@ -2030,6 +2111,150 @@ impl ContentHost {
         })
         .await?;
         Ok(resp.into())
+    }
+
+    /// Adds a pull request by URL, repo#number, or repo + number and optionally watches it.
+    pub async fn add_pull_request(
+        command_id: String,
+        workspace_id: String,
+        workspace_repo_id: String,
+        pull_request: String,
+        watched: bool,
+    ) -> Result<PullRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .add_pull_request(AddPullRequestRequest {
+                    command_id,
+                    workspace_id,
+                    workspace_repo_id,
+                    pull_request,
+                    watched,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Discovers open pull requests across workspace repositories without mutating storage.
+    pub async fn discover_open_pull_requests(
+        workspace_id: String,
+        workspace_repo_id: String,
+    ) -> Result<DiscoverOpenPullRequestsDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .discover_open_pull_requests(DiscoverOpenPullRequestsRequest {
+                    workspace_id,
+                    workspace_repo_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(DiscoverOpenPullRequestsDto {
+            pull_requests: resp.pull_requests.into_iter().map(Into::into).collect(),
+            viewer_login: resp.viewer_login,
+        })
+    }
+
+    /// Lists configured PR watch rules for a workspace.
+    pub async fn list_pr_watch_rules(workspace_id: String) -> Result<Vec<PrWatchRuleDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .list_pr_watch_rules(ListPrWatchRulesRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.rules.into_iter().map(Into::into).collect())
+    }
+
+    /// Creates or updates a PR watch rule for a workspace.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_pr_watch_rule(
+        command_id: String,
+        workspace_id: String,
+        rule_id: String,
+        rule_kind: String,
+        workspace_repo_id: String,
+        match_value: String,
+        auto_watch: bool,
+        include_drafts: bool,
+        enabled: bool,
+    ) -> Result<PrWatchRuleDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .upsert_pr_watch_rule(UpsertPrWatchRuleRequest {
+                    command_id,
+                    workspace_id,
+                    rule_id,
+                    rule_kind,
+                    workspace_repo_id,
+                    match_value,
+                    auto_watch,
+                    include_drafts,
+                    enabled,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Deletes a PR watch rule from a workspace.
+    pub async fn delete_pr_watch_rule(
+        command_id: String,
+        workspace_id: String,
+        rule_id: String,
+    ) -> Result<bool, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .delete_pr_watch_rule(DeletePrWatchRuleRequest {
+                    command_id,
+                    workspace_id,
+                    rule_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.deleted)
+    }
+
+    /// Evaluates enabled PR watch rules and adds/watches matching open PRs.
+    pub async fn sync_pr_watch_rules(
+        command_id: String,
+        workspace_id: String,
+    ) -> Result<SyncPrWatchRulesDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .sync_pr_watch_rules(SyncPrWatchRulesRequest {
+                    command_id,
+                    workspace_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(SyncPrWatchRulesDto {
+            pull_requests: resp.pull_requests.into_iter().map(Into::into).collect(),
+            added_count: resp.added_count,
+            watched_count: resp.watched_count,
+        })
     }
 
     /// Fetches the unified diff and per-file patches for a pull request.

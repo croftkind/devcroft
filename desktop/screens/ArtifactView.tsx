@@ -1,4 +1,5 @@
-import { Scroll, Text, View, batch, computed, effect, platform, signal } from "nsh";
+import { Scroll, View, batch, computed, effect, platform, signal } from "nsh";
+import { Text } from "./fontScale";
 import { Button, Editor, MenuButton, TextView, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";

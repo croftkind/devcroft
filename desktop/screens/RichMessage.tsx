@@ -1,5 +1,6 @@
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
-import { Image, Text, computed, effect, openUrl, signal } from "nsh";
+import { Text } from "./fontScale";
+import { Image, computed, effect, openUrl, signal } from "nsh";
 import { TextView, type MarkdownExtension, type TextViewCustomNode, type TextViewImage } from "nsh/base";
 import { ContentHost, DiagramRenderer } from "devcroft-next/native";
 

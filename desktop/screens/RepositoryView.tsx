@@ -1,10 +1,117 @@
-import { Scroll, Text, View, cleanup, computed, effect, keymap, windowSize } from "nsh";
+import { Scroll, View, cleanup, computed, effect, keymap } from "nsh";
+import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Editor } from "nsh/base";
-import type { WorkspaceRepoDto } from "devcroft-next/native";
+import type { WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
-import { EditorFileList } from "./EditorFileList";
-import { createFolderExpansion } from "./FileTree";
+import { FileLanguageIcon } from "./FileIcon";
+import { shortSha } from "./hostUtils";
 import { Icon, StatusDot } from "./workspaceUI";
+
+export function RepositoriesHome(props: {
+  workspace: WorkspaceDto;
+  onSelectRepo: (repoId: string) => void;
+  onManageRepos: () => void;
+}) {
+  const activeRepos = computed(() => props.workspace.repos.filter((repo) => !repo.removedAtMs));
+
+  return (
+    <Scroll accessibilityLabel="Repositories homepage" class="min-h-0 flex-1 bg-[#0b0b0e]" contentClass="items-center px-6 py-8">
+      <View class="w-full max-w-[760px] gap-6">
+        <View class="flex-row items-start justify-between gap-3">
+          <View class="min-w-0 flex-1 gap-1">
+            <Text class="text-[18px] font-semibold text-[#f1f1f5]">Repositories</Text>
+            <Text class="text-[12px] text-[#858594]">
+              Choose a repository in {props.workspace.summary.name} to browse and edit files. Your last opened repository will reopen automatically next time.
+            </Text>
+          </View>
+          <Button
+            accessibilityLabel="Manage workspace repositories"
+            onPress={props.onManageRepos}
+            class="h-8 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c]"
+          >
+            <Icon name="settings" size={12} color="#9b9ba9" />
+            <Text class="text-[12px] font-medium text-[#e4e4ec]">Manage Repos</Text>
+          </Button>
+        </View>
+
+        <View class="gap-2.5">
+          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+            Attached Repositories ({activeRepos().length})
+          </Text>
+
+          {activeRepos().length === 0 ? (
+            <View class="items-center gap-3 rounded-xl border border-[#24242d] bg-[#111115] px-6 py-8">
+              <Icon name="folder" size={20} color="#6d6d7b" />
+              <Text class="text-[12.5px] text-[#9b9ba9]">No repositories attached to this workspace yet.</Text>
+              <Button
+                accessibilityLabel="Add repository in workspace settings"
+                onPress={props.onManageRepos}
+                class="h-8 flex-row items-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
+              >
+                <Icon name="plus" size={12} color="#141419" />
+                <Text class="text-[12px] font-semibold text-[#141419]">Add Repository</Text>
+              </Button>
+            </View>
+          ) : (
+            <View class="gap-2">
+              {activeRepos().map((repo) => (
+                <Button
+                  accessibilityLabel={`Open repository ${repo.repoName}`}
+                  onPress={() => props.onSelectRepo(repo.workspaceRepoId)}
+                  class="flex-row items-center gap-3 rounded-xl border border-[#24242d] bg-[#111115] px-4 py-3 hover:border-[#343442] hover:bg-[#16161d]"
+                >
+                  <View class="h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#273859] bg-[#131d31]">
+                    <Icon name="folder" size={14} color="#7aa2f7" />
+                  </View>
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="font-mono text-[13px] font-semibold text-[#f0f0f5]">{repo.repoName}</Text>
+                      <View class="flex-row items-center gap-1 rounded border border-[#262630] bg-[#0d0d11] px-1.5 py-0.5">
+                        <Icon name="branch" size={10} color="#7c7c8a" />
+                        <Text class="font-mono text-[10px] text-[#9b9ba9]">{repo.defaultBranch || "main"}</Text>
+                      </View>
+                      {repo.indexedCommitSha ? (
+                        <Text class="font-mono text-[10px] text-[#64be94]">{shortSha(repo.indexedCommitSha)}</Text>
+                      ) : null}
+                    </View>
+                    <Text class="line-clamp-1 font-mono text-[11px] text-[#6d6d7b]">{repo.cloneUrl}</Text>
+                  </View>
+                  <View class="shrink-0 flex-row items-center gap-1">
+                    <Text class="text-[11.5px] font-medium text-[#858594]">Open</Text>
+                    <Icon name="right" size={12} color="#7c7c8a" />
+                  </View>
+                </Button>
+              ))}
+            </View>
+          )}
+        </View>
+
+        <View class="gap-2">
+          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+            Workspace Root
+          </Text>
+          <Button
+            accessibilityLabel="Open Workspace Root"
+            onPress={() => props.onSelectRepo("")}
+            class="flex-row items-center gap-3 rounded-xl border border-[#22222a] bg-[#0f0f13] px-4 py-3 hover:border-[#30303b] hover:bg-[#15151c]"
+          >
+            <View class="h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#2a2a34] bg-[#16161d]">
+              <Icon name="layers" size={14} color="#9b9ba9" />
+            </View>
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="font-mono text-[12.5px] font-semibold text-[#dcdce6]">Workspace Root</Text>
+              <Text class="font-mono text-[11px] text-[#757584]">AGENTS.md · skills/ · Workspace-level instructions</Text>
+            </View>
+            <View class="shrink-0 flex-row items-center gap-1">
+              <Text class="text-[11.5px] font-medium text-[#7c7c8a]">Open</Text>
+              <Icon name="right" size={12} color="#6d6d7b" />
+            </View>
+          </Button>
+        </View>
+      </View>
+    </Scroll>
+  );
+}
 
 export function RepositoryView(props: {
   workspaceId: string;
@@ -18,7 +125,6 @@ export function RepositoryView(props: {
   const activeRepoKey = computed(() =>
     repoKeyFor("workspace_root", props.workspaceId, "", targetRepoId()),
   );
-  const folderExpansion = createFolderExpansion(activeRepoKey);
 
   effect(() => {
     const key = activeRepoKey();
@@ -27,7 +133,6 @@ export function RepositoryView(props: {
     }
   });
 
-  const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
   const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
   const activePath = computed(() => {
     const saved = props.store.activeTabByRepo()[activeRepoKey()];
@@ -62,35 +167,10 @@ export function RepositoryView(props: {
 
   cleanup(keymap.bind("mod+s", () => saveActive(), { when: "always", overFocused: true }));
 
-  const showExplorer = computed(() => windowSize().width >= 720);
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
-    <View accessibilityLabel="Repository editor" class="min-h-0 min-w-0 flex-1 flex-row bg-[#0b0b0e]">
-      {() => showExplorer() && (
-        <View accessibilityLabel="Repository explorer" class="w-[252px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
-          <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
-            <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
-            <Text class="font-mono text-[10px] text-[#6d6d7b]">
-              {fileListState()?.loading ? "…" : fileListState()?.entries.length ?? 0}
-            </Text>
-          </View>
-
-          <EditorFileList
-            state={fileListState()}
-            expansion={folderExpansion}
-            repository
-            activePath={activePath()}
-            isDirty={(path) => {
-              const buffer = props.store.buffers()[bufferKeyFor("workspace_root", props.workspaceId, "", targetRepoId(), path)];
-              return !!buffer && buffer.content !== buffer.savedContent;
-            }}
-            onOpen={(path) => props.store.openFile("workspace_root", props.workspaceId, "", targetRepoId(), path)}
-          />
-        </View>
-      )}
-
-      <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+    <View accessibilityLabel="Repository editor" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
         {() => activeBuffer()?.diskChangedWhileDirty && (
           <View
             accessibilityLabel="Repository dirty draft conflict banner"
@@ -153,7 +233,7 @@ export function RepositoryView(props: {
                   onPress={() => props.store.openFile("workspace_root", props.workspaceId, "", targetRepoId(), path)}
                   class="h-full flex-row items-center gap-1.5 pl-3 pr-1.5"
                 >
-                  <Icon name="file" size={12} color={active() ? "#7da5f8" : "#6b6b78"} />
+                  <FileLanguageIcon name={name} size={12} />
                   <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
                     {name}
                   </Text>
@@ -183,7 +263,7 @@ export function RepositoryView(props: {
               newValue={activeBuffer()!.content}
               language={fileName(activePath())}
               layout="unified"
-              fontSize={12}
+              fontSize={scaleFont(12)}
               lineHeight={21}
             />
           ) : (
@@ -195,7 +275,7 @@ export function RepositoryView(props: {
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{activePath()}</Text>
                 </View>
                 <Text class={`shrink-0 font-mono text-[10px] ${isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-                  {isDirty() ? "Modified" : "Workspace Root"}
+                  {isDirty() ? "Modified" : "Writable"}
                 </Text>
               </View>
               <View class="min-h-0 flex-1 bg-[#0b0b0e] pt-1.5">
@@ -204,7 +284,7 @@ export function RepositoryView(props: {
                   class="min-h-0 flex-1 bg-[#0b0b0e]"
                   value={activeBuffer()!.content}
                   language={fileName(activePath())}
-                  fontSize={12.5}
+                  fontSize={scaleFont(12.5)}
                   lineHeight={21}
                   folding={false}
                   indentGuides={false}
@@ -225,7 +305,6 @@ export function RepositoryView(props: {
             <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
           </View>
         )}
-      </View>
     </View>
   );
 }

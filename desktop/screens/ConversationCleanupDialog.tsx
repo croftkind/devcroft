@@ -1,4 +1,5 @@
-import { Scroll, Text, View, cleanup, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, cleanup, keymap, signal, windowSize } from "nsh";
+import { Text } from "./fontScale";
 import { Button, Checkbox, Dialog } from "nsh/base";
 import { ThreadHost, WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";

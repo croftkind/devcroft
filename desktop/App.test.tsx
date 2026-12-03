@@ -1377,6 +1377,12 @@ function buildNativeMocks(state: MockState) {
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -1551,6 +1557,12 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -1710,15 +1722,18 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
   await app.press("label:Editor");
   await app.waitFor("label:Task editor");
   await app.waitFor("label:Write lock warning");
-  await app.waitFor("label:Open file schema.rs");
+  await app.waitFor("label:Folder src");
+  expect(app.shows("label:Open file limiter.rs")).toBe(false);
+  expect(app.shows("label:Open file schema.rs")).toBe(false);
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.waitFor("label:Folder src/generated");
+  expect(app.shows("label:Open file schema.rs")).toBe(false);
   await app.press("label:Folder src/generated");
-  await app.waitUntil(() => !app.shows("label:Open file schema.rs"));
-  expect(app.shows("label:Open file limiter.rs")).toBe(true);
+  await app.waitFor("label:Open file schema.rs");
   await app.press("label:Folder src");
   await app.waitUntil(() => !app.shows("label:Folder src/generated"));
   await app.press("label:Folder src");
-  expect(app.shows("label:Open file schema.rs")).toBe(false);
-  await app.press("label:Folder src/generated");
   await app.waitFor("label:Open file schema.rs");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
@@ -1727,6 +1742,8 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
   // Switch to unlocked web repo and open app.ts
   await app.press("label:Editor repository");
   await app.press("label:Editor repository: web");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
   await app.waitFor("label:Open file app.ts");
   await app.press("label:Open file app.ts");
   await app.waitFor("Editable");
@@ -1949,6 +1966,9 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
   await app.waitFor("label:Task editor");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
   await app.waitFor("Read-only (Agent Lock)");
 
@@ -2335,6 +2355,8 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   // 1. TaskEditor scope: saved "A" -> type "C" ("CA") -> disk becomes "CA" (sha-CA) -> Keep draft rebases savedContent to "CA" -> no longer Modified!
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
   await app.waitFor("Editable");
@@ -2390,12 +2412,18 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.press("label:Back to conversation");
   await app.waitFor("label:Workspace Repositories");
   await app.press("label:Workspace Repositories");
+  await app.waitFor("label:Select repository");
+  await app.press("label:Select repository");
+  await app.waitFor("label:api");
   await app.press("label:api");
   await app.waitFor("label:Open repo file README.md");
+  expect(app.shows("label:Open repo file limiter.rs")).toBe(false);
+  await app.press("label:Repo folder src");
+  await app.waitFor("label:Open repo file limiter.rs");
   await app.press("label:Repo folder src");
   await app.waitUntil(() => !app.shows("label:Open repo file limiter.rs"));
   await app.press("label:Open repo file README.md");
-  await app.waitFor("Workspace Root");
+  await app.waitFor("Writable");
 
   await app.type("label:Repository code editor: README.md", "C");
   await app.waitFor("Modified");
@@ -2673,7 +2701,8 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace Repositories");
-  await app.waitFor("label:Workspace Root");
+  await app.waitFor("label:Repositories homepage");
+  await app.press("label:Open Workspace Root");
   await app.waitFor("label:Open repo file AGENTS.md");
   await app.press("label:Open repo file AGENTS.md");
   await app.waitFor("# Workspace rules");
@@ -3165,7 +3194,9 @@ test("new workspace chat can send a selected live Antigravity model", async () =
 
   await app.waitFor("Add rate limiting");
   await app.press("label:New conversation");
-  await app.press("label:New Workspace Chat");
+  await app.press("label:New Chat");
+  await app.waitFor("label:Start Chat");
+  await app.press("label:Start Chat");
   await app.waitFor("label:Workspace Chat");
   const created = state.calls.find((call) => call.name === "ThreadHost.createConversation");
   expect(created?.args[8]).toBe("");
@@ -3232,8 +3263,11 @@ test("new workspace chat can send a selected live Claude model", async () => {
 
   await app.waitFor("Add rate limiting");
   await app.press("label:New conversation");
-  await app.press("label:New Workspace Chat");
-  await app.waitFor("label:Workspace Chat");
+  await app.press("label:New Chat");
+  await app.waitFor("label:Chat Title");
+  await app.type("label:Chat Title", "Claude Investigation");
+  await app.press("label:Start Chat");
+  await app.waitFor("label:Claude Investigation");
 
   await app.press("label:Model");
   await app.waitFor("label:Sonnet 5.5");
@@ -4035,6 +4069,8 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
   await app.waitFor("label:Task editor");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
   await app.waitFor("label:Tab limiter.rs");
@@ -4045,6 +4081,8 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.press("label:Refactor auth middleware");
   await app.waitFor("Refactor auth middleware");
   await app.press("label:Editor");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
   await app.waitFor("label:Open file auth.rs");
   expect(app.shows("label:Tab limiter.rs")).toBe(false);
   await app.press("label:Open file auth.rs");
@@ -4545,6 +4583,12 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -4641,6 +4685,12 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -4703,6 +4753,12 @@ test("switches workspaces on a single click and does not leave a stray empty Cre
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -4761,6 +4817,12 @@ test("configures profile agent roles and routing rules in Settings and applies r
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
     "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+    "ContentHost.listPrWatchRules": async () => [],
+    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+    "ContentHost.deletePrWatchRule": async () => false,
+    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
     "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
     "ContentHost.listPullRequestComments": async () => [],
     "ContentHost.listPrDraftComments": async () => [],
@@ -5297,12 +5359,12 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:Sync pull requests");
   expect(prCalls.some((c) => c.name === "syncPullRequests")).toBe(true);
   await app.press("label:Watch PR #42");
-  await app.waitFor("Watching");
+  await app.waitFor("label:Unwatch PR #42");
   expect(prCalls.some((c) => c.name === "setPullRequestWatched" && c.args[0] === true)).toBe(true);
 
-  // The review keeps both PRs and both file cards available.
+  // Opening a PR switches the left sidebar to changed files and adds an All PRs back button.
   await app.press("label:Open PR #42 Enforce token bucket burst limit");
-  await app.waitFor("label:Open PR #43 Measure rejected requests");
+  await app.waitFor("label:Back to pull requests");
   await app.waitFor("src/limiter.rs");
   await app.waitFor("label:File diff src/tests/limiter_test.rs");
   await app.waitFor("Agent draft");
@@ -5318,8 +5380,14 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:View diff file src/tests/limiter_test.rs");
   await app.press("label:Mark src/tests/limiter_test.rs as viewed");
   await app.waitFor("1/2 viewed");
+  await app.waitFor("label:Expand diff src/tests/limiter_test.rs");
+  await app.press("label:Mark src/tests/limiter_test.rs as unviewed");
+  await app.waitFor("0/2 viewed");
+  await app.waitFor("label:Collapse diff src/tests/limiter_test.rs");
   await app.press("label:Show resolved comments in src/tests/limiter_test.rs");
   await app.waitFor("Should the test check the boundary above zero?");
+  await app.press("label:Mark src/tests/limiter_test.rs as viewed");
+  await app.waitFor("1/2 viewed");
   await app.press("label:Unresolved threads");
   await app.press("label:Open thread by bob in src/limiter.rs");
   await app.waitFor("label:Add draft comment on selected diff lines");
@@ -5404,16 +5472,19 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   expect(submitCall?.args[4]).toBe("APPROVE");
   expect(submitCall?.args[6]).toBe("pending_review");
 
+  await app.press("label:Back to pull requests");
+  await app.waitFor("label:Open PR #43 Measure rejected requests");
   await app.press("label:Open PR #43 Measure rejected requests");
   await app.waitFor("PR #43 Review Chat");
   await app.waitFor("0/1 viewed");
   await app.waitUntil(() => !app.texts().includes("Checkout ready"));
+  await app.press("label:Back to pull requests");
+  await app.waitFor("label:Open PR #42 Enforce token bucket burst limit");
   await app.press("label:Open PR #42 Enforce token bucket burst limit");
   await app.waitFor("1/2 viewed");
 
   // The list can learn about a push before the open diff has been refreshed.
   prRecord.headOid = "dddd4444eeee5555";
-  await app.press("label:Filter PRs: open");
   await app.press("label:Reference comment by bob");
   await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
   await app.type("label:Message", "Explain this line");
@@ -5458,4 +5529,183 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     resolvedAtMs: 0,
   }, "Backend");
   expect(notif.title).toBe("Pull request updated");
+});
+
+test("Add PR modal from New menu and PR Watch Rules workspace settings", async () => {
+  const state = createFixtureState();
+  const prCalls: Array<{ name: string; args: unknown[] }> = [];
+  const trackedPrs: Array<Record<string, unknown>> = [];
+  let rules: Array<{
+    ruleId: string;
+    workspaceId: string;
+    ruleKind: string;
+    workspaceRepoId: string;
+    matchValue: string;
+    autoWatch: boolean;
+    includeDrafts: boolean;
+    enabled: boolean;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }> = [];
+
+  const discoveredPrs = [
+    {
+      workspaceRepoId: "repo-1",
+      repoName: "api-server",
+      prNumber: 82,
+      title: "Add Prometheus histograms for dashboard tokens",
+      author: "emruz",
+      url: "https://github.com/acme/api-server/pull/82",
+      isDraft: false,
+      reviewRequested: false,
+      labels: ["observability"],
+      alreadyTracked: false,
+      alreadyWatched: false,
+      pullRequestId: "",
+    },
+    {
+      workspaceRepoId: "repo-1",
+      repoName: "api-server",
+      prNumber: 41,
+      title: "Define KeyVersion metadata on token response",
+      author: "sarah-m",
+      url: "https://github.com/acme/api-server/pull/41",
+      isDraft: false,
+      reviewRequested: true,
+      labels: ["proto"],
+      alreadyTracked: false,
+      alreadyWatched: false,
+      pullRequestId: "",
+    },
+  ];
+
+  const makeTrackedPr = (num: number, title: string, author: string, watched: boolean) => ({
+    pullRequestId: `pr-${num}`,
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-1",
+    prNumber: num,
+    title,
+    author,
+    state: "open",
+    baseRef: "main",
+    headRef: `feat/${num}`,
+    baseOid: "aaa1111",
+    headOid: "bbb2222",
+    watched,
+    taskId: "",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: `https://github.com/acme/api-server/pull/${num}`,
+    refreshError: "",
+    body: "PR body",
+    isDraft: false,
+    reviewDecision: "REVIEW_REQUIRED",
+    participating: true,
+    repoName: "api-server",
+    updatedAtMs: Date.now(),
+  });
+
+  const mocks = {
+    ...buildNativeMocks(state),
+    "ContentHost.listPullRequests": async () => [...trackedPrs],
+    "ContentHost.getPullRequest": async (_ws: string, prId: string) =>
+      trackedPrs.find((p) => p.pullRequestId === prId) ?? makeTrackedPr(82, "Add Prometheus histograms", "emruz", true),
+    "ContentHost.discoverOpenPullRequests": async () => ({
+      pullRequests: discoveredPrs.map((p) => {
+        const found = trackedPrs.find((t) => t.prNumber === p.prNumber);
+        return {
+          ...p,
+          alreadyTracked: !!found,
+          alreadyWatched: !!found?.watched,
+          pullRequestId: found ? String(found.pullRequestId) : "",
+        };
+      }),
+      viewerLogin: "emruz",
+    }),
+    "ContentHost.addPullRequest": async (_cmd: string, _ws: string, repoId: string, pullRequest: string, watched: boolean) => {
+      prCalls.push({ name: "addPullRequest", args: [repoId, pullRequest, watched] });
+      const num = Number(pullRequest.replace(/\D+/g, "")) || 82;
+      const found = discoveredPrs.find((d) => d.prNumber === num);
+      const created = makeTrackedPr(num, found?.title ?? `PR #${num}`, found?.author ?? "emruz", watched);
+      trackedPrs.push(created);
+      return created;
+    },
+    "ContentHost.listPrWatchRules": async () => [...rules],
+    "ContentHost.upsertPrWatchRule": async (
+      _cmd: string,
+      workspaceId: string,
+      ruleId: string,
+      ruleKind: string,
+      workspaceRepoId: string,
+      matchValue: string,
+      autoWatch: boolean,
+      includeDrafts: boolean,
+      enabled: boolean,
+    ) => {
+      prCalls.push({ name: "upsertPrWatchRule", args: [ruleId, ruleKind, workspaceRepoId, matchValue, autoWatch, includeDrafts, enabled] });
+      const saved = {
+        ruleId: ruleId || `rule-${rules.length + 1}`,
+        workspaceId,
+        ruleKind,
+        workspaceRepoId,
+        matchValue,
+        autoWatch,
+        includeDrafts,
+        enabled,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+      rules = [...rules.filter((r) => r.ruleId !== saved.ruleId), saved];
+      return saved;
+    },
+    "ContentHost.deletePrWatchRule": async (_cmd: string, _ws: string, ruleId: string) => {
+      prCalls.push({ name: "deletePrWatchRule", args: [ruleId] });
+      rules = rules.filter((r) => r.ruleId !== ruleId);
+      return true;
+    },
+    "ContentHost.syncPrWatchRules": async () => {
+      prCalls.push({ name: "syncPrWatchRules", args: [] });
+      const created = makeTrackedPr(41, "Define KeyVersion metadata on token response", "sarah-m", true);
+      trackedPrs.push(created);
+      return { pullRequests: [...trackedPrs], addedCount: 1, watchedCount: 1 };
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1280, height: 820, platform: "macos", host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // 1. Navigate to Pull Requests tab and click "+ Add PR" in header
+  await app.press("label:Pull Requests >> nth=0");
+  await app.waitFor("label:Add PR");
+  await app.press("label:Add PR");
+  await app.waitFor("Add Pull Request");
+  await app.waitFor("Add Prometheus histograms for dashboard tokens");
+
+  // 2. Click "+ Watch" on discovered PR #82
+  await app.press("label:Watch PR #82 in api-server");
+  await app.waitFor("Add Prometheus histograms for dashboard tokens");
+  expect(prCalls.some((c) => c.name === "addPullRequest" && c.args[1] === "82" && c.args[2] === true)).toBe(true);
+
+  // 3. Return to PR dashboard, open Add PR again, and click "Configure automatic watch rules"
+  await app.press("label:Back to pull requests");
+  await app.waitFor("label:Add PR");
+  await app.press("label:Add PR");
+  await app.waitFor("label:Configure automatic watch rules");
+  await app.press("label:Configure automatic watch rules");
+
+  // 4. Verify PR Watch Rules settings page, apply preset, and sync rules
+  await app.waitFor("PR Watch Rules");
+  await app.waitFor("GitHub identity · @emruz");
+  await app.press("label:Preset: Review requested from me");
+  await app.waitFor("PRs requesting my review");
+  expect(prCalls.some((c) => c.name === "upsertPrWatchRule" && c.args[1] === "review_requested")).toBe(true);
+
+  await app.waitFor("Sync rules (1 new)");
+  await app.press("label:Sync PR watch rules");
+  await app.waitFor("Added 1 matching PR (1 watched).");
+  expect(prCalls.some((c) => c.name === "syncPrWatchRules")).toBe(true);
 });

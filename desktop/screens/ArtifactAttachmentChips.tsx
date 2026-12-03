@@ -1,4 +1,5 @@
-import { Text, View } from "nsh";
+import { View } from "nsh";
+import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { formatPrDiffRange, type MessageAnchor } from "./artifactAnchors";
 import { Icon, IconButton } from "./workspaceUI";

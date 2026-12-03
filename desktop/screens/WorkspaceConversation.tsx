@@ -1,5 +1,6 @@
-import { Clipboard, Scroll, Text, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
+import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, TextView } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import type {
   ArtifactPublicationDto,

@@ -1,4 +1,5 @@
-import { Text, View, effect, signal, windowSize } from "nsh";
+import { View, effect, signal, windowSize } from "nsh";
+import { Text } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft-next/native";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";

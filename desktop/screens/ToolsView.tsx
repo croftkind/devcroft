@@ -1,5 +1,6 @@
 import { Buffer } from "buffer";
-import { Clipboard, Picker, Text, View, batch, computed, signal } from "nsh";
+import { Text, scaleFont } from "./fontScale";
+import { Clipboard, Picker, View, batch, computed, signal } from "nsh";
 import { Button, DiffView, Editor, Tree, type EditorDiagnostic, type EditorRef, type TreeItem } from "nsh/base";
 import { toolbarButtonClass } from "./workspaceUI";
 
@@ -185,7 +186,7 @@ function JsonFormatter() {
       </View>
       <Status message={parsed().diagnostic?.message ?? status()} error={!!parsed().diagnostic} />
       <View class="min-h-0 flex-1 flex-row gap-3">
-        <Editor accessibilityLabel="JSON input" class={editorClass} ref={editor.ref} language="json" fontSize={12}
+        <Editor accessibilityLabel="JSON input" class={editorClass} ref={editor.ref} language="json" fontSize={scaleFont(12)}
           tabSize={spaces()} softWrap placeholder="Paste or type JSON"
           diagnostics={parsed().diagnostic ? [parsed().diagnostic!] : []}
           onChange={({ value }) => { input.set(value); status.set(""); }} />
@@ -223,12 +224,12 @@ function DiffChecker() {
         <View class="min-w-0 flex-1 gap-1.5">
           <Text class={labelClass}>Original</Text>
           <Editor accessibilityLabel="Original text" placeholder="Paste original text" class={editorClass}
-            ref={before.ref} onChange={({ value }) => before.value.set(value)} softWrap fontSize={12} />
+            ref={before.ref} onChange={({ value }) => before.value.set(value)} softWrap fontSize={scaleFont(12)} />
         </View>
         <View class="min-w-0 flex-1 gap-1.5">
           <Text class={labelClass}>Modified</Text>
           <Editor accessibilityLabel="Modified text" placeholder="Paste modified text" class={editorClass}
-            ref={after.ref} onChange={({ value }) => after.value.set(value)} softWrap fontSize={12} />
+            ref={after.ref} onChange={({ value }) => after.value.set(value)} softWrap fontSize={scaleFont(12)} />
         </View>
       </View>
       <View accessibilityLabel="Text differences" class="min-h-0 flex-1 gap-1.5">
@@ -331,14 +332,14 @@ function Base64Tool() {
           )}
           <View class={file() ? "hidden" : "min-h-0 flex-1"}>
             <Editor accessibilityLabel="Base64 tool input" class={editorClass} ref={editor.ref} softWrap
-              lineNumbers={false} fontSize={12} placeholder="Paste or type input"
+              lineNumbers={false} fontSize={scaleFont(12)} placeholder="Paste or type input"
               onChange={({ value }) => { input.set(value); status.set(""); }} />
           </View>
         </View>
         <View class="min-w-0 flex-1 gap-1.5">
           <Text class={labelClass}>{mode() === "encode" ? "Base64 output" : "UTF-8 output"}</Text>
           <Editor accessibilityLabel="Base64 tool output" class={editorClass} value={result().value}
-            readOnly softWrap lineNumbers={false} fontSize={12} />
+            readOnly softWrap lineNumbers={false} fontSize={scaleFont(12)} />
         </View>
       </View>
     </View>

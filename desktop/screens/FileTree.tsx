@@ -1,4 +1,5 @@
-import { Text, View, signal } from "nsh";
+import { View, signal } from "nsh";
+import { Text } from "./fontScale";
 import type { JSX } from "nsh/jsx-runtime";
 import { Icon } from "./workspaceUI";
 
@@ -39,14 +40,21 @@ export function buildFileTree<T>(files: readonly T[], pathFor: (file: T) => stri
   return root;
 }
 
-export function createFolderExpansion(scope: () => string) {
-  const collapsed = signal(new Set<string>());
+export function createFolderExpansion(
+  scope: () => string,
+  options?: { defaultExpanded?: boolean },
+) {
+  const defaultExpanded = options?.defaultExpanded ?? true;
+  const toggled = signal(new Set<string>());
   const keyFor = (path: string) => JSON.stringify([scope(), path]);
   return {
-    isOpen: (path: string) => !collapsed().has(keyFor(path)),
+    isOpen: (path: string) => {
+      const has = toggled().has(keyFor(path));
+      return defaultExpanded ? !has : has;
+    },
     toggle(path: string) {
       const key = keyFor(path);
-      collapsed.update((previous) => {
+      toggled.update((previous) => {
         const next = new Set(previous);
         if (!next.delete(key)) next.add(key);
         return next;

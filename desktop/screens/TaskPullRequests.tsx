@@ -1,5 +1,6 @@
-import { Text, View, cleanup, computed, effect, openUrl, signal, untracked } from "nsh";
-import { Button, Collapsible, Input, Select } from "nsh/base";
+import { View, cleanup, computed, effect, openUrl, signal, untracked } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Collapsible, Select } from "nsh/base";
 import { ContentHost, type TaskDto, type TaskPullRequestSummaryDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { Icon } from "./workspaceUI";

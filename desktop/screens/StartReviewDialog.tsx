@@ -1,5 +1,6 @@
-import { Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Dialog } from "nsh/base";
 import {
   ThreadHost,
   type ProfileDto,

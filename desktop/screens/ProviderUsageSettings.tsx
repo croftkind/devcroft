@@ -1,4 +1,5 @@
-import { Text, View, effect, signal } from "nsh";
+import { View, effect, signal } from "nsh";
+import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
 import { toolbarButtonClass } from "./workspaceUI";

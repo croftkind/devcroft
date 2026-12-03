@@ -1,5 +1,6 @@
-import { Scroll, Text, View, cleanup, computed, effect, host, signal } from "nsh";
-import { Button, Input, Select } from "nsh/base";
+import { Scroll, View, cleanup, computed, effect, host, signal } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
 import {
   HostBridge,

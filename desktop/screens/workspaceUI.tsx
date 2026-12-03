@@ -1,8 +1,35 @@
-import { Canvas, Path2D, Text, View, createMotion } from "nsh";
+import { Canvas, Path2D, Storage, View, createMotion, signal } from "nsh";
+import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
 export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#282830] bg-[#141418] px-2 hover:bg-[#1e1e25] selected:border-[#3b3b47] selected:bg-[#23232c] focus-visible:border-[#819bf6]";
+export const sidebarResizeHandleClass = "bg-[#22222a] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+
+const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
+export const SIDEBAR_MIN_WIDTH = 200;
+export const SIDEBAR_MAX_WIDTH = 480;
+const _sidebarWidth = signal(258);
+
+void Storage.getItem(SIDEBAR_WIDTH_KEY)
+  .then((raw) => {
+    const parsed = raw ? Math.round(Number(raw)) : NaN;
+    if (Number.isFinite(parsed) && parsed >= SIDEBAR_MIN_WIDTH && parsed <= SIDEBAR_MAX_WIDTH) {
+      _sidebarWidth.set(parsed);
+    }
+  })
+  .catch(() => {});
+
+export function appSidebarWidth(): number {
+  return _sidebarWidth();
+}
+
+export function setAppSidebarWidth(next: number): void {
+  if (!Number.isFinite(next)) return;
+  const clamped = Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, next)));
+  _sidebarWidth.set(clamped);
+  void Storage.setItem(SIDEBAR_WIDTH_KEY, String(clamped)).catch(() => {});
+}
 
 const iconPaths = {
   agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",

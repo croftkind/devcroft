@@ -1,4 +1,5 @@
-import { Scroll, Text, View, computed, signal, windowSize } from "nsh";
+import { Scroll, View, computed, signal, windowSize } from "nsh";
+import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
 import { formatRelativeTime } from "./hostUtils";

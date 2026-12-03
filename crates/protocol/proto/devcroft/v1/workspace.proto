@@ -224,6 +224,13 @@ message UpdateTaskDescriptionRequest {
   string description = 4;
 }
 
+message UpdateTaskTitleRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string title = 4;
+}
+
 message CleanupDirtyRepoWarning {
   string workspace_repo_id = 1;
   string repo_name = 2;
@@ -300,6 +307,7 @@ service WorkspaceService {
   rpc RetryTaskCheckouts(GetTaskRequest) returns (Task);
   rpc UpdateTaskState(UpdateTaskStateRequest) returns (Task);
   rpc UpdateTaskDescription(UpdateTaskDescriptionRequest) returns (Task);
+  rpc UpdateTaskTitle(UpdateTaskTitleRequest) returns (Task);
   rpc ArchiveTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc DeleteTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc CancelTaskCleanup(GetTaskRequest) returns (Task);

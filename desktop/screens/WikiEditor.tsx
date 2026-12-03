@@ -1,5 +1,6 @@
 import { Buffer } from "buffer";
-import { Text, View, cleanup, computed, signal } from "nsh";
+import { Text } from "./fontScale";
+import { View, cleanup, computed, signal } from "nsh";
 import {
   Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
   TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,

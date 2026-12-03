@@ -1,5 +1,6 @@
-import { Scroll, Storage, Text, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef } from "nsh";
-import { Button, Input, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef } from "nsh";
+import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
+import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import {
   ContentHost,
@@ -25,15 +26,19 @@ import {
   type WorkspaceRepoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
+import { AddPullRequestDialog } from "./AddPullRequestDialog";
 import { ArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
 import { ArtifactChatDialog } from "./ArtifactChatDialog";
 import { maxArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
+import { CreateChatDialog } from "./CreateChatDialog";
 import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { GeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
 import { OnboardingView } from "./OnboardingView";
-import { createEditorStore } from "./editorStore";
+import { createEditorStore, bufferKeyFor, repoKeyFor } from "./editorStore";
+import { EditorFileList } from "./EditorFileList";
+import { createFolderExpansion } from "./FileTree";
 import { createInboxStore, type InboxStore } from "./inboxStore";
 import type { NotificationCenter } from "./notificationCenter";
 import {
@@ -48,7 +53,7 @@ import {
   workspaceInitials,
   type TaskStatusLabel,
 } from "./hostUtils";
-import { RepositoryView } from "./RepositoryView";
+import { RepositoriesHome, RepositoryView } from "./RepositoryView";
 import {
   SettingsView,
   globalSettingsSectionMeta,
@@ -82,7 +87,20 @@ import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } fro
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
-import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
+import {
+  Icon,
+  IconButton,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  Spinner,
+  StatusDot,
+  WorkspaceMark,
+  appSidebarWidth,
+  setAppSidebarWidth,
+  sidebarResizeHandleClass,
+  toolbarButtonClass,
+  workspaceSurfaceClass,
+} from "./workspaceUI";
 
 const globalDestinations = [
   { id: "threads", label: "Workspaces", icon: "grid" },
@@ -143,114 +161,219 @@ function conversationTitle(conversation: ConversationSummaryDto) {
   }
 }
 
-function SidebarConversationRow(props: { entry: SidebarEntry; selected: boolean; ready?: boolean; onPress: () => void }) {
+function SidebarConversationRow(props: {
+  entry: SidebarEntry;
+  selected: boolean;
+  ready?: boolean;
+  onPress: () => void;
+  onRename?: () => void;
+  onArchive?: () => void;
+  onDelete?: () => void;
+}) {
   const isTask = props.entry.kind === "task";
   const isRunning = props.entry.kind === "chat"
     ? props.entry.chat.activeAttemptStatus === "running" || props.entry.chat.activeAttemptStatus === "dispatching"
     : props.entry.task.runningThreadCount > 0;
+  const hasApproval = props.entry.kind === "chat"
+    ? props.entry.chat.pendingRequestCount > 0
+    : props.entry.task.pendingApprovalCount > 0;
   const taskState = props.entry.kind === "task" ? taskStateToLabel(props.entry.task.userState) : undefined;
   const isDone = taskState === "Done";
   const hasWarning = props.entry.kind === "task" && (props.entry.task.uncertainCount > 0 || props.entry.task.checkoutFailedCount > 0);
   const isReady = !!props.ready && !isRunning && !isDone;
+  const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
 
-  const badge = (): { label: string; tone: "amber" | "blue" | "green" } | null => {
-    if (props.entry.kind === "chat") {
-      if (isRunning) return { label: "running", tone: "blue" };
-      if (props.entry.chat.pendingRequestCount > 0) {
-        return { label: `${props.entry.chat.pendingRequestCount} approval`, tone: "amber" };
-      }
-      if (isReady) return { label: "ready", tone: "green" };
-      return null;
-    }
-    const t = props.entry.task;
-    if (t.uncertainCount > 0) return { label: "uncertain", tone: "amber" };
-    if (t.blockerCount > 0) return { label: `${t.blockerCount} blocker`, tone: "amber" };
-    if (t.pendingApprovalCount > 0) return { label: `${t.pendingApprovalCount} approval`, tone: "amber" };
-    if (t.checkoutFailedCount > 0) return { label: "checkout failed", tone: "amber" };
-    if (t.runningThreadCount > 0) return { label: t.runningThreadCount === 1 ? "running" : `${t.runningThreadCount} running`, tone: "blue" };
-    if (isReady) return { label: "ready", tone: "green" };
+  // Compact single-line row for Workspace Chats (fixed height so hover never shifts layout)
+  if (props.entry.kind === "chat") {
+    const chat = props.entry.chat;
+    const emphasized = isRunning || isReady || props.selected;
+    return (
+      <View
+        class={`group relative h-[30px] min-w-0 flex-row items-center gap-1.5 rounded-[9px] border px-2 ${
+          props.selected
+            ? "border-[#2c2c35] bg-[#17171d]"
+            : "border-transparent hover:bg-[#141419]"
+        }`}
+      >
+        <Button
+          accessibilityLabel={props.entry.title}
+          selected={props.selected}
+          onPress={props.onPress}
+          class="h-full min-w-0 flex-1 flex-row items-center gap-2"
+        >
+          {isRunning ? (
+            <Spinner size={12} color={hasApproval ? "#eab854" : "#7eaaf7"} label="Agent running" />
+          ) : isReady ? (
+            <Icon name="mail" size={12} color="#5cc494" />
+          ) : (
+            <Icon name="bubble" size={12} color="#6f96dc" />
+          )}
+          <Text
+            class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${
+              emphasized ? "font-medium text-[#f2f2f7]" : "text-[#c8c8d4]"
+            }`}
+          >
+            {props.entry.title}
+          </Text>
+        </Button>
+
+        {chat.pendingRequestCount > 0 && (
+          <Text class="shrink-0 rounded-md border border-[#5e4419] bg-[#261d0e] px-1.5 py-0.5 text-[10px] font-medium text-[#eab854]">
+            {chat.pendingRequestCount} approval
+          </Text>
+        )}
+
+        <Text class={`shrink-0 font-mono text-[10.5px] text-[#666674] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+          {formatRelativeTime(props.entry.updatedAtMs)}
+        </Text>
+
+        {hasHoverActions && (
+          <View class="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 flex-row items-center gap-0.5 rounded-md bg-[#141419] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+            {props.onRename && (
+              <Button
+                accessibilityLabel={`Rename ${props.entry.title}`}
+                onPress={props.onRename}
+                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+              >
+                <Icon name="edit" size={11} color="#8e8e9c" />
+              </Button>
+            )}
+            {props.onDelete && (
+              <Button
+                accessibilityLabel={`Delete ${props.entry.title}`}
+                onPress={props.onDelete}
+                class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
+              >
+                <Icon name="trash" size={11} color="#9a8286" />
+              </Button>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // Compact card for Tasks (fixed-height top row so hover never shifts layout)
+  const t = props.entry.task;
+  const attentionBadge = (): string | null => {
+    if (t.uncertainCount > 0) return "uncertain";
+    if (t.blockerCount > 0) return `${t.blockerCount} blocker`;
+    if (t.pendingApprovalCount > 0) return `${t.pendingApprovalCount} approval`;
+    if (t.checkoutFailedCount > 0) return "checkout failed";
     return null;
   };
 
-  const subtitle = () => {
-    if (props.entry.kind === "chat") return "Workspace Chat · read-only";
-    const t = props.entry.task;
-    const state = taskStateToLabel(t.userState);
-    const archived = t.cleanupPhase === "archived" ? " · archived" : "";
-    const repoCount = `${t.checkoutTotalCount} ${t.checkoutTotalCount === 1 ? "repo" : "repos"}`;
-    return `${repoCount} · ${state}${archived}`;
-  };
-
-  const b = badge();
+  const state = taskStateToLabel(t.userState);
+  const archived = t.cleanupPhase === "archived" ? " · archived" : "";
+  const repoCount = `${t.checkoutTotalCount} ${t.checkoutTotalCount === 1 ? "repo" : "repos"}`;
+  const subtitle = `${repoCount} · ${state}${archived}`;
+  const attention = attentionBadge();
 
   return (
-    <Button
-      accessibilityLabel={props.entry.title}
-      class={`${sidebarRow} ${isDone && !props.selected ? "opacity-60" : ""}`}
-      selected={props.selected}
-      onPress={props.onPress}
+    <View
+      class={`group min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 ${
+        props.selected
+          ? "border-[#2c2c35] bg-[#17171d]"
+          : "border-transparent hover:bg-[#141419]"
+      } ${isDone && !props.selected ? "opacity-65" : ""}`}
     >
-      <View class="flex-row items-center gap-1.5">
-        {isRunning ? (
-          <Spinner size={11} color="#7eaaf7" label="Agent running" />
-        ) : isReady ? (
-          <Icon name="mail" size={12} color="#5cc494" />
-        ) : isTask ? (
-          <Icon
-            name={hasWarning ? "alert" : isDone ? "checkCircle" : "circle"}
-            size={11}
-            color={hasWarning ? "#d9a441" : isDone ? "#686876" : "#6f707d"}
-          />
-        ) : (
-          <Icon name="bubble" size={11} color="#6f96dc" />
-        )}
-        <Text
-          class={`text-[11px] font-medium ${
-            hasWarning
-              ? "text-[#d9a441]"
-              : isDone
-                ? "text-[#636370]"
-                : isTask
-                  ? "text-[#7d7d8c]"
-                  : "text-[#7ea9f4]"
-          }`}
+      <View class="relative h-5 flex-row items-center gap-1.5">
+        <Button
+          accessibilityLabel={props.entry.title}
+          selected={props.selected}
+          onPress={props.onPress}
+          class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
         >
-          {isTask ? "Task" : "Chat"}
-        </Text>
-        <Text class="flex-1 text-right text-[10.5px] text-[#666674]">
-          {formatRelativeTime(props.entry.updatedAtMs)}
-        </Text>
-      </View>
-      <Text
-        class={`line-clamp-1 text-[12.5px] font-medium ${
-          isDone
-            ? "text-[#8a8a96]"
-            : props.selected
-              ? "text-[#f2f2f7]"
-              : "text-[#d4d4de]"
-        }`}
-      >
-        {props.entry.title}
-      </Text>
-      <View class="flex-row items-center gap-1.5">
-        <Text class={`min-w-0 flex-1 line-clamp-1 text-[11px] ${isDone ? "text-[#5a5a66]" : "text-[#6e6e7c]"}`}>
-          {subtitle()}
-        </Text>
-        {b && (
+          {isRunning ? (
+            <Spinner size={12} color={hasApproval ? "#eab854" : "#7eaaf7"} label="Agent running" />
+          ) : isReady ? (
+            <Icon name="mail" size={12} color="#5cc494" />
+          ) : hasWarning ? (
+            <Icon name="alert" size={12} color="#d9a441" />
+          ) : isDone ? (
+            <Icon name="checkCircle" size={12} color="#5cc494" />
+          ) : (
+            <Icon name="circle" size={11} color="#6f707d" />
+          )}
           <Text
-            class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
-              b.tone === "amber"
-                ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
-                : b.tone === "green"
-                  ? "border-[#214a39] bg-[#11241c] text-[#5cc494]"
-                  : "border-[#273f66] bg-[#131f36] text-[#7eaaf7]"
+            class={`text-[11px] font-medium ${
+              hasWarning
+                ? "text-[#d9a441]"
+                : isDone
+                  ? "text-[#636370]"
+                  : "text-[#7d7d8c]"
             }`}
           >
-            {b.label}
+            Task
           </Text>
+        </Button>
+
+        <Text class={`shrink-0 font-mono text-[10.5px] text-[#666674] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+          {formatRelativeTime(props.entry.updatedAtMs)}
+        </Text>
+
+        {hasHoverActions && (
+          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#141419] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+            {props.onRename && t.cleanupPhase === "active" && (
+              <Button
+                accessibilityLabel={`Rename ${props.entry.title}`}
+                onPress={props.onRename}
+                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+              >
+                <Icon name="edit" size={11} color="#8e8e9c" />
+              </Button>
+            )}
+            {props.onArchive && t.cleanupPhase === "active" && (
+              <Button
+                accessibilityLabel={`Archive ${props.entry.title}`}
+                onPress={props.onArchive}
+                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+              >
+                <Icon name="archive" size={11} color="#8e8e9c" />
+              </Button>
+            )}
+            {props.onDelete && (
+              <Button
+                accessibilityLabel={`Delete ${props.entry.title}`}
+                onPress={props.onDelete}
+                class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
+              >
+                <Icon name="trash" size={11} color="#9a8286" />
+              </Button>
+            )}
+          </View>
         )}
       </View>
-    </Button>
+
+      <Button
+        accessibilityLabel={`Open ${props.entry.title}`}
+        selected={props.selected}
+        onPress={props.onPress}
+        class="min-w-0 gap-1"
+      >
+        <Text
+          class={`line-clamp-1 text-[12.5px] font-medium ${
+            isDone
+              ? "text-[#8a8a96]"
+              : props.selected || isRunning || isReady
+                ? "text-[#f2f2f7]"
+                : "text-[#d4d4de]"
+          }`}
+        >
+          {props.entry.title}
+        </Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${isDone ? "text-[#5a5a66]" : "text-[#6e6e7c]"}`}>
+            {subtitle}
+          </Text>
+          {attention && (
+            <Text class="shrink-0 rounded-md border border-[#5e4419] bg-[#261d0e] px-1.5 py-0.5 text-[10px] font-medium text-[#eab854]">
+              {attention}
+            </Text>
+          )}
+        </View>
+      </Button>
+    </View>
   );
 }
 
@@ -287,7 +410,47 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const wikiDrafts = new Map<string, WikiPageDraft>();
   const settingsSection = signal<SettingsSectionId>("Data Directory");
   const selectedEntryId = signal<string>("");
-  const selectedRepoId = signal<string>("");
+  const lastWorkspaceStorageKey = "devcroft.ui.lastWorkspaceId";
+  const lastRepoStorageKey = "devcroft.ui.lastRepoByWorkspace";
+  const lastRepoByWorkspace = signal<Record<string, string>>({});
+  const lastRepoLoaded = signal(false);
+  let repoRestoredForWs = "";
+  const selectedRepoId = signal<string | null>(null);
+  const repoPickerOpen = signal(false);
+  const refreshingRepos = signal(false);
+  const repoExplorerKey = computed(() =>
+    repoKeyFor("workspace_root", activeWorkspace()?.summary.workspaceId ?? "", "", selectedRepoId() ?? ""),
+  );
+  const repoFolderExpansion = createFolderExpansion(repoExplorerKey, { defaultExpanded: false });
+
+  void Storage.getItem(lastRepoStorageKey)
+    .then((raw) => {
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          lastRepoByWorkspace.set(parsed as Record<string, string>);
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      lastRepoLoaded.set(true);
+    });
+
+  const selectWorkspaceRepo = (repoId: string | null) => {
+    selectedRepoId.set(repoId);
+    repoPickerOpen.set(false);
+    const wsId = activeWorkspace()?.summary.workspaceId;
+    if (wsId && repoId !== null) {
+      repoRestoredForWs = wsId;
+      const stored = repoId === "" ? "__root__" : repoId;
+      lastRepoByWorkspace.update((prev) => {
+        const next = { ...prev, [wsId]: stored };
+        void Storage.setItem(lastRepoStorageKey, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    }
+  };
   const selectedArtifact = signal<(ArtifactLocation & { openedFromConversationId?: string }) | null>(null);
   const artifactOrigin = signal<ConversationSummaryDto | null>(null);
   const artifactOriginError = signal(false);
@@ -336,6 +499,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Shell layout state ---
   const query = signal("");
+  const sidebarTab = signal<"all" | "tasks" | "chats">("all");
   const headerDialog = signal<HeaderDialog | undefined>();
   const artifactWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId ?? "");
   const workspaceArtifacts = computed(() => {
@@ -358,9 +522,84 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const createWorkspaceOpen = signal(false);
   const createTaskOpen = signal(false);
+  const createChatOpen = signal(false);
+  const addPrOpen = signal(false);
   const createChildDialog = signal<{ preferAlternateProviderId?: string } | null>(null);
   const startReviewDialog = signal<{ targetRepos?: string[] } | null>(null);
   const cleanupDialog = signal<(CleanupTarget & { workspaceId: string }) | null>(null);
+  const renameDialog = signal<
+    | { kind: "chat"; workspaceId: string; profileId: string; conversationId: string; currentTitle: string }
+    | { kind: "task"; workspaceId: string; taskId: string; currentTitle: string }
+    | null
+  >(null);
+  const renameValue = signal("");
+  const renameBusy = signal(false);
+  const renameError = signal("");
+  const openRenameChat = (chat: ConversationSummaryDto) => {
+    const ws = activeWorkspace();
+    if (!ws) return;
+    renameError.set("");
+    renameValue.set(conversationTitle(chat));
+    renameDialog.set({
+      kind: "chat",
+      workspaceId: ws.summary.workspaceId,
+      profileId: ws.summary.profileId,
+      conversationId: chat.conversationId,
+      currentTitle: conversationTitle(chat),
+    });
+  };
+  const openRenameTask = (task: TaskSummaryDto) => {
+    const ws = activeWorkspace();
+    if (!ws || task.cleanupPhase !== "active") return;
+    renameError.set("");
+    renameValue.set(task.title);
+    renameDialog.set({
+      kind: "task",
+      workspaceId: ws.summary.workspaceId,
+      taskId: task.taskId,
+      currentTitle: task.title,
+    });
+  };
+  const submitRename = async () => {
+    const target = renameDialog();
+    const nextTitle = renameValue().trim();
+    if (!target || !nextTitle || renameBusy()) return;
+    renameBusy.set(true);
+    renameError.set("");
+    try {
+      if (target.kind === "chat") {
+        const updated = await ThreadHost.renameConversation(
+          nextCommandId("rename-chat"),
+          target.workspaceId,
+          target.profileId,
+          target.conversationId,
+          nextTitle,
+        );
+        if (disposed) return;
+        renameDialog.set(null);
+        if (activeSnapshot()?.summary.conversationId === updated.conversationId) {
+          activeSnapshot.update((snap) => (snap ? { ...snap, summary: updated } : snap));
+        }
+      } else {
+        const updated = await WorkspaceHost.updateTaskTitle(
+          nextCommandId("rename-task"),
+          target.workspaceId,
+          target.taskId,
+          nextTitle,
+        );
+        if (disposed) return;
+        renameDialog.set(null);
+        if (activeTask()?.summary.taskId === updated.summary.taskId) {
+          activeTask.set(updated);
+        }
+      }
+      void refreshWorkspace(target.workspaceId);
+    } catch (err) {
+      if (!disposed) renameError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!disposed) renameBusy.set(false);
+    }
+  };
   const openTaskCleanup = (task: TaskSummaryDto, mode: "archive" | "delete") => {
     const workspaceId = activeWorkspace()?.summary.workspaceId;
     if (workspaceId) cleanupDialog.set({ kind: "task", workspaceId, id: task.taskId, title: task.title, mode });
@@ -558,6 +797,25 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const id = selectedRepoId();
     if (!id) return null;
     return activeRepos().find((r) => r.workspaceRepoId === id) ?? null;
+  });
+
+  effect(() => {
+    const ws = activeWorkspace();
+    if (!ws || !lastRepoLoaded()) return;
+    const wsId = ws.summary.workspaceId;
+    if (repoRestoredForWs === wsId) return;
+    repoRestoredForWs = wsId;
+    const saved = lastRepoByWorkspace()[wsId];
+    if (!saved) {
+      selectedRepoId.set(null);
+      return;
+    }
+    if (saved === "__root__") {
+      selectedRepoId.set("");
+      return;
+    }
+    const exists = ws.repos.some((r) => !r.removedAtMs && r.workspaceRepoId === saved);
+    selectedRepoId.set(exists ? saved : null);
   });
 
   const activeConversationId = computed(() => activeSnapshot()?.summary.conversationId ?? "");
@@ -947,6 +1205,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     lastEventSeq = 0;
     reconnectAttempt = 0;
     activeWorkspaceIdRef = ws.summary.workspaceId;
+    void Storage.setItem(lastWorkspaceStorageKey, ws.summary.workspaceId).catch(() => {});
     batch(() => {
       resetStreaming();
       workspaces.update((list) => [ws.summary, ...list.filter((w) => w.workspaceId !== ws.summary.workspaceId)]);
@@ -957,7 +1216,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       activeSnapshot.set(null);
       chatDrift.set(null);
       selectedEntryId.set("");
-      selectedRepoId.set("");
+      repoRestoredForWs = "";
+      selectedRepoId.set(null);
       selectedArtifact.set(null);
       artifactOrigin.set(null);
       artifactOriginError.set(false);
@@ -985,6 +1245,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     lastEventSeq = 0;
     reconnectAttempt = 0;
     activeWorkspaceIdRef = workspaceId;
+    void Storage.setItem(lastWorkspaceStorageKey, workspaceId).catch(() => {});
     batch(() => {
       resetStreaming();
       tool.set(undefined);
@@ -997,7 +1258,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       activeSnapshot.set(null);
       chatDrift.set(null);
       selectedEntryId.set("");
-      selectedRepoId.set("");
+      repoRestoredForWs = "";
+      selectedRepoId.set(null);
       selectedArtifact.set(null);
       artifactOrigin.set(null);
       artifactOriginError.set(false);
@@ -1018,9 +1280,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const reloadProfilesAndWorkspaces = async () => {
-    const [profs, wsList] = await Promise.all([
+    const [profs, wsList, savedWsId] = await Promise.all([
       HostBridge.listProfiles(),
       WorkspaceHost.list(""),
+      Storage.getItem(lastWorkspaceStorageKey).catch(() => null),
     ]);
     if (disposed) return;
     batch(() => {
@@ -1030,10 +1293,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     props.onWorkspacesLoaded?.(wsList);
     prefetchModelsForProfiles(profs);
     const currentId = activeWorkspace()?.summary.workspaceId;
+    const preferredId = savedWsId && wsList.some((w) => w.workspaceId === savedWsId)
+      ? savedWsId
+      : wsList[0]?.workspaceId;
     if (currentId && wsList.some((w) => w.workspaceId === currentId)) {
       await refreshWorkspace(currentId);
-    } else if (wsList[0]) {
-      await openWorkspace(wsList[0].workspaceId);
+    } else if (preferredId) {
+      await openWorkspace(preferredId);
     } else {
       activeWorkspace.set(null);
       activeTask.set(null);
@@ -1410,9 +1676,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       artifactOriginError.set(false);
     }
     page.set(next);
-    if (next === "settings" && settingsSection() === "Workspace & Repos") {
+    if (next === "settings" && (settingsSection() === "Workspace & Repos" || settingsSection() === "PR Watch Rules")) {
       settingsSection.set("Data Directory");
-    } else if (next === "workspace-settings") {
+    } else if (next === "workspace-settings" && settingsSection() !== "PR Watch Rules") {
       settingsSection.set("Workspace & Repos");
     }
     tool.set(undefined);
@@ -1859,9 +2125,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     createWorkspaceOpen()
     || !!artifactChatDraft()
     || createTaskOpen()
+    || createChatOpen()
+    || addPrOpen()
     || !!createChildDialog()
     || !!startReviewDialog()
-    || !!cleanupDialog();
+    || !!cleanupDialog()
+    || !!renameDialog();
   const toggleHeaderDialog = (next: HeaderDialog) => {
     if (!modalOpen()) headerDialog.set(headerDialog() === next ? undefined : next);
   };
@@ -1878,7 +2147,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   cleanup(keymap.bind({
     "mod+k": () => { if (!modalOpen() && !headerDialog()) focusSearch(); },
-    "mod+n": () => { if (!modalOpen() && !headerDialog() && activeWorkspace()) void startNewWorkspaceChat(); },
+    "mod+n": () => { if (!modalOpen() && !headerDialog() && activeWorkspace()) createChatOpen.set(true); },
+    "mod+=": () => stepAppFontScale(0.1),
+    "mod+-": () => stepAppFontScale(-0.1),
+    "mod+0": () => resetAppFontScale(),
     [terminalShortcut]: () => toggleHeaderDialog("terminal"),
     [quickSwitcherShortcut]: () => toggleHeaderDialog("switcher"),
   }, { when: "always" }));
@@ -1890,7 +2162,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   effect(() => {
     if (!newMenuOpen()) return;
-    const chat = keymap.bind("c", () => void startNewWorkspaceChat());
+    const chat = keymap.bind("c", () => { newMenuOpen.set(false); createChatOpen.set(true); });
     const taskKey = keymap.bind("t", () => { newMenuOpen.set(false); createTaskOpen.set(true); });
     return () => { chat(); taskKey(); };
   });
@@ -2147,53 +2419,57 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     />
   );
 
-  const WorkspaceSidebarFooter = () => (
-    <View class="shrink-0 gap-1 border-t border-[#242428] bg-[#111115] p-2">
-      {activeWorkspace() && (
-        <Menu
-          placement="top"
-          open={newMenuOpen()}
-          onOpenChange={({ open }) => newMenuOpen.set(open)}
-          offset={6}
-          popupClass={`${workspaceSurfaceClass} w-[242px] gap-1 rounded-xl p-1.5 shadow-lg`}
-          trigger={
-            <View role="button" accessibilityLabel="New conversation" class="h-[31px] flex-row items-center gap-2 rounded-[9px] border border-[#33333a] bg-[#19191f] px-2.5 hover:bg-[#222229]">
-              <View class="h-4 w-4 items-center justify-center rounded bg-[#303038]"><Icon name="plus" size={11} color="#dedee6" /></View>
-              <Text class="flex-1 text-[12px] font-semibold text-[#e5e5eb]">New</Text>
-              <Text class={shortcutClass}>⌘N</Text>
-              <Icon name="chevron" size={11} />
-            </View>
-          }
+  const ThreadsNewMenu = () => (
+    <Menu
+      placement="bottom"
+      align="end"
+      open={newMenuOpen()}
+      onOpenChange={({ open }) => newMenuOpen.set(open)}
+      offset={6}
+      popupClass={`${workspaceSurfaceClass} w-[256px] gap-1 rounded-xl p-1.5 shadow-xl`}
+      trigger={
+        <View
+          role="button"
+          accessibilityLabel="New conversation"
+          class="h-[29px] w-[29px] shrink-0 items-center justify-center rounded-lg border border-[#2c2c35] bg-[#16161c] hover:border-[#3c3c48] hover:bg-[#1f1f28]"
         >
-          <Text class="px-2 py-1 text-[10px] font-semibold uppercase text-[#9696a1]">
-            New in {activeWorkspace()!.summary.name}
-          </Text>
-          <MenuItem
-            accessibilityLabel="New Task"
-            class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-            onSelect={() => { newMenuOpen.set(false); createTaskOpen.set(true); }}
-          >
-            <Icon name="plus" color="#6dc39e" size={15} />
-            <View class="flex-1 gap-0.5">
-              <Text class="text-xs font-semibold text-[#ededf1]">New Task</Text>
-              <Text class="text-[10px] text-[#9696a1]">Isolated multi-repo checkouts</Text>
-            </View>
-            <Text class={shortcutClass}>T</Text>
-          </MenuItem>
-          <MenuItem
-            accessibilityLabel="New Workspace Chat"
-            class="flex-row items-center gap-2 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-            onSelect={() => void startNewWorkspaceChat()}
-          >
-            <Icon name="bubble" color="#7ea9f4" size={15} />
-            <View class="flex-1 gap-0.5">
-              <Text class="text-xs font-semibold text-[#ededf1]">New Workspace Chat</Text>
-              <Text class="text-[10px] text-[#9696a1]">Read-only workspace exploration</Text>
-            </View>
-            <Text class={shortcutClass}>C</Text>
-          </MenuItem>
-        </Menu>
-      )}
+          <Icon name="plus" size={14} color="#dcdce6" />
+        </View>
+      }
+    >
+      <MenuItem
+        accessibilityLabel="New Task"
+        class="flex-row items-center gap-2.5 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
+        onSelect={() => { newMenuOpen.set(false); createTaskOpen.set(true); }}
+      >
+        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#225742] bg-[#112a20]">
+          <Icon name="checkCircle" color="#44c797" size={13} />
+        </View>
+        <View class="min-w-0 flex-1 gap-0.5">
+          <Text class="text-xs font-semibold text-[#ededf1]">New Task</Text>
+          <Text class="text-[10.5px] leading-[14px] text-[#9696a1]">Isolated git worktrees</Text>
+        </View>
+        <Text class={shortcutClass}>T</Text>
+      </MenuItem>
+      <MenuItem
+        accessibilityLabel="New Chat"
+        class="flex-row items-center gap-2.5 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
+        onSelect={() => { newMenuOpen.set(false); createChatOpen.set(true); }}
+      >
+        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#264470] bg-[#121f35]">
+          <Icon name="bubble" color="#7ea9f4" size={13} />
+        </View>
+        <View class="min-w-0 flex-1 gap-0.5">
+          <Text class="text-xs font-semibold text-[#ededf1]">New Chat</Text>
+          <Text class="text-[10.5px] leading-[14px] text-[#9696a1]">Read-only workspace Q&amp;A</Text>
+        </View>
+        <Text class={shortcutClass}>C</Text>
+      </MenuItem>
+    </Menu>
+  );
+
+  const WorkspaceSidebarFooter = () => (
+    <View class="shrink-0 border-t border-[#242428] bg-[#111115] px-2 py-1.5">
       <View class="flex-row items-center justify-around">
         <IconButton label="Threads" icon="bubble" size={14} selected={page() === "threads"} onPress={() => navigate("threads")} />
         <IconButton label="Workspace Repositories" icon="folder" size={14} selected={page() === "repositories"} onPress={() => navigate("repositories")} />
@@ -2289,8 +2565,135 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             ))}
           </View>
 
-          {() => sidebarOpen() && !prSurface() && (
-            <View class={`w-[258px] shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] ${sidebarDocked() ? "" : "absolute bottom-0 left-[44px] top-10 z-10"}`}>
+          {() => sidebarOpen() && !prSurface() && !sidebarDocked() && (
+            <View
+              class="absolute bottom-0 left-[44px] top-10 z-10 shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] shadow-2xl"
+              style={{ width: appSidebarWidth() }}
+            >
+              {page() === "settings" ? (
+                <View class="flex-row items-center gap-2 px-3 py-3">
+                  <Icon name="settings" size={14} color="#7aa2f7" />
+                  <Text class="text-[13px] font-semibold text-[#efeff2]">Settings</Text>
+                </View>
+              ) : (
+                <WorkspaceSidebarHeader />
+              )}
+              {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
+                <View class="flex-row items-center gap-1.5">
+                  <View class="h-[29px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
+                    <Icon name="search" size={13} />
+                    <Input
+                      class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
+                      accessibilityLabel={page() === "threads" ? "Search conversations" : page() === "repositories" ? "Filter files" : `Search ${page()}`}
+                      placeholder={page() === "repositories" ? "Filter files…" : "Search…"}
+                      autoCorrect={false}
+                      value={query()}
+                      onChange={({ value }) => query.set(value)}
+                    />
+                    {query() ? (
+                      <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
+                    ) : (
+                      <Text class={shortcutClass}>⌘K</Text>
+                    )}
+                  </View>
+                  {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
+                </View>
+                {page() === "threads" && (() => {
+                  const allEntries = sidebarEntries();
+                  const taskCount = allEntries.filter((e) => e.kind === "task").length;
+                  const chatCount = allEntries.filter((e) => e.kind === "chat").length;
+                  const tabs = [
+                    { id: "all", label: "All", count: allEntries.length },
+                    { id: "tasks", label: "Tasks", count: taskCount },
+                    { id: "chats", label: "Chats", count: chatCount },
+                  ] as const;
+                  return (
+                    <View class="mt-2 flex-row items-center gap-1">
+                      {tabs.map((tab) => {
+                        const active = sidebarTab() === tab.id;
+                        return (
+                          <Button
+                            accessibilityLabel={`Filter conversations: ${tab.label}`}
+                            selected={active}
+                            onPress={() => sidebarTab.set(tab.id)}
+                            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#17171e] selected:border-[#2a2a34] selected:bg-[#191920]"
+                          >
+                            <Text class={`text-[11px] ${active ? "font-semibold text-[#f0f0f5]" : "text-[#8e8e9c]"}`}>
+                              {tab.label}
+                            </Text>
+                            <Text class={`font-mono text-[10px] ${active ? "text-[#a6a6b4]" : "text-[#636370]"}`}>
+                              {tab.count}
+                            </Text>
+                          </Button>
+                        );
+                      })}
+                    </View>
+                  );
+                })()}
+              </View>}
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
+                {() => {
+                  if (page() === "settings" || page() === "workspace-settings") {
+                    const sections = page() === "settings" ? globalSettingsSectionMeta : workspaceSettingsSectionMeta;
+                    return sections
+                      .filter(({ id, subtitle }) => filterText(`${id} ${subtitle}`))
+                      .map(({ id, subtitle, icon }) => {
+                        const active = () => settingsSection() === id;
+                        return (
+                          <Button
+                            accessibilityLabel={id}
+                            class={`${sidebarRow} flex-row items-start gap-2`}
+                            selected={active()}
+                            onPress={() => { settingsSection.set(id); sidebarOverride.set(false); }}
+                          >
+                            <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
+                              <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
+                            </View>
+                          </Button>
+                        );
+                      });
+                  }
+                  const items = sidebarEntries();
+                  const readySet = readyEntryIds();
+                  return items.length > 0 ? (
+                    items.map((entry) => (
+                      <SidebarConversationRow
+                        entry={entry}
+                        selected={selectedEntry()?.id === entry.id}
+                        ready={readySet.has(entry.id)}
+                        onPress={() => chooseEntry(entry)}
+                      />
+                    ))
+                  ) : (
+                    <Text class="px-2 py-2 text-xs text-[#9696a1]">
+                      {query() ? "No matching conversations." : "No tasks or chats yet."}
+                    </Text>
+                  );
+                }}
+              </Scroll>
+              {page() !== "settings" && <WorkspaceSidebarFooter />}
+            </View>
+          )}
+
+          <ResizablePanelGroup
+            axis="horizontal"
+            handleAccessibilityLabel="Resize sidebar"
+            handleClass={sidebarResizeHandleClass}
+            class="min-h-0 min-w-0 flex-1"
+          >
+            <ResizablePanel
+              fixed
+              size={appSidebarWidth()}
+              minSize={SIDEBAR_MIN_WIDTH}
+              maxSize={SIDEBAR_MAX_WIDTH}
+              visible={sidebarOpen() && !prSurface() && sidebarDocked()}
+              onResize={({ size }) => setAppSidebarWidth(size)}
+              class="min-h-0 bg-[#0f0f12]"
+            >
+              {() => sidebarOpen() && !prSurface() && sidebarDocked() && (
+                <View class="min-h-0 flex-1">
               {page() === "settings" ? (
                 <View class="flex-row items-center gap-2 px-3 py-3">
                   <Icon name="settings" size={14} color="#7aa2f7" />
@@ -2301,25 +2704,239 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               )}
 
               {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
-                <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
-                  <Icon name="search" size={13} />
-                  <Input
-                    ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
-                    class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
-                    accessibilityLabel={page() === "threads" ? "Search conversations" : `Search ${page()}`}
-                    placeholder="Search…"
-                    autoCorrect={false}
-                    value={query()}
-                    onChange={({ value }) => query.set(value)}
-                  />
-                  {query() ? (
-                    <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-                  ) : (
-                    <Text class={shortcutClass}>⌘K</Text>
-                  )}
+                <View class="flex-row items-center gap-1.5">
+                  <View class="h-[29px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
+                    <Icon name="search" size={13} />
+                    <Input
+                      ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
+                      class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
+                      accessibilityLabel={page() === "threads" ? "Search conversations" : page() === "repositories" ? "Filter files" : `Search ${page()}`}
+                      placeholder={page() === "repositories" ? "Filter files…" : "Search…"}
+                      autoCorrect={false}
+                      value={query()}
+                      onChange={({ value }) => query.set(value)}
+                    />
+                    {query() ? (
+                      <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
+                    ) : (
+                      <Text class={shortcutClass}>⌘K</Text>
+                    )}
+                  </View>
+                  {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
                 </View>
+                {page() === "threads" && (() => {
+                  const allEntries = sidebarEntries();
+                  const taskCount = allEntries.filter((e) => e.kind === "task").length;
+                  const chatCount = allEntries.filter((e) => e.kind === "chat").length;
+                  const tabs = [
+                    { id: "all", label: "All", count: allEntries.length },
+                    { id: "tasks", label: "Tasks", count: taskCount },
+                    { id: "chats", label: "Chats", count: chatCount },
+                  ] as const;
+                  return (
+                    <View class="mt-2 flex-row items-center gap-1">
+                      {tabs.map((tab) => {
+                        const active = sidebarTab() === tab.id;
+                        return (
+                          <Button
+                            accessibilityLabel={`Filter conversations: ${tab.label}`}
+                            selected={active}
+                            onPress={() => sidebarTab.set(tab.id)}
+                            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#17171e] selected:border-[#2a2a34] selected:bg-[#191920]"
+                          >
+                            <Text class={`text-[11px] ${active ? "font-semibold text-[#f0f0f5]" : "text-[#8e8e9c]"}`}>
+                              {tab.label}
+                            </Text>
+                            <Text class={`font-mono text-[10px] ${active ? "text-[#a6a6b4]" : "text-[#636370]"}`}>
+                              {tab.count}
+                            </Text>
+                          </Button>
+                        );
+                      })}
+                    </View>
+                  );
+                })()}
               </View>}
 
+              {() => {
+                if (page() === "repositories" && activeWorkspace()) {
+                  const ws = activeWorkspace()!;
+                  const wsId = ws.summary.workspaceId;
+                  const currentRepoSelection = selectedRepoId();
+                  const hasSelection = currentRepoSelection !== null;
+                  const repo = selectedWorkspaceRepo();
+                  const targetRepoId = repo?.workspaceRepoId ?? "";
+                  const rKey = repoKeyFor("workspace_root", wsId, "", targetRepoId);
+                  const fileListState = hasSelection ? editorStore.fileListsByRepo()[rKey] : undefined;
+                  const openTabs = hasSelection ? (editorStore.openTabsByRepo()[rKey] ?? []) : [];
+                  const savedTab = hasSelection ? editorStore.activeTabByRepo()[rKey] : undefined;
+                  const activeFilePath = savedTab && openTabs.includes(savedTab) ? savedTab : (openTabs[0] ?? "");
+                  const fileCount = (fileListState?.entries ?? []).filter((e) => !e.isDir).length;
+                  const refreshCurrentFiles = () => {
+                    if (hasSelection) void editorStore.loadFiles("workspace_root", wsId, "", targetRepoId);
+                  };
+                  const syncAllRepos = async () => {
+                    if (refreshingRepos()) return;
+                    repoPickerOpen.set(false);
+                    refreshingRepos.set(true);
+                    try {
+                      const updated = await WorkspaceHost.refreshRepoIndex(nextCommandId("refresh-index"), wsId);
+                      activeWorkspace.set(updated);
+                      if (hasSelection) void editorStore.loadFiles("workspace_root", wsId, "", targetRepoId);
+                    } finally {
+                      refreshingRepos.set(false);
+                    }
+                  };
+                  return (
+                    <View class="min-h-0 flex-1">
+                      <View class="shrink-0 flex-row items-center gap-1.5 border-b border-[#1f1f24] px-2.5 py-2">
+                        <View class="min-w-0 flex-1">
+                          <Menu
+                            placement="bottom"
+                            open={repoPickerOpen()}
+                            onOpenChange={({ open }) => repoPickerOpen.set(open)}
+                            offset={4}
+                            popupClass={`${workspaceSurfaceClass} w-[236px] gap-0.5 rounded-xl p-1.5 shadow-2xl`}
+                            trigger={(
+                              <View
+                                role="button"
+                                accessibilityLabel="Select repository"
+                                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#0d0d11] px-2 hover:bg-[#17171f]"
+                              >
+                                <Icon name={!hasSelection ? "grid" : repo ? "folder" : "layers"} size={12} color={hasSelection ? "#7aa2f7" : "#7c7c8a"} />
+                                <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] font-medium ${hasSelection ? "text-[#ececf2]" : "text-[#9b9ba9]"}`}>
+                                  {!hasSelection ? "Select repository…" : repo ? repo.repoName : "Workspace Root"}
+                                </Text>
+                                <Icon name="chevron" size={10} color="#7c7c8a" />
+                              </View>
+                            )}
+                          >
+                            <MenuItem
+                              accessibilityLabel="All Repositories"
+                              class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#24242d] hover:bg-[#24242d]"
+                              onSelect={() => selectWorkspaceRepo(null)}
+                            >
+                              <Icon name="grid" size={12} color={!hasSelection ? "#7aa2f7" : "#7c7c8a"} />
+                              <Text class={`min-w-0 flex-1 text-[11.5px] ${!hasSelection ? "font-semibold text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>
+                                All Repositories
+                              </Text>
+                              {!hasSelection && <Icon name="check" size={11} color="#63c798" />}
+                            </MenuItem>
+                            <View class="my-1 h-px bg-[#24242c]" />
+                            <View class="flex-row items-center justify-between px-2 py-1">
+                              <Text class="text-[10px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+                                Repositories
+                              </Text>
+                              <Text class="font-mono text-[10px] text-[#666674]">{activeRepos().length}</Text>
+                            </View>
+                            {activeRepos().map((item) => {
+                              const isSelected = currentRepoSelection === item.workspaceRepoId;
+                              return (
+                                <MenuItem
+                                  accessibilityLabel={item.repoName}
+                                  class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#24242d] hover:bg-[#24242d]"
+                                  onSelect={() => selectWorkspaceRepo(item.workspaceRepoId)}
+                                >
+                                  <Icon name="folder" size={12} color={isSelected ? "#7aa2f7" : "#7c7c8a"} />
+                                  <View class="min-w-0 flex-1 gap-0.5">
+                                    <Text class={`line-clamp-1 font-mono text-[11.5px] ${isSelected ? "font-semibold text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>
+                                      {item.repoName}
+                                    </Text>
+                                    <View class="flex-row items-center gap-1">
+                                      <Icon name="branch" size={9} color="#6d6d7b" />
+                                      <Text class="font-mono text-[10px] text-[#757584]">
+                                        {item.defaultBranch || "main"}
+                                        {item.indexedCommitSha ? ` · ${shortSha(item.indexedCommitSha)}` : ""}
+                                      </Text>
+                                    </View>
+                                  </View>
+                                  {isSelected && <Icon name="check" size={11} color="#63c798" />}
+                                </MenuItem>
+                              );
+                            })}
+                            <View class="my-1 h-px bg-[#24242c]" />
+                            <MenuItem
+                              accessibilityLabel="Workspace Root"
+                              class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#24242d] hover:bg-[#24242d]"
+                              onSelect={() => selectWorkspaceRepo("")}
+                            >
+                              <Icon name="layers" size={12} color={currentRepoSelection === "" ? "#7aa2f7" : "#7c7c8a"} />
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <Text class={`line-clamp-1 font-mono text-[11.5px] ${currentRepoSelection === "" ? "font-semibold text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>
+                                  Workspace Root
+                                </Text>
+                                <Text class="font-mono text-[10px] text-[#757584]">AGENTS.md · skills/</Text>
+                              </View>
+                              {currentRepoSelection === "" && <Icon name="check" size={11} color="#63c798" />}
+                            </MenuItem>
+                            <View class="my-1 h-px bg-[#24242c]" />
+                            <MenuItem
+                              accessibilityLabel="Sync all repositories"
+                              class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#24242d] hover:bg-[#24242d]"
+                              onSelect={() => void syncAllRepos()}
+                            >
+                              <Icon name="refresh" size={11} color="#7aa2f7" />
+                              <Text class="text-[11px] font-medium text-[#b8c9f0]">
+                                {refreshingRepos() ? "Refreshing…" : "Refresh all repositories"}
+                              </Text>
+                            </MenuItem>
+                          </Menu>
+                        </View>
+                        {hasSelection && (
+                          <IconButton
+                            label="Refresh repository files"
+                            icon="refresh"
+                            size={12}
+                            class="h-7 w-7"
+                            onPress={refreshCurrentFiles}
+                          />
+                        )}
+                      </View>
+
+                      {hasSelection ? (
+                        <>
+                          <View class="shrink-0 flex-row items-center justify-between px-3 pb-1 pt-2">
+                            <View class="flex-row items-center gap-1.5">
+                              <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
+                              <Text class="font-mono text-[10px] text-[#5e5e6c]">
+                                {fileListState?.loading ? "…" : fileCount}
+                              </Text>
+                            </View>
+                            {repo && (
+                              <View class="flex-row items-center gap-1">
+                                <Icon name="branch" size={10} color="#6d6d7b" />
+                                <Text class="font-mono text-[10px] text-[#757584]">{repo.defaultBranch || "main"}</Text>
+                              </View>
+                            )}
+                          </View>
+
+                          <EditorFileList
+                            state={fileListState}
+                            expansion={repoFolderExpansion}
+                            repository
+                            filter={query()}
+                            activePath={activeFilePath}
+                            isDirty={(path) => {
+                              const buffer = editorStore.buffers()[bufferKeyFor("workspace_root", wsId, "", targetRepoId, path)];
+                              return !!buffer && buffer.content !== buffer.savedContent;
+                            }}
+                            onOpen={(path) => {
+                              editorStore.openFile("workspace_root", wsId, "", targetRepoId, path);
+                              if (!sidebarDocked()) sidebarOverride.set(false);
+                            }}
+                          />
+                        </>
+                      ) : (
+                        <View class="px-3 py-4">
+                          <Text class="text-[11.5px] leading-[17px] text-[#757584]">
+                            Select a repository from the list or dropdown above to browse its files.
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  );
+                }
+                return (
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
                 {() => {
                   if (page() === "settings" || page() === "workspace-settings") {
@@ -2343,59 +2960,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           </Button>
                         );
                       });
-                  }
-                  if (page() === "repositories") {
-                    const showRoot = filterText("Workspace Root AGENTS.md skills");
-                    const list = activeRepos().filter((r) => filterText(`${r.repoName} ${r.defaultBranch}`));
-                    const rootActive = () => selectedRepoId() === "";
-                    return (
-                      <>
-                        {showRoot && (
-                          <Button
-                            accessibilityLabel="Workspace Root"
-                            class={`${sidebarRow} gap-1`}
-                            selected={rootActive()}
-                            onPress={() => { selectedRepoId.set(""); if (!sidebarDocked()) sidebarOverride.set(false); }}
-                          >
-                            <View class="flex-row items-center gap-1.5">
-                              <Icon name="layers" size={12} color={rootActive() ? "#7aa2f7" : "#7c7c8a"} />
-                              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[12px] font-semibold ${rootActive() ? "text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>
-                                Workspace Root
-                              </Text>
-                            </View>
-                            <Text class="pl-4 font-mono text-[10px] text-[#7c7c8a]">AGENTS.md · skills/</Text>
-                          </Button>
-                        )}
-                        {list.map((repo) => {
-                          const active = () => selectedRepoId() === repo.workspaceRepoId;
-                          return (
-                            <Button
-                              accessibilityLabel={repo.repoName}
-                              class={`${sidebarRow} gap-1`}
-                              selected={active()}
-                              onPress={() => { selectedRepoId.set(repo.workspaceRepoId); if (!sidebarDocked()) sidebarOverride.set(false); }}
-                            >
-                              <View class="flex-row items-center gap-1.5">
-                                <Icon name="folder" size={12} color={active() ? "#7aa2f7" : "#7c7c8a"} />
-                                <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#d2d2dc]"}`}>
-                                  {repo.repoName}
-                                </Text>
-                                {repo.indexedCommitSha ? (
-                                  <Text class="shrink-0 font-mono text-[10px] text-[#6d6d7b]">{shortSha(repo.indexedCommitSha)}</Text>
-                                ) : null}
-                              </View>
-                              <View class="flex-row items-center gap-1 pl-4">
-                                <Icon name="branch" size={10} color="#6d6d7b" />
-                                <Text class="flex-1 font-mono text-[10px] text-[#7c7c8a]">{repo.defaultBranch || "main"}</Text>
-                              </View>
-                            </Button>
-                          );
-                        })}
-                        {!showRoot && list.length === 0 && (
-                          <Text class="px-2 py-2 text-xs text-[#9696a1]">No matching repositories.</Text>
-                        )}
-                      </>
-                    );
                   }
                   if (page() === "artifacts") {
                     const list = workspaceArtifacts();
@@ -2434,7 +2998,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   }
 
                   if (page() === "pull-requests") return null;
-                  const items = sidebarEntries().filter((entry) => filterText(entry.title));
+                  const tab = sidebarTab();
+                  const wsId = activeWorkspace()?.summary.workspaceId ?? "";
+                  const items = sidebarEntries().filter((entry) =>
+                    filterText(entry.title)
+                    && (tab === "all" || (tab === "tasks" ? entry.kind === "task" : entry.kind === "chat")),
+                  );
                   const readySet = unreadReadyEntryIds();
                   return items.length > 0 ? (
                     items.map((entry) => (
@@ -2443,6 +3012,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         selected={selectedEntry()?.id === entry.id}
                         ready={readySet.has(entry.id)}
                         onPress={() => chooseEntry(entry)}
+                        onRename={entry.kind === "chat" ? () => openRenameChat(entry.chat) : () => openRenameTask(entry.task)}
+                        onArchive={entry.kind === "task" ? () => openTaskCleanup(entry.task, "archive") : undefined}
+                        onDelete={
+                          entry.kind === "task"
+                            ? () => openTaskCleanup(entry.task, "delete")
+                            : wsId
+                              ? () => cleanupDialog.set({
+                                  kind: "chat",
+                                  workspaceId: wsId,
+                                  id: entry.chat.conversationId,
+                                  title: entry.title,
+                                })
+                              : undefined
+                        }
                       />
                     ))
                   ) : (
@@ -2452,14 +3035,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 }}
               </Scroll>
+                );
+              }}
 
               {page() !== "settings" && (
                 <WorkspaceSidebarFooter />
               )}
-            </View>
-          )}
+                </View>
+              )}
+            </ResizablePanel>
 
-          <View class="min-h-0 min-w-0 flex-1">
+            <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
             <View class={prSurface() ? "hidden" : "h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3"}>
               {() => {
                 const ws = activeWorkspace();
@@ -2522,29 +3108,34 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 }
                 if (page() === "repositories" && ws) {
+                  const hasSelection = selectedRepoId() !== null;
                   const repo = selectedWorkspaceRepo();
                   return (
                     <View class="min-w-0 flex-1 flex-row items-center gap-2">
                       <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
                       <Text class="text-[12px] text-[#8d8d9b]">{ws.summary.name}</Text>
                       <Text class="text-[12px] text-[#4e4e5a]">/</Text>
-                      <Text class="text-[12px] font-semibold text-[#efeff4]">{repo ? repo.repoName : "Workspace Root"}</Text>
+                      <Text class="text-[12px] font-semibold text-[#efeff4]">
+                        {!hasSelection ? "Repositories" : repo ? repo.repoName : "Workspace Root"}
+                      </Text>
                       <View class="flex-1" />
-                      <Button
-                        accessibilityLabel={repoDirty() ? "Save repository file" : "Saved"}
-                        disabled={!repoDirty()}
-                        onPress={() => saveRepoFile?.()}
-                        class={`h-6 flex-row items-center gap-1 rounded-md border px-2 ${
-                          repoDirty()
-                            ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
-                            : "border-[#27272e] bg-[#151519] opacity-80"
-                        }`}
-                      >
-                        <Icon name="check" size={11} color={repoDirty() ? "#62c99d" : "#6c6c79"} />
-                        <Text class={`text-[11px] font-medium ${repoDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
-                          {repoDirty() ? "Save" : "Saved"}
-                        </Text>
-                      </Button>
+                      {hasSelection && (
+                        <Button
+                          accessibilityLabel={repoDirty() ? "Save repository file" : "Saved"}
+                          disabled={!repoDirty()}
+                          onPress={() => saveRepoFile?.()}
+                          class={`h-6 flex-row items-center gap-1 rounded-md border px-2 ${
+                            repoDirty()
+                              ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
+                              : "border-[#27272e] bg-[#151519] opacity-80"
+                          }`}
+                        >
+                          <Icon name="check" size={11} color={repoDirty() ? "#62c99d" : "#6c6c79"} />
+                          <Text class={`text-[11px] font-medium ${repoDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
+                            {repoDirty() ? "Save" : "Saved"}
+                          </Text>
+                        </Button>
+                      )}
                       <Button
                         accessibilityLabel="Open repository terminal"
                         onPress={() => headerDialog.set("terminal")}
@@ -2570,9 +3161,37 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         <Text class="shrink-0 text-[12px] text-[#454550]">/</Text>
                       </>
                     )}
-                    <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#efeff4]">
-                      {entry ? entry.title : ws ? ws.summary.name : "Welcome to Devcroft Next"}
-                    </Text>
+                    {entry?.kind === "chat" ? (
+                      <Button
+                        accessibilityLabel={`Rename chat ${entry.title}`}
+                        onPress={() => openRenameChat(entry.chat)}
+                        class="group h-6 min-w-0 shrink flex-row items-center gap-1.5 rounded-md px-1.5 hover:bg-[#1a1a22]"
+                      >
+                        <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#efeff4]">
+                          {entry.title}
+                        </Text>
+                        <View class="shrink-0 opacity-0 group-hover:opacity-100">
+                          <Icon name="edit" size={11} color="#7c7c8a" />
+                        </View>
+                      </Button>
+                    ) : entry?.kind === "task" && entry.task.cleanupPhase === "active" ? (
+                      <Button
+                        accessibilityLabel={`Rename task ${entry.title}`}
+                        onPress={() => openRenameTask(entry.task)}
+                        class="group h-6 min-w-0 shrink flex-row items-center gap-1.5 rounded-md px-1.5 hover:bg-[#1a1a22]"
+                      >
+                        <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#efeff4]">
+                          {entry.title}
+                        </Text>
+                        <View class="shrink-0 opacity-0 group-hover:opacity-100">
+                          <Icon name="edit" size={11} color="#7c7c8a" />
+                        </View>
+                      </Button>
+                    ) : (
+                      <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#efeff4]">
+                        {entry ? entry.title : ws ? ws.summary.name : "Welcome to Devcroft Next"}
+                      </Text>
+                    )}
                     {entry?.kind === "chat" && (
                       <Text class="shrink-0 rounded-full border border-[#2b3c61] bg-[#141e33] px-2 py-0.5 font-mono text-[10px] text-[#8ab4fb]">
                         read-only
@@ -2757,6 +3376,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           await reloadProfilesAndWorkspaces();
                           page.set("threads");
                         }}
+                        onAddPullRequest={() => addPrOpen.set(true)}
                       />
                     );
                   }
@@ -2801,11 +3421,28 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           const workspaceId = activeWorkspace()?.summary.workspaceId;
                           if (workspaceId) openArtifact(workspaceId, id, rev);
                         }}
+                        onAddPullRequest={() => addPrOpen.set(true)}
+                        onOpenWatchRules={() => batch(() => {
+                          settingsSection.set("PR Watch Rules");
+                          navigate("workspace-settings");
+                        })}
                       />
                     );
                   }
 
                   if (page() === "repositories" && activeWorkspace()) {
+                    if (selectedRepoId() === null) {
+                      return (
+                        <RepositoriesHome
+                          workspace={activeWorkspace()!}
+                          onSelectRepo={(repoId) => selectWorkspaceRepo(repoId)}
+                          onManageRepos={() => {
+                            settingsSection.set("Workspace & Repos");
+                            navigate("workspace-settings");
+                          }}
+                        />
+                      );
+                    }
                     return (
                       <RepositoryView
                         workspaceId={activeWorkspace()!.summary.workspaceId}
@@ -2917,7 +3554,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           </Button>
                           <Button
                             accessibilityLabel="Start Workspace Chat"
-                            onPress={() => void startNewWorkspaceChat()}
+                            onPress={() => createChatOpen.set(true)}
                             class="h-8 flex-row items-center gap-1.5 rounded-lg border border-[#30303a] bg-[#17171d] px-3 hover:bg-[#22222b]"
                           >
                             <Icon name="bubble" size={12} color="#8ab4fb" />
@@ -3012,7 +3649,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 />
               </ResizablePanel>
             </ResizablePanelGroup>
-          </View>
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </View>
       )}
 
@@ -3065,18 +3703,56 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       )}
 
       {() => {
+        if (!addPrOpen()) return null;
+        const ws = untracked(activeWorkspace);
+        if (!ws) return null;
+        return (
+          <AddPullRequestDialog
+            workspace={ws}
+            onClose={() => addPrOpen.set(false)}
+            onAdded={(pr) => {
+              batch(() => {
+                addPrOpen.set(false);
+                prTarget.set({ pullRequestId: pr.pullRequestId, nonce: ++prTargetNonce });
+                page.set("pull-requests");
+              });
+            }}
+            onConfigureRules={() => {
+              batch(() => {
+                addPrOpen.set(false);
+                settingsSection.set("PR Watch Rules");
+                navigate("workspace-settings");
+              });
+            }}
+          />
+        );
+      }}
+
+      {() => {
         if (!createTaskOpen()) return null;
         const ws = untracked(activeWorkspace);
         if (!ws) return null;
+        const routing = parseRoutingRules(ws.routingRulesJson);
+        const instances = activeProfile()?.providerInstances ?? [];
+        const initialSelection = defaultSelectionForInstances(instances, {
+          providerInstanceId: routing.defaultProviderInstanceId,
+          model: routing.defaultModel,
+          effort: routing.defaultEffort as ThreadModelSelection["effort"] | undefined,
+        });
         return (
         <CreateTaskDialog
           workspace={ws}
           profile={activeProfile()}
+          instances={instances}
+          initialSelection={initialSelection}
           onClose={() => createTaskOpen.set(false)}
-          onCreated={(created) => {
+          onCreated={(created, selection) => {
             const wsId = ws.summary.workspaceId;
             batch(() => {
               createTaskOpen.set(false);
+              if (created.mainConversationId && selection.providerInstanceId) {
+                modelSelections.update((prev) => ({ ...prev, [created.mainConversationId]: selection }));
+              }
               if (created.driftDisclosures.length > 0) {
                 taskDriftById.update((prev) => ({
                   ...prev,
@@ -3099,6 +3775,50 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             }
           }}
         />
+        );
+      }}
+
+      {() => {
+        if (!createChatOpen()) return null;
+        const ws = untracked(activeWorkspace);
+        if (!ws) return null;
+        const routing = parseRoutingRules(ws.routingRulesJson);
+        const instances = activeProfile()?.providerInstances ?? [];
+        const initialSelection = defaultSelectionForInstances(instances, {
+          providerInstanceId: routing.defaultProviderInstanceId,
+          model: routing.defaultModel,
+          effort: routing.defaultEffort as ThreadModelSelection["effort"] | undefined,
+        });
+        return (
+          <CreateChatDialog
+            workspace={ws}
+            profile={activeProfile()}
+            instances={instances}
+            initialSelection={initialSelection}
+            onClose={() => createChatOpen.set(false)}
+            onCreated={(created, selection) => {
+              const wsId = ws.summary.workspaceId;
+              const convId = created.summary.conversationId;
+              taskGen += 1;
+              convGen += 1;
+              driftGen += 1;
+              batch(() => {
+                createChatOpen.set(false);
+                if (convId && selection.providerInstanceId) {
+                  modelSelections.update((prev) => ({ ...prev, [convId]: selection }));
+                }
+                page.set("threads");
+                tool.set(undefined);
+                activeTask.set(null);
+                activeTaskThreadId.set("");
+                chatDrift.set(null);
+                activeSnapshot.set(created);
+                selectedEntryId.set(`chat:${convId}`);
+              });
+              void refreshWorkspace(wsId);
+              void loadConversationSnapshot(wsId, convId);
+            }}
+          />
         );
       }}
 
@@ -3178,6 +3898,84 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             void refreshWorkspace(wsId);
           }}
         />
+        );
+      }}
+
+      {() => {
+        const target = renameDialog();
+        if (!target) return null;
+        const isTask = target.kind === "task";
+        return (
+          <Dialog
+            accessibilityLabel={isTask ? "Rename Task" : "Rename Chat"}
+            animation="fade"
+            backdropClass="bg-[#000000a6]"
+            closeOnBackdropPress={!renameBusy()}
+            class="absolute inset-0 items-center justify-center"
+            onOpenChange={({ open }) => { if (!open && !renameBusy()) renameDialog.set(null); }}
+          >
+            <View
+              class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+              style={{ width: Math.min(440, windowSize().width - 24) }}
+            >
+              <View class="h-[48px] flex-row items-center justify-between border-b border-[#26262e] px-4">
+                <View class="flex-row items-center gap-2">
+                  <Icon name="edit" size={13} color={isTask ? "#44c797" : "#7ea9f4"} />
+                  <Text class="text-[13.5px] font-semibold text-[#f1f1f5]">
+                    {isTask ? "Rename Task" : "Rename Chat"}
+                  </Text>
+                </View>
+                <IconButton
+                  label="Close rename dialog"
+                  icon="close"
+                  size={12}
+                  disabled={renameBusy()}
+                  onPress={() => renameDialog.set(null)}
+                />
+              </View>
+              <View class="gap-3 p-4">
+                <View class="gap-1.5">
+                  <Text class="text-[11.5px] font-medium text-[#b5b5c2]">
+                    {isTask ? "Task Title" : "Chat Title"}
+                  </Text>
+                  <Input
+                    accessibilityLabel={isTask ? "Task Title" : "Chat Title"}
+                    autoFocus
+                    readonly={renameBusy()}
+                    value={renameValue()}
+                    onChange={({ value }) => renameValue.set(value)}
+                    placeholder={isTask ? "Enter a task title…" : "Enter a chat title…"}
+                    submitBehavior="submit"
+                    onSubmit={() => void submitRename()}
+                    class="h-9 rounded-lg border border-[#2d2d36] bg-[#0b0b0e] px-3 text-[12.5px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]"
+                  />
+                </View>
+                {renameError() ? (
+                  <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{renameError()}</Text>
+                ) : null}
+                <View class="flex-row items-center justify-end gap-2 pt-1">
+                  <Button
+                    accessibilityLabel="Cancel rename"
+                    disabled={renameBusy()}
+                    onPress={() => renameDialog.set(null)}
+                    class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#1e1e26] disabled:opacity-45"
+                  >
+                    <Text class="text-[12px] font-medium text-[#a3a3b0]">Cancel</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel={isTask ? "Save task title" : "Save chat title"}
+                    disabled={renameBusy() || !renameValue().trim()}
+                    onPress={() => void submitRename()}
+                    class="h-8 items-center justify-center rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45"
+                  >
+                    <Text class="text-[12px] font-semibold text-[#141419]">
+                      {renameBusy() ? "Saving…" : "Save"}
+                    </Text>
+                  </Button>
+                </View>
+              </View>
+            </View>
+          </Dialog>
         );
       }}
 

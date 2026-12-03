@@ -1,5 +1,14 @@
-import { Scroll, Text, View, batch, computed, effect, signal, type Signal } from "nsh";
-import { Button, Input, Select } from "nsh/base";
+import { Scroll, View, batch, computed, effect, signal, type Signal } from "nsh";
+import {
+  FONT_SCALE_PRESETS,
+  Input,
+  Text,
+  appFontScale,
+  resetAppFontScale,
+  setAppFontScale,
+  stepAppFontScale,
+} from "./fontScale";
+import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
 import {
   HostBridge,
@@ -29,18 +38,21 @@ import {
   resetModelCatalogCache,
   type ProviderKindId,
 } from "./workspaceModels";
-import { Icon, IconButton, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
 
+import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
 import { ProviderUsageSettings } from "./ProviderUsageSettings";
 
 export const globalSettingsSectionMeta = [
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
+  { id: "Appearance", subtitle: "App font size & text scaling", icon: "sliders" },
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
   { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
   { id: "Workspace & Repos", subtitle: "Attached repos, index & workspace deletion", icon: "grid" },
+  { id: "PR Watch Rules", subtitle: "Auto-add & watch rules across repos", icon: "eye" },
 ] as const;
 
 export const settingsSectionMeta = [
@@ -142,6 +154,7 @@ export function SettingsView(props: {
   onProfilesChanged: () => Promise<void>;
   onWorkspaceChanged: (ws: WorkspaceDto) => void;
   onWorkspaceDeleted: (workspaceId: string) => Promise<void>;
+  onAddPullRequest?: () => void;
 }) {
   // --- Data directory state ---
   const dataDirInput = signal(props.dataDir?.savedDir || props.dataDir?.activeDir || "");
@@ -458,29 +471,82 @@ export function SettingsView(props: {
   };
 
   // --- Workspace & repos state ---
+  type PendingRepoClone = {
+    id: string;
+    workspaceId: string;
+    repoName: string;
+    cloneUrl: string;
+    status: "cloning" | "failed";
+    error?: string;
+  };
   const newRepoUrl = signal("");
+  const pendingClones = signal<PendingRepoClone[]>([]);
   const wsPending = signal(false);
   const wsError = signal("");
   const wsMessage = signal("");
   const confirmDeleteWs = signal(false);
 
-  const addRepo = async () => {
-    const ws = props.workspace;
-    const url = newRepoUrl().trim();
-    if (!ws || !url || wsPending()) return;
-    wsPending.set(true);
+  const inferRepoName = (rawUrl: string) => {
+    const trimmed = rawUrl.trim().replace(/[\\/]+$/, "");
+    const lastSegment = trimmed.split(/[/:\\]/).pop() ?? trimmed;
+    return lastSegment.replace(/\.git$/i, "") || trimmed;
+  };
+
+  const startRepoClone = (wsId: string, url: string, existingId?: string) => {
+    const repoName = inferRepoName(url);
+    const cloneId = existingId ?? nextCommandId("clone");
     wsError.set("");
     wsMessage.set("");
-    try {
-      const updated = await WorkspaceHost.addRepo(nextCommandId("add-repo"), ws.summary.workspaceId, url);
-      props.onWorkspaceChanged(updated);
-      newRepoUrl.set("");
-      wsMessage.set("Repository cloned and attached to workspace.");
-    } catch (err) {
-      wsError.set(String(err));
-    } finally {
-      wsPending.set(false);
+    if (existingId) {
+      pendingClones.update((list) =>
+        list.map((item) => (item.id === existingId ? { ...item, status: "cloning", error: undefined } : item)),
+      );
+    } else {
+      pendingClones.update((list) => [
+        ...list,
+        { id: cloneId, workspaceId: wsId, repoName, cloneUrl: url, status: "cloning" },
+      ]);
     }
+
+    void WorkspaceHost.addRepo(nextCommandId("add-repo"), wsId, url).then(
+      (updated) => {
+        pendingClones.update((list) => list.filter((item) => item.id !== cloneId));
+        if (props.workspace?.summary.workspaceId === wsId) {
+          props.onWorkspaceChanged(updated);
+          wsMessage.set(`Repository "${repoName}" cloned and attached.`);
+        }
+      },
+      (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        pendingClones.update((list) =>
+          list.map((item) => (item.id === cloneId ? { ...item, status: "failed", error: message } : item)),
+        );
+      },
+    );
+  };
+
+  const addRepo = () => {
+    const ws = props.workspace;
+    const url = newRepoUrl().trim();
+    if (!ws || !url) return;
+    const wsId = ws.summary.workspaceId;
+    const repoName = inferRepoName(url);
+    const alreadyCloning = pendingClones().some(
+      (item) =>
+        item.workspaceId === wsId
+        && item.status === "cloning"
+        && (item.cloneUrl === url || item.repoName.toLowerCase() === repoName.toLowerCase()),
+    );
+    if (alreadyCloning) {
+      wsError.set(`"${repoName}" is already being cloned.`);
+      return;
+    }
+    newRepoUrl.set("");
+    startRepoClone(wsId, url);
+  };
+
+  const dismissPendingClone = (id: string) => {
+    pendingClones.update((list) => list.filter((item) => item.id !== id));
   };
 
   const removeRepo = async (repoId: string, repoName: string) => {
@@ -534,6 +600,7 @@ export function SettingsView(props: {
   };
 
   const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
+  const hasWorkspace = computed(() => !!props.workspace);
 
   return (
     <>
@@ -544,10 +611,12 @@ export function SettingsView(props: {
       />
       <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
       <View class="w-full max-w-[780px] gap-5">
-        <View class="gap-1">
-          <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-          <Text class="text-[12px] text-[#7c7c8a]">{currentMeta().subtitle}</Text>
-        </View>
+        {props.section !== "PR Watch Rules" && (
+          <View class="gap-1">
+            <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
+            <Text class="text-[12px] text-[#7c7c8a]">{currentMeta().subtitle}</Text>
+          </View>
+        )}
 
         {() => props.section === "Data Directory" ? (
           <View class="gap-4">
@@ -652,6 +721,84 @@ export function SettingsView(props: {
                     <Text class="text-[12px] font-medium text-[#82dfb0]">Restart Host &amp; App</Text>
                   </Button>
                 )}
+              </View>
+            </View>
+          </View>
+        ) : props.section === "Appearance" ? (
+          <View class="gap-4">
+            <View class={cardClass}>
+              <View class="flex-row items-start justify-between gap-3">
+                <View class="min-w-0 flex-1 gap-1">
+                  <Text class="text-[13px] font-semibold text-[#ededf2]">App Font Size</Text>
+                  <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                    Scale text across the interface, chats, code editors, diffs, and terminals. You can also use ⌘+, ⌘-, and ⌘0 anytime.
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-1.5">
+                  <Button
+                    accessibilityLabel="Decrease font size"
+                    disabled={appFontScale() <= 0.85}
+                    onPress={() => stepAppFontScale(-0.05)}
+                    class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
+                  >
+                    <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">−</Text>
+                  </Button>
+                  <View class="h-8 min-w-[58px] items-center justify-center rounded-lg border border-[#262630] bg-[#0d0d11] px-2">
+                    <Text class="font-mono text-[12px] font-semibold text-[#ededf2]">
+                      {Math.round(appFontScale() * 100)}%
+                    </Text>
+                  </View>
+                  <Button
+                    accessibilityLabel="Increase font size"
+                    disabled={appFontScale() >= 1.5}
+                    onPress={() => stepAppFontScale(0.05)}
+                    class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
+                  >
+                    <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">+</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Reset font size"
+                    disabled={appFontScale() === 1}
+                    onPress={() => resetAppFontScale()}
+                    class={secondaryBtnClass}
+                  >
+                    <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
+                  </Button>
+                </View>
+              </View>
+
+              <View class="flex-row flex-wrap gap-2">
+                {FONT_SCALE_PRESETS.map((preset) => {
+                  const active = () => Math.abs(appFontScale() - preset.factor) < 0.01;
+                  return (
+                    <Button
+                      accessibilityLabel={`Font size preset: ${preset.label}`}
+                      selected={active()}
+                      onPress={() => setAppFontScale(preset.factor)}
+                      class="min-w-[110px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
+                    >
+                      <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
+                        {preset.label}
+                      </Text>
+                      <Text class={`font-mono text-[10.5px] ${active() ? "text-[#8cb4ff]" : "text-[#7c7c8a]"}`}>
+                        {Math.round(preset.factor * 100)}%
+                      </Text>
+                    </Button>
+                  );
+                })}
+              </View>
+
+              <View class="gap-2 rounded-lg border border-[#23232c] bg-[#0b0b0e] p-3">
+                <Text class="text-[11px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Preview</Text>
+                <Text class="text-[13px] font-semibold text-[#ededf2]">
+                  Migrate CreateEphemeralDashboardToken RPC to cluster-service
+                </Text>
+                <Text class="text-[12px] leading-[18px] text-[#b4b4c2]">
+                  Reviewing pull requests, reading agent transcripts, and editing files will use this text scale across all workspaces.
+                </Text>
+                <Text class="font-mono text-[12px] text-[#7ea9f4]">
+                  fn seal_cookie(cluster_id: &amp;str, ttl: Duration) -&gt; Result&lt;String&gt;
+                </Text>
               </View>
             </View>
           </View>
@@ -1313,12 +1460,25 @@ export function SettingsView(props: {
               </View>
             </View>
           </View>
+        ) : props.section === "PR Watch Rules" ? (
+          hasWorkspace() ? (
+            <PrWatchRulesSettings
+              workspace={props.workspace!}
+              onAddPullRequest={props.onAddPullRequest}
+            />
+          ) : (
+            <View class={cardClass}>
+              <Text class="text-[12.5px] text-[#9b9ba9]">Select or create a workspace to configure PR watch rules.</Text>
+            </View>
+          )
         ) : (
           <View class="gap-4">
-            {props.workspace ? (() => {
+            {hasWorkspace() ? (() => {
               const ws = props.workspace!;
               const boundProfile = props.profiles.find((p) => p.profileId === ws.summary.profileId);
               const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
+              const wsClones = pendingClones().filter((item) => item.workspaceId === ws.summary.workspaceId);
+              const cloningCount = wsClones.filter((item) => item.status === "cloning").length;
               return (
                 <>
                   <View class={cardClass}>
@@ -1332,9 +1492,19 @@ export function SettingsView(props: {
 
                     <View class="gap-2 border-t border-[#22222a] pt-3">
                       <View class="flex-row items-center justify-between">
-                        <Text class="text-[12px] font-semibold text-[#e6e6ee]">
-                          Attached Repositories ({activeRepos.length})
-                        </Text>
+                        <View class="flex-row items-center gap-2">
+                          <Text class="text-[12px] font-semibold text-[#e6e6ee]">
+                            Attached Repositories ({activeRepos.length})
+                          </Text>
+                          {cloningCount > 0 && (
+                            <View class="flex-row items-center gap-1.5 rounded-md border border-[#273f66] bg-[#131f36] px-2 py-0.5">
+                              <Spinner size={10} color="#7eaaf7" label="Cloning repositories" />
+                              <Text class="text-[10.5px] font-medium text-[#7eaaf7]">
+                                Cloning {cloningCount}…
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                         <Button
                           accessibilityLabel="Refresh repository index"
                           disabled={wsPending()}
@@ -1355,13 +1525,13 @@ export function SettingsView(props: {
                           autoCorrect={false}
                           autoCapitalize="none"
                           submitBehavior="submit"
-                          onSubmit={() => void addRepo()}
+                          onSubmit={() => addRepo()}
                           class={`${monoInputClass} min-w-0 flex-1`}
                         />
                         <Button
                           accessibilityLabel="Attach Repository"
-                          disabled={wsPending() || !newRepoUrl().trim()}
-                          onPress={() => void addRepo()}
+                          disabled={!newRepoUrl().trim()}
+                          onPress={() => addRepo()}
                           class={primaryBtnClass}
                         >
                           <Text class="text-[12px] font-semibold text-[#141419]">Add Repo</Text>
@@ -1369,6 +1539,55 @@ export function SettingsView(props: {
                       </View>
 
                       <View class="gap-1.5">
+                        {wsClones.map((item) => (
+                          <View
+                            class={`flex-row items-center gap-2 rounded-lg border px-3 py-2 ${
+                              item.status === "failed"
+                                ? "border-[#54282e] bg-[#1b1113]"
+                                : "border-[#273958] bg-[#10141f]"
+                            }`}
+                          >
+                            {item.status === "cloning" ? (
+                              <Spinner size={12} color="#7aa2f7" label={`Cloning ${item.repoName}`} />
+                            ) : (
+                              <Icon name="alert" size={12} color="#f09a9e" />
+                            )}
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <View class="flex-row items-center gap-2">
+                                <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{item.repoName}</Text>
+                                <Text
+                                  class={`font-mono text-[10px] ${
+                                    item.status === "failed" ? "text-[#f09a9e]" : "text-[#7eaaf7]"
+                                  }`}
+                                >
+                                  {item.status === "failed" ? "Clone failed" : "Cloning…"}
+                                </Text>
+                              </View>
+                              <Text class="line-clamp-1 font-mono text-[10.5px] text-[#6d6d7b]">{item.cloneUrl}</Text>
+                              {item.error ? (
+                                <Text role="alert" class="text-[11px] text-[#f09a9e]">{item.error}</Text>
+                              ) : null}
+                            </View>
+                            {item.status === "failed" && (
+                              <View class="flex-row items-center gap-1">
+                                <Button
+                                  accessibilityLabel={`Retry cloning ${item.repoName}`}
+                                  onPress={() => startRepoClone(item.workspaceId, item.cloneUrl, item.id)}
+                                  class="h-7 items-center justify-center rounded-md border border-[#343440] bg-[#1a1a22] px-2 hover:bg-[#24242f]"
+                                >
+                                  <Text class="text-[11px] font-medium text-[#dedee6]">Retry</Text>
+                                </Button>
+                                <IconButton
+                                  label={`Dismiss failed clone ${item.repoName}`}
+                                  icon="close"
+                                  size={11}
+                                  class="h-7 w-7"
+                                  onPress={() => dismissPendingClone(item.id)}
+                                />
+                              </View>
+                            )}
+                          </View>
+                        ))}
                         {activeRepos.map((repo) => (
                           <View class="flex-row items-center gap-2 rounded-lg border border-[#24242d] bg-[#0d0d11] px-3 py-2">
                             <Icon name="folder" size={12} color="#7aa2f7" />

@@ -8,15 +8,19 @@ use std::{
 };
 
 use devcroft_next_protocol::v1::{
-    DiscardPrDraftCommentRequest, EventEnvelope, GetPullRequestDiffRequest,
-    GetPullRequestDiffResponse, GetPullRequestRequest, LinkTaskPullRequestRequest,
-    LinkTaskPullRequestResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
+    AddPullRequestRequest, DeletePrWatchRuleRequest, DeletePrWatchRuleResponse,
+    DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest,
+    DiscoverOpenPullRequestsResponse, DiscoveredPullRequest, EventEnvelope,
+    GetPullRequestDiffRequest, GetPullRequestDiffResponse, GetPullRequestRequest,
+    LinkTaskPullRequestRequest, LinkTaskPullRequestResponse, ListPrDraftCommentsRequest,
+    ListPrDraftCommentsResponse, ListPrWatchRulesRequest, ListPrWatchRulesResponse,
     ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
     ListPullRequestsResponse, MaterializePrCheckoutRequest, MaterializePrCheckoutResponse,
-    PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PullRequestRecord,
+    PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PrWatchRuleRecord, PullRequestRecord,
     SetPullRequestWatchedRequest, SubmitPrReviewRequest, SubmitPrReviewResponse,
-    SyncPullRequestsRequest, SyncPullRequestsResponse, UnlinkTaskPullRequestRequest,
-    UnlinkTaskPullRequestResponse, UpsertPrDraftCommentRequest,
+    SyncPrWatchRulesRequest, SyncPrWatchRulesResponse, SyncPullRequestsRequest,
+    SyncPullRequestsResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
+    UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -39,7 +43,7 @@ use crate::{
     profiles::ProfileManager,
 };
 
-const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments";
+const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels";
 const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, author, state,
                          base_ref, head_ref, base_oid, head_oid, watched, task_id, checks_json,
                          synced_at_ms, url, refresh_error, body, is_draft, review_decision,
@@ -53,10 +57,15 @@ const MAX_GH_DIFF_OUTPUT: usize = 8 * 1024 * 1024;
 const LINK: &str = "link_task_pull_request";
 const UNLINK: &str = "unlink_task_pull_request";
 const SET_WATCHED: &str = "set_pull_request_watched";
+const ADD_PR: &str = "add_pull_request";
+const UPSERT_WATCH_RULE: &str = "upsert_pr_watch_rule";
+const DELETE_WATCH_RULE: &str = "delete_pr_watch_rule";
 const UPSERT_DRAFT: &str = "upsert_pr_draft_comment";
 const DISCARD_DRAFT: &str = "discard_pr_draft_comment";
 const SUBMIT_REVIEW: &str = "submit_pr_review";
 const PR_UPDATE_SOURCE: &str = "pull_request_update";
+const WATCH_RULE_COLUMNS: &str = "rule_id, rule_kind, workspace_repo_id, match_value, auto_watch,
+                                  include_drafts, enabled, created_at_ms, updated_at_ms";
 
 type PullRequestKey = (String, String, i64);
 
@@ -353,6 +362,432 @@ impl PullRequestManager {
         Ok(pr)
     }
 
+    pub async fn add_pull_request(
+        &self,
+        req: AddPullRequestRequest,
+    ) -> Result<PullRequestRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let input = require_text(
+            &req.pull_request,
+            "Enter a GitHub PR URL, repo#number, or PR number",
+        )?;
+        let requested_repo_id = req.workspace_repo_id.trim();
+        let db = self.registry.open(&req.workspace_id)?;
+        let payload_hash = hash_payload(&json!([requested_repo_id, input, req.watched]));
+        if let Some(id_json) =
+            db.with_conn(|conn| lookup_receipt(conn, command_id, ADD_PR, &payload_hash))?
+        {
+            let id: String = serde_json::from_str(&id_json)?;
+            if let Some(pr) = db.with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), &id))? {
+                return Ok(pr);
+            }
+        }
+
+        let active_repos = list_active_workspace_repos(&db)?;
+        let (repo_id, repo_name, gh_repo, number) =
+            resolve_pr_input(&active_repos, requested_repo_id, input)?;
+        let _guard = self.lock(&req.workspace_id, &repo_id, number).await;
+
+        let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
+        let snapshot = self
+            .fetch(&db, &gh_repo, number, viewer.as_deref())
+            .await
+            .map_err(HostError::FailedPrecondition)?;
+        let new_fp = snapshot.fingerprint();
+
+        let (pr, _) = db.with_tx_post_commit(
+            |tx| {
+                if let Some(id_json) = lookup_receipt(tx, command_id, ADD_PR, &payload_hash)? {
+                    let id: String = serde_json::from_str(&id_json)?;
+                    if let Some(pr) = find_pr_by_id(tx, db.workspace_id(), &id)? {
+                        return Ok((pr, None));
+                    }
+                }
+                let existing = find_pr(tx, db.workspace_id(), &repo_id, number)?;
+                let id = existing
+                    .as_ref()
+                    .map(|pr| pr.pull_request_id.clone())
+                    .unwrap_or_else(|| format!("pr-{}", Uuid::new_v4()));
+                let now = now_ms();
+                tx.execute(
+                    "INSERT INTO pull_requests (
+                         pull_request_id, workspace_repo_id, pr_number, title, author, state,
+                         base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms,
+                         url, refresh_error, body, is_draft, review_decision, participating,
+                         repo_name, updated_at_ms, notification_fingerprint
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?13, ?20)
+                     ON CONFLICT(workspace_repo_id, pr_number) DO UPDATE SET
+                         title = excluded.title, author = excluded.author, state = excluded.state,
+                         base_ref = excluded.base_ref, head_ref = excluded.head_ref,
+                         base_oid = excluded.base_oid, head_oid = excluded.head_oid,
+                         watched = excluded.watched, checks_json = excluded.checks_json,
+                         synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = '',
+                         body = excluded.body, is_draft = excluded.is_draft,
+                         review_decision = excluded.review_decision,
+                         participating = excluded.participating, repo_name = excluded.repo_name,
+                         updated_at_ms = excluded.updated_at_ms,
+                         notification_fingerprint = excluded.notification_fingerprint",
+                    params![
+                        id,
+                        repo_id,
+                        number,
+                        snapshot.title,
+                        snapshot.author,
+                        snapshot.state,
+                        snapshot.base_ref,
+                        snapshot.head_ref,
+                        snapshot.base_oid,
+                        snapshot.head_oid,
+                        req.watched,
+                        snapshot.checks_json,
+                        now,
+                        snapshot.url,
+                        snapshot.body,
+                        snapshot.is_draft,
+                        snapshot.review_decision,
+                        snapshot.participating,
+                        repo_name,
+                        new_fp,
+                    ],
+                )?;
+                let pr = find_pr_by_id(tx, db.workspace_id(), &id)?
+                    .ok_or_else(|| HostError::Internal(anyhow::anyhow!("Added PR disappeared")))?;
+                insert_receipt(tx, command_id, ADD_PR, &payload_hash, &serde_json::to_string(&id)?)?;
+                let evt = pr_event(tx, db.workspace_id(), &pr.task_id, &pr.pull_request_id, "pull_request_added")?;
+                Ok((pr, Some(evt)))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(pr)
+    }
+
+    pub async fn discover_open_pull_requests(
+        &self,
+        req: DiscoverOpenPullRequestsRequest,
+    ) -> Result<DiscoverOpenPullRequestsResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let filter_repo_id = req.workspace_repo_id.trim();
+        let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
+        let active_repos = list_active_workspace_repos(&db)?;
+        let existing_map: HashMap<(String, i64), (String, bool)> = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id, pr_number, pull_request_id, watched FROM pull_requests",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        (r.get::<_, String>(0)?, r.get::<_, i64>(1)?),
+                        (r.get::<_, String>(2)?, r.get::<_, bool>(3)?),
+                    ))
+                })?
+                .collect::<Result<HashMap<_, _>, _>>()?;
+            Ok(rows)
+        })?;
+
+        let mut discovered = Vec::new();
+        let mut github_repo_count = 0usize;
+        let mut first_error: Option<String> = None;
+
+        for (repo_id, repo_name, clone_url) in &active_repos {
+            if !filter_repo_id.is_empty() && repo_id != filter_repo_id {
+                continue;
+            }
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+                continue;
+            };
+            github_repo_count += 1;
+            match self.list_repo_prs(&db, &gh_repo, viewer.as_deref()).await {
+                Ok(snapshots) => {
+                    for snap in snapshots {
+                        let existing = existing_map.get(&(repo_id.clone(), snap.number));
+                        discovered.push(DiscoveredPullRequest {
+                            workspace_repo_id: repo_id.clone(),
+                            repo_name: repo_name.clone(),
+                            pr_number: snap.number,
+                            title: snap.title,
+                            author: snap.author,
+                            url: snap.url,
+                            is_draft: snap.is_draft,
+                            review_requested: snap.review_requested,
+                            labels: snap.labels,
+                            already_tracked: existing.is_some(),
+                            already_watched: existing.is_some_and(|(_, w)| *w),
+                            pull_request_id: existing.map(|(id, _)| id.clone()).unwrap_or_default(),
+                        });
+                    }
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+
+        if github_repo_count > 0
+            && discovered.is_empty()
+            && let Some(err) = first_error
+        {
+            return Err(HostError::FailedPrecondition(err));
+        }
+
+        Ok(DiscoverOpenPullRequestsResponse {
+            pull_requests: discovered,
+            viewer_login: viewer.unwrap_or_default(),
+        })
+    }
+
+    pub fn list_watch_rules(
+        &self,
+        req: ListPrWatchRulesRequest,
+    ) -> Result<ListPrWatchRulesResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let rules = list_watch_rules_db(&db)?;
+        Ok(ListPrWatchRulesResponse { rules })
+    }
+
+    pub fn upsert_watch_rule(
+        &self,
+        req: UpsertPrWatchRuleRequest,
+    ) -> Result<PrWatchRuleRecord, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let rule_kind = req.rule_kind.trim();
+        if !matches!(
+            rule_kind,
+            "authored_by_me" | "review_requested" | "all_in_repo" | "author" | "label"
+        ) {
+            return Err(HostError::InvalidArgument(format!(
+                "Invalid watch rule kind '{rule_kind}'"
+            )));
+        }
+        let repo_id = req.workspace_repo_id.trim();
+        let match_value = match rule_kind {
+            "author" => {
+                let value = req.match_value.trim().trim_start_matches('@').trim();
+                if value.is_empty() {
+                    return Err(HostError::InvalidArgument(
+                        "Enter a GitHub author username".into(),
+                    ));
+                }
+                value.to_owned()
+            }
+            "label" => {
+                let value = req.match_value.trim();
+                if value.is_empty() {
+                    return Err(HostError::InvalidArgument("Enter a label name".into()));
+                }
+                value.to_owned()
+            }
+            _ => String::new(),
+        };
+        let requested_rule_id = req.rule_id.trim();
+        let db = self.registry.open(&req.workspace_id)?;
+        let payload_hash = hash_payload(&json!([
+            requested_rule_id,
+            rule_kind,
+            repo_id,
+            match_value,
+            req.auto_watch,
+            req.include_drafts,
+            req.enabled
+        ]));
+
+        let (rule, _) = db.with_tx_post_commit(
+            |tx| {
+                if let Some(id_json) =
+                    lookup_receipt(tx, command_id, UPSERT_WATCH_RULE, &payload_hash)?
+                {
+                    let id: String = serde_json::from_str(&id_json)?;
+                    if let Some(rule) = find_watch_rule_by_id(tx, db.workspace_id(), &id)? {
+                        return Ok((rule, None));
+                    }
+                }
+                if !repo_id.is_empty() && registered_origin(tx, repo_id)?.is_none() {
+                    return Err(HostError::InvalidArgument(
+                        "Selected repository is not active in this workspace".into(),
+                    ));
+                }
+                let now = now_ms();
+                let rule_id = if requested_rule_id.is_empty() {
+                    format!("rule-{}", Uuid::new_v4())
+                } else {
+                    if find_watch_rule_by_id(tx, db.workspace_id(), requested_rule_id)?.is_none() {
+                        return Err(HostError::NotFound(format!(
+                            "Watch rule '{requested_rule_id}' not found"
+                        )));
+                    }
+                    requested_rule_id.to_owned()
+                };
+                if requested_rule_id.is_empty() {
+                    tx.execute(
+                        "INSERT INTO pr_watch_rules (
+                             rule_id, rule_kind, workspace_repo_id, match_value,
+                             auto_watch, include_drafts, enabled, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                        params![
+                            rule_id,
+                            rule_kind,
+                            repo_id,
+                            match_value,
+                            req.auto_watch,
+                            req.include_drafts,
+                            req.enabled,
+                            now,
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE pr_watch_rules
+                         SET rule_kind = ?1, workspace_repo_id = ?2, match_value = ?3,
+                             auto_watch = ?4, include_drafts = ?5, enabled = ?6, updated_at_ms = ?7
+                         WHERE rule_id = ?8",
+                        params![
+                            rule_kind,
+                            repo_id,
+                            match_value,
+                            req.auto_watch,
+                            req.include_drafts,
+                            req.enabled,
+                            now,
+                            rule_id,
+                        ],
+                    )?;
+                }
+                let rule =
+                    find_watch_rule_by_id(tx, db.workspace_id(), &rule_id)?.ok_or_else(|| {
+                        HostError::Internal(anyhow::anyhow!("Watch rule disappeared"))
+                    })?;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    UPSERT_WATCH_RULE,
+                    &payload_hash,
+                    &serde_json::to_string(&rule_id)?,
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("workspace:{}", db.workspace_id()),
+                    "pr_watch_rule_updated",
+                    &json!({ "rule_id": rule_id }),
+                )?;
+                Ok((rule, Some(evt)))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(rule)
+    }
+
+    pub fn delete_watch_rule(
+        &self,
+        req: DeletePrWatchRuleRequest,
+    ) -> Result<DeletePrWatchRuleResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let rule_id = require_text(&req.rule_id, "rule_id is required")?;
+        let db = self.registry.open(&req.workspace_id)?;
+        let payload_hash = hash_payload(&json!([rule_id]));
+        let (deleted, _) = db.with_tx_post_commit(
+            |tx| {
+                if let Some(res) = lookup_receipt(tx, command_id, DELETE_WATCH_RULE, &payload_hash)?
+                {
+                    return Ok((res == "true", None));
+                }
+                let deleted =
+                    tx.execute("DELETE FROM pr_watch_rules WHERE rule_id = ?1", [rule_id])? != 0;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    DELETE_WATCH_RULE,
+                    &payload_hash,
+                    if deleted { "true" } else { "false" },
+                )?;
+                let evt = if deleted {
+                    Some(append_stream_event(
+                        tx,
+                        &format!("workspace:{}", db.workspace_id()),
+                        "pr_watch_rule_deleted",
+                        &json!({ "rule_id": rule_id }),
+                    )?)
+                } else {
+                    None
+                };
+                Ok((deleted, evt))
+            },
+            |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
+        )?;
+        Ok(DeletePrWatchRuleResponse { deleted })
+    }
+
+    pub async fn sync_watch_rules(
+        &self,
+        req: SyncPrWatchRulesRequest,
+    ) -> Result<SyncPrWatchRulesResponse, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let (added_count, watched_count) = self.sync_watch_rules_for_db(&db).await?;
+        let pull_requests = list_filtered(&db, "", "", false, "", false, "")?;
+        Ok(SyncPrWatchRulesResponse {
+            pull_requests,
+            added_count: added_count as i32,
+            watched_count: watched_count as i32,
+        })
+    }
+
+    async fn sync_watch_rules_for_db(&self, db: &WorkspaceDb) -> Result<(usize, usize), HostError> {
+        let rules: Vec<PrWatchRuleRecord> = list_watch_rules_db(db)?
+            .into_iter()
+            .filter(|r| r.enabled)
+            .collect();
+        if rules.is_empty() {
+            return Ok((0, 0));
+        }
+
+        let viewer = self.viewer_login(db).await.ok().filter(|v| !v.is_empty());
+        let active_repos = list_active_workspace_repos(db)?;
+        let covers_all = rules.iter().any(|r| r.workspace_repo_id.is_empty());
+        let targeted_repos: HashSet<&str> = rules
+            .iter()
+            .filter(|r| !r.workspace_repo_id.is_empty())
+            .map(|r| r.workspace_repo_id.as_str())
+            .collect();
+
+        let mut added_count = 0usize;
+        let mut watched_count = 0usize;
+
+        for (repo_id, repo_name, clone_url) in &active_repos {
+            if !covers_all && !targeted_repos.contains(repo_id.as_str()) {
+                continue;
+            }
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+                continue;
+            };
+            let Ok(discovered) = self.list_repo_prs(db, &gh_repo, viewer.as_deref()).await else {
+                continue;
+            };
+            for snapshot in discovered {
+                let matching: Vec<&PrWatchRuleRecord> = rules
+                    .iter()
+                    .filter(|rule| {
+                        rule_matches_snapshot(rule, repo_id, &snapshot, viewer.as_deref())
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    continue;
+                }
+                let auto_watch = matching.iter().any(|r| r.auto_watch);
+                let (added, newly_watched) = self
+                    .upsert_discovered_pr(db, repo_id, repo_name, snapshot, auto_watch)
+                    .await?;
+                if added {
+                    added_count += 1;
+                }
+                if newly_watched {
+                    watched_count += 1;
+                }
+            }
+        }
+
+        Ok((added_count, watched_count))
+    }
+
     pub async fn sync(
         &self,
         req: SyncPullRequestsRequest,
@@ -370,20 +805,13 @@ impl PullRequestManager {
         }
 
         let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
+        let enabled_rules: Vec<PrWatchRuleRecord> = list_watch_rules_db(&db)?
+            .into_iter()
+            .filter(|r| r.enabled)
+            .collect();
 
         // Workspace-wide discovery across all active workspace GitHub repos.
-        let active_repos: Vec<(String, String, String)> = db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT workspace_repo_id, repo_name, clone_url
-                 FROM workspace_repos
-                 WHERE removed_at_ms IS NULL
-                 ORDER BY repo_name ASC",
-            )?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })?;
+        let active_repos = list_active_workspace_repos(&db)?;
 
         let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
         for (repo_id, repo_name, clone_url) in &active_repos {
@@ -395,7 +823,11 @@ impl PullRequestManager {
             };
             for snapshot in discovered {
                 seen_keys.insert((repo_id.clone(), snapshot.number));
-                self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot)
+                let auto_watch = enabled_rules.iter().any(|rule| {
+                    rule.auto_watch
+                        && rule_matches_snapshot(rule, repo_id, &snapshot, viewer.as_deref())
+                });
+                self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot, auto_watch)
                     .await?;
             }
         }
@@ -422,6 +854,9 @@ impl PullRequestManager {
         let scan = self.registry.scan_workspaces()?;
         let mut refreshed = 0usize;
         for ws_db in scan.opened {
+            if let Ok((added, _)) = self.sync_watch_rules_for_db(&ws_db).await {
+                refreshed += added;
+            }
             let watched = list_filtered(&ws_db, "", "", true, "", false, "")?;
             if watched.is_empty() {
                 continue;
@@ -1213,14 +1648,17 @@ impl PullRequestManager {
         repo_id: &str,
         repo_name: &str,
         snapshot: Snapshot,
-    ) -> Result<(), HostError> {
+        auto_watch_new: bool,
+    ) -> Result<(bool, bool), HostError> {
         let _guard = self.lock(db.workspace_id(), repo_id, snapshot.number).await;
         let new_fp = snapshot.fingerprint();
-        let notify: Option<(String, String, String, String)> = db
-            .with_tx_post_commit(
+        let (added, newly_watched, notify): (bool, bool, Option<(String, String, String, String)>) =
+            db.with_tx_post_commit(
                 |tx| {
-                    let existing = find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
+                    let existing =
+                        find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
                     let now = now_ms();
+                    let is_new = existing.is_none();
                     let (pr_id, task_id, watched, old_fp, old_state, old_head) = match existing {
                         Some((pr, fp)) => (
                             pr.pull_request_id,
@@ -1233,19 +1671,20 @@ impl PullRequestManager {
                         None => (
                             format!("pr-{}", Uuid::new_v4()),
                             String::new(),
-                            false,
+                            auto_watch_new,
                             String::new(),
                             String::new(),
                             String::new(),
                         ),
                     };
+                    let initial_watched = is_new && auto_watch_new;
                     tx.execute(
                         "INSERT INTO pull_requests (
                              pull_request_id, workspace_repo_id, pr_number, title, author, state,
-                             base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
+                             base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms, url,
                              refresh_error, body, is_draft, review_decision, participating, repo_name,
                              updated_at_ms, notification_fingerprint
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?15, ?16, ?17, ?18, ?12, ?19)
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?13, ?20)
                          ON CONFLICT(workspace_repo_id, pr_number) DO UPDATE SET
                              title = excluded.title, author = excluded.author, state = excluded.state,
                              base_ref = excluded.base_ref, head_ref = excluded.head_ref,
@@ -1267,6 +1706,7 @@ impl PullRequestManager {
                             snapshot.head_ref,
                             snapshot.base_oid,
                             snapshot.head_oid,
+                            initial_watched,
                             snapshot.checks_json,
                             now,
                             snapshot.url,
@@ -1278,7 +1718,17 @@ impl PullRequestManager {
                             new_fp,
                         ],
                     )?;
-                    let evt = pr_event(tx, db.workspace_id(), &task_id, &pr_id, "pull_request_refreshed")?;
+                    let evt = pr_event(
+                        tx,
+                        db.workspace_id(),
+                        &task_id,
+                        &pr_id,
+                        if is_new {
+                            "pull_request_added"
+                        } else {
+                            "pull_request_refreshed"
+                        },
+                    )?;
                     let pr_conv_id: String = tx
                         .query_row(
                             "SELECT conversation_id FROM conversations WHERE pull_request_id = ?1 AND kind = 'pr_review' LIMIT 1",
@@ -1302,7 +1752,7 @@ impl PullRequestManager {
                     } else {
                         None
                     };
-                    Ok((notification, Some(evt)))
+                    Ok(((is_new, initial_watched, notification), Some(evt)))
                 },
                 |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
             )?
@@ -1324,7 +1774,7 @@ impl PullRequestManager {
                 &summary,
             );
         }
-        Ok(())
+        Ok((added, newly_watched))
     }
 
     async fn refresh(
@@ -1739,6 +2189,178 @@ fn registered_origin_and_name(
         .optional()?)
 }
 
+fn list_active_workspace_repos(
+    db: &WorkspaceDb,
+) -> Result<Vec<(String, String, String)>, HostError> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT workspace_repo_id, repo_name, clone_url
+             FROM workspace_repos
+             WHERE removed_at_ms IS NULL
+             ORDER BY repo_name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+}
+
+fn resolve_pr_input(
+    active_repos: &[(String, String, String)],
+    requested_repo_id: &str,
+    input: &str,
+) -> Result<(String, String, GitHubRepo, i64), HostError> {
+    let trimmed = input.trim();
+
+    // 1. Full GitHub PR URL: https://github.com/owner/repo/pull/82
+    if let Some((parsed_repo, number)) = GitHubRepo::parse_url(trimmed) {
+        let matched = active_repos.iter().find(|(_, _, clone_url)| {
+            GitHubRepo::from_origin(clone_url)
+                .ok()
+                .is_some_and(|r| r == parsed_repo)
+        });
+        let (repo_id, repo_name, _) = matched.ok_or_else(|| {
+            HostError::InvalidArgument(format!(
+                "Repository '{}' is not attached to this workspace",
+                parsed_repo.0
+            ))
+        })?;
+        return Ok((repo_id.clone(), repo_name.clone(), parsed_repo, number));
+    }
+
+    // 2. Shorthand reference: repo-name#82 or owner/repo#82
+    if let Some((repo_ref, num_part)) = trimmed.split_once('#') {
+        let repo_ref = repo_ref.trim();
+        let num_part = num_part.trim();
+        if !repo_ref.is_empty() {
+            let number = positive_number(num_part).ok_or_else(|| {
+                HostError::InvalidArgument("Enter a valid positive PR number after '#'".into())
+            })?;
+            let parsed_owner_repo = GitHubRepo::parse_repo(repo_ref);
+            let matched = active_repos.iter().find(|(_, repo_name, clone_url)| {
+                repo_name.eq_ignore_ascii_case(repo_ref)
+                    || parsed_owner_repo.as_ref().is_some_and(|target| {
+                        GitHubRepo::from_origin(clone_url)
+                            .ok()
+                            .is_some_and(|r| &r == target)
+                    })
+            });
+            let (repo_id, repo_name, clone_url) = matched.ok_or_else(|| {
+                HostError::InvalidArgument(format!(
+                    "Repository '{repo_ref}' is not attached to this workspace"
+                ))
+            })?;
+            let gh_repo = GitHubRepo::from_origin(clone_url)?;
+            return Ok((repo_id.clone(), repo_name.clone(), gh_repo, number));
+        }
+    }
+
+    // 3. Plain number or #number using the selected repository
+    let num_str = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+    let number = positive_number(num_str).ok_or_else(|| {
+        HostError::InvalidArgument(
+            "Enter a GitHub PR URL, repo#number reference, or positive PR number".into(),
+        )
+    })?;
+
+    let selected = if !requested_repo_id.is_empty() {
+        active_repos
+            .iter()
+            .find(|(id, _, _)| id == requested_repo_id)
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(
+                    "Selected repository is not active in this workspace".into(),
+                )
+            })?
+    } else if active_repos.len() == 1 {
+        &active_repos[0]
+    } else {
+        return Err(HostError::InvalidArgument(
+            "Select a repository for this PR number".into(),
+        ));
+    };
+
+    let gh_repo = GitHubRepo::from_origin(&selected.2)?;
+    Ok((selected.0.clone(), selected.1.clone(), gh_repo, number))
+}
+
+fn list_watch_rules_db(db: &WorkspaceDb) -> Result<Vec<PrWatchRuleRecord>, HostError> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {WATCH_RULE_COLUMNS} FROM pr_watch_rules ORDER BY created_at_ms ASC, rule_id ASC"
+        ))?;
+        let rows = stmt
+            .query_map([], |r| decode_watch_rule(db.workspace_id(), r))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+}
+
+fn find_watch_rule_by_id(
+    conn: &Connection,
+    workspace_id: &str,
+    rule_id: &str,
+) -> Result<Option<PrWatchRuleRecord>, HostError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {WATCH_RULE_COLUMNS} FROM pr_watch_rules WHERE rule_id = ?1"),
+            [rule_id],
+            |r| decode_watch_rule(workspace_id, r),
+        )
+        .optional()?)
+}
+
+fn decode_watch_rule(workspace_id: &str, row: &Row<'_>) -> rusqlite::Result<PrWatchRuleRecord> {
+    Ok(PrWatchRuleRecord {
+        rule_id: row.get(0)?,
+        workspace_id: workspace_id.to_owned(),
+        rule_kind: row.get(1)?,
+        workspace_repo_id: row.get(2)?,
+        match_value: row.get(3)?,
+        auto_watch: row.get(4)?,
+        include_drafts: row.get(5)?,
+        enabled: row.get(6)?,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
+    })
+}
+
+fn rule_matches_snapshot(
+    rule: &PrWatchRuleRecord,
+    repo_id: &str,
+    snapshot: &Snapshot,
+    viewer: Option<&str>,
+) -> bool {
+    if !rule.enabled {
+        return false;
+    }
+    if !rule.workspace_repo_id.is_empty() && rule.workspace_repo_id != repo_id {
+        return false;
+    }
+    if snapshot.is_draft && !rule.include_drafts {
+        return false;
+    }
+    match rule.rule_kind.as_str() {
+        "authored_by_me" => viewer.is_some_and(|v| snapshot.author.eq_ignore_ascii_case(v)),
+        "review_requested" => snapshot.review_requested,
+        "all_in_repo" => true,
+        "author" => {
+            let target = rule.match_value.trim().trim_start_matches('@');
+            !target.is_empty() && snapshot.author.eq_ignore_ascii_case(target)
+        }
+        "label" => {
+            let target = rule.match_value.trim();
+            !target.is_empty()
+                && snapshot
+                    .labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(target))
+        }
+        _ => false,
+    }
+}
+
 fn task_repo_origin_and_name(
     conn: &Connection,
     task: &str,
@@ -2027,6 +2649,14 @@ struct GhPullRequest {
     reviews: Vec<Value>,
     #[serde(default)]
     comments: Vec<Value>,
+    #[serde(default)]
+    labels: Vec<GhLabel>,
+}
+
+#[derive(Deserialize)]
+struct GhLabel {
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -2103,6 +2733,8 @@ struct Snapshot {
     is_draft: bool,
     review_decision: String,
     participating: bool,
+    review_requested: bool,
+    labels: Vec<String>,
     base_ref: String,
     head_ref: String,
     base_oid: String,
@@ -2140,14 +2772,17 @@ fn snapshot_from_gh(
         return Err("GitHub CLI returned a PR without its base or head commit".into());
     }
     let author = pr.author.map(|a| a.login).unwrap_or_default();
+    let review_requested = viewer.is_some_and(|v| {
+        pr.review_requests.iter().any(|r| {
+            r.get("login")
+                .and_then(Value::as_str)
+                .is_some_and(|l| l.eq_ignore_ascii_case(v))
+        })
+    });
     let participating = viewer.is_some_and(|v| {
         author.eq_ignore_ascii_case(v)
             || pr.assignees.iter().any(|a| a.login.eq_ignore_ascii_case(v))
-            || pr.review_requests.iter().any(|r| {
-                r.get("login")
-                    .and_then(Value::as_str)
-                    .is_some_and(|l| l.eq_ignore_ascii_case(v))
-            })
+            || review_requested
             || pr.reviews.iter().any(|r| {
                 r.pointer("/author/login")
                     .and_then(Value::as_str)
@@ -2159,6 +2794,12 @@ fn snapshot_from_gh(
                     .is_some_and(|l| l.eq_ignore_ascii_case(v))
             })
     });
+    let labels: Vec<String> = pr
+        .labels
+        .into_iter()
+        .map(|l| l.name)
+        .filter(|n| !n.is_empty())
+        .collect();
     let checks: Vec<_> = pr
         .status_check_rollup
         .unwrap_or_default()
@@ -2175,6 +2816,8 @@ fn snapshot_from_gh(
         is_draft: pr.is_draft,
         review_decision: pr.review_decision,
         participating,
+        review_requested,
+        labels,
         base_ref: pr.base_ref_name,
         head_ref: pr.head_ref_name,
         base_oid: pr.base_ref_oid,

@@ -1,4 +1,5 @@
-import { Scroll, Text, View, batch, cleanup, computed, effect, signal, windowSize } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, windowSize } from "nsh";
+import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuItem, type DiffLineRange } from "nsh/base";
 import {
   HostBridge,
@@ -529,7 +530,7 @@ export function TaskDiff(props: {
                     layout="unified"
                     inline="none"
                     indicators="classic"
-                    fontSize={12}
+                    fontSize={scaleFont(12)}
                     lineHeight={22}
                     renderSeparator={() => <View class="h-0" />}
                     classes={{

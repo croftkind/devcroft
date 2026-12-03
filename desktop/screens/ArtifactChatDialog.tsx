@@ -1,5 +1,6 @@
-import { Text, View, cleanup, keymap, windowSize } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { View, cleanup, keymap, windowSize } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Dialog } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import type { ArtifactAnchor } from "./artifactAnchors";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";

@@ -1,4 +1,5 @@
-import { Text, View, effect, keymap, signal } from "nsh";
+import { View, effect, keymap, signal } from "nsh";
+import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";

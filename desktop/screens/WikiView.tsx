@@ -1,13 +1,28 @@
-import { Scroll, Text, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { Text, Input } from "./fontScale";
 import {
-  Dialog, DiffView, Editor, Input, Tree, type EditorRef, type TreeItem,
+  Dialog,
+  DiffView,
+  Editor,
+  ResizablePanel,
+  ResizablePanelGroup,
+  Tree,
+  type EditorRef,
+  type TreeItem,
 } from "nsh/base";
 import {
   WikiHost, type EventSubscription, type WikiDiffDto, type WikiEntryDto,
   type WikiMutationDto, type WikiSummaryDto, type WikiVersionDto,
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
-import { Icon } from "./workspaceUI";
+import {
+  Icon,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  appSidebarWidth,
+  setAppSidebarWidth,
+  sidebarResizeHandleClass,
+} from "./workspaceUI";
 import { WikiButton, WikiEditor, wikiAssetPrefix } from "./WikiEditor";
 import { validWikiSlug } from "./wikiLinks";
 
@@ -359,8 +374,21 @@ export function WikiView(props: {
   const fresh = computed(() => draft()?.fresh ?? false);
   const editing = () => hasDraft() && !locked() && !loading();
   return (
-    <View class="min-h-0 min-w-0 flex-1 flex-row bg-[#101014]">
-      <View class="w-[230px] shrink-0 gap-2 border-r border-[#292931] bg-[#131317] p-3">
+    <View class="min-h-0 min-w-0 flex-1 bg-[#101014]">
+      <ResizablePanelGroup
+        axis="horizontal"
+        handleAccessibilityLabel="Resize sidebar"
+        handleClass={sidebarResizeHandleClass}
+        class="min-h-0 min-w-0 flex-1"
+      >
+      <ResizablePanel
+        fixed
+        size={appSidebarWidth()}
+        minSize={SIDEBAR_MIN_WIDTH}
+        maxSize={SIDEBAR_MAX_WIDTH}
+        onResize={({ size }) => setAppSidebarWidth(size)}
+        class="min-h-0 gap-2 bg-[#131317] p-3"
+      >
         <View class="flex-row items-center justify-between">
           <Text class="text-[13px] font-semibold text-[#ededf5]">Wiki</Text>
           <WikiButton label="New" onPress={() => { void load(""); }} disabled={locked()} />
@@ -399,9 +427,9 @@ export function WikiView(props: {
             empty={<Text class="p-1 text-[11px] text-[#9696a5]">No entries yet</Text>}
           />
         )}
-      </View>
+      </ResizablePanel>
 
-      <View class="min-h-0 min-w-0 flex-1 gap-2 p-4">
+      <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1 gap-2 p-4">
         {!hasDraft() && <Text class="text-[13px] text-[#a8a8b6]">{loading() ? "Opening Wiki entry…" : "Choose an entry or create a new one."}</Text>}
         {hasDraft() && (
           <>
@@ -466,7 +494,8 @@ export function WikiView(props: {
         )}
         {error() && <Text role="alert" class="shrink-0 text-[12px] text-[#f1a6ad]">{error()}</Text>}
         {notice() && <Text accessibilityLiveRegion="polite" class="shrink-0 text-[11px] text-[#aaaab9]">{notice()}</Text>}
-      </View>
+      </ResizablePanel>
+      </ResizablePanelGroup>
 
       {versions() && !conflict() && !confirming() && (
         <Dialog accessibilityLabel="Wiki history" class="absolute inset-0 items-center justify-center"

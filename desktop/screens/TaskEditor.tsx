@@ -1,4 +1,5 @@
-import { Scroll, Text, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Editor, Menu, MenuItem } from "nsh/base";
 import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
 import {
@@ -54,7 +55,7 @@ export function TaskEditor(props: {
     }
   });
 
-  const folderExpansion = createFolderExpansion(activeRepoKey);
+  const folderExpansion = createFolderExpansion(activeRepoKey, { defaultExpanded: false });
   const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
   const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
   const activePath = computed(() => {
@@ -371,7 +372,7 @@ export function TaskEditor(props: {
                     newValue={activeBuffer()!.content}
                     language={fileName(activePath())}
                     layout="unified"
-                    fontSize={12}
+                    fontSize={scaleFont(12)}
                     lineHeight={21}
                   />
                 </View>
@@ -394,7 +395,7 @@ export function TaskEditor(props: {
                       value={activeBuffer()!.content}
                       language={fileName(activePath())}
                       readOnly={isLocked()}
-                      fontSize={12.5}
+                      fontSize={scaleFont(12.5)}
                       lineHeight={21}
                       folding={false}
                       indentGuides={false}

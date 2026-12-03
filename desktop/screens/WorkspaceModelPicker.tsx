@@ -1,5 +1,6 @@
-import { Scroll, Text, View, effect, signal, windowSize } from "nsh";
-import { Button, Input, Menu, MenuItem, Popover } from "nsh/base";
+import { Scroll, View, effect, signal, windowSize } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { Icon, StatusDot } from "./workspaceUI";
 import {
@@ -267,5 +268,239 @@ export function WorkspaceModelPicker(props: {
         </Menu>
       )}
     </>
+  );
+}
+
+export function CompactModelSelector(props: {
+  instances: ProviderInstanceDto[];
+  value: ThreadModelSelection;
+  disabled?: boolean;
+  onChange: (selection: ThreadModelSelection) => void;
+}) {
+  const open = signal(false);
+  const providerListOpen = signal(false);
+
+  const effectiveValue = () => reconcileSelectionForInstances(props.instances, props.value);
+  const activeInstance = () =>
+    props.instances.find((inst) => inst.providerInstanceId === effectiveValue().providerInstanceId)
+    ?? props.instances[0];
+
+  effect(() => {
+    for (const inst of props.instances) {
+      if (inst.provider === "codex" || open()) {
+        void ensureModelsLoadedForInstance(inst);
+      }
+    }
+  });
+
+  const activeProvider = () => providerMeta(activeInstance()?.provider ?? "codex");
+  const activeModels = () => {
+    const inst = activeInstance();
+    if (!inst) return [];
+    const candidates = modelsForInstance(inst);
+    return inst.defaultModel && !candidates.some((c) => c.slug === inst.defaultModel)
+      ? [findModelOption(inst.defaultModel, inst.provider, candidates), ...candidates]
+      : candidates;
+  };
+  const activeModel = () => findModelOption(effectiveValue().model, activeInstance()?.provider, activeModels());
+  const activeEffortLabel = () => effectiveValue().effort;
+  const activeEffortOption = () =>
+    activeModel().efforts.find((e) => e.label === activeEffortLabel()) ?? activeModel().efforts[0];
+
+  if (props.instances.length === 0) {
+    return (
+      <View class="h-8 flex-row items-center gap-1.5 rounded-lg border border-[#4e3b1c] bg-[#241b0d] px-2.5">
+        <Icon name="alert" size={11} color="#f0b649" />
+        <Text class="text-[11px] text-[#f0cf88]">No provider configured</Text>
+      </View>
+    );
+  }
+
+  return (
+    <Popover
+      open={open()}
+      onOpenChange={({ open: next }) => {
+        open.set(next);
+        if (!next) providerListOpen.set(false);
+      }}
+      placement="top"
+      align="start"
+      offset={6}
+      popupClass="overflow-hidden rounded-xl border border-[#303039] bg-[#141418] shadow-2xl"
+      popupStyle={{ width: Math.min(340, windowSize().width - 24) }}
+      trigger={
+        <Button
+          accessibilityLabel="Select model"
+          accessibilityHint={`${activeProvider().name} · ${activeModel().label} · ${activeEffortLabel()}`}
+          disabled={props.disabled}
+          selected={open()}
+          class="h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#141418] px-2.5 hover:bg-[#1c1c23] selected:border-[#40404d] selected:bg-[#1c1c23] focus-visible:border-[#729ce3] disabled:opacity-45"
+        >
+          <StatusDot color={activeProvider().color} />
+          <Text class="shrink-0 text-[11.5px] text-[#8d8d9b]">
+            {activeInstance()?.displayName || activeProvider().name}
+          </Text>
+          <Text class="text-[11px] text-[#555563]">·</Text>
+          <Text class="min-w-0 shrink line-clamp-1 text-[11.5px] font-medium text-[#ededf2]">
+            {activeModel().label}
+          </Text>
+          <Text class="text-[11px] text-[#555563]">·</Text>
+          <Text class="shrink-0 text-[11.5px] text-[#9b9ba8]">{activeEffortLabel()}</Text>
+          <Icon name="chevron" size={11} color="#7c7c8a" />
+        </Button>
+      }
+    >
+      <View>
+        {/* PROVIDER */}
+        <View class="gap-1.5 border-b border-[#24242d] p-2.5">
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[10px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Provider</Text>
+            <Text class="font-mono text-[10px] text-[#6d6d7b]">
+              {props.instances.length} configured
+            </Text>
+          </View>
+          <Button
+            accessibilityLabel="Choose provider"
+            disabled={props.instances.length <= 1}
+            onPress={() => providerListOpen.update((v) => !v)}
+            class="h-8 flex-row items-center gap-2 rounded-lg border border-[#2d2d36] bg-[#18181f] px-2.5 hover:bg-[#1f1f28] disabled:opacity-90"
+          >
+            <StatusDot color={activeProvider().color} />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ededf2]">
+              {activeInstance()?.displayName || activeProvider().label}
+            </Text>
+            <Text class="font-mono text-[10.5px] text-[#858594]">
+              {activeModels().length} {activeModels().length === 1 ? "model" : "models"}
+            </Text>
+            {props.instances.length > 1 && <Icon name="chevron" size={11} color="#858594" />}
+          </Button>
+          {providerListOpen() && props.instances.length > 1 && (
+            <View class="gap-0.5 rounded-lg border border-[#262630] bg-[#101014] p-1">
+              {props.instances.map((inst) => {
+                const meta = providerMeta(inst.provider);
+                const instModels = modelsForInstance(inst);
+                const selected = inst.providerInstanceId === activeInstance()?.providerInstanceId;
+                return (
+                  <Button
+                    accessibilityLabel={inst.displayName || meta.label}
+                    selected={selected}
+                    onPress={() => {
+                      providerListOpen.set(false);
+                      const preferred =
+                        instModels.find((m) => m.slug === inst.defaultModel)
+                        ?? instModels.find((m) => m.isDefault)
+                        ?? instModels[0];
+                      if (preferred) {
+                        props.onChange({
+                          providerInstanceId: inst.providerInstanceId,
+                          model: preferred.slug,
+                          effort: normalizeEffort(
+                            inst.defaultEffort || preferred.defaultEffort || effectiveValue().effort,
+                            preferred.efforts,
+                          ),
+                        });
+                      }
+                    }}
+                    class="h-7 flex-row items-center gap-2 rounded-md border border-transparent px-2 hover:bg-[#1c1c24] selected:border-[#343440] selected:bg-[#22222b]"
+                  >
+                    <StatusDot color={meta.color} />
+                    <Text class={`min-w-0 flex-1 line-clamp-1 text-[11.5px] ${selected ? "font-medium text-[#f0f0f5]" : "text-[#b0b0bc]"}`}>
+                      {inst.displayName || meta.label}
+                    </Text>
+                    <Text class="font-mono text-[10px] text-[#757584]">{instModels.length}</Text>
+                    {selected && <Icon name="check" size={11} color="#60c497" />}
+                  </Button>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* MODEL */}
+        <View class="gap-1.5 border-b border-[#24242d] p-2.5">
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[10px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Model</Text>
+            <Text class="font-mono text-[10px] text-[#6d6d7b]">
+              {getCachedModelsForInstance(activeInstance()!)?.status === "loading"
+                ? "Loading…"
+                : `${activeModels().length} available`}
+            </Text>
+          </View>
+          <Scroll
+            accessibilityLabel="Available models"
+            class="min-h-0 shrink"
+            contentClass="gap-1"
+            style={{ maxHeight: 200 }}
+          >
+            {() => activeModels().map((candidate) => {
+              const efforts = candidate.efforts;
+              const range = efforts.length <= 1
+                ? (efforts[0]?.label ?? "Fixed")
+                : `${efforts[0].label}-${efforts[efforts.length - 1].label}`;
+              const selected = candidate.slug === activeModel().slug;
+              return (
+                <Button
+                  accessibilityLabel={candidate.label}
+                  selected={selected}
+                  onPress={() => {
+                    props.onChange({
+                      providerInstanceId: activeInstance()!.providerInstanceId,
+                      model: candidate.slug,
+                      effort: normalizeEffort(
+                        effectiveValue().effort || candidate.defaultEffort || "",
+                        candidate.efforts,
+                      ),
+                    });
+                  }}
+                  class="h-8 flex-row items-center gap-2 rounded-lg border border-transparent px-2.5 hover:bg-[#1e1e26] selected:border-[#3a3a46] selected:bg-[#22222b] focus-visible:border-[#729ce3]"
+                >
+                  <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${selected ? "font-semibold text-[#f1f1f5]" : "text-[#c0c0cc]"}`}>
+                    {candidate.label}
+                  </Text>
+                  <Text class="font-mono text-[10.5px] text-[#7c7c8a]">{range}</Text>
+                  {selected && <Icon name="check" size={11} color="#44c797" />}
+                </Button>
+              );
+            })}
+          </Scroll>
+        </View>
+
+        {/* EFFORT */}
+        <View class="gap-2 p-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[10px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Effort</Text>
+            <Text class="min-w-0 shrink line-clamp-1 text-[10.5px] text-[#858594]">
+              {activeEffortOption()?.description ?? ""}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-0.5 rounded-lg border border-[#282832] bg-[#0c0c10] p-0.5">
+            {() => activeModel().efforts.map((effort) => {
+              const active = effort.label === activeEffortLabel();
+              const onlyOption = activeModel().efforts.length <= 1;
+              const shortLabel = activeModel().efforts.length >= 4 && effort.label === "Medium"
+                ? "Med"
+                : effort.label;
+              return (
+                <Button
+                  accessibilityLabel={`Reasoning effort: ${effort.label}`}
+                  selected={active}
+                  disabled={onlyOption}
+                  onPress={() => props.onChange({
+                    providerInstanceId: activeInstance()!.providerInstanceId,
+                    model: activeModel().slug,
+                    effort: effort.label,
+                  })}
+                  class="h-7 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-[#181820] selected:border-[#3c3c48] selected:bg-[#24242f] focus-visible:border-[#729ce3] disabled:opacity-75"
+                >
+                  <Text class={`text-[11px] ${active ? "font-semibold text-[#f1f1f5]" : "text-[#8a8a98]"}`}>
+                    {shortLabel}
+                  </Text>
+                </Button>
+              );
+            })}
+          </View>
+        </View>
+      </View>
+    </Popover>
   );
 }

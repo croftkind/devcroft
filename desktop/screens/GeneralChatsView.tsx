@@ -1,5 +1,6 @@
-import { Scroll, Text, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -12,7 +13,15 @@ import {
 import { nextCommandId } from "./hostUtils";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import { type ThreadModelSelection } from "./workspaceModels";
-import { Icon, StatusDot } from "./workspaceUI";
+import {
+  Icon,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  StatusDot,
+  appSidebarWidth,
+  setAppSidebarWidth,
+  sidebarResizeHandleClass,
+} from "./workspaceUI";
 
 const timelinePageSize = 100;
 
@@ -552,9 +561,21 @@ export function GeneralChatsView(props: {
   }
 
   return (
-    <View class="min-h-0 min-w-0 flex-1 flex-row">
+    <ResizablePanelGroup
+      axis="horizontal"
+      handleAccessibilityLabel="Resize sidebar"
+      handleClass={sidebarResizeHandleClass}
+      class="min-h-0 min-w-0 flex-1"
+    >
       {/* Left sidebar: profile switcher + general chat list */}
-      <View class="w-[264px] shrink-0 border-r border-[#24242c] bg-[#121217]">
+      <ResizablePanel
+        fixed
+        size={appSidebarWidth()}
+        minSize={SIDEBAR_MIN_WIDTH}
+        maxSize={SIDEBAR_MAX_WIDTH}
+        onResize={({ size }) => setAppSidebarWidth(size)}
+        class="min-h-0 bg-[#121217]"
+      >
         <View class="gap-2 border-b border-[#24242c] p-3">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[11px] font-semibold uppercase tracking-wide text-[#8b8b99]">
@@ -653,10 +674,10 @@ export function GeneralChatsView(props: {
             )}
           </View>
         </Scroll>
-      </View>
+      </ResizablePanel>
 
       {/* Main conversation pane */}
-      <View class="min-h-0 min-w-0 flex-1">
+      <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
         <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#24242c] bg-[#141419] px-4 py-2">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             {activeSnapshot() && isRenaming() ? (
@@ -769,7 +790,7 @@ export function GeneralChatsView(props: {
             </Button>
           </View>
         )}
-      </View>
-    </View>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }

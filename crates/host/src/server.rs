@@ -51,8 +51,8 @@ use devcroft_next_protocol::{
         SubmitPrReviewResponse, SubscribeEventsRequest, SubscribeInboxRequest,
         SyncPullRequestsRequest, SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput,
         TerminalOutput, UpdateTaskDescriptionRequest, UpdateTaskStateRequest,
-        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
-        UsageSummaryResponse, Workspace,
+        UpdateTaskTitleRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
+        UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -93,8 +93,11 @@ use crate::{
     workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
-    LinkTaskPullRequestRequest, LinkTaskPullRequestResponse, UnlinkTaskPullRequestRequest,
-    UnlinkTaskPullRequestResponse,
+    AddPullRequestRequest, DeletePrWatchRuleRequest, DeletePrWatchRuleResponse,
+    DiscoverOpenPullRequestsRequest, DiscoverOpenPullRequestsResponse, LinkTaskPullRequestRequest,
+    LinkTaskPullRequestResponse, ListPrWatchRulesRequest, ListPrWatchRulesResponse,
+    PrWatchRuleRecord, SyncPrWatchRulesRequest, SyncPrWatchRulesResponse,
+    UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse, UpsertPrWatchRuleRequest,
 };
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -809,6 +812,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn update_task_title(
+        &self,
+        request: Request<UpdateTaskTitleRequest>,
+    ) -> Result<Response<Task>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update_task_title(req))
+            .await
+    }
+
     async fn archive_task(
         &self,
         request: Request<CleanupTaskRequest>,
@@ -1440,6 +1452,69 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
     ) -> Result<Response<PullRequestRecord>, Status> {
         self.pull_requests
             .set_watched(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn add_pull_request(
+        &self,
+        request: Request<AddPullRequestRequest>,
+    ) -> Result<Response<PullRequestRecord>, Status> {
+        self.pull_requests
+            .add_pull_request(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn discover_open_pull_requests(
+        &self,
+        request: Request<DiscoverOpenPullRequestsRequest>,
+    ) -> Result<Response<DiscoverOpenPullRequestsResponse>, Status> {
+        self.pull_requests
+            .discover_open_pull_requests(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn list_pr_watch_rules(
+        &self,
+        request: Request<ListPrWatchRulesRequest>,
+    ) -> Result<Response<ListPrWatchRulesResponse>, Status> {
+        self.pull_requests
+            .list_watch_rules(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn upsert_pr_watch_rule(
+        &self,
+        request: Request<UpsertPrWatchRuleRequest>,
+    ) -> Result<Response<PrWatchRuleRecord>, Status> {
+        self.pull_requests
+            .upsert_watch_rule(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn delete_pr_watch_rule(
+        &self,
+        request: Request<DeletePrWatchRuleRequest>,
+    ) -> Result<Response<DeletePrWatchRuleResponse>, Status> {
+        self.pull_requests
+            .delete_watch_rule(request.into_inner())
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn sync_pr_watch_rules(
+        &self,
+        request: Request<SyncPrWatchRulesRequest>,
+    ) -> Result<Response<SyncPrWatchRulesResponse>, Status> {
+        self.pull_requests
+            .sync_watch_rules(request.into_inner())
+            .await
             .map(Response::new)
             .map_err(Status::from)
     }

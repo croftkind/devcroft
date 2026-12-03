@@ -1,5 +1,6 @@
-import { Scroll, Text, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Dialog } from "nsh/base";
 import { WikiHost } from "devcroft-next/native";
 import { Icon, type IconName } from "./workspaceUI";
 

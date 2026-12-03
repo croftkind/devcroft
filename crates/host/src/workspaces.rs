@@ -14,8 +14,8 @@ use devcroft_next_protocol::v1::{
     GetTaskRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
-    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace,
-    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpdateTaskTitleRequest,
+    Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -3402,6 +3402,51 @@ impl WorkspaceManager {
                     &payload_hash,
                     "{}",
                 )?;
+                Ok(Some(evt))
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        self.get_task(&GetTaskRequest {
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+        })
+    }
+
+    pub fn update_task_title(&self, req: UpdateTaskTitleRequest) -> Result<Task, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let title = require_text(&req.title, "Task title is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let payload_hash = hash_payload(&json!({ "task_id": task_id, "title": title }));
+        ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, "update_task_title", &payload_hash)?.is_some() {
+                    return Ok(None);
+                }
+                let updated = tx.execute(
+                    "UPDATE tasks SET title = ?1, updated_at_ms = ?2
+                     WHERE task_id = ?3 AND cleanup_phase = 'active'",
+                    params![title, now_ms(), task_id],
+                )?;
+                if updated == 0 {
+                    load_task_summary(tx, workspace_id, task_id)?;
+                    return Err(HostError::FailedPrecondition(
+                        "Task title can only be edited while the task is active".to_owned(),
+                    ));
+                }
+                let evt = append_stream_event(
+                    tx,
+                    &format!("workspace:{workspace_id}"),
+                    "task_title_updated",
+                    &json!({ "task_id": task_id, "title": title }),
+                )?;
+                insert_receipt(tx, command_id, "update_task_title", &payload_hash, "{}")?;
                 Ok(Some(evt))
             },
             |evt| {

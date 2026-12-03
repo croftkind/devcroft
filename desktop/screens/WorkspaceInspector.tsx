@@ -1,4 +1,5 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, View, signal } from "nsh";
+import { Text } from "./fontScale";
 import { Button, Collapsible } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {

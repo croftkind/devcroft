@@ -5,7 +5,8 @@ use devcroft_next_protocol::v1::{
     GetWorkspaceChatDriftResponse, GetWorkspaceRequest, ListWorkspacesRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
-    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, Workspace,
+    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpdateTaskTitleRequest,
+    Workspace,
     WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
@@ -478,6 +479,30 @@ impl WorkspaceHost {
                     workspace_id,
                     task_id,
                     description,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        task_dto(task)
+    }
+
+    /// Renames an active task.
+    pub async fn update_task_title(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        title: String,
+    ) -> Result<TaskDto, String> {
+        let task = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_task_title(UpdateTaskTitleRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    title,
                 })
                 .await
                 .map(|r| r.into_inner())

@@ -370,6 +370,93 @@ message SetPullRequestWatchedRequest {
   bool watched = 4;
 }
 
+message AddPullRequestRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string workspace_repo_id = 3;
+  string pull_request = 4;
+  bool watched = 5;
+}
+
+message DiscoverOpenPullRequestsRequest {
+  string workspace_id = 1;
+  string workspace_repo_id = 2;
+}
+
+message DiscoveredPullRequest {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  int64 pr_number = 3;
+  string title = 4;
+  string author = 5;
+  string url = 6;
+  bool is_draft = 7;
+  bool review_requested = 8;
+  repeated string labels = 9;
+  bool already_tracked = 10;
+  bool already_watched = 11;
+  string pull_request_id = 12;
+}
+
+message DiscoverOpenPullRequestsResponse {
+  repeated DiscoveredPullRequest pull_requests = 1;
+  string viewer_login = 2;
+}
+
+message PrWatchRuleRecord {
+  string rule_id = 1;
+  string workspace_id = 2;
+  string rule_kind = 3;
+  string workspace_repo_id = 4;
+  string match_value = 5;
+  bool auto_watch = 6;
+  bool include_drafts = 7;
+  bool enabled = 8;
+  int64 created_at_ms = 9;
+  int64 updated_at_ms = 10;
+}
+
+message ListPrWatchRulesRequest {
+  string workspace_id = 1;
+}
+
+message ListPrWatchRulesResponse {
+  repeated PrWatchRuleRecord rules = 1;
+}
+
+message UpsertPrWatchRuleRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string rule_id = 3;
+  string rule_kind = 4;
+  string workspace_repo_id = 5;
+  string match_value = 6;
+  bool auto_watch = 7;
+  bool include_drafts = 8;
+  bool enabled = 9;
+}
+
+message DeletePrWatchRuleRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string rule_id = 3;
+}
+
+message DeletePrWatchRuleResponse {
+  bool deleted = 1;
+}
+
+message SyncPrWatchRulesRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+}
+
+message SyncPrWatchRulesResponse {
+  repeated PullRequestRecord pull_requests = 1;
+  int32 added_count = 2;
+  int32 watched_count = 3;
+}
+
 message ListPrDraftCommentsRequest {
   string workspace_id = 1;
   string pull_request_id = 2;
@@ -429,6 +516,12 @@ service WorkspaceContentService {
   rpc LinkTaskPullRequest(LinkTaskPullRequestRequest) returns (LinkTaskPullRequestResponse);
   rpc UnlinkTaskPullRequest(UnlinkTaskPullRequestRequest) returns (UnlinkTaskPullRequestResponse);
   rpc SetPullRequestWatched(SetPullRequestWatchedRequest) returns (PullRequestRecord);
+  rpc AddPullRequest(AddPullRequestRequest) returns (PullRequestRecord);
+  rpc DiscoverOpenPullRequests(DiscoverOpenPullRequestsRequest) returns (DiscoverOpenPullRequestsResponse);
+  rpc ListPrWatchRules(ListPrWatchRulesRequest) returns (ListPrWatchRulesResponse);
+  rpc UpsertPrWatchRule(UpsertPrWatchRuleRequest) returns (PrWatchRuleRecord);
+  rpc DeletePrWatchRule(DeletePrWatchRuleRequest) returns (DeletePrWatchRuleResponse);
+  rpc SyncPrWatchRules(SyncPrWatchRulesRequest) returns (SyncPrWatchRulesResponse);
   rpc ListPrDraftComments(ListPrDraftCommentsRequest) returns (ListPrDraftCommentsResponse);
   rpc UpsertPrDraftComment(UpsertPrDraftCommentRequest) returns (PrDraftCommentRecord);
   rpc DiscardPrDraftComment(DiscardPrDraftCommentRequest) returns (PrDraftCommentRecord);

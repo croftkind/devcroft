@@ -1,6 +1,5 @@
 import {
   Scroll,
-  Text,
   View,
   batch,
   cleanup,
@@ -13,10 +12,10 @@ import {
   type ViewRef,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
+import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import {
   Button,
   DiffView,
-  Input,
   ResizablePanel,
   ResizablePanelGroup,
   Select,
@@ -45,12 +44,22 @@ import {
   type MessageAnchor,
   type PrDiffAnchor,
 } from "./artifactAnchors";
-import { formatRelativeTime, nextCommandId, shortSha } from "./hostUtils";
+import { formatRelativeTime, nextCommandId, shortSha, workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { buildFileTree, createFolderExpansion, FileTree } from "./FileTree";
+import { FileLanguageIcon } from "./FileIcon";
 import { createPrDiffLineMap, type PrFileLineRange } from "./prDiffLines";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import { type ThreadModelSelection } from "./workspaceModels";
-import { Icon, IconButton } from "./workspaceUI";
+import {
+  Icon,
+  IconButton,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  WorkspaceMark,
+  appSidebarWidth,
+  setAppSidebarWidth,
+  sidebarResizeHandleClass,
+} from "./workspaceUI";
 
 const timelinePageSize = 100;
 const diffLineHeight = 21;
@@ -203,6 +212,8 @@ export function PullRequestView(props: {
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
+  onAddPullRequest?: () => void;
+  onOpenWatchRules?: () => void;
 }) {
   // List & filter state
   const prs = signal<PullRequestDto[]>([]);
@@ -212,7 +223,14 @@ export function PullRequestView(props: {
   const stateFilter = signal<ListFilter>("all");
   const participatingOnly = signal(false);
   const repoFilter = signal("");
+  const authorFilter = signal("");
+  const ciFilter = signal<"" | CheckStatus>("");
+  const groupBy = signal<"repo" | "status" | "flat">("repo");
+  const sortBy = signal<"recent" | "number">("recent");
+  const collapsedGroups = signal<Record<string, boolean>>({});
+  const activeRuleCount = signal(0);
   const search = signal("");
+  const fileSearch = signal("");
   const showFilters = signal(false);
 
   // Selected PR review state
@@ -293,15 +311,66 @@ export function PullRequestView(props: {
 
   const workspaceId = computed(() => props.workspace.summary.workspaceId);
   const activeRepos = computed(() => props.workspace.repos.filter((r) => r.removedAtMs === 0));
+  const authors = computed(() => {
+    const unique = new Set<string>();
+    for (const pr of prs()) {
+      if (pr.author) unique.add(pr.author);
+    }
+    return [...unique].sort((a, b) => a.localeCompare(b));
+  });
   const visiblePrs = computed(() => {
     const query = search().trim().toLowerCase();
     const filter = stateFilter();
-    return prs().filter((pr) =>
-      (filter !== "draft" || pr.isDraft)
-      && (filter !== "open" || !pr.isDraft)
-      && (filter !== "watched" || pr.watched)
-      && (!query || `#${pr.prNumber} ${pr.title} ${pr.repoName} ${pr.author} ${pr.headRef}`.toLowerCase().includes(query)),
+    const author = authorFilter();
+    const ci = ciFilter();
+    const repo = repoFilter();
+    const onlyParticipating = participatingOnly();
+    const filtered = prs().filter((pr) => {
+      if (filter === "draft" && !pr.isDraft) return false;
+      if (filter === "open" && (pr.state.toLowerCase() !== "open" || pr.isDraft)) return false;
+      if (filter === "watched" && !pr.watched) return false;
+      if (filter === "merged" && pr.state.toLowerCase() !== "merged") return false;
+      if (filter === "closed" && pr.state.toLowerCase() !== "closed") return false;
+      if (onlyParticipating && !pr.participating) return false;
+      if (repo && pr.workspaceRepoId !== repo) return false;
+      if (author && pr.author !== author) return false;
+      if (ci) {
+        const rollup = checksRollup(parseChecks(pr.checksJson));
+        if (rollup !== ci) return false;
+      }
+      if (query && !`#${pr.prNumber} ${pr.title} ${pr.repoName} ${pr.author} ${pr.headRef}`.toLowerCase().includes(query)) {
+        return false;
+      }
+      return true;
+    });
+    return [...filtered].sort((a, b) =>
+      sortBy() === "number"
+        ? b.prNumber - a.prNumber
+        : (b.updatedAtMs - a.updatedAtMs) || (b.prNumber - a.prNumber),
     );
+  });
+  const groupedPrs = computed(() => {
+    const list = visiblePrs();
+    const mode = groupBy();
+    if (mode === "flat") {
+      return [{ id: "flat", title: "", kind: "flat" as const, items: list }];
+    }
+    const map = new Map<string, { id: string; title: string; kind: "repo" | "status"; items: PullRequestDto[] }>();
+    for (const pr of list) {
+      if (mode === "repo") {
+        const key = pr.repoName || pr.workspaceRepoId || "Repository";
+        const group = map.get(key) ?? { id: `repo:${key}`, title: key, kind: "repo" as const, items: [] };
+        group.items.push(pr);
+        map.set(key, group);
+      } else {
+        const meta = stateBadgeMeta(pr.state, pr.isDraft);
+        const key = meta.label;
+        const group = map.get(key) ?? { id: `status:${key}`, title: key, kind: "status" as const, items: [] };
+        group.items.push(pr);
+        map.set(key, group);
+      }
+    }
+    return [...map.values()];
   });
   const revisionKey = computed(() => {
     const pr = selectedPr();
@@ -377,19 +446,13 @@ export function PullRequestView(props: {
     loadingList.set(true);
     listError.set("");
     try {
-      const filter = stateFilter();
-      const stateArg = filter === "draft" ? "open" : filter === "all" || filter === "watched" ? "" : filter;
-      const loaded = await ContentHost.listPullRequests(
-        wsId,
-        stateArg,
-        filter === "watched",
-        "",
-        "",
-        participatingOnly(),
-        repoFilter(),
-      );
+      const [loaded, rules] = await Promise.all([
+        ContentHost.listPullRequests(wsId, "", false, "", "", false, ""),
+        ContentHost.listPrWatchRules(wsId).catch(() => []),
+      ]);
       if (disposed || gen !== listGen) return;
       prs.set(loaded);
+      activeRuleCount.set(rules.filter((rule) => rule.enabled).length);
     } catch (err) {
       if (!disposed && gen === listGen) {
         listError.set(err instanceof Error ? err.message : String(err));
@@ -675,6 +738,7 @@ export function PullRequestView(props: {
     if (!target || !target.pullRequestId || !wsId || target.nonce === handledTargetNonce) return;
     untracked(() => {
       handledTargetNonce = target.nonce;
+      void loadList();
       void loadPrDetail(target.pullRequestId);
     });
   });
@@ -1102,7 +1166,7 @@ export function PullRequestView(props: {
           <Text class="mr-auto font-mono text-[10.5px] text-[#a7bcde]">
             Selected {formatLineLabel(toGitHubSide(range.side), range.startLine, range.endLine)}
           </Text>
-          <Button accessibilityLabel="Clear selected diff lines" onPress={clearLineSelection} class="h-6 rounded px-1.5 hover:bg-[#25252d]">
+          <Button accessibilityLabel="Clear selected diff lines" onPress={clearLineSelection} class="h-6 items-center justify-center rounded px-1.5 hover:bg-[#25252d]">
             <Text class={controlText}>Clear</Text>
           </Button>
           <Button accessibilityLabel="Add draft comment on selected diff lines" onPress={() => openDraftComposer(selected)} class={controlClass}>
@@ -1143,7 +1207,7 @@ export function PullRequestView(props: {
             <Button
               accessibilityLabel="Cancel new draft comment"
               disabled={draftBusy()}
-              class="h-6 rounded px-1.5 hover:bg-[#25252d]"
+              class="h-6 items-center justify-center rounded px-1.5 hover:bg-[#25252d]"
               onPress={() => batch(() => { composer.set(null); composerBody.set(""); })}
             >
               <Text class={controlText}>Cancel</Text>
@@ -1245,7 +1309,7 @@ export function PullRequestView(props: {
               />
               <View class="flex-row items-center justify-end gap-1.5">
                 <Button
-                  class="h-6 rounded border border-[#2d2d38] px-2 hover:bg-[#23232e]"
+                  class="h-6 items-center justify-center rounded border border-[#2d2d38] px-2 hover:bg-[#23232e]"
                   onPress={() => { editingDraftId.set(""); editingDraftBody.set(""); }}
                 >
                   <Text class="text-[11px] text-[#a5a5b3]">Cancel</Text>
@@ -1253,7 +1317,7 @@ export function PullRequestView(props: {
                 <Button
                   accessibilityLabel="Save edited draft"
                   disabled={!editingDraftBody().trim() || draftBusy()}
-                  class="h-6 rounded bg-[#2f5496] px-2.5 hover:bg-[#3a65b0]"
+                  class="h-6 items-center justify-center rounded bg-[#2f5496] px-2.5 hover:bg-[#3a65b0]"
                   onPress={() => void saveEditedDraft(draft)}
                 >
                   <Text class="text-[11px] font-medium text-[#f2f6ff]">Save</Text>
@@ -1267,7 +1331,7 @@ export function PullRequestView(props: {
             <View class="flex-row flex-wrap items-center gap-1 border-t border-[#2b2735] px-2.5 py-1">
               <Button
                 accessibilityLabel={`Edit draft ${draft.draftId}`}
-                class="h-6 rounded border border-[#2d2d38] px-1.5 hover:bg-[#23232e]"
+                class="h-6 items-center justify-center rounded border border-[#2d2d38] px-1.5 hover:bg-[#23232e]"
                 onPress={() => { editingDraftId.set(draft.draftId); editingDraftBody.set(draft.body); }}
               >
                 <Text class={controlText}>Edit</Text>
@@ -1275,7 +1339,7 @@ export function PullRequestView(props: {
               <Button
                 accessibilityLabel={isQueued ? `Unqueue draft ${draft.draftId}` : `Queue draft ${draft.draftId}`}
                 selected={isQueued}
-                class="h-6 rounded border border-[#2d2d38] px-1.5 hover:bg-[#23232e] selected:border-[#553e78] selected:bg-[#2b223c]"
+                class="h-6 items-center justify-center rounded border border-[#2d2d38] px-1.5 hover:bg-[#23232e] selected:border-[#553e78] selected:bg-[#2b223c]"
                 onPress={() => queuedDraftIds.update((prev) => ({ ...prev, [draft.draftId]: !prev[draft.draftId] }))}
               >
                 <Text class={isQueued ? "text-[11px] text-[#cbb8ff]" : controlText}>{isQueued ? "Unqueue" : "Queue"}</Text>
@@ -1284,7 +1348,7 @@ export function PullRequestView(props: {
               <Button
                 accessibilityLabel={`Post draft ${draft.draftId} now`}
                 disabled={submittingReview() || isOutdated}
-                class="h-6 rounded border border-[#2c5742] bg-[#14271e] px-1.5 hover:bg-[#203c30] disabled:opacity-50"
+                class="h-6 items-center justify-center rounded border border-[#2c5742] bg-[#14271e] px-1.5 hover:bg-[#203c30] disabled:opacity-50"
                 onPress={() => void postSingleDraft(draft)}
               >
                 <Text class="text-[11px] text-[#74d6af]">Post to GitHub</Text>
@@ -1292,7 +1356,7 @@ export function PullRequestView(props: {
               <Button
                 accessibilityLabel={`Discard draft ${draft.draftId}`}
                 disabled={draftBusy()}
-                class="h-6 rounded px-1.5 hover:bg-[#331a1f] disabled:opacity-50"
+                class="h-6 items-center justify-center rounded px-1.5 hover:bg-[#331a1f] disabled:opacity-50"
                 onPress={() => void discardDraft(draft)}
               >
                 <Text class={controlText}>Discard</Text>
@@ -1321,163 +1385,523 @@ export function PullRequestView(props: {
     </Button>
   );
 
-  const renderList = () => (
-    <>
-      {props.sidebarHeader}
-      <View class="shrink-0 gap-1.5 border-b border-[#242429] px-2.5 pb-2">
-        <View class="flex-row items-center gap-1">
-          <View class="h-7 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md border border-[#29292f] bg-[#0d0d10] px-2">
+  const activeViewLabel = computed(() => {
+    if (participatingOnly()) return "Participating";
+    switch (stateFilter()) {
+      case "watched": return "Watched";
+      case "open": return "Open";
+      case "draft": return "Draft";
+      case "merged": return "Merged";
+      case "closed": return "Closed";
+      default: return "All Pull Requests";
+    }
+  });
+
+  const renderIndexSidebar = () => {
+    const allPrs = prs();
+    const views: Array<{
+      id: string;
+      label: string;
+      icon: "branch" | "eye" | "user" | "edit" | "checkCircle";
+      count: number;
+      active: boolean;
+      filterLabel: string;
+      onPress: () => void;
+    }> = [
+      {
+        id: "all",
+        label: "All Pull Requests",
+        icon: "branch",
+        count: allPrs.length,
+        active: stateFilter() === "all" && !participatingOnly() && !repoFilter(),
+        filterLabel: "Filter PRs: all",
+        onPress: () => batch(() => { stateFilter.set("all"); participatingOnly.set(false); repoFilter.set(""); }),
+      },
+      {
+        id: "watched",
+        label: "Watched",
+        icon: "eye",
+        count: allPrs.filter((p) => p.watched).length,
+        active: stateFilter() === "watched" && !participatingOnly(),
+        filterLabel: "Filter PRs: watched",
+        onPress: () => batch(() => { stateFilter.set("watched"); participatingOnly.set(false); }),
+      },
+      {
+        id: "open",
+        label: "Open",
+        icon: "branch",
+        count: allPrs.filter((p) => p.state.toLowerCase() === "open" && !p.isDraft).length,
+        active: stateFilter() === "open" && !participatingOnly(),
+        filterLabel: "Filter PRs: open",
+        onPress: () => batch(() => { stateFilter.set("open"); participatingOnly.set(false); }),
+      },
+      {
+        id: "draft",
+        label: "Draft",
+        icon: "edit",
+        count: allPrs.filter((p) => p.isDraft).length,
+        active: stateFilter() === "draft" && !participatingOnly(),
+        filterLabel: "Filter PRs: draft",
+        onPress: () => batch(() => { stateFilter.set("draft"); participatingOnly.set(false); }),
+      },
+      {
+        id: "participating",
+        label: "Participating",
+        icon: "user",
+        count: allPrs.filter((p) => p.participating).length,
+        active: participatingOnly(),
+        filterLabel: "Filter participating PRs",
+        onPress: () => batch(() => { stateFilter.set("all"); participatingOnly.set(true); }),
+      },
+      {
+        id: "merged",
+        label: "Merged",
+        icon: "checkCircle",
+        count: allPrs.filter((p) => p.state.toLowerCase() === "merged").length,
+        active: stateFilter() === "merged" && !participatingOnly(),
+        filterLabel: "Filter PRs: merged",
+        onPress: () => batch(() => { stateFilter.set("merged"); participatingOnly.set(false); }),
+      },
+    ];
+
+    return (
+      <>
+        {props.sidebarHeader}
+        <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2.5">
+          <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
             <Icon name="search" size={12} color="#797987" />
             <Input
               accessibilityLabel="Search pull requests"
               value={search()}
               onChange={({ value }) => search.set(value)}
-              placeholder="Search pull requests…"
+              placeholder="Filter PRs…"
               autoCorrect={false}
               autoCapitalize="none"
               class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
             />
+            {search() ? (
+              <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
+            ) : null}
           </View>
-          <IconButton
-            label="Sync pull requests"
-            icon="refresh"
-            size={13}
-            class="h-7 w-7"
-            disabled={syncing()}
-            onPress={() => void syncWorkspacePrs()}
-          />
-          <IconButton
-            label="More PR filters"
-            icon="sliders"
-            size={13}
-            class="h-7 w-7"
-            selected={showFilters() || participatingOnly() || !!repoFilter() || stateFilter() === "closed" || stateFilter() === "merged"}
-            onPress={() => showFilters.update((value) => !value)}
-          />
         </View>
-        <View class="flex-row items-center gap-1">
-          {listFilters.map((filter) => (
-            <Button
-              accessibilityLabel={`Filter PRs: ${filter}`}
-              selected={stateFilter() === filter}
-              onPress={() => stateFilter.set(filter)}
-              class="h-6 min-w-[48px] flex-1 items-center justify-center rounded-md border border-transparent hover:bg-[#1b1b21] selected:border-[#292930] selected:bg-[#19191e]"
-            >
-              <Text class={`shrink-0 line-clamp-1 text-[11px] capitalize ${stateFilter() === filter ? "font-medium text-[#ececf1]" : "text-[#92929e]"}`}>{filter}</Text>
-            </Button>
-          ))}
-        </View>
-        {showFilters() && (
-          <View class="gap-1.5">
-            <View class="flex-row flex-wrap items-center gap-1">
-              {(["closed", "merged"] as const).map((filter) => (
-                <Button accessibilityLabel={`Filter PRs: ${filter}`} selected={stateFilter() === filter} onPress={() => stateFilter.set(filter)} class={controlClass}>
-                  <Text class={`${controlText} capitalize`}>{filter}</Text>
-                </Button>
-              ))}
+
+        <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-4 px-2 py-2.5">
+          <View class="gap-0.5">
+            <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Views</Text>
+            {views.map((view) => (
               <Button
-                accessibilityLabel="Filter participating PRs"
-                selected={participatingOnly()}
-                onPress={() => participatingOnly.update((value) => !value)}
-                class={controlClass}
+                accessibilityLabel={view.filterLabel}
+                selected={view.active}
+                onPress={view.onPress}
+                class="h-7 flex-row items-center gap-2 rounded-lg border border-transparent px-2 hover:bg-[#16161c] selected:border-[#2a2a34] selected:bg-[#191921]"
               >
-                <Text class={controlText}>Participating</Text>
+                <Icon name={view.icon} size={12} color={view.active ? "#7aa2f7" : "#7c7c8a"} />
+                <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${view.active ? "font-medium text-[#f0f0f5]" : "text-[#b6b6c4]"}`}>
+                  {view.label}
+                </Text>
+                <Text class="font-mono text-[10.5px] text-[#6d6d7b]">{view.count}</Text>
+              </Button>
+            ))}
+          </View>
+
+          {activeRepos().length > 0 && (
+            <View class="gap-0.5">
+              <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Repositories</Text>
+              {activeRepos().map((repo) => {
+                const active = repoFilter() === repo.workspaceRepoId;
+                const count = allPrs.filter((p) => p.workspaceRepoId === repo.workspaceRepoId).length;
+                return (
+                  <Button
+                    accessibilityLabel={`Filter PR repo ${repo.repoName}`}
+                    selected={active}
+                    onPress={() => repoFilter.set(active ? "" : repo.workspaceRepoId)}
+                    class="h-7 flex-row items-center gap-2 rounded-lg border border-transparent px-2 hover:bg-[#16161c] selected:border-[#2a2a34] selected:bg-[#191921]"
+                  >
+                    <Icon name="folder" size={12} color={active ? "#7aa2f7" : "#7c7c8a"} />
+                    <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] ${active ? "font-medium text-[#f0f0f5]" : "text-[#a9a9b7]"}`}>
+                      {repo.repoName}
+                    </Text>
+                    <Text class="font-mono text-[10.5px] text-[#6d6d7b]">{count}</Text>
+                  </Button>
+                );
+              })}
+            </View>
+          )}
+
+          {props.onOpenWatchRules && (
+            <View class="border-t border-[#1f1f26] pt-2">
+              <Button
+                accessibilityLabel="Open PR watch rules"
+                onPress={props.onOpenWatchRules}
+                class="h-7 flex-row items-center gap-2 rounded-lg px-2 hover:bg-[#16161c]"
+              >
+                <Icon name="eye" size={12} color="#7c7c8a" />
+                <Text class="min-w-0 flex-1 text-[11.5px] text-[#9a9aa8]">
+                  {activeRuleCount()} active watch {activeRuleCount() === 1 ? "rule" : "rules"}
+                </Text>
+                <Icon name="right" size={11} color="#6d6d7b" />
               </Button>
             </View>
-            {activeRepos().length > 1 && (
+          )}
+        </Scroll>
+
+        {props.sidebarFooter}
+      </>
+    );
+  };
+
+  const renderPrDashboard = () => {
+    const ws = props.workspace;
+    return (
+      <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+        {/* Top bar */}
+        <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] bg-[#101013] px-3">
+          <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
+          <Text class="text-[12px] text-[#8d8d9b]">{ws.summary.name}</Text>
+          <Text class="text-[12px] text-[#4e4e5a]">/</Text>
+          <Icon name="branch" size={12} color="#6ad3a6" />
+          <Text class="text-[12px] font-semibold text-[#efeff4]">Pull Requests</Text>
+          <View class="flex-1" />
+          <Button
+            accessibilityLabel="Sync pull requests"
+            disabled={syncing()}
+            onPress={() => void syncWorkspacePrs()}
+            class={controlClass}
+          >
+            <Icon name="refresh" size={11} color="#7aa2f7" />
+            <Text class="text-[11px] font-medium text-[#d4def5]">{syncing() ? "Syncing…" : "Sync rules"}</Text>
+          </Button>
+          {props.onOpenWatchRules && (
+            <Button
+              accessibilityLabel="Watch Rules"
+              onPress={props.onOpenWatchRules}
+              class={controlClass}
+            >
+              <Icon name="eye" size={11} color="#9b9ba9" />
+              <Text class="text-[11px] font-medium text-[#d2d2dc]">Watch Rules</Text>
+            </Button>
+          )}
+          {props.onAddPullRequest && (
+            <Button
+              accessibilityLabel="Add PR"
+              onPress={props.onAddPullRequest}
+              class="h-7 flex-row items-center justify-center gap-1 rounded-lg bg-[#ededf2] px-2.5 hover:bg-white"
+            >
+              <Icon name="plus" size={11} color="#141419" />
+              <Text class="text-[11px] font-semibold text-[#141419]">Add PR</Text>
+            </Button>
+          )}
+        </View>
+
+        {/* Filter & grouping toolbar */}
+        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0e0e11] px-4 py-2">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <View class="flex-row items-center gap-1.5 pr-1">
+              <Text class="text-[12.5px] font-semibold text-[#ededf2]">{activeViewLabel()}</Text>
+              <Text class="font-mono text-[11px] text-[#757584]">{visiblePrs().length}</Text>
+            </View>
+
+            <Select
+              accessibilityLabel="Filter PR status"
+              items={[
+                { value: "all", title: "Status: All" },
+                { value: "open", title: "Status: Open" },
+                { value: "draft", title: "Status: Draft" },
+                { value: "merged", title: "Status: Merged" },
+                { value: "closed", title: "Status: Closed" },
+              ]}
+              value={stateFilter() === "watched" ? "all" : stateFilter()}
+              onChange={({ value }) => { if (value != null) stateFilter.set(value as ListFilter); }}
+              cover={false}
+              offset={4}
+              popupClass="min-w-[140px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
+              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
+              trigger={(
+                <View class={controlClass}>
+                  <Text class={controlText}>
+                    Status: {stateFilter() === "all" || stateFilter() === "watched" ? "All" : stateFilter()[0].toUpperCase() + stateFilter().slice(1)}
+                  </Text>
+                  <Icon name="chevron" size={10} color="#7d7d8c" />
+                </View>
+              )}
+            />
+
+            {authors().length > 0 && (
               <Select
-                accessibilityLabel="Filter PR repository"
+                accessibilityLabel="Filter PR author"
                 items={[
-                  { value: "", title: "All repositories" },
-                  ...activeRepos().map((repo) => ({ value: repo.workspaceRepoId, title: repo.repoName })),
+                  { value: "", title: "Author: All" },
+                  ...authors().map((a) => ({ value: a, title: `@${a}` })),
                 ]}
-                value={repoFilter()}
-                onChange={({ value }) => repoFilter.set(value ?? "")}
+                value={authorFilter()}
+                onChange={({ value }) => authorFilter.set(value ?? "")}
                 cover={false}
                 offset={4}
-                popupClass="min-w-[140px] rounded-lg border border-[#303039] bg-[#151518] p-1"
+                popupClass="min-w-[150px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
                 itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
                 trigger={(
                   <View class={controlClass}>
-                    <Text class={controlText}>{activeRepos().find((repo) => repo.workspaceRepoId === repoFilter())?.repoName ?? "All repositories"}</Text>
+                    <Text class={controlText}>{authorFilter() ? `Author: @${authorFilter()}` : "Author: All"}</Text>
                     <Icon name="chevron" size={10} color="#7d7d8c" />
                   </View>
                 )}
               />
             )}
-          </View>
-        )}
-      </View>
-      {!!listError() && (
-        <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-3 py-2 text-[11.5px] text-[#f09a9e]">{listError()}</Text>
-      )}
-      <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1">
-        <View class="gap-1 px-2 py-2">
-          {visiblePrs().length === 0 && (
-            <Text class="px-2 py-4 text-[12px] leading-[18px] text-[#9595a1]">
-              {loadingList() ? "Loading pull requests…" : "No pull requests match these filters."}
-            </Text>
-          )}
-          <Each of={visiblePrs()} key={(pr) => pr.pullRequestId}>
-            {(entry) => {
-              const badge = computed(() => stateBadgeMeta(entry().state, entry().isDraft));
-              const selected = computed(() => selectedPrId() === entry().pullRequestId);
-              return (
-                <View class={`flex-row items-start gap-0.5 rounded-lg border px-2 py-1.5 ${selected() ? "border-[#34343b] bg-[#18181b]" : "border-transparent hover:bg-[#151519]"}`}>
-                  <Button
-                    accessibilityLabel={`Open PR #${entry().prNumber} ${entry().title}`}
-                    selected={selected()}
-                    onPress={() => {
-                      if (!sidebarDocked()) props.onSidebarOpen(false);
-                      if (!selected()) void loadPrDetail(entry().pullRequestId);
-                    }}
-                    class="min-w-0 flex-1 gap-1"
-                  >
-                    <View class="min-w-0 flex-row items-center gap-1.5">
-                      <Text
-                        class="shrink-0 rounded border px-1 py-0.5 text-[10px] font-medium"
-                        style={{ color: badge().color, backgroundColor: badge().bg, borderColor: badge().border }}
-                      >
-                        {badge().label} #{entry().prNumber}
-                      </Text>
-                      <Text class="min-w-0 flex-1 text-right font-mono text-[10px] text-[#898994]">
-                        {entry().updatedAtMs ? formatRelativeTime(entry().updatedAtMs) : ""}
-                      </Text>
-                    </View>
-                    <Text class="line-clamp-1 text-[12.5px] font-medium text-[#e7e7ec]">{entry().title}</Text>
-                    <View class="min-w-0 flex-row items-center gap-1.5">
-                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#92929d]">{entry().repoName}</Text>
-                      {selected() && <DiffTotals additions={totals().additions} deletions={totals().deletions} />}
-                      {selected() && unresolvedThreads().length > 0 && <CountBadge count={unresolvedThreads().length} label="unresolved" />}
-                    </View>
-                  </Button>
-                  {(!selectedPrId() || !selected()) && renderWatchButton(entry(), !!selectedPrId())}
-                </View>
-              );
-            }}
-          </Each>
-        </View>
-      </Scroll>
-      {props.sidebarFooter}
-    </>
-  );
 
-  const viewedCount = computed(() => (diff()?.files ?? []).filter((file) => viewedFiles()?.has(file.path)).length);
-  const toggleViewed = (path: string) => {
-    const key = revisionKey();
-    if (!key) return;
-    const viewed = new Set(viewedFiles());
-    if (viewed.has(path)) viewed.delete(path);
-    else viewed.add(path);
-    viewedByRevision.update((revisions) => new Map(revisions).set(key, viewed));
+            <Select
+              accessibilityLabel="Filter PR CI status"
+              items={[
+                { value: "", title: "CI: All" },
+                { value: "passed", title: "CI: Passing" },
+                { value: "pending", title: "CI: Running" },
+                { value: "failed", title: "CI: Failing" },
+              ]}
+              value={ciFilter()}
+              onChange={({ value }) => ciFilter.set((value ?? "") as "" | CheckStatus)}
+              cover={false}
+              offset={4}
+              popupClass="min-w-[136px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
+              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
+              trigger={(
+                <View class={controlClass}>
+                  <Text class={controlText}>
+                    CI: {ciFilter() ? checkLabels[ciFilter() as CheckStatus] : "All"}
+                  </Text>
+                  <Icon name="chevron" size={10} color="#7d7d8c" />
+                </View>
+              )}
+            />
+          </View>
+
+          <View class="flex-row items-center gap-2">
+            <View class="flex-row items-center rounded-md border border-[#282830] bg-[#121216] p-0.5">
+              {([
+                { id: "repo", label: "By Repo" },
+                { id: "status", label: "By Status" },
+                { id: "flat", label: "Flat" },
+              ] as const).map((opt) => (
+                <Button
+                  accessibilityLabel={`Group PRs ${opt.label}`}
+                  selected={groupBy() === opt.id}
+                  onPress={() => groupBy.set(opt.id)}
+                  class="h-5 items-center justify-center rounded px-2 hover:bg-[#1e1e26] selected:bg-[#252530]"
+                >
+                  <Text class={`text-[10.5px] ${groupBy() === opt.id ? "font-medium text-[#ededf2]" : "text-[#8e8e9c]"}`}>
+                    {opt.label}
+                  </Text>
+                </Button>
+              ))}
+            </View>
+
+            <Select
+              accessibilityLabel="Sort pull requests"
+              items={[
+                { value: "recent", title: "Sort: Recent" },
+                { value: "number", title: "Sort: PR #" },
+              ]}
+              value={sortBy()}
+              onChange={({ value }) => { if (value != null) sortBy.set(value as "recent" | "number"); }}
+              cover={false}
+              offset={4}
+              popupClass="min-w-[130px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
+              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
+              trigger={(
+                <View class={controlClass}>
+                  <Text class={controlText}>{sortBy() === "recent" ? "Sort: Recent" : "Sort: PR #"}</Text>
+                  <Icon name="chevron" size={10} color="#7d7d8c" />
+                </View>
+              )}
+            />
+          </View>
+        </View>
+
+        {!!listError() && (
+          <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-[#f09a9e]">{listError()}</Text>
+        )}
+
+        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1" contentClass="items-center px-6 py-5">
+          <View class="w-full max-w-[920px] gap-5">
+            {visiblePrs().length === 0 ? (
+              <View class="items-center gap-2 rounded-xl border border-[#22222a] bg-[#111115] px-6 py-10">
+                <Icon name="branch" size={20} color="#666674" />
+                <Text class="text-[12.5px] text-[#9595a1]">
+                  {loadingList() ? "Loading pull requests…" : "No pull requests match these filters."}
+                </Text>
+              </View>
+            ) : (
+              groupedPrs().map((group) => {
+                const collapsed = () => !!collapsedGroups()[group.id];
+                return (
+                  <View class="gap-2">
+                    {group.kind !== "flat" && (
+                      <Button
+                        accessibilityLabel={`Toggle PR group ${group.title}`}
+                        onPress={() => collapsedGroups.update((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+                        class="flex-row items-center gap-2 px-1 py-0.5"
+                      >
+                        <Icon name={collapsed() ? "right" : "chevron"} size={11} color="#757584" />
+                        <Icon name={group.kind === "repo" ? "folder" : "branch"} size={12} color="#858594" />
+                        <Text class="font-mono text-[12px] font-semibold text-[#d4d4de]">{group.title}</Text>
+                        <Text class="rounded bg-[#1a1a22] px-1.5 py-0.5 font-mono text-[10px] text-[#7c7c8a]">
+                          {group.items.length}
+                        </Text>
+                      </Button>
+                    )}
+
+                    {!collapsed() && (
+                      <View class="overflow-hidden rounded-xl border border-[#24242d] bg-[#111115]">
+                        {group.items.map((pr, idx) => {
+                          const badge = stateBadgeMeta(pr.state, pr.isDraft);
+                          const decision = reviewDecisionMeta(pr.reviewDecision);
+                          const checks = parseChecks(pr.checksJson);
+                          const rollup = checksRollup(checks);
+                          return (
+                            <View
+                              class={`flex-row items-center gap-3 px-3.5 py-2.5 hover:bg-[#16161d] ${
+                                idx > 0 ? "border-t border-[#1e1e26]" : ""
+                              }`}
+                            >
+                              <Button
+                                accessibilityLabel={`Open PR #${pr.prNumber} ${pr.title}`}
+                                onPress={() => void loadPrDetail(pr.pullRequestId)}
+                                class="min-w-0 flex-1 gap-1"
+                              >
+                                <View class="min-w-0 flex-row items-center gap-2">
+                                  <View
+                                    class="shrink-0 flex-row items-center gap-1 rounded border px-1.5 py-0.5"
+                                    style={{ backgroundColor: badge.bg, borderColor: badge.border }}
+                                  >
+                                    <Icon name="branch" size={10} color={badge.color} />
+                                    <Text class="font-mono text-[10.5px] font-medium" style={{ color: badge.color }}>
+                                      {badge.label} #{pr.prNumber}
+                                    </Text>
+                                  </View>
+                                  <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-semibold text-[#ededf2]">
+                                    {pr.title}
+                                  </Text>
+                                </View>
+
+                                <View class="min-w-0 flex-row flex-wrap items-center gap-2">
+                                  {pr.headRef ? (
+                                    <View class="flex-row items-center gap-1">
+                                      <Icon name="branch" size={10} color="#666674" />
+                                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                                        {pr.headRef} → {pr.baseRef || "main"}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {pr.author ? (
+                                    <Text class="font-mono text-[11px] text-[#858594]">@{pr.author}</Text>
+                                  ) : null}
+                                  {pr.taskId ? (
+                                    <View class="flex-row items-center gap-1">
+                                      <Icon name="checkCircle" size={10} color="#5cc494" />
+                                      <Text class="text-[11px] text-[#5cc494]">Linked task</Text>
+                                    </View>
+                                  ) : null}
+                                  {decision && (
+                                    <Text class="text-[11px] font-medium" style={{ color: decision.color }}>
+                                      {decision.label}
+                                    </Text>
+                                  )}
+                                  {pr.updatedAtMs ? (
+                                    <Text class="font-mono text-[10.5px] text-[#666674]">
+                                      · {formatRelativeTime(pr.updatedAtMs)}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                              </Button>
+
+                              <View class="shrink-0 flex-row items-center gap-2">
+                                {rollup && (
+                                  <View
+                                    class="h-6 flex-row items-center gap-1 rounded-md border px-2"
+                                    style={{
+                                      borderColor: rollup === "passed" ? "#254d3b" : rollup === "failed" ? "#5d2a2f" : "#56411b",
+                                      backgroundColor: rollup === "passed" ? "#12261d" : rollup === "failed" ? "#281417" : "#251c0e",
+                                    }}
+                                  >
+                                    <Text class="font-mono text-[10.5px] font-medium" style={{ color: checkColors[rollup] }}>
+                                      {rollup === "passed" ? "✓ CI pass" : rollup === "failed" ? "✕ CI fail" : "● CI running"}
+                                    </Text>
+                                  </View>
+                                )}
+                                <Button
+                                  accessibilityLabel={pr.watched ? `Unwatch PR #${pr.prNumber}` : `Watch PR #${pr.prNumber}`}
+                                  selected={pr.watched}
+                                  disabled={!!watchBusy()[pr.pullRequestId]}
+                                  onPress={() => void toggleWatched(pr)}
+                                  class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[#23232c] disabled:opacity-50"
+                                >
+                                  <Icon name="eye" size={13} color={pr.watched ? "#6ea0f7" : "#5e5e6c"} />
+                                </Button>
+                                {pr.url ? (
+                                  <IconButton
+                                    label={`Open PR #${pr.prNumber} on GitHub`}
+                                    icon="externalLink"
+                                    size={11}
+                                    class="h-6 w-6"
+                                    onPress={() => void openUrl(pr.url).catch(() => {})}
+                                  />
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        </Scroll>
+      </View>
+    );
   };
 
-  const fileTree = computed(() => buildFileTree(diff()?.files ?? [], (file) => file.path));
+  const viewedCount = computed(() => (diff()?.files ?? []).filter((file) => viewedFiles()?.has(file.path)).length);
+  const toggleViewed = (path: string): boolean => {
+    const key = revisionKey();
+    if (!key) return false;
+    const viewed = new Set(viewedFiles());
+    const nextViewed = !viewed.has(path);
+    if (nextViewed) viewed.add(path);
+    else viewed.delete(path);
+    viewedByRevision.update((revisions) => new Map(revisions).set(key, viewed));
+    return nextViewed;
+  };
+
+  const filteredDiffFiles = computed(() => {
+    const q = fileSearch().trim().toLowerCase();
+    const files = diff()?.files ?? [];
+    if (!q) return files;
+    return files.filter((file) => file.path.toLowerCase().includes(q));
+  });
+  const fileTree = computed(() => buildFileTree(filteredDiffFiles(), (file) => file.path));
   const folderExpansion = createFolderExpansion(selectedPrId);
 
   const renderFileNavigator = () => (
     <>
-      <View class="gap-2 border-b border-[#25252a] p-2">
+      {props.sidebarHeader}
+      <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2">
+        <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
+          <Icon name="search" size={12} color="#797987" />
+          <Input
+            accessibilityLabel="Filter changed files"
+            value={fileSearch()}
+            onChange={({ value }) => fileSearch.set(value)}
+            placeholder="Filter changed files…"
+            autoCorrect={false}
+            autoCapitalize="none"
+            class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
+          />
+          {fileSearch() ? (
+            <IconButton label="Clear file filter" icon="close" size={10} class="h-5 w-5" onPress={() => fileSearch.set("")} />
+          ) : null}
+        </View>
+      </View>
+      <View class="shrink-0 gap-2 border-b border-[#25252a] p-2">
         <View class="flex-row items-center gap-0.5 rounded-md border border-[#29292e] bg-[#0e0e10] p-0.5">
           <Button
             accessibilityLabel="Changed files"
@@ -1530,8 +1954,10 @@ export function PullRequestView(props: {
                     onPress={() => jumpToFile(file.path)}
                     class="h-[26px] min-w-0 flex-row items-center gap-1 rounded-md border border-transparent pl-[14px] pr-1 hover:bg-[#1b1b20] selected:border-[#303036] selected:bg-[#1b1b20]"
                   >
-                    <Icon name={viewed() ? "check" : "code"} size={11} color={viewed() ? "#66c29a" : "#858591"} />
-                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#d1d1da]">{name}</Text>
+                    {viewed()
+                      ? <Icon name="checkCircle" size={12} color="#44c797" />
+                      : <FileLanguageIcon name={name} size={12} />}
+                    <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${viewed() ? "text-[#8e9b95]" : "text-[#d1d1da]"}`}>{name}</Text>
                     {unresolvedCount() > 0 && <CountBadge count={unresolvedCount()} />}
                     {draftCount() > 0 && <Text class="shrink-0 rounded bg-[#302543] px-1 font-mono text-[10px] text-[#cbb8ff]">{draftCount()}</Text>}
                     <DiffTotals additions={file.additions} deletions={file.deletions} />
@@ -1569,6 +1995,7 @@ export function PullRequestView(props: {
           </View>
         )}
       </Scroll>
+      {props.sidebarFooter}
     </>
   );
 
@@ -1577,7 +2004,7 @@ export function PullRequestView(props: {
 
   function ReviewDiffFile(props: { file: PrDiffFileDto }) {
     const path = props.file.path;
-    const collapsed = signal(false);
+    const collapsed = signal(!!viewedFiles()?.has(path));
     const showResolved = signal(false);
     const maxHeight = 1600;
     const contentHeight = signal(120);
@@ -1699,7 +2126,7 @@ export function PullRequestView(props: {
         onMouseUp={finishPointerSelection}
         class="shrink-0 overflow-hidden rounded-lg border border-[#2b2b30] bg-[#111113]"
       >
-        <View class="flex-row flex-wrap items-center justify-between gap-1 border-b border-[#29292e] bg-[#17171a] px-2 py-1">
+        <View class={`flex-row flex-wrap items-center justify-between gap-1 bg-[#17171a] px-2 py-1 ${collapsed() ? "" : "border-b border-[#29292e]"}`}>
           <Button
             accessibilityLabel={`${collapsed() ? "Expand" : "Collapse"} diff ${path}`}
             onPress={() => {
@@ -1744,13 +2171,29 @@ export function PullRequestView(props: {
             <Button
               accessibilityLabel={`Mark ${path} as ${viewedFiles()?.has(path) ? "unviewed" : "viewed"}`}
               selected={viewedFiles()?.has(path)}
-              class={controlClass}
-              onPress={() => toggleViewed(path)}
+              class={viewedFiles()?.has(path)
+                ? "h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2c5742] bg-[#14271e] px-2 hover:bg-[#1a3327]"
+                : controlClass}
+              onPress={() => {
+                const nowViewed = toggleViewed(path);
+                if (nowViewed) {
+                  refs.diff = undefined;
+                  collapsed.set(true);
+                } else {
+                  collapsed.set(false);
+                }
+              }}
             >
-              <View class={`h-[11px] w-[11px] items-center justify-center rounded-[2px] border ${viewedFiles()?.has(path) ? "border-[#4e9d7d]" : "border-[#686873]"}`}>
-                {viewedFiles()?.has(path) && <Icon name="check" size={10} color="#66c29a" />}
+              <View
+                class={`h-[11px] w-[11px] items-center justify-center rounded-[2px] border ${
+                  viewedFiles()?.has(path)
+                    ? "border-[#44c797] bg-[#44c797]"
+                    : "border-[#686873]"
+                }`}
+              >
+                {viewedFiles()?.has(path) && <Icon name="check" size={9} color="#0d1b15" />}
               </View>
-              <Text class={controlText}>Viewed</Text>
+              <Text class={viewedFiles()?.has(path) ? "text-[11px] font-medium text-[#6ad3a6]" : controlText}>Viewed</Text>
             </Button>
           </View>
         </View>
@@ -1767,8 +2210,8 @@ export function PullRequestView(props: {
               patch={props.file.patch}
               language={path}
               layout={diffLayout()}
-              fontSize={11.5}
-              lineHeight={diffLineHeight}
+              fontSize={scaleFont(11.5)}
+              lineHeight={Math.round(diffLineHeight * appFontScale())}
               indicators="classic"
               inline="wordAlt"
               classes={{
@@ -1983,9 +2426,19 @@ export function PullRequestView(props: {
           <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1.5">
             <View class="min-w-[160px] flex-1 flex-row items-center gap-1.5">
               {!sidebarDocked() && (
-                <IconButton label="Show pull request list" icon="panelLeft" size={13} class="h-6 w-6" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
+                <IconButton label="Show changed files" icon="panelLeft" size={13} class="h-6 w-6" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
               )}
-              <Icon name="branch" size={14} color="#75bf9e" />
+              <Button
+                accessibilityLabel="Back to pull requests"
+                onPress={() => {
+                  fileSearch.set("");
+                  resetReview("");
+                }}
+                class={controlClass}
+              >
+                <Icon name="arrowLeft" size={11} color="#9b9ba9" />
+                <Text class="text-[11px] font-medium text-[#d2d2dc]">All PRs</Text>
+              </Button>
               <Text
                 class="shrink-0 rounded border px-1 py-0.5 text-[10px] font-medium"
                 style={{ color: badge.color, backgroundColor: badge.bg, borderColor: badge.border }}
@@ -1996,6 +2449,14 @@ export function PullRequestView(props: {
               <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-semibold text-[#eeeef2]">{pr.title}</Text>
             </View>
             <View class="min-w-0 shrink-0 flex-row flex-wrap items-center gap-1">
+              <IconButton
+                label="Sync pull requests"
+                icon="refresh"
+                size={12}
+                class="h-6 w-6"
+                disabled={syncing()}
+                onPress={() => void syncWorkspacePrs()}
+              />
               {rollup && (
                 <Button accessibilityLabel="Toggle PR CI checks" class={controlClass} onPress={() => showChecks.update((value) => !value)}>
                   <Text class="text-[11px]" style={{ color: checkColors[rollup] }}>CI {checkLabels[rollup]} · {checks.length}</Text>
@@ -2023,7 +2484,6 @@ export function PullRequestView(props: {
                   {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
                 </Text>
               </Button>
-              <IconButton label={filesOpen() ? "Hide changed files" : "Show changed files"} icon="layers" size={13} class="h-6 w-6" selected={filesOpen()} onPress={() => setFilesOpen(!filesOpen())} />
               <IconButton label="Toggle PR review chat" icon="panelRight" size={13} class="h-6 w-6" selected={chatOpen()} onPress={() => setChatOpen(!chatOpen())} />
             </View>
           </View>
@@ -2035,12 +2495,12 @@ export function PullRequestView(props: {
             {decision && <Text class="rounded border px-1 text-[10px]" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
             {!!pr.url && <IconButton label="Open PR on GitHub" icon="externalLink" size={12} class="h-5 w-5" onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))} />}
             {generalComments().length > 0 && (
-              <Button accessibilityLabel="Toggle general PR comments" onPress={() => showGeneralComments.update((value) => !value)} class="h-5 rounded px-1 hover:bg-[#222228]">
+              <Button accessibilityLabel="Toggle general PR comments" onPress={() => showGeneralComments.update((value) => !value)} class="h-5 items-center justify-center rounded px-1 hover:bg-[#222228]">
                 <Text class="text-[10.5px] text-[#9bb8f5]">{showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}</Text>
               </Button>
             )}
             <View class="min-w-0 flex-1" />
-            <Button accessibilityLabel="Toggle diff layout" onPress={() => diffLayout.update((layout) => layout === "split" ? "unified" : "split")} class="h-5 rounded border border-[#29292f] px-1.5 hover:bg-[#232328]">
+            <Button accessibilityLabel="Toggle diff layout" onPress={() => diffLayout.update((layout) => layout === "split" ? "unified" : "split")} class="h-5 items-center justify-center rounded border border-[#29292f] px-1.5 hover:bg-[#232328]">
               <Text class={controlText}>{diffLayout() === "split" ? "Split" : "Unified"}</Text>
             </Button>
           </View>
@@ -2063,7 +2523,7 @@ export function PullRequestView(props: {
                 <Text class="text-[11.5px] font-medium text-[#dbe6ff]">
                   Submit GitHub Review · {queuedDrafts().length} queued {queuedDrafts().length === 1 ? "draft" : "drafts"}
                 </Text>
-                <Button class="h-5 rounded px-1.5 hover:bg-[#22293b]" onPress={() => reviewBarOpen.set(false)}>
+                <Button class="h-5 items-center justify-center rounded px-1.5 hover:bg-[#22293b]" onPress={() => reviewBarOpen.set(false)}>
                   <Text class="text-[10.5px] text-[#9b9ba9]">Close</Text>
                 </Button>
               </View>
@@ -2080,7 +2540,7 @@ export function PullRequestView(props: {
                   accessibilityLabel="Submit review comment"
                   disabled={submittingReview()}
                   onPress={() => void submitReview("COMMENT")}
-                  class="h-6 rounded-md border border-[#343442] bg-[#1d1d26] px-2.5 hover:bg-[#272733]"
+                  class="h-6 items-center justify-center rounded-md border border-[#343442] bg-[#1d1d26] px-2.5 hover:bg-[#272733]"
                 >
                   <Text class="text-[11px] text-[#e0e0ea]">Comment</Text>
                 </Button>
@@ -2088,7 +2548,7 @@ export function PullRequestView(props: {
                   accessibilityLabel="Submit request changes"
                   disabled={submittingReview()}
                   onPress={() => void submitReview("REQUEST_CHANGES")}
-                  class="h-6 rounded-md border border-[#662f37] bg-[#2b161a] px-2.5 hover:bg-[#3a1d23]"
+                  class="h-6 items-center justify-center rounded-md border border-[#662f37] bg-[#2b161a] px-2.5 hover:bg-[#3a1d23]"
                 >
                   <Text class="text-[11px] text-[#f09a9e]">Request Changes</Text>
                 </Button>
@@ -2096,7 +2556,7 @@ export function PullRequestView(props: {
                   accessibilityLabel="Submit approve review"
                   disabled={submittingReview()}
                   onPress={() => void submitReview("APPROVE")}
-                  class="h-6 rounded-md border border-[#2c5742] bg-[#14271e] px-2.5 hover:bg-[#1b3629]"
+                  class="h-6 items-center justify-center rounded-md border border-[#2c5742] bg-[#14271e] px-2.5 hover:bg-[#1b3629]"
                 >
                   <Text class="text-[11px] font-medium text-[#74d6af]">Approve</Text>
                 </Button>
@@ -2120,11 +2580,6 @@ export function PullRequestView(props: {
           </View>
         )}
         <View class="relative min-h-0 flex-1 flex-row">
-          {dockFiles && (
-            <View class="w-[264px] shrink-0 border-r border-[#29292d] bg-[#121214]">
-              {renderFileNavigator()}
-            </View>
-          )}
           <ResizablePanelGroup axis="horizontal" class="min-h-0 min-w-0 flex-1" handleAccessibilityLabel="Resize PR review chat" handleClass="bg-[#29292d] group-hover:bg-[#555568]">
             <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
               {renderDiff()}
@@ -2144,11 +2599,6 @@ export function PullRequestView(props: {
               {renderChat()}
             </View>
           )}
-          {filesOpen() && !filesDocked() && (
-            <View class="absolute bottom-0 left-0 top-0 z-10 w-[264px] max-w-full border-r border-[#36363d] bg-[#121214] shadow-xl">
-              {renderFileNavigator()}
-            </View>
-          )}
         </View>
       </View>
     );
@@ -2156,14 +2606,39 @@ export function PullRequestView(props: {
 
   return (
     <View class="relative min-h-0 min-w-0 flex-1 flex-row bg-[#101012]">
-      {(props.sidebarOpen || (!sidebarDocked() && !selectedPrId())) && (
-        <View class={`min-h-0 shrink-0 border-r border-[#25252a] bg-[#111113] ${sidebarDocked()
-          ? "w-[250px]"
-          : selectedPrId() ? "absolute bottom-0 left-0 top-0 z-20 w-[255px] shadow-xl" : "flex-1"}`}>
-          {renderList()}
+      {!sidebarDocked() && (props.sidebarOpen || !selectedPrId()) && (
+        <View
+          class="absolute bottom-0 left-0 top-0 z-20 min-h-0 shrink-0 border-r border-[#25252a] bg-[#111113] shadow-xl"
+          style={{ width: appSidebarWidth() }}
+        >
+          {selectedPrId() ? renderFileNavigator() : renderIndexSidebar()}
         </View>
       )}
-      {(sidebarDocked() || !!selectedPrId()) && renderReview()}
+      <ResizablePanelGroup
+        axis="horizontal"
+        handleAccessibilityLabel="Resize sidebar"
+        handleClass={sidebarResizeHandleClass}
+        class="min-h-0 min-w-0 flex-1"
+      >
+        <ResizablePanel
+          fixed
+          size={appSidebarWidth()}
+          minSize={SIDEBAR_MIN_WIDTH}
+          maxSize={SIDEBAR_MAX_WIDTH}
+          visible={sidebarDocked() && props.sidebarOpen}
+          onResize={({ size }) => setAppSidebarWidth(size)}
+          class="min-h-0 bg-[#111113]"
+        >
+          {() => sidebarDocked() && props.sidebarOpen && (
+            <View class="min-h-0 flex-1">
+              {selectedPrId() ? renderFileNavigator() : renderIndexSidebar()}
+            </View>
+          )}
+        </ResizablePanel>
+        <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
+          {selectedPrId() ? renderReview() : renderPrDashboard()}
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </View>
   );
 }

@@ -1,5 +1,6 @@
-import { Scroll, Text, View, batch, computed, signal } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Scroll, View, batch, computed, signal } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button } from "nsh/base";
 import { modelIds, models, providerIds, providers, selectModel, type ModelId, type ModelSelection, type ProviderId } from "./workspaceModels";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
 

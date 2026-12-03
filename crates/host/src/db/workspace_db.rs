@@ -22,6 +22,7 @@ const WORKSPACE_SCHEMA_V5: &str = include_str!("../../migrations/workspace_0005.
 const WORKSPACE_SCHEMA_V6: &str = include_str!("../../migrations/workspace_0006.sql");
 const WORKSPACE_SCHEMA_V7: &str = include_str!("../../migrations/workspace_0007.sql");
 const WORKSPACE_SCHEMA_V8: &str = include_str!("../../migrations/workspace_0008.sql");
+const WORKSPACE_SCHEMA_V9: &str = include_str!("../../migrations/workspace_0009.sql");
 
 #[derive(Debug, Clone)]
 pub struct AttemptCheckpointRow {
@@ -74,6 +75,7 @@ impl WorkspaceDb {
         apply_migration(&migration, 6, WORKSPACE_SCHEMA_V6)?;
         apply_migration(&migration, 7, WORKSPACE_SCHEMA_V7)?;
         apply_migration(&migration, 8, WORKSPACE_SCHEMA_V8)?;
+        apply_migration(&migration, 9, WORKSPACE_SCHEMA_V9)?;
         migration.commit()?;
         Ok(Self {
             workspace_id: workspace_id.into(),

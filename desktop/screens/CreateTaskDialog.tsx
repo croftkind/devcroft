@@ -1,23 +1,40 @@
-import { Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { Text, Input } from "./fontScale";
+import { Button, Dialog } from "nsh/base";
 import {
   WorkspaceHost,
   type ProfileDto,
+  type ProviderInstanceDto,
   type RepoBasePinInputDto,
   type TaskDto,
   type WorkspaceDto,
 } from "devcroft-next/native";
 import { nextCommandId, workspaceAccentColor, workspaceInitials } from "./hostUtils";
+import { CompactModelSelector } from "./WorkspaceModelPicker";
+import type { ThreadModelSelection } from "./workspaceModels";
 import { Icon, IconButton, WorkspaceBadge, WorkspaceMark } from "./workspaceUI";
+
+function slugifyBranch(raw: string): string {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36);
+  return slug || "new-task";
+}
 
 export function CreateTaskDialog(props: {
   workspace: WorkspaceDto;
   profile: ProfileDto | null;
+  instances: ProviderInstanceDto[];
+  initialSelection: ThreadModelSelection;
   onClose: () => void;
-  onCreated: (task: TaskDto) => void;
+  onCreated: (task: TaskDto, selection: ThreadModelSelection) => void;
 }) {
   const title = signal("");
   const description = signal("");
+  const selection = signal<ThreadModelSelection>(props.initialSelection);
   const showBasePins = signal(false);
   const basePins = signal<Record<string, string>>({});
   const submitting = signal(false);
@@ -62,7 +79,7 @@ export function CreateTaskDialog(props: {
         [],
         trimmedDescription,
       );
-      props.onCreated(created);
+      props.onCreated(created, selection());
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -108,7 +125,15 @@ export function CreateTaskDialog(props: {
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-[#c4c4d0]">Task Title</Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-[12px] font-medium text-[#c4c4d0]">Task Name</Text>
+              <View class="flex-row items-center gap-1">
+                <Icon name="branch" size={11} color="#6f6f7d" />
+                <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                  devcroft-next/{slugifyBranch(title())}
+                </Text>
+              </View>
+            </View>
             <Input
               accessibilityLabel="Task Name"
               autoFocus
@@ -121,7 +146,10 @@ export function CreateTaskDialog(props: {
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-[#c4c4d0]">Description (optional)</Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-[12px] font-medium text-[#c4c4d0]">Initial Prompt</Text>
+              <Text class="text-[11px] text-[#7c7c8a]">Starts the Main thread</Text>
+            </View>
             <Input
               accessibilityLabel="Task Description"
               multiline
@@ -133,9 +161,9 @@ export function CreateTaskDialog(props: {
             />
             <View class="flex-row items-center gap-1.5 pt-0.5">
               <Icon name="folder" size={11} color="#6f6f7d" />
-              <Text class="text-[11px] text-[#7c7c8a]">Isolated task checkouts:</Text>
+              <Text class="text-[11px] text-[#7c7c8a]">Isolated worktrees:</Text>
               <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#b4b4c2]">
-                {activeRepos().map((r) => r.repoName).join(", ") || "None"}
+                {activeRepos().map((r) => r.repoName).join(" · ") || "None"}
               </Text>
             </View>
           </View>
@@ -180,11 +208,14 @@ export function CreateTaskDialog(props: {
           {error() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text> : null}
         </Scroll>
 
-        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-[#26262e] bg-[#121216] px-4">
-          <Text class="font-mono text-[11px] text-[#727280]">
-            {submitting() ? "Materializing isolated checkouts…" : "⌘↵ to create task"}
-          </Text>
-          <View class="flex-row items-center gap-3">
+        <View class="h-[54px] shrink-0 flex-row items-center justify-between gap-3 border-t border-[#26262e] bg-[#121216] px-4">
+          <CompactModelSelector
+            instances={props.instances}
+            value={selection()}
+            disabled={submitting()}
+            onChange={(next) => selection.set(next)}
+          />
+          <View class="shrink-0 flex-row items-center gap-3">
             <Button
               accessibilityLabel="Cancel"
               disabled={submitting()}
