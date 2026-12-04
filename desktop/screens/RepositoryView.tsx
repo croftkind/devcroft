@@ -1,8 +1,9 @@
 import { Scroll, View, cleanup, computed, effect, keymap } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, DiffView, Editor } from "nsh/base";
+import { Button, DiffView } from "nsh/base";
 import type { WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
+import { FileEditor } from "./FileEditor";
 import { FileLanguageIcon } from "./FileIcon";
 import { shortSha } from "./hostUtils";
 import { Icon, StatusDot } from "./workspaceUI";
@@ -151,6 +152,12 @@ export function RepositoryView(props: {
     const key = activeBufferKey();
     return key ? props.store.buffers()[key] : undefined;
   });
+  const editorState = computed(() => {
+    const buffer = activeBuffer();
+    if (!buffer) return "empty";
+    if (buffer.loading) return "loading";
+    return buffer.compareOpen ? "compare" : "file";
+  });
   const isDirty = computed(() => {
     const buf = activeBuffer();
     return !!buf && buf.content !== buf.savedContent;
@@ -251,60 +258,47 @@ export function RepositoryView(props: {
           })}
         </Scroll>
 
-        {() => activeBuffer() ? (
-          activeBuffer()!.loading ? (
-            <View class="min-h-0 flex-1 items-center justify-center">
-              <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
-            </View>
-          ) : activeBuffer()!.compareOpen ? (
-            <DiffView
-              class="min-h-0 flex-1 bg-[#0b0b0e]"
-              oldValue={activeBuffer()!.diskContent}
-              newValue={activeBuffer()!.content}
-              language={fileName(activePath())}
-              layout="unified"
-              fontSize={scaleFont(12)}
-              lineHeight={21}
+        {() => {
+          const key = activeBufferKey();
+          const state = editorState();
+          if (state === "empty") {
+            return (
+              <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
+                <Icon name="file" size={20} color="#585866" />
+                <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
+              </View>
+            );
+          }
+          if (state === "loading") {
+            return (
+              <View class="min-h-0 flex-1 items-center justify-center">
+                <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
+              </View>
+            );
+          }
+          if (state === "compare") {
+            return (
+              <DiffView
+                class="min-h-0 flex-1 bg-[#0b0b0e]"
+                oldValue={activeBuffer()!.diskContent}
+                newValue={activeBuffer()!.content}
+                language={fileName(activePath())}
+                layout="unified"
+                fontSize={scaleFont(12)}
+                lineHeight={21}
+              />
+            );
+          }
+          return (
+            <FileEditor
+              buffer={activeBuffer()!}
+              location={targetDisplayName()}
+              editorLabel="Repository code editor"
+              onTogglePreview={() => props.store.togglePreview(key)}
+              onChange={(value) => props.store.updateDraft(key, value)}
             />
-          ) : (
-            <>
-              <View class="h-[30px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
-                <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                  <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{targetDisplayName()}</Text>
-                  <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-                  <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{activePath()}</Text>
-                </View>
-                <Text class={`shrink-0 font-mono text-[10px] ${isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-                  {isDirty() ? "Modified" : "Writable"}
-                </Text>
-              </View>
-              <View class="min-h-0 flex-1 bg-[#0b0b0e] pt-1.5">
-                <Editor
-                  accessibilityLabel={`Repository code editor: ${fileName(activePath())}`}
-                  class="min-h-0 flex-1 bg-[#0b0b0e]"
-                  value={activeBuffer()!.content}
-                  language={fileName(activePath())}
-                  fontSize={scaleFont(12.5)}
-                  lineHeight={21}
-                  folding={false}
-                  indentGuides={false}
-                  activeLine
-                  classes={{
-                    gutter: "bg-[#0b0b0e] px-3",
-                    lineNumber: "text-[#545462]",
-                    content: "bg-[#0b0b0e] px-2",
-                  }}
-                  onChange={({ value }) => props.store.updateDraft(activeBufferKey(), value)}
-                />
-              </View>
-            </>
-          )
-        ) : (
-          <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
-            <Icon name="file" size={20} color="#585866" />
-            <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
-          </View>
-        )}
+          );
+        }}
     </View>
   );
 }

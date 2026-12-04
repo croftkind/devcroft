@@ -86,7 +86,7 @@ import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
-import { TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
+import { RepositoryTerminal, TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
 import {
   Icon,
   IconButton,
@@ -607,6 +607,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const newMenuOpen = signal(false);
   const taskTerminalOpen = signal(false);
   const taskTerminalHeight = signal<number | undefined>();
+  const repoTerminalOpen = signal(false);
+  const repoTerminalHeight = signal<number | undefined>();
+  const defaultTerminalHeight = computed(() => Math.min(460, Math.round(windowSize().height * 0.38)));
   const sidebarDocked = computed(() => windowSize().width >= 800);
   const inspectorDocked = computed(() => windowSize().width >= 1140);
   const sidebarOverride = signal<boolean | undefined>();
@@ -793,6 +796,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return () => { current = false; };
   });
   const taskTerminalVisible = computed(() => isTaskSelected() && taskTerminalOpen());
+  const repoTerminalVisible = computed(() =>
+    page() === "repositories" && selectedRepoId() !== null && !!activeWorkspace() && repoTerminalOpen(),
+  );
   const selectedWorkspaceRepo = computed(() => {
     const id = selectedRepoId();
     if (!id) return null;
@@ -3138,10 +3144,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       )}
                       <Button
                         accessibilityLabel="Open repository terminal"
-                        onPress={() => headerDialog.set("terminal")}
-                        class={toolbarButtonClass}
+                        selected={repoTerminalVisible()}
+                        onPress={() => {
+                          if (hasSelection) repoTerminalOpen.update((open) => !open);
+                          else headerDialog.set("terminal");
+                        }}
+                        class={`${toolbarButtonClass} selected:border-[#355c4c] selected:bg-[#162922]`}
                       >
-                        <Icon name="terminal" size={11} color="#9b9ba9" />
+                        <Icon name="terminal" size={11} color={repoTerminalVisible() ? "#74d6af" : "#9b9ba9"} />
                         <Text class="text-[11px] font-medium text-[#d2d2dc]">Terminal</Text>
                       </Button>
                     </View>
@@ -3350,7 +3360,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <ResizablePanelGroup
               axis="vertical"
               class="min-h-0 flex-1"
-              handleAccessibilityLabel="Resize task terminal"
+              handleAccessibilityLabel={repoTerminalVisible() ? "Resize repository terminal" : "Resize task terminal"}
               handleClass="bg-[#28282e] group-hover:bg-[#50505c] group-active:bg-[#62a78b]"
               handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]"
             >
@@ -3638,7 +3648,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <ResizablePanel
                 minSize={112}
                 visible={taskTerminalVisible()}
-                size={taskTerminalHeight() ?? Math.min(460, Math.round(windowSize().height * 0.38))}
+                size={taskTerminalHeight() ?? defaultTerminalHeight()}
                 onResize={saveTaskTerminalHeight}
               >
                 <TaskTerminal
@@ -3646,6 +3656,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   workspaceId={activeWorkspace()?.summary.workspaceId ?? ""}
                   task={activeTask()}
                   onClose={() => taskTerminalOpen.set(false)}
+                />
+              </ResizablePanel>
+              <ResizablePanel
+                minSize={112}
+                visible={repoTerminalVisible()}
+                size={repoTerminalHeight() ?? defaultTerminalHeight()}
+                onResize={({ size }) => repoTerminalHeight.set(Math.round(size))}
+              >
+                <RepositoryTerminal
+                  open={repoTerminalVisible() && headerDialog() !== "terminal"}
+                  workspaceId={activeWorkspace()?.summary.workspaceId ?? ""}
+                  repoName={selectedWorkspaceRepo()?.repoName ?? ""}
+                  onClose={() => repoTerminalOpen.set(false)}
                 />
               </ResizablePanel>
             </ResizablePanelGroup>

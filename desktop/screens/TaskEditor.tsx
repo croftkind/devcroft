@@ -1,6 +1,6 @@
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, DiffView, Editor, Menu, MenuItem } from "nsh/base";
+import { Button, DiffView, Menu, MenuItem } from "nsh/base";
 import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
 import {
   bufferKeyFor,
@@ -9,6 +9,7 @@ import {
   type EditorStore,
 } from "./editorStore";
 import { EditorFileList } from "./EditorFileList";
+import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
 import { Icon, StatusDot } from "./workspaceUI";
 
@@ -74,6 +75,12 @@ export function TaskEditor(props: {
   const activeBuffer = computed(() => {
     const key = activeBufferKey();
     return key ? props.store.buffers()[key] : undefined;
+  });
+  const editorState = computed(() => {
+    const buffer = activeBuffer();
+    if (!buffer || !activeRepo()) return "empty";
+    if (buffer.loading) return "loading";
+    return buffer.compareOpen ? "compare" : "file";
   });
 
   const lockAttemptId = computed(() =>
@@ -351,73 +358,60 @@ export function TaskEditor(props: {
               })}
             </Scroll>
 
-            {() => activeBuffer() && activeRepo() ? (
-              activeBuffer()!.loading ? (
-                <View class="min-h-0 flex-1 items-center justify-center">
-                  <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
-                </View>
-              ) : activeBuffer()!.compareOpen ? (
-                <View class="min-h-0 flex-1">
-                  <View class="h-[30px] shrink-0 flex-row items-center justify-between border-b border-[#1f1f26] bg-[#121218] px-3">
-                    <Text class="font-mono text-[11px] text-[#c8c8d4]">
-                      Compare: Disk (left/old) vs. Your Unsaved Draft (right/new)
-                    </Text>
-                    <Button onPress={() => props.store.toggleCompare(activeBufferKey())} class="h-5 items-center justify-center rounded px-2 hover:bg-[#20202a]">
-                      <Text class="text-[10.5px] text-[#9ebcff]">Back to Editor</Text>
-                    </Button>
+            {() => {
+              const key = activeBufferKey();
+              const state = editorState();
+              if (state === "empty") {
+                return (
+                  <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
+                    <Icon name="file" size={20} color="#585866" />
+                    <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
                   </View>
-                  <DiffView
-                    class="min-h-0 flex-1 bg-[#0b0b0e]"
-                    oldValue={activeBuffer()!.diskContent}
-                    newValue={activeBuffer()!.content}
-                    language={fileName(activePath())}
-                    layout="unified"
-                    fontSize={scaleFont(12)}
-                    lineHeight={21}
-                  />
-                </View>
-              ) : (
-                <>
-                  <View class="h-[30px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
-                    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                      <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeRepo()!.repoName}</Text>
-                      <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{activePath()}</Text>
+                );
+              }
+              if (state === "loading") {
+                return (
+                  <View class="min-h-0 flex-1 items-center justify-center">
+                    <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
+                  </View>
+                );
+              }
+              if (state === "compare") {
+                return (
+                  <View class="min-h-0 flex-1">
+                    <View class="h-[30px] shrink-0 flex-row items-center justify-between border-b border-[#1f1f26] bg-[#121218] px-3">
+                      <Text class="font-mono text-[11px] text-[#c8c8d4]">
+                        Compare: Disk (left/old) vs. Your Unsaved Draft (right/new)
+                      </Text>
+                      <Button onPress={() => props.store.toggleCompare(key)} class="h-5 items-center justify-center rounded px-2 hover:bg-[#20202a]">
+                        <Text class="text-[10.5px] text-[#9ebcff]">Back to Editor</Text>
+                      </Button>
                     </View>
-                    <Text class={`shrink-0 font-mono text-[10px] ${isLocked() ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-                      {isLocked() ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Editable"}
-                    </Text>
-                  </View>
-                  <View class="min-h-0 flex-1 bg-[#0b0b0e] pt-1.5">
-                    <Editor
-                      accessibilityLabel={`Code editor: ${fileName(activePath())}`}
+                    <DiffView
                       class="min-h-0 flex-1 bg-[#0b0b0e]"
-                      value={activeBuffer()!.content}
+                      oldValue={activeBuffer()!.diskContent}
+                      newValue={activeBuffer()!.content}
                       language={fileName(activePath())}
-                      readOnly={isLocked()}
-                      fontSize={scaleFont(12.5)}
+                      layout="unified"
+                      fontSize={scaleFont(12)}
                       lineHeight={21}
-                      folding={false}
-                      indentGuides={false}
-                      activeLine={!isLocked()}
-                      classes={{
-                        gutter: "bg-[#0b0b0e] px-3",
-                        lineNumber: "text-[#545462]",
-                        content: "bg-[#0b0b0e] px-2",
-                      }}
-                      onChange={({ value }) => {
-                        if (!isLocked()) props.store.updateDraft(activeBufferKey(), value);
-                      }}
                     />
                   </View>
-                </>
-              )
-            ) : (
-              <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
-                <Icon name="file" size={20} color="#585866" />
-                <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
-              </View>
-            )}
+                );
+              }
+              return (
+                <FileEditor
+                  buffer={activeBuffer()!}
+                  location={activeRepo()!.repoName}
+                  editorLabel="Code editor"
+                  readOnly={isLocked()}
+                  onTogglePreview={() => props.store.togglePreview(key)}
+                  onChange={(value) => {
+                    if (!isLocked()) props.store.updateDraft(key, value);
+                  }}
+                />
+              );
+            }}
           </View>
         </View>
       </View>

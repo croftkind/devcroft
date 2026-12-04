@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use devcroft_next_protocol::v1::{
@@ -18,7 +19,7 @@ use nsh_base::{
     TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalRun, TerminalSize,
     TerminalStyle, terminal as base_terminal,
 };
-use nsh_core::prelude::*;
+use nsh_core::{Color, platform::Lifecycle, prelude::*};
 use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 
@@ -32,6 +33,8 @@ pub struct GhosttyEmulator {
     cols: u16,
     rows: u16,
     events: Rc<RefCell<Vec<TerminalEmulatorEvent>>>,
+    cursor_blink: Option<Signal<bool>>,
+    cursor_shown: Option<Signal<bool>>,
 }
 
 impl GhosttyEmulator {
@@ -40,6 +43,7 @@ impl GhosttyEmulator {
         let rows = size.rows.max(1);
         let mut term = GhosttyVt::new(cols, rows).expect("create libghostty-vt terminal");
         let _ = term.set_scrollback_max_lines(Some(scrollback));
+        let _ = term.set_default_cursor_blink(Some(true));
         let events = Rc::new(RefCell::new(Vec::new()));
 
         let pty_events = Rc::clone(&events);
@@ -69,13 +73,23 @@ impl GhosttyEmulator {
             cols,
             rows,
             events,
+            cursor_blink: None,
+            cursor_shown: None,
         }
+    }
+
+    fn cursor_blinks(&self) -> bool {
+        self.term.is_cursor_visible().unwrap_or(true)
+            && self.term.mode(Mode::CURSOR_BLINKING).unwrap_or(true)
     }
 }
 
 impl TerminalEmulator for GhosttyEmulator {
     fn feed(&mut self, bytes: &[u8]) {
         self.term.vt_write(bytes);
+        if let Some(blink) = self.cursor_blink {
+            blink.set(self.cursor_blinks());
+        }
     }
 
     fn resize(&mut self, size: TerminalSize) {
@@ -160,7 +174,9 @@ impl TerminalEmulator for GhosttyEmulator {
     }
 
     fn cursor(&self) -> Option<TerminalCursor> {
-        if !self.term.is_cursor_visible().unwrap_or(true) {
+        if !self.term.is_cursor_visible().unwrap_or(true)
+            || self.cursor_shown.is_some_and(|shown| !shown.get())
+        {
             return None;
         }
         Some(self.cursor_position())
@@ -351,7 +367,7 @@ impl GhosttyTerminalApi {
     /// Resets the local emulator screen.
     pub fn reset(&self) {
         if let Some(api) = self.inner_ref.api::<TerminalApi>() {
-            api.reset();
+            batch(|| api.reset());
         }
     }
 }
@@ -362,9 +378,34 @@ pub fn GhosttyTerminal(
     props: GhosttyTerminalProps,
     cx: Scope<GhosttyTerminalEvent>,
 ) -> impl IntoElement {
-    provide_context(TerminalEmulatorFactory::new(|size, scrollback| {
-        Box::new(GhosttyEmulator::new(size, scrollback))
+    let cursor_blink = signal(true);
+    let cursor_shown = signal(true);
+    provide_context(TerminalEmulatorFactory::new(move |size, scrollback| {
+        let mut emulator = GhosttyEmulator::new(size, scrollback);
+        emulator.cursor_blink = Some(cursor_blink);
+        emulator.cursor_shown = Some(cursor_shown);
+        Box::new(emulator)
     }));
+
+    let surface = element_ref();
+    let focused = signal(false);
+    let input_revision = signal(0u64);
+    surface.on_focus_in(move || focused.set(true));
+    surface.on_focus_out(move || focused.set(false));
+    effect(move || {
+        input_revision.get();
+        cursor_shown.set(true);
+        if focused.get()
+            && cursor_blink.get()
+            && lifecycle() == Lifecycle::Active
+            && !reduce_motion()
+        {
+            let task = set_interval(Duration::from_millis(530), move || {
+                cursor_shown.update(|shown| *shown = !*shown);
+            });
+            cleanup(move || task.cancel());
+        }
+    });
 
     let inner_ref = component_ref::<nsh_base::Terminal>();
     let input_tx: Rc<RefCell<Option<mpsc::UnboundedSender<TerminalInput>>>> = Rc::default();
@@ -449,11 +490,13 @@ pub fn GhosttyTerminal(
                             Some(OutputPayload::Snapshot(snap)) => {
                                 utf8.clear();
                                 if let Some(api) = inner_ref.api::<TerminalApi>() {
-                                    api.reset();
                                     let text = String::from_utf8_lossy(&snap.vt_bytes).into_owned();
-                                    if !text.is_empty() {
-                                        api.write(text);
-                                    }
+                                    batch(|| {
+                                        api.reset();
+                                        if !text.is_empty() {
+                                            api.write(text);
+                                        }
+                                    });
                                 }
                                 cx.emit(GhosttyTerminalEvent::StatusChange("attached".into()));
                             }
@@ -461,7 +504,7 @@ pub fn GhosttyTerminal(
                                 let text = utf8.push(&bytes);
                                 if !text.is_empty() {
                                     if let Some(api) = inner_ref.api::<TerminalApi>() {
-                                        api.write(text);
+                                        batch(|| api.write(text));
                                     }
                                 }
                             }
@@ -489,34 +532,42 @@ pub fn GhosttyTerminal(
     let data_input_tx = Rc::clone(&input_tx);
     let resize_input_tx = Rc::clone(&input_tx);
     let event_size = Rc::clone(&last_size);
-    view().flex_1().min_h(px(0.0)).w_full().h_full().child(
-        base_terminal()
-            .component_ref(&inner_ref)
-            .app_class("flex-1 min-h-0 size-full")
-            .scrollback(move || props.scrollback.get())
-            .font_size(move || props.font_size.get())
-            .line_height(move || props.line_height.get())
-            .on_data(move |data: &SharedString| {
-                if let Some(tx) = data_input_tx.borrow().as_ref() {
-                    let _ = tx.send(TerminalInput {
-                        payload: Some(InputPayload::Data(data.as_bytes().to_vec())),
-                    });
-                }
-            })
-            .on_resize(move |evt: &TerminalEvent| {
-                if let TerminalEvent::Resize(cols, rows) = evt {
-                    event_size.set((*cols, *rows));
-                    if let Some(tx) = resize_input_tx.borrow().as_ref() {
+    view()
+        .element_ref(&surface)
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .h_full()
+        .child(
+            base_terminal()
+                .component_ref(&inner_ref)
+                .app_class("flex-1 min-h-0 size-full")
+                .scrollback(move || props.scrollback.get())
+                .font_size(move || props.font_size.get())
+                .line_height(move || props.line_height.get())
+                .cursor_style(|style| style.w(px(2.0)).bg(Color::rgba(219, 228, 240, 255)))
+                .on_data(move |data: &SharedString| {
+                    input_revision.update(|revision| *revision += 1);
+                    if let Some(tx) = data_input_tx.borrow().as_ref() {
                         let _ = tx.send(TerminalInput {
-                            payload: Some(InputPayload::Resize(TerminalResize {
-                                cols: *cols,
-                                rows: *rows,
-                            })),
+                            payload: Some(InputPayload::Data(data.as_bytes().to_vec())),
                         });
                     }
-                }
-            }),
-    )
+                })
+                .on_resize(move |evt: &TerminalEvent| {
+                    if let TerminalEvent::Resize(cols, rows) = evt {
+                        event_size.set((*cols, *rows));
+                        if let Some(tx) = resize_input_tx.borrow().as_ref() {
+                            let _ = tx.send(TerminalInput {
+                                payload: Some(InputPayload::Resize(TerminalResize {
+                                    cols: *cols,
+                                    rows: *rows,
+                                })),
+                            });
+                        }
+                    }
+                }),
+        )
 }
 
 #[cfg(test)]
@@ -554,9 +605,17 @@ mod tests {
         assert!(modes.application_cursor);
         assert!(modes.bracketed_paste);
         assert_eq!(emu.cursor().map(|c| c.col), Some(2));
+        assert!(emu.cursor_blinks());
+
+        emu.feed(b"\x1b[6 q");
+        assert!(!emu.cursor_blinks());
+        assert!(emu.cursor().is_some());
+        emu.feed(b"\x1b[0 q");
+        assert!(emu.cursor_blinks());
 
         emu.feed(b"\x1b[?25l");
         assert!(emu.cursor().is_none());
+        assert!(!emu.cursor_blinks());
         assert_eq!(emu.cursor_position().col, 2);
 
         emu.resize(TerminalSize::new(15, 4));

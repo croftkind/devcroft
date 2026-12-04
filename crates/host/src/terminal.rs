@@ -20,7 +20,7 @@ use devcroft_next_protocol::v1::{
 };
 use libghostty_vt::{
     fmt::{Format, Formatter, FormatterOptions},
-    terminal::{SizeReportSize, Terminal},
+    terminal::{Mode, SizeReportSize, Terminal},
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rusqlite::{OptionalExtension, params};
@@ -856,6 +856,7 @@ fn run_vt_thread(
         return;
     };
     let _ = terminal.set_scrollback_max_lines(Some(SCROLLBACK_MAX_LINES));
+    let _ = terminal.set_default_cursor_blink(Some(true));
     let _ = terminal.on_pty_write({
         let writer = Arc::clone(&writer);
         move |_, data| {
@@ -914,8 +915,29 @@ fn snapshot_vt(terminal: &Terminal<'_, '_>) -> Result<(u16, u16, Vec<u8>)> {
         .with_cursor(true)
         .with_style(true);
     let mut formatter = Formatter::new(terminal, opts)?;
-    let bytes = formatter.format_alloc(None)?;
-    Ok((cols, rows, bytes.to_vec()))
+    let mut bytes = formatter.format_alloc(None)?.to_vec();
+    // Ghostty omits mode 12 when it is off, but the desktop starts with it on.
+    if !terminal.mode(Mode::CURSOR_BLINKING)? {
+        bytes.extend_from_slice(b"\x1b[?12l");
+    }
+    Ok((cols, rows, bytes))
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_restores_steady_and_blinking_cursor_modes() -> Result<()> {
+    let mut host = Terminal::new(20, 5)?;
+    host.set_default_cursor_blink(Some(true))?;
+
+    for (sequence, blinking) in [(b"\x1b[6 q", false), (b"\x1b[5 q", true)] {
+        host.vt_write(sequence);
+        let (_, _, snapshot) = snapshot_vt(&host)?;
+        let mut desktop = Terminal::new(20, 5)?;
+        desktop.set_default_cursor_blink(Some(true))?;
+        desktop.vt_write(&snapshot);
+        assert_eq!(desktop.mode(Mode::CURSOR_BLINKING)?, blinking);
+    }
+    Ok(())
 }
 
 fn spawn_pty_reader(

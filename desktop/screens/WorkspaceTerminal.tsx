@@ -71,7 +71,7 @@ export function WorkspaceTerminal(props: {
     error.set("");
     try {
       const list = await TerminalHost.list(workspaceId, "");
-      const rootTerms = list.filter((t) => t.scope === "workspace_root" && t.alive);
+      const rootTerms = list.filter((t) => t.scope === "workspace_root" && !t.repoName && t.alive);
       if (rootTerms.length > 0) {
         batch(() => {
           terminals.set(rootTerms);
@@ -190,7 +190,7 @@ export function WorkspaceTerminal(props: {
         ) : null}
 
         <View class="min-h-0 flex-1 bg-[#0b0b0e]">
-          {() => activeTerminal() ? (
+          {() => props.open && activeTerminal() ? (
             <GhosttyTerminal
               ref={(node) => { termRef = node as GhosttyTerminalRef | undefined; }}
               terminalId={activeTerminal()!.terminalId}
@@ -226,6 +226,112 @@ export function WorkspaceTerminal(props: {
         </View>
       </View>
     </Dialog>
+  );
+}
+
+export function RepositoryTerminal(props: {
+  open: boolean;
+  workspaceId: string;
+  repoName: string;
+  onClose: () => void;
+}) {
+  const terminal = signal<TerminalInfoDto>();
+  const status = signal("connecting");
+  const error = signal("");
+  const retry = signal(0);
+  const pending = new Map<string, Promise<TerminalInfoDto>>();
+  let termRef: GhosttyTerminalRef | undefined;
+  const activeSession = computed(() => {
+    const session = terminal();
+    if (props.open && session?.workspaceId === props.workspaceId && session.repoName === props.repoName) {
+      return session;
+    }
+  });
+
+  const connect = (workspaceId: string, repoName: string) => {
+    const key = JSON.stringify([workspaceId, repoName]);
+    const connecting = pending.get(key);
+    if (connecting) return connecting;
+
+    const request = TerminalHost.list(workspaceId, "").then((sessions) =>
+      sessions.find((session) => session.scope === "workspace_root" && session.repoName === repoName && session.alive)
+        ?? TerminalHost.open("workspace_root", workspaceId, "", repoName, "", 100, 24, repoName || "Workspace Root"),
+    ).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  };
+
+  effect(() => {
+    const { open, workspaceId, repoName } = props;
+    retry();
+    if (!open || !workspaceId) return;
+
+    terminal.set(undefined);
+    status.set("connecting");
+    error.set("");
+    let current = true;
+    void connect(workspaceId, repoName).then(
+      (session) => { if (current) terminal.set(session); },
+      (err) => {
+        if (!current) return;
+        error.set(String(err));
+        status.set("disconnected");
+      },
+    );
+    return () => { current = false; };
+  });
+
+  return (
+    <>
+      {props.open && (
+        <View accessibilityLabel="Repository terminal panel" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+          <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
+            <Icon name="terminal" size={12} color="#858594" />
+            <Text class="shrink-0 font-mono text-[11px] font-medium text-[#ededf2]">{props.repoName || "Workspace Root"}</Text>
+            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#888896]">{activeSession()?.cwd ?? ""}</Text>
+            {status() !== "attached" && <Text class="shrink-0 text-[10px] text-[#888896]">{status()}</Text>}
+            {(error() || status() === "exited") && (
+              <Button onPress={() => retry.update((attempt) => attempt + 1)} class="h-5 shrink-0 rounded px-2 hover:bg-[#23232a]">
+                <Text class="text-[10.5px] text-[#c7c7d2]">{status() === "exited" ? "New Shell" : "Retry"}</Text>
+              </Button>
+            )}
+            <Button accessibilityLabel="Clear repository terminal screen" disabled={!activeSession()}
+              onPress={() => termRef?.reset()} class="h-5 shrink-0 items-center justify-center rounded px-2 hover:bg-[#23232a] disabled:opacity-40">
+              <Text class="text-[10.5px] text-[#a6a6b3]">Clear</Text>
+            </Button>
+            <IconButton label="Close repository terminal" icon="close" size={11} class="h-5 w-5" onPress={props.onClose} />
+          </View>
+          {error() && (
+            <Text role="alert" class="px-3 py-2 text-[11px] text-[#f2a8ac]">{error()}</Text>
+          )}
+          <View class="min-h-0 flex-1">
+            {() => {
+              const session = activeSession();
+              if (!session) return null;
+              return (
+                <GhosttyTerminal
+                  ref={(node) => { termRef = node as GhosttyTerminalRef | undefined; }}
+                  terminalId={session.terminalId}
+                  fontSize={scaleFont(13)}
+                  scrollback={2000}
+                  onStatusChange={({ status: next }) => {
+                    if (activeSession() !== session) return;
+                    if (next === "host offline" || next.startsWith("error:") || next.startsWith("stream error:")) {
+                      error.set(next);
+                      status.set("disconnected");
+                      return;
+                    }
+                    status.set(next);
+                    if (next === "attached") termRef?.focus();
+                  }}
+                  onExit={() => { if (activeSession() === session) status.set("exited"); }}
+                />
+              );
+            }}
+          </View>
+        </View>
+      )}
+    </>
   );
 }
 

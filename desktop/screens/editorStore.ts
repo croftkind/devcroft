@@ -20,6 +20,7 @@ export type EditorBuffer = {
   diskContent: string;
   diskSha256: string;
   compareOpen: boolean;
+  previewOpen: boolean;
   loading: boolean;
   saving: boolean;
   error: string;
@@ -136,6 +137,7 @@ export function createEditorStore() {
           diskContent: "",
           diskSha256: "",
           compareOpen: false,
+          previewOpen: false,
           loading: true,
           saving: false,
           error: "",
@@ -202,6 +204,7 @@ export function createEditorStore() {
             diskContent: "",
             diskSha256: "",
             compareOpen: false,
+            previewOpen: latest?.previewOpen ?? false,
             loading: false,
             saving: false,
             error: "",
@@ -272,6 +275,14 @@ export function createEditorStore() {
       const current = prev[key];
       if (!current) return prev;
       return { ...prev, [key]: { ...current, compareOpen: !current.compareOpen } };
+    });
+  };
+
+  const togglePreview = (key: string) => {
+    buffers.update((prev) => {
+      const current = prev[key];
+      if (!current) return prev;
+      return { ...prev, [key]: { ...current, previewOpen: !current.previewOpen } };
     });
   };
 
@@ -400,6 +411,7 @@ export function createEditorStore() {
     closeTab,
     updateDraft,
     toggleCompare,
+    togglePreview,
     reloadFromDisk,
     keepDraft,
     saveBuffer,

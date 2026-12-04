@@ -1408,7 +1408,7 @@ function buildNativeMocks(state: MockState) {
         workspaceId,
         taskId,
         repoName,
-        cwd: taskId ? `/tmp/ws/tasks/${taskId}/repos/${repoName}` : "/tmp/ws/repos",
+        cwd: `${taskId ? `/tmp/ws/tasks/${taskId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
         cols,
         rows,
         label,
@@ -1746,7 +1746,7 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
   await app.press("label:Folder src");
   await app.waitFor("label:Open file app.ts");
   await app.press("label:Open file app.ts");
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
 });
 
 test("opens grouped TaskDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
@@ -1987,7 +1987,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
     payloadJson: JSON.stringify({ task_id: "task-1" }),
     resnapshotRequired: false,
   });
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
 
   // Edit buffer locally (dirty) while disk changes again -> non-destructive Compare/Reload/Keep banner appears.
   await app.type("label:Code editor: limiter.rs", "// local draft\n");
@@ -2007,7 +2007,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   });
   await app.waitFor("label:Dirty draft conflict banner");
   await app.press("label:Reload from disk");
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
 });
 
 test("opens dual-scope TaskTerminal and WorkspaceTerminal backed by TerminalHost", async () => {
@@ -2028,6 +2028,68 @@ test("opens dual-scope TaskTerminal and WorkspaceTerminal backed by TerminalHost
   await app.press("label:Open terminal");
   await app.waitFor("label:Workspace Terminal");
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
+});
+
+test("docks a resizable terminal below the selected repository editor and reuses its shell", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace Repositories");
+  await app.press("label:Open repository api");
+  await app.waitFor("label:Repository editor");
+  await app.waitFor("label:Repo folder src");
+  await app.press("label:Repo folder src");
+  await app.press("label:Open repo file limiter.rs");
+  const editor = "label:Repository code editor: limiter.rs";
+  const toggle = "label:Open repository terminal";
+  const panel = "label:Repository terminal panel";
+  const divider = "label:Resize repository terminal";
+  const apiPath = String.raw`${panel} >> text:/repos\/api$/`;
+  const webPath = String.raw`${panel} >> text:/repos\/web$/`;
+  await app.waitFor(editor);
+  await app.press(toggle);
+  await app.waitFor(apiPath);
+  const initial = app.layout(panel)!;
+  expect(initial.y).toBeGreaterThan(app.layout(editor)!.y);
+  expect(app.shows("label:Workspace Terminal")).toBe(false);
+  expect(app.accessibility(toggle)?.selected).toBe(true);
+
+  await app.drag(divider, { x: 0, y: -100 });
+  const resized = app.layout(panel)!.height;
+  expect(resized).toBeGreaterThan(initial.height);
+  expect(app.shows(editor)).toBe(true);
+
+  await app.press("label:Close repository terminal");
+  expect(app.shows(panel)).toBe(false);
+  expect(app.shows(divider)).toBe(false);
+  await app.press(toggle);
+  await app.waitFor(apiPath);
+  expect(app.layout(panel)!.height).toBe(resized);
+
+  await app.press("label:Select repository");
+  await app.press("label:web");
+  await app.waitFor(webPath);
+  expect(app.shows(apiPath)).toBe(false);
+  await app.press("label:Select repository");
+  await app.press("label:api");
+  await app.waitFor(apiPath);
+  await app.press(toggle);
+  expect(app.shows(panel)).toBe(false);
+
+  await app.press("label:Open terminal");
+  await app.waitFor("label:Workspace terminal tab ws-1");
+  expect(app.shows("label:Workspace terminal tab api")).toBe(false);
+  expect(state.calls.filter((call) => call.name === "TerminalHost.open").map(({ args }) => args.slice(0, 4))).toEqual([
+    ["workspace_root", "ws-1", "", "api"],
+    ["workspace_root", "ws-1", "", "web"],
+    ["workspace_root", "ws-1", "", ""],
+  ]);
 });
 
 test("archive task dialog previews dirty repo warnings before confirming", async () => {
@@ -2359,7 +2421,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
 
   await app.type("label:Code editor: limiter.rs", "C");
   await app.waitFor("Modified");
@@ -2380,7 +2442,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.waitFor("label:Dirty draft conflict banner");
   await app.press("label:Keep draft");
   // Because savedContent was rebased onto diskContent ("CA"), matching draft clears Modified state.
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
   expect(app.shows("Modified")).toBe(false);
 
   // Also verify saving a kept draft when disk diverges ("B") uses the rebased disk SHA ("sha-B").
@@ -2403,7 +2465,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.press("label:Keep draft");
   await app.waitFor("Modified");
   await app.press("label:Save file");
-  await app.waitFor("Editable");
+  await app.waitFor("Writable");
   expect(
     state.calls.some((c) => c.name === "ContentHost.saveFile" && c.args[0] === "task_repo" && c.args[4] === "sha-B"),
   ).toBe(true);
@@ -2707,8 +2769,24 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
   await app.press("label:Open repo file AGENTS.md");
   await app.waitFor("# Workspace rules");
 
-  await app.type("label:Repository code editor: AGENTS.md", "Keep it simple.\n");
+  const editor = "label:Repository code editor: AGENTS.md";
+  await app.type(editor, "## Keep it simple\n\n");
   await app.waitFor("label:Save repository file");
+  expect(app.value(editor)).toBe("## Keep it simple\n\n# Workspace rules\n");
+  await app.press("label:Show Markdown preview");
+  await app.waitFor("label:Markdown preview");
+  await app.waitFor("Keep it simple");
+  expect(app.shows(editor)).toBe(false);
+  await app.press("label:Show raw Markdown");
+  await app.waitFor(editor);
+  expect(app.shows("label:Markdown preview")).toBe(false);
+  const draft = app.value(editor);
+  // Focus the editor without adding an edit to its undo history.
+  await app.type(editor, "");
+  await app.keyboard.press("mod+z");
+  expect(app.value(editor)).not.toBe(draft);
+  await app.keyboard.press("mod+shift+z");
+  expect(app.value(editor)).toBe(draft);
   await app.press("label:Save repository file");
   expect(
     state.calls.some(
@@ -2719,6 +2797,73 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
         && c.args[3] === "AGENTS.md",
     ),
   ).toBe(true);
+  expect(state.files["workspace_root:::AGENTS.md"].content).toBe("## Keep it simple\n\n# Workspace rules\n");
+});
+
+test("keeps Markdown preview scoped to the active task editor tab", async () => {
+  const state = createFixtureState();
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  const body = Array.from({ length: 35 }, (_, index) => `Paragraph ${index + 1} of the guide.`).join("\n\n");
+  state.files["task_repo:task-1:repo-api:GUIDE.MD"] = {
+    content: `# Getting started\n\n${body}\n\n\`\`\`md\n# Example only\n\`\`\`\n\nSettings\n--------\n\n### Advanced *setup*\n\n${body}`,
+    sha: "sha-guide",
+  };
+  state.files["task_repo:task-1:repo-api:NOTES.markdown"] = { content: "Project notes without headings.\n", sha: "sha-notes" };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Editor");
+  await app.waitFor("label:Open file GUIDE.MD");
+  expect(app.shows("label:Show Markdown preview")).toBe(false);
+  await app.press("label:Open file GUIDE.MD");
+  await app.waitFor("label:Code editor: GUIDE.MD");
+  expect(app.layout("text:Writable")!.x).toBeLessThan(app.layout("label:Show Markdown preview")!.x);
+  await app.press("label:Show Markdown preview");
+  await app.waitFor("label:Markdown preview");
+  await app.waitFor("Getting started");
+  await app.waitFor("label:Jump to Settings");
+  const advanced = "label:Jump to Advanced setup";
+  await app.waitFor(advanced);
+  expect(app.shows("label:Jump to Example only")).toBe(false);
+  const preview = "label:Markdown preview";
+  const section = `${preview} >> text:Advanced setup`;
+  expect(app.layout("label:Markdown outline")!.x).toBeGreaterThan(app.layout(preview)!.x);
+  expect(app.layout(section)!.clipped).toBe(true);
+  await app.press(advanced);
+  await app.waitUntil(() => app.layout(section)?.clipped === false);
+  expect(app.accessibility(advanced)?.selected).toBe(true);
+  await app.scroll(preview, -3000);
+  await app.waitUntil(() => app.accessibility("label:Jump to Getting started")?.selected === true);
+
+  await app.press("label:Open file NOTES.markdown");
+  await app.waitFor("label:Code editor: NOTES.markdown");
+  await app.press("label:Show Markdown preview");
+  await app.waitFor("Project notes without headings.");
+  expect(app.shows("label:Markdown outline")).toBe(false);
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("label:Code editor: limiter.rs");
+  expect(app.shows("label:Show Markdown preview")).toBe(false);
+  expect(app.shows("label:Show raw Markdown")).toBe(false);
+
+  await app.press("label:Tab GUIDE.MD");
+  await app.waitFor("label:Markdown preview");
+  await app.waitFor("Getting started");
+  await app.press(advanced);
+  state.files["task_repo:task-1:repo-api:GUIDE.MD"] = {
+    content: `# Updated guide\n\n${body}\n\n${body}\n\n${body}`,
+    sha: "sha-updated-guide",
+  };
+  await app.press("label:Refresh file list");
+  await app.waitFor("label:Jump to Updated guide");
+  expect(app.shows(advanced)).toBe(false);
+  expect(app.accessibility("label:Jump to Updated guide")?.selected).toBe(true);
 });
 
 test("sandboxed artifact bridge builds hardened srcdoc and parses selection messages", () => {
