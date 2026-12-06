@@ -942,7 +942,12 @@ async fn run_codex_turn(
                         if params["threadId"].as_str() == Some(&thread_id)
                             && params["turnId"].as_str() == Some(&turn_id) =>
                     {
-                        turn_usage.observe(&params["tokenUsage"]);
+                        if let Some(context) = turn_usage.observe(&params["tokenUsage"]) {
+                            crate::usage::report(&events, crate::usage::ProviderUsage {
+                                context: Some(context),
+                                ..Default::default()
+                            });
+                        }
                     }
                     "item/agentMessage/delta" => {
                         if let Some(delta) = params.get("delta").and_then(Value::as_str)

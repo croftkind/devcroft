@@ -11,6 +11,7 @@ import {
   type ProviderInstanceDto,
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
+import { applyContextUpdate } from "./providerUsage";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import { type ThreadModelSelection } from "./workspaceModels";
 import {
@@ -195,6 +196,10 @@ export function GeneralChatsView(props: {
 
   const handleHostEvent = (event: EventEnvelopeDto) => {
     if (disposed) return;
+    if (event.kind === "attempt_context_updated") {
+      activeSnapshot.update((snapshot) => applyContextUpdate(snapshot, event.payloadJson));
+      return;
+    }
     const profileId = untracked(selectedProfileId);
     const activeId = untracked(activeConversationId);
     let payload: Record<string, unknown> = {};

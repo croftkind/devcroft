@@ -3640,10 +3640,11 @@ for line in sys.stdin:
         send(id=request["id"], result={"thread": {"id": "thread-1"}})
     elif method == "turn/start":
         send(id=request["id"], result={"turn": {"id": "turn-1"}})
-        tokens = {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
+        tokens = {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15,
+                  "cachedInputTokens": 6, "cacheWriteInputTokens": 0, "reasoningOutputTokens": 2}
         send(method="thread/tokenUsage/updated", params={
             "threadId": "thread-1", "turnId": "turn-1",
-            "tokenUsage": {"last": tokens, "total": tokens},
+            "tokenUsage": {"last": tokens, "total": tokens, "modelContextWindow": 100},
         })
         send(method="turn/completed", params={"turn": {"id": "turn-1", "status": "completed"}})
         break
@@ -3764,6 +3765,29 @@ for line in sys.stdin:
     assert_eq!(snapshot["plan"], "plus");
     assert_eq!(snapshot["windows"][0]["usedPercent"], 42.0);
     assert_eq!(snapshot["turn"]["totalTokens"], 15);
+    let conversation = client
+        .thread_service()
+        .get_conversation(GetConversationRequest {
+            workspace_id: workspace,
+            conversation_id: chat,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let stored = conversation
+        .attempts
+        .iter()
+        .find(|row| row.attempt_id == attempt.attempt_id)
+        .unwrap();
+    let details: serde_json::Value =
+        serde_json::from_str(stored.usage_json.as_deref().unwrap()).unwrap();
+    assert_eq!(details["turn"]["cachedReadTokens"], 6);
+    assert_eq!(details["turn"]["cachedWriteTokens"], 0);
+    assert_eq!(details["turn"]["thinkingTokens"], 2);
+    assert_eq!(details["context"]["usedTokens"], 15);
+    assert_eq!(details["context"]["capacityTokens"], 100);
+    assert!(details.get("windows").is_none());
     let idle = after
         .entries
         .iter()

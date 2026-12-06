@@ -136,6 +136,7 @@ message AttemptRecord {
   int64 created_at_ms = 14;
   int64 acknowledged_at_ms = 15;
   int64 completed_at_ms = 16;
+  optional string usage_json = 17;
 }
 
 message DelegationRecord {

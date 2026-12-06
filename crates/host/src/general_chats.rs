@@ -171,7 +171,7 @@ pub(crate) fn load_general_attempt_record(
         "SELECT attempt_id, request_id, attempt_no, status, cwd, temp_dir,
                 COALESCE(process_pid, 0), COALESCE(process_start_ms, 0),
                 native_conversation_id, native_turn_id, summary, error_message,
-                created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0)
+                created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0), usage_json
          FROM general_attempts
          WHERE attempt_id = ?1",
         params![attempt_id],
@@ -189,7 +189,8 @@ pub(crate) fn load_general_attempts_for_conversation(
         "SELECT a.attempt_id, a.request_id, a.attempt_no, a.status, a.cwd, a.temp_dir,
                 COALESCE(a.process_pid, 0), COALESCE(a.process_start_ms, 0),
                 a.native_conversation_id, a.native_turn_id, a.summary, a.error_message,
-                a.created_at_ms, COALESCE(a.acknowledged_at_ms, 0), COALESCE(a.completed_at_ms, 0)
+                a.created_at_ms, COALESCE(a.acknowledged_at_ms, 0), COALESCE(a.completed_at_ms, 0),
+                a.usage_json
          FROM general_attempts a
          JOIN general_work_requests wr ON wr.request_id = a.request_id
          WHERE wr.conversation_id = ?1
@@ -220,6 +221,7 @@ fn row_to_general_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttemptRe
         created_at_ms: row.get(12)?,
         acknowledged_at_ms: row.get(13)?,
         completed_at_ms: row.get(14)?,
+        usage_json: row.get(15)?,
     })
 }
 
@@ -1437,6 +1439,27 @@ impl Orchestrator {
             while let Some(event) = rx.recv().await {
                 match event {
                     ProviderEvent::UsageUpdated(usage) => {
+                        if let Some(details) = usage.attempt_details() {
+                            let stored = self.host_db.with_tx(|tx| {
+                                tx.execute(
+                                    "UPDATE general_attempts
+                                     SET usage_json = json_patch(COALESCE(usage_json, '{}'), ?1)
+                                     WHERE attempt_id = ?2",
+                                    params![serde_json::to_string(&details)?, dispatch.attempt_id],
+                                )?;
+                                Ok(())
+                            });
+                            if let Err(error) = stored {
+                                eprintln!("Could not store general attempt usage: {error}");
+                            } else if let Some(context) = &details.context {
+                                self.events
+                                    .publish_host(crate::threads::attempt_context_event(
+                                        &dispatch.conversation_id,
+                                        &dispatch.attempt_id,
+                                        context,
+                                    ));
+                            }
+                        }
                         if let Err(error) = self.profiles.record_usage(
                             &dispatch.provider_instance_id,
                             dispatch.driver,

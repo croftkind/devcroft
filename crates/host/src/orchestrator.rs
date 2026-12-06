@@ -3083,6 +3083,37 @@ impl Orchestrator {
                     );
                 }
                 ProviderEvent::UsageUpdated(usage) => {
+                    if let Some(details) = usage.attempt_details() {
+                        let stored =
+                            self.workspaces
+                                .open(&dispatch.workspace_id)
+                                .and_then(|ws_db| {
+                                    ws_db.with_tx(|tx| {
+                                        tx.execute(
+                                            "UPDATE attempts
+                                     SET usage_json = json_patch(COALESCE(usage_json, '{}'), ?1)
+                                     WHERE attempt_id = ?2",
+                                            params![
+                                                serde_json::to_string(&details)?,
+                                                dispatch.attempt_id
+                                            ],
+                                        )?;
+                                        Ok(())
+                                    })
+                                });
+                        if let Err(error) = stored {
+                            eprintln!("Could not store attempt usage: {error}");
+                        } else if let Some(context) = &details.context {
+                            self.events.publish_workspace(
+                                &dispatch.workspace_id,
+                                crate::threads::attempt_context_event(
+                                    &dispatch.conversation_id,
+                                    &dispatch.attempt_id,
+                                    context,
+                                ),
+                            );
+                        }
+                    }
                     if let Err(error) = self.profiles.record_usage(
                         &dispatch.provider_instance_id,
                         dispatch.driver,

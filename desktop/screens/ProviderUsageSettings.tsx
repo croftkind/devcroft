@@ -2,14 +2,8 @@ import { View, effect, signal } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
+import { parseUsage, turnUsageLabels } from "./providerUsage";
 import { toolbarButtonClass } from "./workspaceUI";
-
-type Usage = {
-  plan?: string | null;
-  windows?: { durationMinutes: number; usedPercent: number | null; resetsAtMs: number | null }[] | null;
-  turn?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; costUsd: number | null } | null;
-  context?: { usedTokens: number | null; capacityTokens: number } | null;
-};
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -20,7 +14,7 @@ const providerNames: Record<string, string> = {
 };
 
 function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
-  const usage: Usage = JSON.parse(props.entry.summaryJson);
+  const usage = parseUsage(props.entry.summaryJson);
   return (
     <>
       <Text class={detailClass}>{usage.plan ? `Plan · ${usage.plan}` : "Plan unavailable"}</Text>
@@ -50,16 +44,13 @@ function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
         <View class="gap-1">
           <Text class={detailClass}>Last reported turn</Text>
           <View class="flex-row flex-wrap gap-x-3 gap-y-1">
-            {usage.turn.inputTokens !== null && <Text class={subtleClass}>{usage.turn.inputTokens.toLocaleString()} input tokens</Text>}
-            {usage.turn.outputTokens !== null && <Text class={subtleClass}>{usage.turn.outputTokens.toLocaleString()} output tokens</Text>}
-            {usage.turn.totalTokens !== null && <Text class={subtleClass}>{usage.turn.totalTokens.toLocaleString()} total tokens</Text>}
-            {usage.turn.costUsd !== null && <Text class={subtleClass}>${usage.turn.costUsd.toFixed(4)} reported cost (USD)</Text>}
+            {turnUsageLabels(usage.turn).map((label) => <Text class={subtleClass}>{label}</Text>)}
           </View>
         </View>
       )}
       {usage.context && (
         <Text class={detailClass}>
-          {usage.context.usedTokens === null
+          {usage.context.usedTokens == null
             ? `Context capacity · ${usage.context.capacityTokens.toLocaleString()} tokens`
             : `Context · ${usage.context.usedTokens.toLocaleString()} / ${usage.context.capacityTokens.toLocaleString()} tokens`}
         </Text>

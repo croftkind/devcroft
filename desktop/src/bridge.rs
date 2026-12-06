@@ -277,6 +277,7 @@ pub struct AttemptDto {
     pub created_at_ms: i64,
     pub acknowledged_at_ms: i64,
     pub completed_at_ms: i64,
+    pub usage_json: Option<String>,
 }
 
 #[derive(JsObject)]
@@ -3113,6 +3114,7 @@ fn attempt_to_dto(att: AttemptRecord) -> AttemptDto {
         created_at_ms: att.created_at_ms,
         acknowledged_at_ms: att.acknowledged_at_ms,
         completed_at_ms: att.completed_at_ms,
+        usage_json: att.usage_json,
     }
 }
 

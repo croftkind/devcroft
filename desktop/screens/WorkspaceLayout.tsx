@@ -1,5 +1,6 @@
 import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
+import { applyContextUpdate } from "./providerUsage";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import {
@@ -1064,6 +1065,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       } catch {
         // Fall through to refreshing the workspace when the event has no usable ID.
       }
+    }
+
+    if (env.kind === "attempt_context_updated") {
+      activeSnapshot.update((snapshot) => applyContextUpdate(snapshot, env.payloadJson));
+      return;
     }
 
     if (env.kind === "text_delta") {

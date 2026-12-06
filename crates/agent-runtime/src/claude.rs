@@ -1174,6 +1174,7 @@ async fn run_turn(
     let mut pending_requests: HashMap<String, PendingRequest> = HashMap::new();
     let mut bash_commands: HashMap<String, String> = HashMap::new();
     let mut accumulated_text = String::new();
+    let mut last_context_input = None;
     let mut streamed_partial_for_msg = false;
     let mut acknowledged = false;
 
@@ -1341,6 +1342,12 @@ async fn run_turn(
                     }
                 }
                 "assistant" => {
+                    if msg["parent_tool_use_id"].is_null()
+                        && let Some(model) = msg["message"]["model"].as_str()
+                        && let Some(tokens) = crate::usage::claude_input_tokens(&msg["message"]["usage"])
+                    {
+                        last_context_input = Some((model.to_owned(), tokens));
+                    }
                     if let Some(blocks) = msg["message"]["content"].as_array() {
                         for block in blocks {
                             match block["type"].as_str().unwrap_or_default() {
@@ -1436,7 +1443,8 @@ async fn run_turn(
                     crate::usage::report(&events, crate::usage::claude_limits(&msg["rate_limit_info"]));
                 }
                 "result" => {
-                    crate::usage::report(&events, crate::usage::claude_turn(&msg));
+                    let last_input = last_context_input.as_ref().map(|(model, tokens)| (model.as_str(), *tokens));
+                    crate::usage::report(&events, crate::usage::claude_turn(&msg, last_input));
                     if !acknowledged
                         && let Some(sid) = msg["session_id"].as_str().filter(|s| !s.is_empty())
                     {

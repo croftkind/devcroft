@@ -1,6 +1,6 @@
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, TextView } from "nsh/base";
+import { Button, TextView, Tooltip } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import type {
   ArtifactPublicationDto,
@@ -19,7 +19,9 @@ import type {
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";
+import { ComposerStatus } from "./ComposerStatus";
 import { formatRelativeTime } from "./hostUtils";
+import { formatCompactTokens, parseUsage, turnUsageLabels } from "./providerUsage";
 import { RichMessage, messageMarkdownClasses } from "./RichMessage";
 import {
   buildReviewRepoPills,
@@ -777,7 +779,19 @@ function TimelineEntry(props: {
     if (props.item.kind && props.item.kind !== "message") parts.push(props.item.kind);
     return parts.join(" · ");
   };
-
+  const turnUsage = computed(() =>
+    role === "assistant" && (props.item.kind === "message" || props.item.kind === "assistant_message")
+      ? parseUsage(props.attempt?.usageJson).turn
+      : undefined,
+  );
+  const usageDetails = computed(() => turnUsageLabels(turnUsage()));
+  const usageSummary = computed(() => {
+    const usage = turnUsage();
+    const counts: string[] = [];
+    if (usage?.inputTokens != null) counts.push(`In: ${formatCompactTokens(usage.inputTokens)}`);
+    if (usage?.outputTokens != null) counts.push(`Out: ${formatCompactTokens(usage.outputTokens)}`);
+    return counts.join(", ") || "Tokens";
+  });
   return (
     <View
       ref={inboxTargetRef(() => props.inboxFocus)}
@@ -820,9 +834,29 @@ function TimelineEntry(props: {
         </View>
       ) : null}
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#5e5e6c]">
-          {footerMeta()}
-        </Text>
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
+          <Text class="max-w-full line-clamp-1 text-[11px] text-[#5e5e6c]">
+            {footerMeta()}
+          </Text>
+          <If when={usageDetails().length > 0}>
+            <View
+              accessible
+              focusable
+              accessibilityLabel="Turn token usage"
+              accessibilityDescription={usageDetails().join(", ")}
+              class="max-w-full rounded px-1 hover:bg-[#1b1b22] focus-visible:bg-[#25252e]"
+              tooltip={
+                <Tooltip align="start" class="gap-0.5 rounded-md border border-[#353540] bg-[#202027] px-2.5 py-1.5">
+                  <Each of={usageDetails()} key={(label) => label}>
+                    {(label) => <Text class="text-[11px] text-[#d4d4de]">{label()}</Text>}
+                  </Each>
+                </Tooltip>
+              }
+            >
+              <Text class="text-[11px] text-[#9292a0]">{usageSummary()}</Text>
+            </View>
+          </If>
+        </View>
         {hasContent() && (
           <Button
             accessibilityLabel="Copy message"
@@ -962,6 +996,32 @@ export function WorkspaceConversation(props: {
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
+  const quotaRefreshKey = computed(() => {
+    const attempt = activeAttempt();
+    return `${conversationId()}:${attempt?.attemptId ?? ""}:${attempt?.status ?? ""}`;
+  });
+  const composerProvider = computed(() => {
+    const id = props.snapshot.summary.providerInstanceId || props.selection.providerInstanceId;
+    return props.instances.find((instance) => instance.providerInstanceId === id);
+  });
+  const requestById = computed(() => new Map((props.snapshot?.workRequests ?? []).map((r) => [r.requestId, r])));
+  const composerContext = computed(() => {
+    const attempts = props.snapshot.attempts;
+    const latest = attempts.findLast((attempt) => !!attempt.nativeConversationId);
+    if (!latest) return;
+    const latestRequest = requestById().get(latest.requestId);
+    const model = props.selection.model;
+    if (!latestRequest || latestRequest.providerInstanceId !== composerProvider()?.providerInstanceId ||
+        (model && latestRequest.model && latestRequest.model !== model)) return;
+    for (let index = attempts.length - 1; index >= 0; index--) {
+      const attempt = attempts[index];
+      if (attempt.nativeConversationId !== latest.nativeConversationId) continue;
+      const request = requestById().get(attempt.requestId);
+      if (request?.providerInstanceId !== latestRequest.providerInstanceId || request.model !== latestRequest.model) continue;
+      const context = parseUsage(attempt.usageJson).context;
+      if (context) return context;
+    }
+  });
   const showLiveResponse = computed(() => !!activeAttempt() || !!props.streamingText);
   const showEmptyState = computed(() => !!props.emptyState && transcript().length === 0 && !showLiveResponse());
   const activeRunStatus = () => {
@@ -1018,7 +1078,6 @@ export function WorkspaceConversation(props: {
   const latestReviewFindings = computed(() => props.snapshot ? extractFullReviewFindings(props.snapshot) : "");
 
   const attemptById = computed(() => new Map((props.snapshot?.attempts ?? []).map((a) => [a.attemptId, a])));
-  const requestById = computed(() => new Map((props.snapshot?.workRequests ?? []).map((r) => [r.requestId, r])));
   const inboxItem = () => props.inboxFocus?.item;
   const focusedRequestId = () => inboxItem()?.sourceKind === "runtime_request" ? inboxItem()?.sourceId : undefined;
   const focusedUncertainId = () => inboxItem()?.sourceKind === "uncertain_attempt" ? inboxItem()?.sourceId : undefined;
@@ -1467,19 +1526,25 @@ export function WorkspaceConversation(props: {
             multiline
             submitBehavior="submit"
           />
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-1">
+          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+            <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-x-2 gap-y-1">
               <Button
                 accessibilityLabel="Compact conversation"
                 selected={props.compact}
                 onPress={props.onCompact}
-                class="h-7 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027] selected:bg-[#272730]"
+                class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027] selected:bg-[#272730]"
               >
                 <Icon name="compact" size={13} color="#7e7e8c" />
                 {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Compact</Text>}
               </Button>
+              <ComposerStatus
+                profileId={composerProvider()?.profileId ?? ""}
+                providerInstanceId={composerProvider()?.providerInstanceId ?? ""}
+                refreshKey={quotaRefreshKey()}
+                context={composerContext()}
+              />
             </View>
-            <View class="min-w-0 flex-row items-center gap-1.5">
+            <View class="ml-auto min-w-0 max-w-full flex-row items-center gap-1.5">
               <WorkspaceModelPicker
                 instances={props.instances}
                 compact={props.sidePane}

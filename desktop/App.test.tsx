@@ -3,6 +3,7 @@ import type {
   ArtifactBodyDto,
   ArtifactRevisionDto,
   ArtifactSummaryDto,
+  AttemptDto,
   CleanupArtifactDto,
   CleanupTaskResultDto,
   ConversationSnapshotDto,
@@ -563,6 +564,7 @@ function buildNativeMocks(state: MockState) {
     },
     "HostBridge.stopHost": async () => true,
     "HostBridge.listProfiles": async () => clone(state.profiles),
+    "HostBridge.getUsageSummary": async (_profileId: string) => [],
     "HostBridge.getGitHubAccount": async (profileId: string) => {
       const profile = state.profiles.find((item) => item.profileId === profileId);
       return profile?.useManagedGithubConfig ? "" : "current-user";
@@ -5102,6 +5104,151 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.waitFor("Start exploring Billing or create a task.");
 });
 
+test("composer quota follows the selected provider account and hides unavailable windows", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  let fiveHourUsedPercent = 42;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos",
+    clock: { time: now },
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "HostBridge.getUsageSummary": async (profileId: string) => {
+        expect(profileId).toBe("prof-work");
+        return [
+          {
+            providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
+            summaryJson: JSON.stringify({ windows: [
+              { durationMinutes: 300, usedPercent: fiveHourUsedPercent, resetsAtMs: now + 45_000 },
+              { durationMinutes: 10080, usedPercent: 30, resetsAtMs: now + 90_000 },
+            ] }),
+          },
+          {
+            providerInstanceId: "pi-scripted-1", status: "observed", updatedAtMs: Date.now(),
+            summaryJson: JSON.stringify({ windows: [
+              { durationMinutes: 300, usedPercent: null, resetsAtMs: now + 90_000 },
+              { durationMinutes: 10080, usedPercent: 100, resetsAtMs: now - 60_000 },
+            ] }),
+          },
+        ];
+      },
+    } },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New conversation");
+  await app.press("label:New Chat");
+  await app.press("label:Start Chat");
+  await app.waitFor("5h 58%");
+  await app.waitFor("7d 70%");
+  await app.press("label:Model");
+  await app.press("label:Scripted v1");
+  await app.waitUntil(() => !app.shows("id:composer-quota"));
+  await app.press("label:Model");
+  await app.press("label:GPT-6.2-Sol");
+  await app.waitFor("5h 58%");
+  await app.waitFor("7d 70%");
+
+  fiveHourUsedPercent = 100;
+  await app.wait(30_000);
+  await app.waitFor("5h 0%");
+  await app.wait(15_000);
+  await app.waitUntil(() => !app.shows("5h 0%"));
+  expect(app.shows("7d 70%")).toBe(true);
+});
+
+test("assistant response metadata shows compact token counts with details on hover", async () => {
+  const state = createFixtureState();
+  const conversation = state.conversations["conv-task-1"];
+  const attempt = conversation.attempts[0];
+  const turn = { inputTokens: 16_200, outputTokens: 5_000, cachedReadTokens: 15_000, cachedWriteTokens: 0, thinkingTokens: 800 };
+  attempt.usageJson = JSON.stringify({
+    context: { usedTokens: 32_000, capacityTokens: 100_000, estimated: true },
+    turn,
+  });
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "HostBridge.getUsageSummary": async () => [{
+        providerInstanceId: conversation.summary.providerInstanceId,
+        status: "observed",
+        updatedAtMs: Date.now(),
+        summaryJson: JSON.stringify({ windows: [
+          { durationMinutes: 300, usedPercent: 30, resetsAtMs: null },
+          { durationMinutes: 10080, usedPercent: 12, resetsAtMs: null },
+        ] }),
+      }],
+    } },
+  });
+
+  await app.waitFor("label:Turn token usage");
+  await app.waitFor("In: 16.2k, Out: 5k");
+  expect(app.shows("800 thinking tokens")).toBe(false);
+  await app.hover("label:Turn token usage");
+  for (const label of ["16,200 input tokens", "5,000 output tokens", "800 thinking tokens", "15,000 cache-read tokens", "0 cache-write tokens"]) {
+    await app.waitFor(label);
+  }
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("800 thinking tokens"));
+  const statusLabels = ["Ctx: ≈32k/100k", "5h 70%", "7d 88%"];
+  const composer = app.layout("id:conversation-composer")!;
+  const compact = app.layout("label:Compact conversation")!;
+  for (const label of statusLabels) {
+    await app.waitFor(label);
+    const status = app.layout(`text:${label}`)!;
+    expect(status.x).toBeGreaterThanOrEqual(compact.x + compact.width);
+    expect(status.y).toBeGreaterThanOrEqual(compact.y);
+    expect(status.y + status.height).toBeLessThanOrEqual(composer.y + composer.height);
+  }
+  await app.waitFor("label:Weekly limit, 88% left");
+  const context = { usedTokens: 40_000, capacityTokens: 100_000, estimated: true };
+  attempt.usageJson = JSON.stringify({ context, turn });
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-task-1",
+    kind: "attempt_context_updated",
+    payloadJson: JSON.stringify({
+      conversation_id: "conv-task-1",
+      attempt_id: attempt.attemptId,
+      context,
+    }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Ctx: ≈40k/100k");
+
+  conversation.attempts.push({
+    ...attempt,
+    attemptId: "att-without-usage",
+    nativeTurnId: "turn-without-usage",
+    status: "completed",
+    completedAtMs: Date.now(),
+    usageJson: null,
+  });
+  conversation.items.push({
+    ...conversation.items[1],
+    itemId: "item-without-usage",
+    attemptId: "att-without-usage",
+    itemSeq: 3,
+    content: "A follow-up without usage data.",
+  });
+  await app.host.send("devcroft:event", {
+    seq: 11,
+    scope: "conversation:conv-task-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: "conv-task-1", task_id: "task-1", status: "completed" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("A follow-up without usage data.");
+  await app.waitFor("Ctx: ≈40k/100k");
+  expect(app.shows("In: 16.2k, Out: 5k")).toBe(true);
+
+  await app.press("label:Architecture exploration");
+  await app.waitFor("Where should rate limiting live?");
+  expect(app.shows("Ctx: ≈40k/100k")).toBe(false);
+  expect(app.shows("label:Turn token usage")).toBe(false);
+});
+
 test("Milestone 4.1 Settings shows account usage and unavailable readings", async () => {
   const state = createFixtureState();
   const profile = state.profiles[0];
@@ -5109,14 +5256,13 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
     ...profile.providerInstances[0], provider: "antigravity",
     providerInstanceId: "pi-agy", displayName: "Antigravity Work",
   });
-  let loads = 0;
+  let usedPercent = 42;
   const app = await open("./App.tsx", {
     width: 1100, height: 760, platform: "macos", host: {},
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
       "HostBridge.getUsageSummary": async (profileId: string) => {
         expect(profileId).toBe("prof-work");
-        const usedPercent = loads++ === 0 ? 42 : 43;
         return [
           {
             providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
@@ -5145,6 +5291,7 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   await app.waitFor("Subscription quota unavailable.");
   await app.waitFor("Context · 120 / 200 tokens");
   await app.waitFor("Usage reporting unavailable.");
+  usedPercent = 43;
   await app.press("label:Refresh provider usage");
   await app.waitFor("43% used");
 });
@@ -5221,9 +5368,36 @@ test("Wiki link conversion preserves literal code and rejects unsafe slugs", () 
 
 test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats", async () => {
   const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const enqueueWork = mocks["ThreadHost.enqueueWork"];
+  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+    const result = await enqueueWork(...args);
+    const chat = state.conversations[String(args[3])];
+    const completedAtMs = Date.now();
+    const attempt: AttemptDto = {
+      ...state.conversations["conv-task-1"].attempts[0],
+      attemptId: "att-general-completed",
+      requestId: chat.workRequests[0].requestId,
+      status: "completed",
+      completedAtMs,
+      usageJson: JSON.stringify({ turn: { inputTokens: 400 } }),
+    };
+    chat.attempts.push(attempt);
+    chat.items.push({
+      ...chat.items[0],
+      itemId: "item-general-response",
+      itemSeq: 2,
+      role: "assistant",
+      kind: "assistant_message",
+      content: "The hosts file contains local hostname mappings.",
+      attemptId: attempt.attemptId,
+      createdAtMs: completedAtMs,
+    });
+    return result;
+  };
   const app = await open("./App.tsx", {
     width: 1100, height: 760, platform: "macos", host: {},
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
+    modules: { "devcroft-next/native": mocks },
   });
 
   await app.waitFor("Add rate limiting");
@@ -5244,6 +5418,9 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
   expect(enqueueCall?.args[1]).toBe("");
   expect(enqueueCall?.args[2]).toBe("prof-work");
+
+  await app.waitFor("The hosts file contains local hostname mappings.");
+  await app.waitFor("In: 400");
 
   await app.press("label:Rename chat");
   await app.type("label:Rename general chat", " — Diagnostics");

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use devcroft_next_agent_runtime::usage::ContextUsage;
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
@@ -34,6 +35,25 @@ use crate::{
     orchestrator::{AttemptRecoverySummary, Orchestrator},
     profiles::ProfileManager,
 };
+
+pub(crate) fn attempt_context_event(
+    conversation_id: &str,
+    attempt_id: &str,
+    context: &ContextUsage,
+) -> EventEnvelope {
+    EventEnvelope {
+        seq: 0,
+        scope: format!("conversation:{conversation_id}"),
+        kind: "attempt_context_updated".to_owned(),
+        payload_json: json!({
+            "conversation_id": conversation_id,
+            "attempt_id": attempt_id,
+            "context": context,
+        })
+        .to_string(),
+        resnapshot_required: false,
+    }
+}
 
 pub(crate) fn append_system_timeline_item_in_tx(
     tx: &rusqlite::Transaction<'_>,
@@ -1081,7 +1101,8 @@ pub(crate) fn load_workspace_conversation_snapshot(
         "SELECT a.attempt_id, a.request_id, a.attempt_no, a.status, a.cwd, a.temp_dir,
                 a.locked_repos_json, COALESCE(a.process_pid, 0), COALESCE(a.process_start_ms, 0),
                 a.native_conversation_id, a.native_turn_id, a.summary, a.error_message,
-                a.created_at_ms, COALESCE(a.acknowledged_at_ms, 0), COALESCE(a.completed_at_ms, 0)
+                a.created_at_ms, COALESCE(a.acknowledged_at_ms, 0), COALESCE(a.completed_at_ms, 0),
+                a.usage_json
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          WHERE wr.conversation_id = ?1
@@ -1109,6 +1130,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
             created_at_ms: row.get(13)?,
             acknowledged_at_ms: row.get(14)?,
             completed_at_ms: row.get(15)?,
+            usage_json: row.get(16)?,
         });
     }
 
@@ -1399,7 +1421,7 @@ pub fn load_attempt_record(
         "SELECT attempt_id, request_id, attempt_no, status, cwd, temp_dir,
                 locked_repos_json, COALESCE(process_pid, 0), COALESCE(process_start_ms, 0),
                 native_conversation_id, native_turn_id, summary, error_message,
-                created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0)
+                created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0), usage_json
          FROM attempts
          WHERE attempt_id = ?1",
         params![attempt_id],
@@ -1423,6 +1445,7 @@ pub fn load_attempt_record(
                 created_at_ms: row.get(13)?,
                 acknowledged_at_ms: row.get(14)?,
                 completed_at_ms: row.get(15)?,
+                usage_json: row.get(16)?,
             })
         },
     )

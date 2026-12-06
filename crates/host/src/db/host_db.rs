@@ -22,6 +22,7 @@ const HOST_SCHEMA_V4: &str = include_str!("../../migrations/host_0004.sql");
 const HOST_SCHEMA_V5: &str = include_str!("../../migrations/host_0005.sql");
 const HOST_SCHEMA_V6: &str = include_str!("../../migrations/host_0006.sql");
 const HOST_SCHEMA_V7: &str = include_str!("../../migrations/host_0007.sql");
+const HOST_SCHEMA_V8: &str = include_str!("../../migrations/host_0008.sql");
 
 #[derive(Debug, Clone)]
 pub struct PendingWorkspaceDeletion {
@@ -56,6 +57,7 @@ impl HostDb {
         apply_migration(&tx, 5, HOST_SCHEMA_V5)?;
         apply_migration(&tx, 6, HOST_SCHEMA_V6)?;
         apply_migration(&tx, 7, HOST_SCHEMA_V7)?;
+        apply_migration(&tx, 8, HOST_SCHEMA_V8)?;
         tx.commit()?;
         Ok(Self {
             path,

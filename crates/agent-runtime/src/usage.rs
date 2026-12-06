@@ -7,13 +7,25 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<Vec<RateLimitWindow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
 }
 
 impl ProviderUsage {
+    pub fn attempt_details(&self) -> Option<Self> {
+        (self.turn.is_some() || self.context.is_some()).then(|| Self {
+            turn: self.turn.clone(),
+            context: self.context.clone(),
+            ..Self::default()
+        })
+    }
+
     pub fn merge(&mut self, update: Self) {
         self.plan = update.plan.or(self.plan.take());
         if let Some(mut windows) = update.windows {
@@ -44,10 +56,13 @@ pub struct RateLimitWindow {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct TurnUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub thinking_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
 }
@@ -57,6 +72,8 @@ pub struct TurnUsage {
 pub struct ContextUsage {
     pub used_tokens: Option<u64>,
     pub capacity_tokens: u64,
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 pub(crate) fn report(events: &mpsc::UnboundedSender<ProviderEvent>, usage: ProviderUsage) {
@@ -111,21 +128,55 @@ pub(crate) struct CodexTurnUsage {
 }
 
 impl CodexTurnUsage {
-    pub(crate) fn observe(&mut self, usage: &Value) {
+    pub(crate) fn observe(&mut self, usage: &Value) -> Option<ContextUsage> {
         fn tokens(value: &Value) -> TurnUsage {
             TurnUsage {
                 input_tokens: value["inputTokens"].as_u64(),
                 output_tokens: value["outputTokens"].as_u64(),
+                cached_read_tokens: value["cachedInputTokens"].as_u64(),
+                cached_write_tokens: value["cacheWriteInputTokens"].as_u64(),
+                thinking_tokens: value["reasoningOutputTokens"].as_u64(),
                 total_tokens: value["totalTokens"].as_u64(),
                 cost_usd: None,
             }
         }
-        fn subtract(total: &TurnUsage, baseline: &TurnUsage) -> TurnUsage {
-            let delta = |total: Option<u64>, baseline| total?.checked_sub(baseline?);
+        fn subtract(total: &TurnUsage, baseline: &TurnUsage, fallback: &TurnUsage) -> TurnUsage {
+            let delta = |total: Option<u64>, baseline: Option<u64>, fallback| {
+                total
+                    .and_then(|total| total.checked_sub(baseline?))
+                    .or(fallback)
+            };
             TurnUsage {
-                input_tokens: delta(total.input_tokens, baseline.input_tokens),
-                output_tokens: delta(total.output_tokens, baseline.output_tokens),
-                total_tokens: delta(total.total_tokens, baseline.total_tokens),
+                input_tokens: delta(
+                    total.input_tokens,
+                    baseline.input_tokens,
+                    fallback.input_tokens,
+                ),
+                output_tokens: delta(
+                    total.output_tokens,
+                    baseline.output_tokens,
+                    fallback.output_tokens,
+                ),
+                cached_read_tokens: delta(
+                    total.cached_read_tokens,
+                    baseline.cached_read_tokens,
+                    fallback.cached_read_tokens,
+                ),
+                cached_write_tokens: delta(
+                    total.cached_write_tokens,
+                    baseline.cached_write_tokens,
+                    fallback.cached_write_tokens,
+                ),
+                thinking_tokens: delta(
+                    total.thinking_tokens,
+                    baseline.thinking_tokens,
+                    fallback.thinking_tokens,
+                ),
+                total_tokens: delta(
+                    total.total_tokens,
+                    baseline.total_tokens,
+                    fallback.total_tokens,
+                ),
                 cost_usd: None,
             }
         }
@@ -135,21 +186,23 @@ impl CodexTurnUsage {
         if last != TurnUsage::default() || total != TurnUsage::default() {
             // The first event includes the latest request and thread totals, including prior turns.
             // The totals let later events account for multiple requests and repeated notifications.
-            let baseline = self.baseline.get_or_insert_with(|| subtract(&total, &last));
-            let diff = subtract(&total, baseline);
-            self.latest.turn = Some(TurnUsage {
-                input_tokens: diff.input_tokens.or(last.input_tokens),
-                output_tokens: diff.output_tokens.or(last.output_tokens),
-                total_tokens: diff.total_tokens.or(last.total_tokens),
-                cost_usd: None,
-            });
+            let baseline = self
+                .baseline
+                .get_or_insert_with(|| subtract(&total, &last, &TurnUsage::default()));
+            self.latest.turn = Some(subtract(&total, baseline, &last));
         }
         if let Some(capacity_tokens) = usage["modelContextWindow"].as_u64() {
-            self.latest.context = Some(ContextUsage {
-                used_tokens: None,
+            let context = ContextUsage {
+                used_tokens: last.total_tokens,
                 capacity_tokens,
-            });
+                estimated: true,
+            };
+            if self.latest.context.as_ref() != Some(&context) {
+                self.latest.context = Some(context.clone());
+                return Some(context);
+            }
         }
+        None
     }
 
     pub(crate) fn finish(self) -> ProviderUsage {
@@ -186,24 +239,36 @@ pub(crate) fn claude_limits(info: &Value) -> ProviderUsage {
     }
 }
 
-pub(crate) fn claude_turn(result: &Value) -> ProviderUsage {
+pub(crate) fn claude_input_tokens(usage: &Value) -> Option<u64> {
+    Some(
+        usage["input_tokens"]
+            .as_u64()?
+            .saturating_add(
+                usage["cache_read_input_tokens"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            )
+            .saturating_add(
+                usage["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            ),
+    )
+}
+
+pub(crate) fn claude_turn(result: &Value, last_input: Option<(&str, u64)>) -> ProviderUsage {
     let usage = &result["usage"];
+    let input_tokens = claude_input_tokens(usage);
+    let output_tokens = usage["output_tokens"].as_u64();
     let turn = TurnUsage {
-        input_tokens: usage["input_tokens"].as_u64().map(|input| {
-            input
-                .saturating_add(
-                    usage["cache_read_input_tokens"]
-                        .as_u64()
-                        .unwrap_or_default(),
-                )
-                .saturating_add(
-                    usage["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or_default(),
-                )
-        }),
-        output_tokens: usage["output_tokens"].as_u64(),
-        total_tokens: None,
+        input_tokens,
+        output_tokens,
+        cached_read_tokens: usage["cache_read_input_tokens"].as_u64(),
+        cached_write_tokens: usage["cache_creation_input_tokens"].as_u64(),
+        thinking_tokens: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
+        total_tokens: input_tokens
+            .zip(output_tokens)
+            .map(|(input, output)| input.saturating_add(output)),
         cost_usd: if let Some(models) = result["model_usage_since_last_result"].as_object() {
             models
                 .values()
@@ -213,8 +278,35 @@ pub(crate) fn claude_turn(result: &Value) -> ProviderUsage {
             result["total_cost_usd"].as_f64()
         },
     };
+    let context = result["modelUsage"].as_object().and_then(|models| {
+        let matched_model = last_input.and_then(|(model, _)| {
+            models.get(model).or_else(|| {
+                models.iter().find_map(|(name, usage)| {
+                    let canonical = usage["canonicalModel"].as_str().unwrap_or(name);
+                    (model == canonical
+                        || model.strip_prefix(canonical).is_some_and(|suffix| {
+                            suffix.len() == 9
+                                && suffix.starts_with('-')
+                                && suffix[1..].bytes().all(|byte| byte.is_ascii_digit())
+                        }))
+                    .then_some(usage)
+                })
+            })
+        });
+        let model = matched_model.or_else(|| {
+            (models.len() == 1)
+                .then(|| models.values().next())
+                .flatten()
+        })?;
+        Some(ContextUsage {
+            capacity_tokens: model["contextWindow"].as_u64()?,
+            used_tokens: matched_model.and(last_input).map(|(_, tokens)| tokens),
+            estimated: true,
+        })
+    });
     ProviderUsage {
         turn: (turn != TurnUsage::default()).then_some(turn),
+        context,
         ..Default::default()
     }
 }
@@ -231,6 +323,7 @@ pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
         context: update["size"].as_u64().map(|capacity_tokens| ContextUsage {
             used_tokens: update["used"].as_u64(),
             capacity_tokens,
+            estimated: false,
         }),
         ..Default::default()
     }
@@ -238,8 +331,13 @@ pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
 
 pub(crate) fn antigravity_turn(usage: &Value) -> ProviderUsage {
     let turn = TurnUsage {
-        input_tokens: usage["inputTokens"].as_u64(),
+        input_tokens: usage["inputTokens"].as_u64().map(|tokens| {
+            tokens.saturating_add(usage["cachedReadTokens"].as_u64().unwrap_or_default())
+        }),
         output_tokens: usage["outputTokens"].as_u64(),
+        cached_read_tokens: usage["cachedReadTokens"].as_u64(),
+        cached_write_tokens: usage["cachedWriteTokens"].as_u64(),
+        thinking_tokens: usage["thoughtTokens"].as_u64(),
         total_tokens: usage["totalTokens"].as_u64(),
         cost_usd: None,
     };
@@ -305,7 +403,10 @@ mod tests {
         let result = messages(fixture)
             .find(|frame| frame["type"] == "result")
             .unwrap();
-        usage.merge(claude_turn(&result));
+        usage.merge(claude_turn(
+            &result,
+            Some(("claude-haiku-4-5-20251001", 28_816)),
+        ));
         assert_eq!(usage.plan.as_deref(), Some("Claude Team"));
         let windows = usage.windows.unwrap();
         assert_eq!(windows[0].used_percent, Some(53.0));
@@ -314,6 +415,14 @@ mod tests {
         let turn = usage.turn.unwrap();
         assert_eq!(turn.input_tokens, Some(56_872));
         assert_eq!(turn.output_tokens, Some(798));
+        assert_eq!(turn.total_tokens, Some(57_670));
+        assert_eq!(turn.cached_read_tokens, Some(44_658));
+        assert_eq!(turn.cached_write_tokens, Some(12_196));
+        assert_eq!(turn.thinking_tokens, Some(401));
+        let context = usage.context.unwrap();
+        assert_eq!(context.used_tokens, Some(28_816));
+        assert_eq!(context.capacity_tokens, 200_000);
+        assert!(context.estimated);
         assert_eq!(turn.cost_usd, Some(0.0328658));
     }
 
@@ -346,8 +455,13 @@ mod tests {
             .unwrap();
         usage.merge(antigravity_turn(&result["result"]["usage"]));
         assert_eq!(usage.plan.as_deref(), Some("Google AI Pro"));
-        assert_eq!(usage.context.unwrap().capacity_tokens, 1_048_576);
-        assert_eq!(usage.turn.unwrap().total_tokens, Some(32_033));
+        let context = usage.context.unwrap();
+        assert_eq!(context.capacity_tokens, 1_048_576);
+        assert!(!context.estimated);
+        let turn = usage.turn.unwrap();
+        assert_eq!(turn.total_tokens, Some(32_033));
+        assert_eq!(turn.cached_read_tokens, Some(23_965));
+        assert_eq!(turn.thinking_tokens, Some(1_031));
         assert_eq!(usage.windows, None);
     }
 }

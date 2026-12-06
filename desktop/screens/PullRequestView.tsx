@@ -13,6 +13,7 @@ import {
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
+import { applyContextUpdate } from "./providerUsage";
 import {
   Button,
   DiffView,
@@ -513,6 +514,10 @@ export function PullRequestView(props: {
         afterSeq,
         (event: EventEnvelopeDto) => {
           if (disposed || gen !== convGen || selectedPrId() !== prId) return;
+          if (event.kind === "attempt_context_updated") {
+            convSnapshot.update((snapshot) => applyContextUpdate(snapshot, event.payloadJson));
+            return;
+          }
           if (event.kind === "assistant_delta") {
             try {
               const payload = JSON.parse(event.payloadJson) as { delta?: string };
@@ -536,11 +541,14 @@ export function PullRequestView(props: {
           if (
             event.kind === "timeline_item_created"
             || event.kind === "attempt_status_changed"
+            || event.kind === "attempt_started"
+            || event.kind === "attempt_acknowledged"
+            || event.kind === "attempt_settled"
             || event.kind === "runtime_request_created"
             || event.kind === "runtime_request_resolved"
             || event.kind === "work_request_status_changed"
           ) {
-            if (event.kind === "attempt_status_changed") {
+            if (event.kind === "attempt_status_changed" || event.kind === "attempt_settled") {
               convStreamingText.set("");
               convToolActivity.set("");
               void refreshDrafts(wsId, prId);
