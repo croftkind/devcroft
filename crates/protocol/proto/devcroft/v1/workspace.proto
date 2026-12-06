@@ -277,6 +277,19 @@ message GetTaskDiffResponse {
   repeated RepoDiff repos = 3;
 }
 
+message DiscardTaskChangesRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string workspace_repo_id = 3;
+  string file_path = 4;
+  string old_path = 5;
+  string hunk_patch = 6;
+}
+
+message DiscardTaskChangesResponse {
+  bool reverted = 1;
+}
+
 message WorkspaceChatRepoRef {
   string workspace_repo_id = 1;
   string repo_name = 2;
@@ -321,5 +334,6 @@ service WorkspaceService {
   rpc DeleteTask(CleanupTaskRequest) returns (CleanupTaskResponse);
   rpc CancelTaskCleanup(GetTaskRequest) returns (Task);
   rpc GetTaskDiff(GetTaskDiffRequest) returns (GetTaskDiffResponse);
+  rpc DiscardTaskChanges(DiscardTaskChangesRequest) returns (DiscardTaskChangesResponse);
   rpc GetWorkspaceChatDrift(GetWorkspaceChatDriftRequest) returns (GetWorkspaceChatDriftResponse);
 }

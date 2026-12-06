@@ -1,7 +1,7 @@
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
     CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
-    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
+    DiscardTaskChangesRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
     GetWorkspaceChatDriftResponse, GetWorkspaceRequest, ListWorkspacesRequest,
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
@@ -633,6 +633,34 @@ impl WorkspaceHost {
         })
         .await?;
         Ok(task_diff_dto(resp))
+    }
+
+    /// Reverts uncommitted changes for a single file or unified diff hunk in a task repo.
+    pub async fn discard_task_changes(
+        workspace_id: String,
+        task_id: String,
+        workspace_repo_id: String,
+        file_path: String,
+        old_path: String,
+        hunk_patch: String,
+    ) -> Result<bool, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .discard_task_changes(DiscardTaskChangesRequest {
+                    workspace_id,
+                    task_id,
+                    workspace_repo_id,
+                    file_path,
+                    old_path,
+                    hunk_patch,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.reverted)
     }
 
     /// Reports live workspace repository drift relative to a workspace chat's discussed commit refs.

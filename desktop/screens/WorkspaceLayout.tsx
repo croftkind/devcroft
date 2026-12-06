@@ -843,11 +843,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const profileInstances = activeProfile()?.providerInstances ?? [];
     const saved = modelSelections()[convId];
     if (saved) {
-      return reconcileSelectionForInstances(
-        profileInstances,
-        saved,
-        snap.summary.providerInstanceId || undefined,
-      );
+      return reconcileSelectionForInstances(profileInstances, saved);
     }
     const wsRules = parseRoutingRules(activeWorkspace()?.routingRulesJson ?? "");
     const lastReq = snap.workRequests[snap.workRequests.length - 1];
@@ -1843,7 +1839,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const enqueueMessage = async (wsId: string, snap: ConversationSnapshotDto, text: string, sel: ThreadModelSelection) => {
     const convId = snap.summary.conversationId;
-    const providerId = snap.summary.providerInstanceId || sel.providerInstanceId;
+    const providerId = sel.providerInstanceId || snap.summary.providerInstanceId;
     const effort = effortToWire(sel.effort);
     const inst = (activeProfile()?.providerInstances ?? []).find((p) => p.providerInstanceId === providerId);
     const execOpts = executionOptionsByConv()[convId] ?? defaultExecutionOptionsForInstance(inst);

@@ -3078,7 +3078,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
 {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let (profile_id, scripted_pi, codex_pi) = create_scripted_and_codex_profile(&harness, "Work");
+    let (profile_id, scripted_pi, _codex_pi) = create_scripted_and_codex_profile(&harness, "Work");
     let ws = harness
         .workspaces
         .create(CreateWorkspaceRequest {
@@ -3239,15 +3239,15 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             .any(|i| i.source_kind == "runtime_request" && i.source_id == rr.runtime_request_id)
     );
 
-    // Pre-Milestone-5 guard: switching provider_instance_id on an already-pinned conversation fails.
-    let cross_err = harness
+    // Unknown provider_instance_id is rejected even on an existing conversation.
+    let unknown_provider_err = harness
         .threads
         .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-cross-provider".to_owned(),
+            command_id: "cmd-unknown-provider".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             conversation_id: main_conv.clone(),
-            provider_instance_id: codex_pi,
+            provider_instance_id: "pi-does-not-exist".to_owned(),
             model: String::new(),
             effort: String::new(),
             options_json: "{}".to_owned(),
@@ -3258,7 +3258,10 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         })
         .await
         .unwrap_err();
-    assert!(matches!(cross_err, HostError::FailedPrecondition(_)));
+    assert!(matches!(
+        unknown_provider_err,
+        HostError::InvalidArgument(_)
+    ));
 
     // ArchiveTask is blocked while Turn 1 holds locks.
     assert!(matches!(

@@ -34,7 +34,7 @@ import {
 import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, parseMessageAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
 import { buildSafeNotificationContent } from "./screens/notificationCenter";
 import { renderWikiLinks, wikiLinkTarget } from "./screens/wikiLinks";
-import { parseUnifiedPatch } from "./screens/hostUtils";
+import { extractHunkPatch, parseUnifiedPatch } from "./screens/hostUtils";
 import {
   ensureModelsLoadedForConfig,
   getCachedModelsForConfig,
@@ -1580,7 +1580,7 @@ test("connects to host, renders task main with fixed provider pill, approval car
   await app.waitFor("Add rate limiting");
   await app.waitFor("Run cargo test in api");
   await app.waitFor("Waiting for your approval or answer…");
-  expect(app.shows("label:Fixed thread provider: Codex Work")).toBe(true);
+  expect(app.shows("Codex Work ·")).toBe(true);
 
   await app.press("label:Allow request");
   await app.waitFor("label:Cancel active run");
@@ -3482,7 +3482,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(queued?.args[4]).toBe("pi-antigravity-1");
   expect(queued?.args[5]).toBe("gemini-4-carbon");
   expect(queued?.args[6]).toBe("low");
-  await app.waitFor("label:Fixed thread provider: Antigravity Personal");
+  await app.waitFor("Antigravity Personal ·");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
   await app.waitFor("label:Reasoning effort: Fixed");
@@ -6289,4 +6289,71 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("label:Search in files query");
   await app.type("label:Search in files query", "check_rate_limit");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ContentHost.searchFiles"));
+});
+
+test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strips rename headers", () => {
+  const pureRename = parseUnifiedPatch({
+    workspaceRepoId: "r-1",
+    repoName: "api",
+    baseOid: "abc",
+    headOid: "def",
+    linesAdded: 0,
+    linesDeleted: 0,
+    dirty: true,
+    unifiedPatch: [
+      "diff --git a/old.txt b/new.txt",
+      "similarity index 100%",
+      "rename from old.txt",
+      "rename to new.txt",
+    ].join("\n"),
+  });
+  expect(pureRename.length).toBe(1);
+  expect(pureRename[0].path).toBe("new.txt");
+  expect(pureRename[0].oldPath).toBe("old.txt");
+
+  const editedRenamePatch = [
+    "diff --git a/old.txt b/new.txt",
+    "similarity index 80%",
+    "rename from old.txt",
+    "rename to new.txt",
+    "--- a/old.txt",
+    "+++ b/new.txt",
+    "@@ -1,3 +1,3 @@",
+    "-a",
+    "+a2",
+    " b",
+    " c",
+  ].join("\n");
+  const hunk = extractHunkPatch(editedRenamePatch, 0, 1, 1)!;
+  expect(hunk.includes("rename from")).toBe(false);
+  expect(hunk.includes("rename to")).toBe(false);
+  expect(hunk.includes("--- a/new.txt")).toBe(true);
+  expect(hunk.includes("+++ b/new.txt")).toBe(true);
+
+  // Trailing/leading spaces in unquoted Git diff headers and renames must be preserved verbatim.
+  const spacedFiles = parseUnifiedPatch({
+    workspaceRepoId: "r-1",
+    repoName: "api",
+    baseOid: "abc",
+    headOid: "def",
+    linesAdded: 1,
+    linesDeleted: 0,
+    dirty: true,
+    unifiedPatch: [
+      "diff --git a/notes.txt  b/notes.txt ",
+      "--- a/notes.txt \t",
+      "+++ b/notes.txt \t",
+      "@@ -1 +1,2 @@",
+      " hi",
+      "+there",
+      "diff --git a/ old.txt b/new.txt ",
+      "similarity index 100%",
+      "rename from  old.txt",
+      "rename to new.txt ",
+    ].join("\n"),
+  });
+  expect(spacedFiles.length).toBe(2);
+  expect(spacedFiles[0].path).toBe("notes.txt ");
+  expect(spacedFiles[1].oldPath).toBe(" old.txt");
+  expect(spacedFiles[1].path).toBe("new.txt ");
 });

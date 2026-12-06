@@ -238,7 +238,7 @@ export function CreateChildThreadDialog(props: {
             <View class="flex-row items-center justify-between gap-2">
               <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-[12px] text-[#c4c4d0]">Provider &amp; Model</Text>
-                <Text class="text-[10.5px] text-[#7c7c8a]">Fixed per thread · pick any profile provider</Text>
+                <Text class="text-[10.5px] text-[#7c7c8a]">Pick any profile provider · switchable mid-thread</Text>
               </View>
               <View class="shrink-0 flex-row items-center gap-1">
                 <WorkspaceModelPicker

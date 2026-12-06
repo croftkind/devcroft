@@ -55,7 +55,7 @@ export function AgentModelSelector(props: {
         <View class="flex-row items-center gap-1.5">
           <Text class="text-[12px] font-medium text-[#d2d2dc]">Agent &amp; Model</Text>
           <Text class="text-[11px] text-[#5b5b67]">·</Text>
-          <Text class="text-[11px] text-[#7c7c8a]">Fixed per thread</Text>
+          <Text class="text-[11px] text-[#7c7c8a]">Switchable mid-thread</Text>
         </View>
         <View class="flex-row items-center gap-1.5">
           <StatusDot color={selectedProvider().color} />

@@ -553,6 +553,58 @@ message SubmitPrReviewResponse {
   bool deduplicated = 3;
 }
 
+message ReplyToPrCommentRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+  string thread_id = 3;
+  string comment_id = 4;
+  string body = 5;
+}
+
+message ReplyToPrCommentResponse {
+  PrGitHubComment comment = 1;
+}
+
+message SetPrThreadResolvedRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+  string thread_id = 3;
+  bool resolved = 4;
+}
+
+message SetPrThreadResolvedResponse {
+  string thread_id = 1;
+  bool resolved = 2;
+}
+
+message CreatePullRequestRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string workspace_repo_id = 3;
+  string title = 4;
+  string body = 5;
+  string base_ref = 6;
+  bool draft = 7;
+}
+
+message MergePullRequestRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+  string method = 3;
+  bool delete_branch = 4;
+}
+
+message RerunPrChecksRequest {
+  string workspace_id = 1;
+  string pull_request_id = 2;
+  bool failed_only = 3;
+}
+
+message RerunPrChecksResponse {
+  uint32 rerun_count = 1;
+  PullRequestRecord pull_request = 2;
+}
+
 service WorkspaceContentService {
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
@@ -588,4 +640,9 @@ service WorkspaceContentService {
   rpc DiscardPrDraftComment(DiscardPrDraftCommentRequest) returns (PrDraftCommentRecord);
   rpc MaterializePrCheckout(MaterializePrCheckoutRequest) returns (MaterializePrCheckoutResponse);
   rpc SubmitPrReview(SubmitPrReviewRequest) returns (SubmitPrReviewResponse);
+  rpc ReplyToPrComment(ReplyToPrCommentRequest) returns (ReplyToPrCommentResponse);
+  rpc SetPrThreadResolved(SetPrThreadResolvedRequest) returns (SetPrThreadResolvedResponse);
+  rpc CreatePullRequest(CreatePullRequestRequest) returns (PullRequestRecord);
+  rpc MergePullRequest(MergePullRequestRequest) returns (PullRequestRecord);
+  rpc RerunPrChecks(RerunPrChecksRequest) returns (RerunPrChecksResponse);
 }

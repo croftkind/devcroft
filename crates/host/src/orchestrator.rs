@@ -868,8 +868,9 @@ impl Orchestrator {
                         Vec::new()
                     };
 
-                    // Pre-Milestone-5 provider scope: pin `provider_instance_id` on first turn,
-                    // reject cross-provider switches on existing conversations.
+                    // Resolve the provider instance for this turn: an explicit request switches
+                    // providers in-place (with context handoff on the new session); otherwise
+                    // stay on the conversation's current provider.
                     let conv_kind_ctx = db_kind_to_context(&conv_kind);
                     let first_repo = normalized_target_repos.first().map(String::as_str);
                     let routing_ov = routing_defaults.resolve_for(conv_kind_ctx, first_repo);
@@ -1009,6 +1010,63 @@ impl Orchestrator {
                         ],
                     )?;
 
+                    let mut evts = Vec::new();
+                    let previous_pi_id = pinned_pi_id.trim();
+                    if !previous_pi_id.is_empty()
+                        && previous_pi_id != resolved_instance.provider_instance_id
+                    {
+                        let old_label = profile
+                            .provider_instances
+                            .iter()
+                            .find(|pi| pi.provider_instance_id == previous_pi_id)
+                            .map(|pi| pi.display_name.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(previous_pi_id);
+                        let new_label = if resolved_instance.display_name.trim().is_empty() {
+                            resolved_instance.provider_instance_id.as_str()
+                        } else {
+                            resolved_instance.display_name.as_str()
+                        };
+                        let switch_item_id = format!("item-{}", Uuid::new_v4());
+                        let switch_seq: i64 = tx.query_row(
+                            "SELECT COALESCE(MAX(item_seq), 0) + 1
+                             FROM timeline_items
+                             WHERE conversation_id = ?1",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )?;
+                        tx.execute(
+                            "INSERT INTO timeline_items (
+                                 item_id, conversation_id, item_seq, role, kind, content,
+                                 anchors_json, attempt_id, metadata_json, created_at_ms
+                             ) VALUES (?1, ?2, ?3, 'system', 'provider_switched', ?4, '[]', NULL, ?5, ?6)",
+                            params![
+                                switch_item_id,
+                                conversation_id,
+                                switch_seq,
+                                format!("Switched provider from {old_label} to {new_label}"),
+                                json!({
+                                    "from_provider_instance_id": previous_pi_id,
+                                    "to_provider_instance_id": resolved_instance.provider_instance_id,
+                                })
+                                .to_string(),
+                                now
+                            ],
+                        )?;
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("conversation:{conversation_id}"),
+                            "timeline_item_added",
+                            &json!({
+                                "conversation_id": conversation_id,
+                                "item_id": switch_item_id,
+                                "item_seq": switch_seq,
+                                "role": "system",
+                                "kind": "provider_switched",
+                            }),
+                        )?);
+                    }
+
                     let next_item_seq: i64 = tx.query_row(
                         "SELECT COALESCE(MAX(item_seq), 0) + 1
                          FROM timeline_items
@@ -1033,7 +1091,6 @@ impl Orchestrator {
                         ],
                     )?;
 
-                    let mut evts = Vec::new();
                     evts.push(append_stream_event(
                         tx,
                         &format!("conversation:{conversation_id}"),
@@ -9388,7 +9445,7 @@ fn load_session_and_handoff(
          ORDER BY ti.item_seq DESC
          LIMIT ?3",
     )?;
-    let mut raw_items: Vec<(String, String)> = items_stmt
+    let raw_items: Vec<(String, String)> = items_stmt
         .query_map(
             params![
                 conversation_id,
@@ -9403,22 +9460,55 @@ fn load_session_and_handoff(
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    raw_items.reverse();
 
-    if raw_items.is_empty() {
-        return Ok((matched, None));
+    let handoff = format_handoff_from_newest(raw_items, MAX_HANDOFF_CHARS);
+    Ok((matched, handoff))
+}
+
+pub(crate) fn format_handoff_from_newest(
+    items_newest_first: Vec<(String, String)>,
+    max_bytes: usize,
+) -> Option<String> {
+    if items_newest_first.is_empty() || max_bytes == 0 {
+        return None;
     }
+    const TRUNC_SUFFIX: &str = "…[truncated]\n";
+    let mut selected: Vec<String> = Vec::new();
+    let mut used = 0usize;
 
-    let mut handoff = String::new();
-    for (role, content) in raw_items {
-        let entry = format!("[{role}]: {}\n", content.trim());
-        if handoff.len() + entry.len() > MAX_HANDOFF_CHARS {
+    for (role, content) in items_newest_first {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let entry = format!("[{role}]: {trimmed}\n");
+        let remaining = max_bytes.saturating_sub(used);
+        if remaining == 0 {
             break;
         }
-        handoff.push_str(&entry);
+        if entry.len() <= remaining {
+            used += entry.len();
+            selected.push(entry);
+        } else if remaining >= 64 || selected.is_empty() {
+            let prefix_budget = remaining.saturating_sub(TRUNC_SUFFIX.len());
+            let mut cut = prefix_budget.min(entry.len());
+            while cut > 0 && !entry.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let truncated = format!("{}{TRUNC_SUFFIX}", &entry[..cut]);
+            selected.push(truncated);
+            break;
+        } else {
+            break;
+        }
     }
-    let handoff = (!handoff.trim().is_empty()).then_some(handoff);
-    Ok((matched, handoff))
+
+    if selected.is_empty() {
+        return None;
+    }
+    selected.reverse();
+    let handoff = selected.concat();
+    (!handoff.trim().is_empty()).then_some(handoff)
 }
 
 fn upsert_native_session_in_tx(
@@ -9537,24 +9627,6 @@ pub(crate) fn resolve_conversation_provider_instance<'a>(
     let pinned = pinned_pi_id.trim();
     let requested = requested_pi_id.trim();
 
-    if !pinned.is_empty() {
-        if !requested.is_empty() && requested != pinned {
-            return Err(HostError::FailedPrecondition(format!(
-                "conversation is pinned to provider instance '{pinned}'; cross-provider switching is not enabled in Milestone 2"
-            )));
-        }
-        return profile
-            .provider_instances
-            .iter()
-            .find(|pi| pi.provider_instance_id == pinned)
-            .ok_or_else(|| {
-                HostError::FailedPrecondition(format!(
-                    "conversation's pinned provider instance '{pinned}' was not found in profile '{}'",
-                    profile.profile_id
-                ))
-            });
-    }
-
     if !requested.is_empty() {
         return profile
             .provider_instances
@@ -9563,6 +9635,19 @@ pub(crate) fn resolve_conversation_provider_instance<'a>(
             .ok_or_else(|| {
                 HostError::InvalidArgument(format!(
                     "provider_instance_id '{requested}' does not belong to workspace profile '{}'",
+                    profile.profile_id
+                ))
+            });
+    }
+
+    if !pinned.is_empty() {
+        return profile
+            .provider_instances
+            .iter()
+            .find(|pi| pi.provider_instance_id == pinned)
+            .ok_or_else(|| {
+                HostError::FailedPrecondition(format!(
+                    "conversation's pinned provider instance '{pinned}' was not found in profile '{}'",
                     profile.profile_id
                 ))
             });
@@ -11140,5 +11225,79 @@ mod role_resolution_tests {
         assert_eq!(cross_unbound.instance.provider_instance_id, "pi-codex");
         assert_eq!(cross_unbound.model, "gpt-5.3-codex");
         assert_eq!(cross_unbound.effort, "medium");
+    }
+
+    #[test]
+    fn resolve_conversation_provider_instance_allows_mid_thread_switching() {
+        let profile = sample_profile();
+        let empty_routing = RoutingOverride::default();
+
+        // Explicit request switches away from pinned provider.
+        let switched = resolve_conversation_provider_instance(
+            &profile,
+            "pi-claude",
+            "pi-codex",
+            &empty_routing,
+        )
+        .expect("switch to pi-codex");
+        assert_eq!(switched.provider_instance_id, "pi-codex");
+
+        // Empty request stays on pinned provider.
+        let stayed =
+            resolve_conversation_provider_instance(&profile, "pi-claude", "", &empty_routing)
+                .expect("stay on pi-claude");
+        assert_eq!(stayed.provider_instance_id, "pi-claude");
+
+        // Unknown provider is rejected with InvalidArgument.
+        let err = resolve_conversation_provider_instance(
+            &profile,
+            "pi-claude",
+            "pi-unknown",
+            &empty_routing,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn format_handoff_from_newest_preserves_recent_decision_after_oversized_answer() {
+        let huge_answer = "x".repeat(12_000);
+        // Newest-first order: user decision came AFTER the >8 KiB assistant answer.
+        let items_newest_first = vec![
+            ("user".to_owned(), "Let's ship option B.".to_owned()),
+            ("assistant".to_owned(), huge_answer.clone()),
+            ("user".to_owned(), "Initial question".to_owned()),
+        ];
+        let handoff =
+            super::format_handoff_from_newest(items_newest_first, 8 * 1024).expect("non-empty");
+        assert!(
+            handoff.len() <= 8 * 1024,
+            "handoff length {} exceeded budget",
+            handoff.len()
+        );
+        assert!(
+            handoff.contains("[user]: Let's ship option B."),
+            "newest user decision must be preserved in full"
+        );
+        assert!(
+            handoff.contains("…[truncated]"),
+            "oversized assistant answer should be safely truncated"
+        );
+        // Chronological order: assistant answer appears before the newer user decision.
+        let ans_pos = handoff.find("[assistant]:").expect("assistant entry");
+        let dec_pos = handoff
+            .find("[user]: Let's ship option B.")
+            .expect("user decision");
+        assert!(ans_pos < dec_pos);
+
+        // Even a single >8 KiB item as the only history yields a non-empty truncated handoff.
+        let single = super::format_handoff_from_newest(
+            vec![("assistant".to_owned(), huge_answer)],
+            8 * 1024,
+        )
+        .expect("non-empty truncated single item");
+        assert!(single.len() <= 8 * 1024);
+        assert!(single.starts_with("[assistant]: "));
+        assert!(single.ends_with("…[truncated]\n"));
     }
 }

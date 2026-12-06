@@ -1018,8 +1018,13 @@ export function WorkspaceConversation(props: {
     return `${conversationId()}:${attempt?.attemptId ?? ""}:${attempt?.status ?? ""}`;
   });
   const composerProvider = computed(() => {
-    const id = props.snapshot.summary.providerInstanceId || props.selection.providerInstanceId;
+    const id = props.selection.providerInstanceId || props.snapshot.summary.providerInstanceId;
     return props.instances.find((instance) => instance.providerInstanceId === id);
+  });
+  const isSwitchingProvider = computed(() => {
+    const current = props.snapshot.summary.providerInstanceId;
+    const next = props.selection.providerInstanceId;
+    return !!current && !!next && current !== next;
   });
   const requestById = computed(() => new Map((props.snapshot?.workRequests ?? []).map((r) => [r.requestId, r])));
   const isNetworkLockedOn = computed(() =>
@@ -1954,11 +1959,15 @@ export function WorkspaceConversation(props: {
               />
             </View>
             <View class="ml-auto min-w-0 max-w-full flex-row items-center gap-1.5">
+              {isSwitchingProvider() && (
+                <View class="shrink-0 rounded-md border border-[#4c3c1c] bg-[#211a0e] px-1.5 py-0.5">
+                  <Text class="text-[10.5px] text-[#e6ba63]">Handoff</Text>
+                </View>
+              )}
               <WorkspaceModelPicker
                 instances={props.instances}
                 compact={props.sidePane}
                 value={props.selection}
-                fixedProviderInstanceId={props.snapshot.summary.providerInstanceId || undefined}
                 onChange={props.onSelectionChange}
               />
               <Button

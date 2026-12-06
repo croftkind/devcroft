@@ -157,9 +157,11 @@ export function GeneralChatsView(props: {
       const instances = profile?.providerInstances ?? [];
       const curSel = untracked(selection);
       const validSel = instances.some((i) => i.providerInstanceId === curSel.providerInstanceId);
+      const prevConvId = untracked(activeSnapshot)?.summary.conversationId ?? "";
+      const switchingConv = prevConvId !== snap.summary.conversationId;
       batch(() => {
         activeSnapshot.set(snap);
-        if (!validSel || (snap.summary.providerInstanceId && curSel.providerInstanceId !== snap.summary.providerInstanceId)) {
+        if (!validSel || (switchingConv && snap.summary.providerInstanceId && curSel.providerInstanceId !== snap.summary.providerInstanceId)) {
           selection.set(defaultSelectionForProfile(instances, snap.summary.providerInstanceId));
         }
         const st = snap.summary.activeAttemptStatus;

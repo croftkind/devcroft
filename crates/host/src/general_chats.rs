@@ -392,11 +392,13 @@ fn load_general_session_and_handoff(
     conversation_id: &str,
     provider_instance_id: &str,
     cwd: &Path,
+    current_request_id: &str,
 ) -> Result<(Option<NativeSessionRecord>, Option<String>), HostError> {
     let mut stmt = conn.prepare(
         "SELECT native_session_id, conversation_id, provider_instance_id, cwd, native_ref, coverage_item_seq
          FROM general_native_sessions
-         WHERE conversation_id = ?1 AND provider_instance_id = ?2",
+         WHERE conversation_id = ?1 AND provider_instance_id = ?2
+         ORDER BY updated_at_ms ASC, rowid ASC",
     )?;
     let candidates: Vec<NativeSessionRecord> = stmt
         .query_map(params![conversation_id, provider_instance_id], |row| {
@@ -410,44 +412,52 @@ fn load_general_session_and_handoff(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let matched = match_native_session(&candidates, conversation_id, provider_instance_id, cwd);
-    let coverage_seq = matched.as_ref().map(|s| s.coverage_item_seq).unwrap_or(0);
+    drop(stmt);
+
+    let latest_prior_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(ti.item_seq), 0)
+         FROM general_timeline_items ti
+         LEFT JOIN general_work_requests wr
+           ON ti.kind = 'user_message'
+          AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
+         WHERE ti.conversation_id = ?1
+           AND NOT (ti.kind = 'user_message'
+                    AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND COALESCE(wr.status, '') != 'queued'",
+        params![conversation_id, current_request_id],
+        |r| r.get(0),
+    )?;
+
+    let matched = match_native_session(&candidates, conversation_id, provider_instance_id, cwd)
+        .filter(|session| session.coverage_item_seq >= latest_prior_seq)
+        .cloned();
 
     let mut items_stmt = conn.prepare(
-        "SELECT role, kind, content
-         FROM general_timeline_items
-         WHERE conversation_id = ?1 AND item_seq > ?2
-           AND kind IN ('user_message', 'assistant_message')
-         ORDER BY item_seq DESC LIMIT ?3",
+        "SELECT ti.role, ti.kind, ti.content
+         FROM general_timeline_items ti
+         LEFT JOIN general_work_requests wr
+           ON ti.kind = 'user_message'
+          AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
+         WHERE ti.conversation_id = ?1
+           AND ti.kind IN ('user_message', 'assistant_message')
+           AND NOT (ti.kind = 'user_message'
+                    AND json_extract(ti.metadata_json, '$.request_id') = ?2)
+           AND COALESCE(wr.status, '') != 'queued'
+         ORDER BY ti.item_seq DESC LIMIT ?3",
     )?;
-    let mut rows: Vec<(String, String, String)> = items_stmt
+    let rows: Vec<(String, String)> = items_stmt
         .query_map(
-            params![conversation_id, coverage_seq, MAX_HANDOFF_ITEMS as i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            params![
+                conversation_id,
+                current_request_id,
+                MAX_HANDOFF_ITEMS as i64
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(2)?)),
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.reverse();
 
-    let mut lines = Vec::new();
-    let mut total_chars = 0usize;
-    for (role, _kind, content) in rows {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let entry = format!("{role}: {trimmed}");
-        if total_chars + entry.len() > MAX_HANDOFF_CHARS {
-            break;
-        }
-        total_chars += entry.len();
-        lines.push(entry);
-    }
-    let handoff = if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n\n"))
-    };
-    Ok((matched.cloned(), handoff))
+    let handoff = crate::orchestrator::format_handoff_from_newest(rows, MAX_HANDOFF_CHARS);
+    Ok((matched, handoff))
 }
 
 fn upsert_general_native_session_in_tx(
@@ -741,6 +751,38 @@ impl Orchestrator {
 
                     let now = now_ms();
                     let request_id = format!("req-{}", Uuid::new_v4());
+                    let mut out_events = Vec::new();
+                    let prev_pi = conv_pi_id.trim();
+                    if !prev_pi.is_empty() && prev_pi != resolved_pi_id {
+                        let old_label = profile
+                            .provider_instances
+                            .iter()
+                            .find(|pi| pi.provider_instance_id == prev_pi)
+                            .map(|pi| pi.display_name.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(prev_pi);
+                        let new_label = if instance.display_name.trim().is_empty() {
+                            resolved_pi_id.as_str()
+                        } else {
+                            instance.display_name.as_str()
+                        };
+                        let (_switch_id, _switch_seq, switch_evt) =
+                            append_general_timeline_item_in_tx(
+                                tx,
+                                &conversation_id,
+                                "system",
+                                "provider_switched",
+                                &format!("Switched provider from {old_label} to {new_label}"),
+                                "[]",
+                                None,
+                                &json!({
+                                    "from_provider_instance_id": prev_pi,
+                                    "to_provider_instance_id": resolved_pi_id,
+                                }),
+                                now,
+                            )?;
+                        out_events.push(switch_evt);
+                    }
                     let (user_item_id, _seq, item_evt) = append_general_timeline_item_in_tx(
                         tx,
                         &conversation_id,
@@ -752,6 +794,7 @@ impl Orchestrator {
                         &json!({ "request_id": request_id }),
                         now,
                     )?;
+                    out_events.push(item_evt);
 
                     if current_title.trim().is_empty()
                         || current_title.trim().eq_ignore_ascii_case("New general chat")
@@ -760,12 +803,17 @@ impl Orchestrator {
                         if !auto_title.is_empty() {
                             tx.execute(
                                 "UPDATE general_conversations
-                                 SET title = ?1, provider_instance_id = CASE WHEN provider_instance_id = '' THEN ?2 ELSE provider_instance_id END
+                                 SET title = ?1, provider_instance_id = ?2
                                  WHERE conversation_id = ?3",
                                 params![auto_title, resolved_pi_id, conversation_id],
                             )?;
+                        } else {
+                            tx.execute(
+                                "UPDATE general_conversations SET provider_instance_id = ?1 WHERE conversation_id = ?2",
+                                params![resolved_pi_id, conversation_id],
+                            )?;
                         }
-                    } else if conv_pi_id.trim().is_empty() {
+                    } else if conv_pi_id.trim() != resolved_pi_id {
                         tx.execute(
                             "UPDATE general_conversations SET provider_instance_id = ?1 WHERE conversation_id = ?2",
                             params![resolved_pi_id, conversation_id],
@@ -822,7 +870,8 @@ impl Orchestrator {
                         .to_string(),
                     )?;
 
-                    Ok(((request_id, user_item_id, new_rev, false), vec![item_evt, wr_evt]))
+                    out_events.push(wr_evt);
+                    Ok(((request_id, user_item_id, new_rev, false), out_events))
                 },
                 |(_, events)| {
                     for evt in events {
@@ -1033,8 +1082,13 @@ impl Orchestrator {
                     params![now, conversation_id],
                 )?;
 
-                let (resume_session, conversation_handoff) =
-                    load_general_session_and_handoff(tx, conversation_id, &pi_id, &cwd)?;
+                let (resume_session, conversation_handoff) = load_general_session_and_handoff(
+                    tx,
+                    conversation_id,
+                    &pi_id,
+                    &cwd,
+                    &request_id,
+                )?;
                 let attempt_record = load_general_attempt_record(tx, &attempt_id)?;
                 let evt = append_stream_event(
                     tx,

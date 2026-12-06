@@ -111,6 +111,7 @@ export type ParsedDiffFile = {
   folders: string[];
   name: string;
   path: string;
+  oldPath?: string;
   additions: number;
   deletions: number;
   baseOid: string;
@@ -148,11 +149,11 @@ function decodeUtf8Bytes(bytes: number[]): string {
 }
 
 function unquoteGitPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("\"") || !trimmed.endsWith("\"") || trimmed.length < 2) {
-    return trimmed;
+  // Never trim unquoted paths: filenames with leading/trailing spaces are valid.
+  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) {
+    return raw;
   }
-  const inner = trimmed.slice(1, -1);
+  const inner = raw.slice(1, -1);
   const bytes: number[] = [];
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
@@ -286,17 +287,27 @@ export function parseUnifiedPatch(repoDiff: RepoDiffDto): ParsedDiffFile[] {
     const chunk = chunks[idx];
     const chunkLines = chunk.split("\n");
     let path = "";
+    let oldPath = "";
     let hunkHeader = "";
     let additions = 0;
     let deletions = 0;
 
     for (const line of chunkLines) {
-      if (line.startsWith("+++ ")) {
+      if (line.startsWith("rename from ")) {
+        const fromPath = unquoteGitPath(line.slice("rename from ".length));
+        if (fromPath) oldPath = fromPath;
+      } else if (line.startsWith("rename to ")) {
+        const toPath = unquoteGitPath(line.slice("rename to ".length));
+        if (toPath) path = toPath;
+      } else if (line.startsWith("+++ ")) {
         const nextPath = parseHeaderPath(line, 4);
         if (nextPath) path = nextPath;
-      } else if (!path && line.startsWith("--- ")) {
+      } else if (line.startsWith("--- ")) {
         const prevPath = parseHeaderPath(line, 4);
-        if (prevPath) path = prevPath;
+        if (prevPath) {
+          if (!oldPath) oldPath = prevPath;
+          if (!path) path = prevPath;
+        }
       } else if (!path && line.startsWith("diff --git ")) {
         const gitPath = parseDiffGitLine(line);
         if (gitPath) path = gitPath;
@@ -321,6 +332,7 @@ export function parseUnifiedPatch(repoDiff: RepoDiffDto): ParsedDiffFile[] {
       folders,
       name,
       path,
+      oldPath: oldPath && oldPath !== path ? oldPath : undefined,
       additions,
       deletions,
       baseOid: repoDiff.baseOid,
@@ -331,6 +343,81 @@ export function parseUnifiedPatch(repoDiff: RepoDiffDto): ParsedDiffFile[] {
   }
 
   return parsed;
+}
+
+/**
+ * Extracts a standalone single-hunk unified patch (file header + matching `@@` hunk)
+ * suitable for `git apply -R`.
+ */
+export function extractHunkPatch(
+  filePatch: string,
+  hunkIndex: number,
+  oldStart?: number,
+  newStart?: number,
+): string | null {
+  const lines = filePatch.split("\n");
+  const headerLines: string[] = [];
+  const hunks: { oldStart: number; newStart: number; lines: string[] }[] = [];
+  let current: { oldStart: number; newStart: number; lines: string[] } | null = null;
+
+  for (const line of lines) {
+    if (line.startsWith("@@ ")) {
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      current = {
+        oldStart: m ? Number(m[1]) : 0,
+        newStart: m ? Number(m[2]) : 0,
+        lines: [line],
+      };
+      hunks.push(current);
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      headerLines.push(line);
+    }
+  }
+
+  if (hunks.length === 0) return null;
+  const matched =
+    (oldStart !== undefined && newStart !== undefined
+      ? hunks.find((h) => h.oldStart === oldStart && h.newStart === newStart)
+      : undefined) ?? hunks[hunkIndex];
+  if (!matched) return null;
+
+  // For renamed+edited files, strip rename headers and rewrite `---`/`+++` to the
+  // destination path so `git apply -R` reverses only this content hunk without undoing
+  // the rename itself.
+  const isRename = headerLines.some(
+    (l) => l.startsWith("rename from ") || l.startsWith("rename to "),
+  );
+  let effectiveHeaders = headerLines;
+  if (isRename) {
+    const plusLine = headerLines.find((l) => l.startsWith("+++ "));
+    const destSuffix = plusLine
+      ? plusLine.slice(4)
+      : (() => {
+          const renameTo = headerLines.find((l) => l.startsWith("rename to "));
+          return renameTo ? `b/${renameTo.slice("rename to ".length)}` : "";
+        })();
+    if (destSuffix && destSuffix !== "/dev/null") {
+      const aPath = destSuffix.startsWith("b/")
+        ? `a/${destSuffix.slice(2)}`
+        : destSuffix.startsWith("\"b/")
+          ? `"a/${destSuffix.slice(3)}`
+          : destSuffix;
+      effectiveHeaders = [
+        `diff --git ${aPath} ${destSuffix}`,
+        `--- ${aPath}`,
+        `+++ ${destSuffix}`,
+      ];
+    }
+  }
+
+  // Drop trailing empty line from split if any, then ensure single trailing newline.
+  const body = [...effectiveHeaders, ...matched.lines];
+  while (body.length > 0 && body[body.length - 1] === "") {
+    body.pop();
+  }
+  return `${body.join("\n")}\n`;
 }
 
 export type RepoClonePhase = "queued" | "cloning" | "completed" | "failed";

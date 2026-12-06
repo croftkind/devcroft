@@ -2801,9 +2801,504 @@ fn git_commit_tree(repo_path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn validate_repo_rel_path(rel_path: &str) -> Result<PathBuf> {
+    // Do NOT trim: filenames with leading or trailing spaces are valid on POSIX filesystems.
+    ensure!(!rel_path.is_empty(), "file_path is required");
+    ensure!(
+        !rel_path.contains('\0'),
+        "file_path must not contain NUL bytes"
+    );
+    let path = Path::new(rel_path);
+    ensure!(!path.is_absolute(), "file_path must be relative");
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(seg) => {
+                ensure!(seg != ".git", "cannot modify .git internals");
+                normalized.push(seg);
+            }
+            std::path::Component::CurDir => {}
+            _ => anyhow::bail!("file_path '{rel_path}' contains disallowed path components"),
+        }
+    }
+    ensure!(
+        !normalized.as_os_str().is_empty(),
+        "file_path must point to a file"
+    );
+    Ok(normalized)
+}
+
+fn ensure_parent_contained(repo_path: &Path, rel: &Path) -> Result<()> {
+    let canonical_root = fs::canonicalize(repo_path)
+        .with_context(|| format!("canonicalize repo root {}", repo_path.display()))?;
+    let mut cur = repo_path.to_path_buf();
+    if let Some(parent) = rel.parent() {
+        for comp in parent.components() {
+            cur.push(comp);
+            if let Ok(meta) = fs::symlink_metadata(&cur) {
+                ensure!(
+                    !meta.file_type().is_symlink(),
+                    "refusing to traverse symlink parent '{}'",
+                    cur.display()
+                );
+                let canon = fs::canonicalize(&cur)
+                    .with_context(|| format!("canonicalize parent {}", cur.display()))?;
+                ensure!(
+                    canon.starts_with(&canonical_root),
+                    "path '{}' escapes repository root",
+                    rel.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn git_head_object_type(repo_path: &Path, rel_path: &str) -> Option<String> {
+    let out = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["cat-file", "-t", &format!("HEAD:{rel_path}")])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn run_git_apply_stdin(
+    repo_path: &Path,
+    args: &[&str],
+    patch_bytes: &[u8],
+) -> Result<std::process::Output> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut child = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn git {:?} in {}", args, repo_path.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch_bytes)
+            .with_context(|| format!("write patch stdin to git in {}", repo_path.display()))?;
+    }
+    child
+        .wait_with_output()
+        .with_context(|| format!("wait for git {:?} in {}", args, repo_path.display()))
+}
+
+fn verify_patch_targets_only(
+    repo_path: &Path,
+    expected_rel_path: &str,
+    patch_bytes: &[u8],
+) -> Result<()> {
+    let out = run_git_apply_stdin(repo_path, &["apply", "--numstat", "-z", "-"], patch_bytes)?;
+    ensure!(
+        out.status.success(),
+        "invalid hunk patch: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut paths = Vec::new();
+    let raw = &out.stdout;
+    let mut i = 0usize;
+    while i < raw.len() {
+        let Some(tab1) = raw[i..].iter().position(|&b| b == b'\t') else {
+            break;
+        };
+        let after1 = i + tab1 + 1;
+        let Some(tab2) = raw[after1..].iter().position(|&b| b == b'\t') else {
+            break;
+        };
+        let path_start = after1 + tab2 + 1;
+        if path_start >= raw.len() {
+            break;
+        }
+        if raw[path_start] == 0 {
+            // Rename entry: `\0<old>\0<new>\0`
+            let old_start = path_start + 1;
+            let Some(old_end_rel) = raw[old_start..].iter().position(|&b| b == 0) else {
+                break;
+            };
+            let new_start = old_start + old_end_rel + 1;
+            let Some(new_end_rel) = raw[new_start..].iter().position(|&b| b == 0) else {
+                break;
+            };
+            paths.push(
+                String::from_utf8_lossy(&raw[old_start..old_start + old_end_rel]).into_owned(),
+            );
+            paths.push(
+                String::from_utf8_lossy(&raw[new_start..new_start + new_end_rel]).into_owned(),
+            );
+            i = new_start + new_end_rel + 1;
+        } else {
+            let Some(nul_rel) = raw[path_start..].iter().position(|&b| b == 0) else {
+                break;
+            };
+            paths
+                .push(String::from_utf8_lossy(&raw[path_start..path_start + nul_rel]).into_owned());
+            i = path_start + nul_rel + 1;
+        }
+    }
+    ensure!(
+        paths.len() == 1 && paths[0] == expected_rel_path,
+        "hunk patch targets {:?}, expected only '{expected_rel_path}'",
+        paths
+    );
+    Ok(())
+}
+
+fn parse_hunk_old_span(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let space = rest.find(' ')?;
+    let old_part = &rest[..space];
+    if let Some((start_s, count_s)) = old_part.split_once(',') {
+        Some((start_s.parse().ok()?, count_s.parse().ok()?))
+    } else {
+        Some((old_part.parse().ok()?, 1))
+    }
+}
+
+fn spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    let (a_start, a_count) = a;
+    let (b_start, b_count) = b;
+    let a_end = a_start + a_count.max(1);
+    let b_end = b_start + b_count.max(1);
+    a_start < b_end && b_start < a_end
+}
+
+fn build_overlapping_staged_u0_patch(
+    repo_path: &Path,
+    rel_str: &str,
+    hunk_patch: &str,
+) -> Result<Option<Vec<u8>>> {
+    let target_spans: Vec<(usize, usize)> =
+        hunk_patch.lines().filter_map(parse_hunk_old_span).collect();
+    if target_spans.is_empty() {
+        return Ok(None);
+    }
+    let diff_out = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-color",
+            "-U0",
+            "HEAD",
+            "--",
+            rel_str,
+        ])
+        .output()
+        .with_context(|| format!("git diff --cached -U0 for {rel_str}"))?;
+    if !diff_out.status.success() || diff_out.stdout.is_empty() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&diff_out.stdout);
+    let mut header_lines: Vec<&str> = Vec::new();
+    let mut hunks: Vec<((usize, usize), Vec<&str>)> = Vec::new();
+    let mut current: Option<((usize, usize), Vec<&str>)> = None;
+
+    for line in text.lines() {
+        if let Some(span) = parse_hunk_old_span(line) {
+            if let Some(prev) = current.take() {
+                hunks.push(prev);
+            }
+            current = Some((span, vec![line]));
+        } else if let Some((_, ref mut lines)) = current {
+            lines.push(line);
+        } else {
+            header_lines.push(line);
+        }
+    }
+    if let Some(prev) = current {
+        hunks.push(prev);
+    }
+
+    let mut matched_lines: Vec<&str> = Vec::new();
+    for (span, lines) in hunks {
+        if target_spans.iter().any(|&t| spans_overlap(t, span)) {
+            matched_lines.extend(lines);
+        }
+    }
+    if matched_lines.is_empty() {
+        return Ok(None);
+    }
+    let mut out = String::new();
+    for l in header_lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    for l in matched_lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    Ok(Some(out.into_bytes()))
+}
+
+pub fn discard_file_changes(
+    repo_path: &Path,
+    file_path: &str,
+    old_path: Option<&str>,
+) -> Result<()> {
+    // Validate ALL paths, containment, and non-directory targets before any mutation.
+    let rel = validate_repo_rel_path(file_path)?;
+    let rel_str = rel.to_string_lossy().to_string();
+    ensure_parent_contained(repo_path, &rel)?;
+
+    let validated_old = if let Some(old) = old_path.filter(|s| !s.is_empty()) {
+        let old_rel = validate_repo_rel_path(old)?;
+        ensure_parent_contained(repo_path, &old_rel)?;
+        let old_str = old_rel.to_string_lossy().to_string();
+        if old_str != rel_str {
+            let old_target = repo_path.join(&old_rel);
+            if let Ok(meta) = fs::symlink_metadata(&old_target) {
+                ensure!(
+                    !meta.is_dir() || meta.file_type().is_symlink(),
+                    "cannot discard directory target '{old_str}'"
+                );
+            }
+            if git_head_object_type(repo_path, &old_str).as_deref() == Some("tree") {
+                anyhow::bail!("cannot discard tracked directory target '{old_str}'");
+            }
+            Some(old_str)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let target = repo_path.join(&rel);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        ensure!(
+            !meta.is_dir() || meta.file_type().is_symlink(),
+            "cannot discard directory target '{rel_str}'"
+        );
+    }
+    let head_type = git_head_object_type(repo_path, &rel_str);
+    ensure!(
+        head_type.as_deref() != Some("tree"),
+        "cannot discard tracked directory target '{rel_str}'"
+    );
+    let in_head = head_type.is_some();
+
+    if in_head {
+        let output = Command::new("git")
+            .arg("--literal-pathspecs")
+            .arg("-C")
+            .arg(repo_path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["checkout", "HEAD", "--", &rel_str])
+            .output()
+            .with_context(|| format!("git checkout HEAD -- {rel_str}"))?;
+        ensure!(
+            output.status.success(),
+            "git checkout HEAD -- {rel_str} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    } else {
+        // Untracked or newly staged file: unstage if needed and remove from worktree.
+        let _ = Command::new("git")
+            .arg("--literal-pathspecs")
+            .arg("-C")
+            .arg(repo_path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "rm",
+                "--cached",
+                "--force",
+                "--ignore-unmatch",
+                "--",
+                &rel_str,
+            ])
+            .output();
+        if fs::symlink_metadata(&target).is_ok() {
+            fs::remove_file(&target)
+                .with_context(|| format!("remove untracked file {}", target.display()))?;
+        }
+    }
+
+    if let Some(old_str) = validated_old {
+        if git_head_object_type(repo_path, &old_str).as_deref() == Some("blob") {
+            let output = Command::new("git")
+                .arg("--literal-pathspecs")
+                .arg("-C")
+                .arg(repo_path)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["checkout", "HEAD", "--", &old_str])
+                .output()
+                .with_context(|| format!("git checkout HEAD -- {old_str}"))?;
+            ensure!(
+                output.status.success(),
+                "git checkout HEAD -- {old_str} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    Ok(())
+}
+
+pub fn discard_hunk_changes(repo_path: &Path, file_path: &str, hunk_patch: &str) -> Result<()> {
+    let rel = validate_repo_rel_path(file_path)?;
+    let rel_str = rel.to_string_lossy().to_string();
+    ensure_parent_contained(repo_path, &rel)?;
+    ensure!(!hunk_patch.trim().is_empty(), "hunk_patch is required");
+
+    let target = repo_path.join(&rel);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        ensure!(
+            !meta.is_dir() || meta.file_type().is_symlink(),
+            "cannot discard directory target '{rel_str}'"
+        );
+    }
+
+    let mut patch_bytes = hunk_patch.as_bytes().to_vec();
+    if !patch_bytes.ends_with(b"\n") {
+        patch_bytes.push(b'\n');
+    }
+
+    // Bind the patch strictly to the validated target path before checking or applying.
+    verify_patch_targets_only(repo_path, &rel_str, &patch_bytes)?;
+
+    // Precheck both worktree and index applicability BEFORE mutating anything.
+    let worktree_check = run_git_apply_stdin(
+        repo_path,
+        &["apply", "--check", "-R", "--whitespace=nowarn", "-"],
+        &patch_bytes,
+    )?;
+    let index_check = run_git_apply_stdin(
+        repo_path,
+        &[
+            "apply",
+            "--check",
+            "-R",
+            "--cached",
+            "--whitespace=nowarn",
+            "-",
+        ],
+        &patch_bytes,
+    )?;
+
+    let worktree_ok = worktree_check.status.success();
+    let index_ok = index_check.status.success();
+    ensure!(
+        worktree_ok || index_ok,
+        "git apply --check -R failed in {}: {}",
+        repo_path.display(),
+        String::from_utf8_lossy(&worktree_check.stderr)
+    );
+
+    if !worktree_ok && index_ok {
+        // Staged-only hunk (worktree already matches HEAD): reverse-apply to index only.
+        let cached_out = run_git_apply_stdin(
+            repo_path,
+            &["apply", "-R", "--cached", "--whitespace=nowarn", "-"],
+            &patch_bytes,
+        )?;
+        ensure!(
+            cached_out.status.success(),
+            "git apply -R --cached failed in {}: {}",
+            repo_path.display(),
+            String::from_utf8_lossy(&cached_out.stderr)
+        );
+        return Ok(());
+    }
+
+    // Worktree hunk applies cleanly. If the exact same hunk applies to the index, reverse
+    // it there too; otherwise check for overlapping staged edits (`HEAD -> index` vs
+    // `HEAD -> worktree`) and reverse only the overlapping `-U0` staged hunks.
+    let overlapping_staged = if index_ok {
+        None
+    } else {
+        build_overlapping_staged_u0_patch(repo_path, &rel_str, hunk_patch)?
+    };
+    if let Some(ref staged_patch) = overlapping_staged {
+        let check = run_git_apply_stdin(
+            repo_path,
+            &[
+                "apply",
+                "--check",
+                "-R",
+                "--cached",
+                "--unidiff-zero",
+                "--whitespace=nowarn",
+                "-",
+            ],
+            staged_patch,
+        )?;
+        ensure!(
+            check.status.success(),
+            "git apply --check -R --cached failed for overlapping staged hunk: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    if index_ok {
+        let cached_out = run_git_apply_stdin(
+            repo_path,
+            &["apply", "-R", "--cached", "--whitespace=nowarn", "-"],
+            &patch_bytes,
+        )?;
+        ensure!(
+            cached_out.status.success(),
+            "git apply -R --cached failed in {}: {}",
+            repo_path.display(),
+            String::from_utf8_lossy(&cached_out.stderr)
+        );
+    } else if let Some(ref staged_patch) = overlapping_staged {
+        let cached_out = run_git_apply_stdin(
+            repo_path,
+            &[
+                "apply",
+                "-R",
+                "--cached",
+                "--unidiff-zero",
+                "--whitespace=nowarn",
+                "-",
+            ],
+            staged_patch,
+        )?;
+        ensure!(
+            cached_out.status.success(),
+            "git apply -R --cached failed for overlapping staged hunk: {}",
+            String::from_utf8_lossy(&cached_out.stderr)
+        );
+    }
+
+    let output = run_git_apply_stdin(
+        repo_path,
+        &["apply", "-R", "--whitespace=nowarn", "-"],
+        &patch_bytes,
+    )?;
+    ensure!(
+        output.status.success(),
+        "git apply -R failed in {}: {}",
+        repo_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_numstat_z;
+    use super::{discard_file_changes, discard_hunk_changes, parse_numstat_z};
 
     #[test]
     fn parse_numstat_z_handles_normal_binary_and_renames() {
@@ -2815,5 +3310,358 @@ mod tests {
         // Path with a newline inside it (safe under `-z`)
         raw.extend_from_slice(b"7\t2\tweird\nfile.txt\0");
         assert_eq!(parse_numstat_z(&raw), (23, 6));
+    }
+
+    #[test]
+    fn discard_file_and_hunk_changes_work_for_modified_and_untracked_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-b", "main"]);
+        let original = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
+        std::fs::write(repo.join("notes.txt"), original).unwrap();
+        run_git(&["add", "notes.txt"]);
+        run_git(&["commit", "-m", "initial"]);
+
+        // Modify two separated lines so git produces two distinct hunks.
+        let modified = "line1-changed\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10-changed\n";
+        std::fs::write(repo.join("notes.txt"), modified).unwrap();
+
+        // Revert only the first hunk.
+        let hunk1 = "\
+diff --git a/notes.txt b/notes.txt
+--- a/notes.txt
++++ b/notes.txt
+@@ -1,4 +1,4 @@
+-line1
++line1-changed
+ line2
+ line3
+ line4
+";
+        discard_hunk_changes(repo, "notes.txt", hunk1).expect("discard hunk 1");
+        let after_hunk1 = std::fs::read_to_string(repo.join("notes.txt")).unwrap();
+        assert!(after_hunk1.starts_with("line1\n"));
+        assert!(after_hunk1.ends_with("line10-changed\n"));
+
+        // Revert entire modified file.
+        discard_file_changes(repo, "notes.txt", None).expect("discard whole file");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            original
+        );
+
+        // Create and revert an untracked file.
+        std::fs::write(repo.join("scratch.txt"), "temp\n").unwrap();
+        discard_file_changes(repo, "scratch.txt", None).expect("discard untracked");
+        assert!(!repo.join("scratch.txt").exists());
+    }
+
+    #[test]
+    fn discard_preserves_whitespace_and_literal_paths_and_rejects_symlinks_and_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let repo = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("notes.txt"), "real\n").unwrap();
+        std::fs::write(repo.join(" notes.txt"), "spaced\n").unwrap();
+        std::fs::write(repo.join("a[1].txt"), "bracket\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Modify both `notes.txt` and ` notes.txt`; discarding ` notes.txt` must not touch `notes.txt`.
+        std::fs::write(repo.join("notes.txt"), "real-edited\n").unwrap();
+        std::fs::write(repo.join(" notes.txt"), "spaced-edited\n").unwrap();
+        discard_file_changes(repo, " notes.txt", None).expect("discard leading-space file");
+        assert_eq!(
+            std::fs::read_to_string(repo.join(" notes.txt")).unwrap(),
+            "spaced\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            "real-edited\n"
+        );
+
+        // Literal pathspec: `a[1].txt` must be discarded literally.
+        std::fs::write(repo.join("a[1].txt"), "bracket-edited\n").unwrap();
+        discard_file_changes(repo, "a[1].txt", None).expect("discard bracket file");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a[1].txt")).unwrap(),
+            "bracket\n"
+        );
+
+        // Directory target must be rejected instead of recursively deleted.
+        std::fs::create_dir(repo.join("untracked-dir")).unwrap();
+        std::fs::write(repo.join("untracked-dir/keep.txt"), "keep\n").unwrap();
+        assert!(discard_file_changes(repo, "untracked-dir", None).is_err());
+        assert!(repo.join("untracked-dir/keep.txt").exists());
+
+        // Symlink parent pointing outside repo must be rejected.
+        std::fs::write(outside.path().join("victim.txt"), "safe\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), repo.join("escape")).unwrap();
+            assert!(discard_file_changes(repo, "escape/victim.txt", None).is_err());
+            assert!(outside.path().join("victim.txt").exists());
+        }
+
+        // Invalid `old_path` must fail BEFORE mutating `file_path`.
+        assert!(discard_file_changes(repo, "notes.txt", Some("../outside")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            "real-edited\n"
+        );
+    }
+
+    #[test]
+    fn discard_handles_pure_rename_and_preserves_index_on_hunk_discard_and_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let run_git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run_git(&["init", "-b", "main"]);
+        let original = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+        std::fs::write(repo.join("old.txt"), original).unwrap();
+        run_git(&["add", "old.txt"]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Pure rename: `git mv old.txt new.txt`, then discard with old_path="old.txt".
+        run_git(&["mv", "old.txt", "new.txt"]);
+        discard_file_changes(repo, "new.txt", Some("old.txt")).expect("discard pure rename");
+        assert!(repo.join("old.txt").exists());
+        assert!(!repo.join("new.txt").exists());
+        assert!(run_git(&["status", "--porcelain"]).trim().is_empty());
+
+        // Mixed staged + unstaged hunks: stage hunk 1, leave hunk 2 unstaged.
+        let stage1 = "l1-staged\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+        std::fs::write(repo.join("old.txt"), stage1).unwrap();
+        run_git(&["add", "old.txt"]);
+        let both = "l1-staged\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10-unstaged\n";
+        std::fs::write(repo.join("old.txt"), both).unwrap();
+
+        // A stale/invalid hunk patch must fail WITHOUT unstaging hunk 1!
+        let stale_patch = "\
+diff --git a/old.txt b/old.txt
+--- a/old.txt
++++ b/old.txt
+@@ -1,3 +1,3 @@
+-nonexistent
++bad
+ l2
+ l3
+";
+        assert!(discard_hunk_changes(repo, "old.txt", stale_patch).is_err());
+        let cached_after_fail = run_git(&["diff", "--cached"]);
+        assert!(
+            cached_after_fail.contains("+l1-staged"),
+            "staged hunk 1 must remain intact after failed hunk discard"
+        );
+
+        // Discarding unstaged hunk 2 must keep staged hunk 1 staged!
+        let hunk2 = "\
+diff --git a/old.txt b/old.txt
+--- a/old.txt
++++ b/old.txt
+@@ -7,4 +7,4 @@
+ l7
+ l8
+ l9
+-l10
++l10-unstaged
+";
+        discard_hunk_changes(repo, "old.txt", hunk2).expect("discard unstaged hunk 2");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("old.txt")).unwrap(),
+            stage1
+        );
+        assert!(
+            run_git(&["diff", "--cached"]).contains("+l1-staged"),
+            "staged hunk 1 must stay staged after reverting unstaged hunk 2"
+        );
+
+        // Discarding staged hunk 1 must clean both index and worktree!
+        let hunk1 = "\
+diff --git a/old.txt b/old.txt
+--- a/old.txt
++++ b/old.txt
+@@ -1,4 +1,4 @@
+-l1
++l1-staged
+ l2
+ l3
+ l4
+";
+        discard_hunk_changes(repo, "old.txt", hunk1).expect("discard staged hunk 1");
+        assert!(run_git(&["status", "--porcelain"]).trim().is_empty());
+    }
+
+    #[test]
+    fn discard_rejects_tracked_dir_mismatched_patch_and_handles_overlapping_and_staged_only_hunks()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let run_git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run_git(&["init", "-b", "main"]);
+        std::fs::create_dir(repo.join("sub")).unwrap();
+        std::fs::write(repo.join("sub/a.txt"), "hello\n").unwrap();
+        let base = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+        std::fs::write(repo.join("doc.txt"), base).unwrap();
+        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Tracked directory must be rejected even though `HEAD:sub` exists as a tree.
+        std::fs::write(repo.join("sub/a.txt"), "modified\n").unwrap();
+        assert!(discard_file_changes(repo, "sub", None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("sub/a.txt")).unwrap(),
+            "modified\n"
+        );
+
+        // Hunk patch targeting `other.txt` must be rejected when `file_path` is `doc.txt`.
+        std::fs::write(repo.join("other.txt"), "other-edited\n").unwrap();
+        let wrong_target_patch = "\
+diff --git a/other.txt b/other.txt
+--- a/other.txt
++++ b/other.txt
+@@ -1 +1 @@
+-other
++other-edited
+";
+        assert!(discard_hunk_changes(repo, "doc.txt", wrong_target_patch).is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("other.txt")).unwrap(),
+            "other-edited\n"
+        );
+
+        // Overlapping staged + unstaged edit on line 1 (`base` -> `staged` in index -> `worktree`
+        // in working tree), while line 10 has an unrelated staged edit that MUST stay staged.
+        let staged = "l1-staged\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10-staged\n";
+        std::fs::write(repo.join("doc.txt"), staged).unwrap();
+        run_git(&["add", "doc.txt"]);
+        let worktree = "l1-worktree\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10-staged\n";
+        std::fs::write(repo.join("doc.txt"), worktree).unwrap();
+
+        let overlap_hunk = "\
+diff --git a/doc.txt b/doc.txt
+--- a/doc.txt
++++ b/doc.txt
+@@ -1,4 +1,4 @@
+-l1
++l1-worktree
+ l2
+ l3
+ l4
+";
+        discard_hunk_changes(repo, "doc.txt", overlap_hunk)
+            .expect("discard overlapping staged+unstaged hunk");
+        let after_wt = std::fs::read_to_string(repo.join("doc.txt")).unwrap();
+        assert!(after_wt.starts_with("l1\n"));
+        assert!(after_wt.ends_with("l10-staged\n"));
+        let cached_diff = run_git(&["diff", "--cached", "--", "doc.txt"]);
+        assert!(
+            !cached_diff.contains("l1-staged"),
+            "overlapping staged line 1 must be reverted in index: {cached_diff}"
+        );
+        assert!(
+            cached_diff.contains("+l10-staged"),
+            "unrelated staged line 10 must remain staged: {cached_diff}"
+        );
+
+        // Staged-only hunk: restore worktree to `base` while line 10 remains staged, then
+        // discard the staged-only hunk on line 10.
+        std::fs::write(repo.join("doc.txt"), base).unwrap();
+        let staged_only_hunk = "\
+diff --git a/doc.txt b/doc.txt
+--- a/doc.txt
++++ b/doc.txt
+@@ -7,4 +7,4 @@
+ l7
+ l8
+ l9
+-l10
++l10-staged
+";
+        discard_hunk_changes(repo, "doc.txt", staged_only_hunk).expect("discard staged-only hunk");
+        assert!(
+            run_git(&["diff", "--cached", "--", "doc.txt"])
+                .trim()
+                .is_empty(),
+            "staged-only hunk should be cleared from index"
+        );
     }
 }

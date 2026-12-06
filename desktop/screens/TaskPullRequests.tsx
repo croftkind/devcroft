@@ -119,9 +119,14 @@ export function TaskPullRequests(props: {
   onProjectionChanged: (taskId: string) => Promise<void>;
 }) {
   const adding = signal(false);
-  const busy = signal<"link" | "unlink" | "refresh" | "">("");
+  const creating = signal(false);
+  const busy = signal<"link" | "unlink" | "refresh" | "create" | "">("");
   const error = signal("");
   const input = signal("");
+  const prTitle = signal("");
+  const prBody = signal("");
+  const prBase = signal("");
+  const prDraft = signal(false);
   const chosenRepo = signal("");
   const taskId = computed(() => props.task.summary.taskId);
   const scope = computed(() => `${props.workspaceId}/${taskId()}`);
@@ -151,7 +156,12 @@ export function TaskPullRequests(props: {
         busy.set("");
         error.set("");
         adding.set(false);
+        creating.set(false);
         input.set("");
+        prTitle.set("");
+        prBody.set("");
+        prBase.set("");
+        prDraft.set(false);
         chosenRepo.set("");
       }
       if (open && linked && !initiallyRefreshed) {
@@ -161,7 +171,7 @@ export function TaskPullRequests(props: {
     });
   });
 
-  async function run(action: "link" | "unlink" | "refresh", request: () => Promise<void>) {
+  async function run(action: "link" | "unlink" | "refresh" | "create", request: () => Promise<void>) {
     if (busy()) return;
     const started = generation;
     const id = taskId();
@@ -174,6 +184,13 @@ export function TaskPullRequests(props: {
         initiallyRefreshed = true;
         adding.set(false);
         input.set("");
+      } else if (action === "create") {
+        initiallyRefreshed = true;
+        creating.set(false);
+        prTitle.set("");
+        prBody.set("");
+        prBase.set("");
+        prDraft.set(false);
       }
       await props.onProjectionChanged(id);
     } catch (failure) {
@@ -197,6 +214,35 @@ export function TaskPullRequests(props: {
     ));
   }
 
+  function openCreateForm() {
+    const repo = selectedRepo();
+    const rawBase = repo?.baseRef || "main";
+    const cleanBase = rawBase.replace(/^refs\/remotes\/origin\//, "").replace(/^origin\//, "");
+    error.set("");
+    adding.set(false);
+    prTitle.set(props.task.summary.title);
+    prBody.set("");
+    prBase.set(cleanBase);
+    prDraft.set(false);
+    creating.set(true);
+  }
+
+  function createPr() {
+    const repo = selectedRepo();
+    if (!repo || !prTitle().trim() || busy()) return;
+    void run("create", async () => {
+      await ContentHost.createPullRequest(
+        props.workspaceId,
+        taskId(),
+        repo.workspaceRepoId,
+        prTitle().trim(),
+        prBody().trim(),
+        prBase().trim(),
+        prDraft(),
+      );
+    });
+  }
+
   function unlink(pr: TaskPullRequestSummaryDto) {
     void run("unlink", () => ContentHost.unlinkTaskPullRequest(
       nextCommandId("unlink-pr"), props.workspaceId, taskId(), pr.pullRequestId,
@@ -209,12 +255,18 @@ export function TaskPullRequests(props: {
       class="px-2.5 py-2"
       content={
         <View class="gap-1 pt-1">
-          <View class="flex-row gap-1 px-1">
-            {canLink() && !adding() && (
-              <Button class="h-5 flex-row items-center gap-1 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" disabled={!!busy()} onPress={() => { error.set(""); adding.set(true); }}>
-                <Icon name="plus" size={9} color="#8a8a9a" />
-                <Text class="text-[10.5px] text-[#9b9baa]">Link PR</Text>
-              </Button>
+          <View class="flex-row flex-wrap gap-1 px-1">
+            {canLink() && !adding() && !creating() && (
+              <>
+                <Button class="h-5 flex-row items-center gap-1 rounded border border-[#2d3b54] bg-[#141a26] px-1.5 hover:bg-[#1c2536]" disabled={!!busy()} onPress={openCreateForm}>
+                  <Icon name="plus" size={9} color="#8db4fa" />
+                  <Text class="text-[10.5px] text-[#bfd4ff]">Create PR</Text>
+                </Button>
+                <Button class="h-5 flex-row items-center gap-1 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" disabled={!!busy()} onPress={() => { error.set(""); adding.set(true); }}>
+                  <Icon name="link" size={9} color="#8a8a9a" />
+                  <Text class="text-[10.5px] text-[#9b9baa]">Link PR</Text>
+                </Button>
+              </>
             )}
             {hasLinks() && (
               <Button class="h-5 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
@@ -222,6 +274,73 @@ export function TaskPullRequests(props: {
               </Button>
             )}
           </View>
+          {canLink() && creating() && (
+            <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
+              {repos().length > 1 ? (
+                <Select
+                  accessibilityLabel="New PR repository"
+                  items={repos().map((repo) => ({ value: repo.workspaceRepoId, title: repo.repoName }))}
+                  value={selectedRepo()?.workspaceRepoId ?? ""}
+                  onChange={({ value }) => { if (value) chosenRepo.set(value); }}
+                  cover={false}
+                  offset={4}
+                  popupClass="min-w-[120px] rounded-lg border border-[#303039] bg-[#151518] p-1"
+                  itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
+                  trigger={(
+                    <View class={`flex-row items-center justify-between ${actionClass}`}>
+                      <Text class={actionText}>{selectedRepo()?.repoName}</Text>
+                      <Icon name="chevron" size={10} color="#818190" />
+                    </View>
+                  )}
+                />
+              ) : <Text class={detailText}>{selectedRepo()?.repoName} · {selectedRepo()?.branchName}</Text>}
+              <Input
+                accessibilityLabel="Pull request title"
+                value={prTitle()}
+                onChange={({ value }) => { prTitle.set(value); error.set(""); }}
+                placeholder="PR title"
+                readonly={!!busy()}
+                class="h-7 rounded-md border border-[#303039] px-1.5 text-[11px] text-[#ececf0] placeholder:text-[#797987]"
+              />
+              <Input
+                accessibilityLabel="Base branch"
+                value={prBase()}
+                onChange={({ value }) => { prBase.set(value); error.set(""); }}
+                placeholder="Base branch (e.g. main)"
+                autoCorrect={false}
+                autoCapitalize="none"
+                readonly={!!busy()}
+                class="h-7 rounded-md border border-[#303039] px-1.5 font-mono text-[10.5px] text-[#ececf0] placeholder:text-[#797987]"
+              />
+              <Input
+                accessibilityLabel="Pull request description"
+                multiline
+                value={prBody()}
+                onChange={({ value }) => prBody.set(value)}
+                placeholder="Description (optional)"
+                readonly={!!busy()}
+                class="h-14 rounded-md border border-[#303039] p-1.5 text-[11px] text-[#ececf0] placeholder:text-[#797987]"
+              />
+              <View class="flex-row items-center gap-1">
+                <Button
+                  accessibilityLabel="Toggle draft pull request"
+                  selected={prDraft()}
+                  disabled={!!busy()}
+                  onPress={() => prDraft.update((v) => !v)}
+                  class="h-6 flex-row items-center gap-1 rounded border border-[#303039] px-1.5 hover:bg-[#1e1e26] selected:border-[#4b5b7a] selected:bg-[#1b2233]"
+                >
+                  <Text class="text-[10.5px] text-[#c7c7d2]">{prDraft() ? "Draft: On" : "Draft: Off"}</Text>
+                </Button>
+                <View class="flex-1" />
+                <Button class={actionClass} accessibilityLabel="Create pull request" disabled={!prTitle().trim() || !!busy()} onPress={createPr}>
+                  <Text class={actionText}>{busy() === "create" ? "Creating…" : "Create"}</Text>
+                </Button>
+                <Button class={actionClass} disabled={!!busy()} onPress={() => { creating.set(false); error.set(""); }}>
+                  <Text class={actionText}>Cancel</Text>
+                </Button>
+              </View>
+            </View>
+          )}
           {canLink() && adding() && (
             <View class="gap-1.5 rounded-lg border border-[#303039] px-2 py-2">
               {repos().length > 1 ? (

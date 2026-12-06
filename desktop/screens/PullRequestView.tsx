@@ -271,6 +271,16 @@ export function PullRequestView(props: {
   const submittingReview = signal(false);
   const reviewBanner = signal("");
 
+  // Review thread reply / resolution, merge, and CI re-run state
+  const replyingThreadKey = signal("");
+  const replyDraft = signal("");
+  const threadActionBusy = signal("");
+  const mergeBarOpen = signal(false);
+  const mergeMethod = signal<"squash" | "merge" | "rebase">("squash");
+  const mergeDeleteBranch = signal(false);
+  const mergingPr = signal(false);
+  const rerunningChecks = signal(false);
+
   // PR review conversation state (right pane)
   const convSnapshot = signal<ConversationSnapshotDto | null>(null);
   const convDraft = signal("");
@@ -708,6 +718,12 @@ export function PullRequestView(props: {
       reviewSummaryBody.set("");
       submittingReview.set(false);
       reviewBanner.set("");
+      replyingThreadKey.set("");
+      replyDraft.set("");
+      threadActionBusy.set("");
+      mergeBarOpen.set(false);
+      mergingPr.set(false);
+      rerunningChecks.set(false);
       convSnapshot.set(null);
       convDraft.set("");
       convDraftAnchors.set([]);
@@ -1051,6 +1067,107 @@ export function PullRequestView(props: {
     }
   };
 
+  const submitThreadReply = async (threadKey: string, threadId: string, commentId: string) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    const body = replyDraft().trim();
+    if (!wsId || !pr || !body || threadActionBusy()) return;
+    const scope = reviewScope;
+    threadActionBusy.set(threadKey);
+    detailError.set("");
+    try {
+      await ContentHost.replyToPrComment(wsId, pr.pullRequestId, threadId, commentId, body);
+      if (!selectionIsCurrent(scope)) return;
+      batch(() => {
+        replyingThreadKey.set("");
+        replyDraft.set("");
+        reviewBanner.set("Posted reply to review thread.");
+      });
+      const comments = await ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null);
+      if (selectionIsCurrent(scope) && comments) githubComments.set(comments);
+    } catch (err) {
+      if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (selectionIsCurrent(scope)) threadActionBusy.set("");
+    }
+  };
+
+  const toggleThreadResolved = async (threadKey: string, threadId: string, resolved: boolean) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || !threadId || threadActionBusy()) return;
+    const scope = reviewScope;
+    threadActionBusy.set(threadKey);
+    detailError.set("");
+    try {
+      const nextResolved = await ContentHost.setPrThreadResolved(wsId, pr.pullRequestId, threadId, resolved);
+      if (!selectionIsCurrent(scope)) return;
+      githubComments.update((list) =>
+        list.map((c) => (c.threadId === threadId ? { ...c, resolved: nextResolved } : c)),
+      );
+      reviewBanner.set(nextResolved ? "Resolved review thread." : "Reopened review thread.");
+    } catch (err) {
+      if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (selectionIsCurrent(scope)) threadActionBusy.set("");
+    }
+  };
+
+  const submitMergePr = async () => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || mergingPr()) return;
+    const scope = reviewScope;
+    mergingPr.set(true);
+    detailError.set("");
+    reviewBanner.set("");
+    try {
+      const updated = await ContentHost.mergePullRequest(
+        wsId,
+        pr.pullRequestId,
+        mergeMethod(),
+        mergeDeleteBranch(),
+      );
+      if (!selectionIsCurrent(scope)) return;
+      batch(() => {
+        prs.update((list) => list.map((item) => item.pullRequestId === updated.pullRequestId ? updated : item));
+        mergeBarOpen.set(false);
+        reviewBanner.set(`Merged #${updated.prNumber}.`);
+      });
+    } catch (err) {
+      if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (selectionIsCurrent(scope)) mergingPr.set(false);
+    }
+  };
+
+  const submitRerunChecks = async (failedOnly: boolean) => {
+    const wsId = workspaceId();
+    const pr = selectedPr();
+    if (!wsId || !pr || rerunningChecks()) return;
+    const scope = reviewScope;
+    rerunningChecks.set(true);
+    detailError.set("");
+    reviewBanner.set("");
+    try {
+      const res = await ContentHost.rerunPrChecks(wsId, pr.pullRequestId, failedOnly);
+      if (!selectionIsCurrent(scope)) return;
+      batch(() => {
+        if (res.pullRequest) {
+          const updated = res.pullRequest;
+          prs.update((list) => list.map((item) => item.pullRequestId === updated.pullRequestId ? updated : item));
+        }
+        reviewBanner.set(
+          `Re-ran ${res.rerunCount} GitHub Actions ${res.rerunCount === 1 ? "workflow" : "workflows"}.`,
+        );
+      });
+    } catch (err) {
+      if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (selectionIsCurrent(scope)) rerunningChecks.set(false);
+    }
+  };
+
   const submitReview = async (event: "COMMENT" | "REQUEST_CHANGES" | "APPROVE") => {
     const wsId = workspaceId();
     const pr = selectedPr();
@@ -1234,36 +1351,113 @@ export function PullRequestView(props: {
       );
     }
 
-    if (ann.id.startsWith("gh:")) {
-      const commentId = ann.id.slice(3);
-      const comment = githubComments().find((c) => c.commentId === commentId);
-      if (!comment) return <View />;
+    if (ann.id.startsWith("thread:")) {
+      const threadKey = ann.id.slice(7);
+      const threadComments = githubComments().filter(
+        (c) => (c.threadId || c.commentId) === threadKey,
+      );
+      if (threadComments.length === 0) return <View />;
+      const root = threadComments[0];
+      const threadId = root.threadId;
+      const isResolved = root.resolved;
+      const isOutdated = root.outdated;
+      const isBusy = threadActionBusy() === threadKey;
+      const isReplying = replyingThreadKey() === threadKey;
       return (
-        <View class={`mx-2 my-1.5 rounded-md border border-l-2 ${comment.resolved ? "border-[#2a2a31] bg-[#151518]" : "border-[#49381c] border-l-[#e4a349] bg-[#171511]"}`}>
+        <View class={`mx-2 my-1.5 rounded-md border border-l-2 ${isResolved ? "border-[#2a2a31] bg-[#151518]" : "border-[#49381c] border-l-[#e4a349] bg-[#171511]"}`}>
           <View class="flex-row flex-wrap items-center gap-1.5 border-b border-[#28282d] px-2.5 py-1">
-            <Text class="text-[11px] font-semibold text-[#e6e6ee]">{comment.author || "Reviewer"}</Text>
-            {!comment.resolved && <Text class="rounded bg-[#302514] px-1 font-mono text-[10px] text-[#edbc66]">Unresolved</Text>}
-            {comment.outdated && (
+            <Text class="text-[11px] font-semibold text-[#e6e6ee]">{root.author || "Reviewer"}</Text>
+            {!isResolved && <Text class="rounded bg-[#302514] px-1 font-mono text-[10px] text-[#edbc66]">Unresolved</Text>}
+            {isOutdated && (
               <Text class="rounded border border-[#6e4e1e] bg-[#2e2212] px-1.5 py-0.5 text-[10px] text-[#f2be5c]">Outdated</Text>
             )}
-            {comment.resolved && (
+            {isResolved && (
               <Text class="rounded border border-[#2c5742] bg-[#14271e] px-1.5 py-0.5 text-[10px] text-[#6ad3a6]">Resolved</Text>
             )}
-            {!!comment.createdAtMs && <Text class="font-mono text-[10px] text-[#797984]">{formatRelativeTime(comment.createdAtMs)}</Text>}
+            {!!root.createdAtMs && <Text class="font-mono text-[10px] text-[#797984]">{formatRelativeTime(root.createdAtMs)}</Text>}
             <View class="min-w-0 flex-1" />
-            {!comment.outdated && (
+            <Button
+              accessibilityLabel={`Reply to review thread by ${root.author || "reviewer"}`}
+              disabled={isBusy}
+              onPress={() => {
+                if (isReplying) {
+                  replyingThreadKey.set("");
+                  replyDraft.set("");
+                } else {
+                  replyingThreadKey.set(threadKey);
+                  replyDraft.set("");
+                }
+              }}
+              class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#26262c] disabled:opacity-45"
+            >
+              <Text class="text-[10.5px] text-[#aaaab5]">{isReplying ? "Cancel" : "Reply"}</Text>
+            </Button>
+            {!!threadId && (
               <Button
-                accessibilityLabel={`Reference comment by ${comment.author || "reviewer"}`}
-                onPress={() => void attachDiffAnchor(comment.filePath, { side: ann.side, startLine: comment.line, endLine: comment.line })}
+                accessibilityLabel={isResolved ? "Unresolve review thread" : "Resolve review thread"}
+                disabled={isBusy}
+                onPress={() => void toggleThreadResolved(threadKey, threadId, !isResolved)}
+                class="h-5 flex-row items-center gap-1 rounded border border-[#2c2c34] px-1.5 hover:bg-[#26262c] disabled:opacity-45"
+              >
+                <Icon name="check" size={10} color={isResolved ? "#9b9ba9" : "#6ad3a6"} />
+                <Text class="text-[10.5px] text-[#c8c8d4]">
+                  {isBusy ? "…" : isResolved ? "Unresolve" : "Resolve"}
+                </Text>
+              </Button>
+            )}
+            {!isOutdated && (
+              <Button
+                accessibilityLabel={`Reference comment by ${root.author || "reviewer"}`}
+                onPress={() => void attachDiffAnchor(root.filePath, { side: ann.side, startLine: root.line, endLine: root.line })}
                 class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#26262c]"
               >
                 <Icon name="clip" size={11} color="#81818e" />
                 <Text class="text-[10.5px] text-[#aaaab5]">Ref</Text>
               </Button>
             )}
-            {!!comment.url && <IconButton label="Open comment on GitHub" icon="externalLink" size={11} class="h-5 w-5" onPress={() => void openUrl(comment.url).catch(() => {})} />}
+            {!!root.url && <IconButton label="Open comment on GitHub" icon="externalLink" size={11} class="h-5 w-5" onPress={() => void openUrl(root.url).catch(() => {})} />}
           </View>
-          <Text class="px-2.5 py-1.5 text-[12px] leading-[18px] text-[#d5d5df]">{comment.body}</Text>
+          {threadComments.map((comment, idx) => (
+            <View class={idx > 0 ? "border-t border-[#24242b] px-2.5 py-1.5" : "px-2.5 py-1.5"}>
+              {idx > 0 && (
+                <View class="mb-0.5 flex-row items-center gap-1.5">
+                  <Text class="text-[10.5px] font-semibold text-[#d5d5df]">{comment.author || "Reviewer"}</Text>
+                  {!!comment.createdAtMs && <Text class="font-mono text-[9.5px] text-[#797984]">{formatRelativeTime(comment.createdAtMs)}</Text>}
+                </View>
+              )}
+              <Text class="text-[12px] leading-[18px] text-[#d5d5df]">{comment.body}</Text>
+            </View>
+          ))}
+          {isReplying && (
+            <View class="gap-1.5 border-t border-[#28282d] px-2.5 py-2">
+              <Input
+                accessibilityLabel="Reply to review thread"
+                multiline
+                value={replyDraft()}
+                onChange={({ value }) => replyDraft.set(value)}
+                placeholder="Write a reply…"
+                readonly={isBusy}
+                class="h-14 rounded-md border border-[#30303a] bg-[#0f0f13] p-2 text-[12px] text-[#ececf2] placeholder:text-[#727280]"
+              />
+              <View class="flex-row items-center justify-end gap-1.5">
+                <Button
+                  disabled={isBusy}
+                  onPress={() => { replyingThreadKey.set(""); replyDraft.set(""); }}
+                  class={controlClass}
+                >
+                  <Text class={controlText}>Cancel</Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Send thread reply"
+                  disabled={!replyDraft().trim() || isBusy}
+                  onPress={() => void submitThreadReply(threadKey, threadId, root.commentId)}
+                  class={primaryClass}
+                >
+                  <Text class="text-[11px] font-semibold text-[#18181d]">{isBusy ? "Sending…" : "Reply"}</Text>
+                </Button>
+              </View>
+            </View>
+          )}
         </View>
       );
     }
@@ -2028,9 +2222,14 @@ export function PullRequestView(props: {
         const line = map.toDiffLine(side, fileLine);
         return line === undefined ? [] : [{ id, side, line }];
       };
-      const github = (commentsByFile().get(path) ?? [])
-        .filter((comment) => !comment.resolved || showResolved())
-        .flatMap((comment) => atFileLine(`gh:${comment.commentId}`, toDiffSide(comment.side), comment.line));
+      const threadSeen = new Set<string>();
+      const github = (commentsByFile().get(path) ?? []).flatMap((comment) => {
+        const key = comment.threadId || comment.commentId;
+        if (threadSeen.has(key)) return [];
+        threadSeen.add(key);
+        if (comment.resolved && !showResolved()) return [];
+        return atFileLine(`thread:${key}`, toDiffSide(comment.side), comment.line);
+      });
       const drafts = (draftsByFile().get(path) ?? []).flatMap((draft) =>
         atFileLine(`draft:${draft.draftId}`, toDiffSide(draft.side), draft.lineEnd || draft.lineStart));
       const pending = composer();
@@ -2482,6 +2681,18 @@ export function PullRequestView(props: {
                 <Text class={controlText}>{materializingCheckout() ? "Checking out…" : checkoutPath() ? "Checkout ready" : "Checkout"}</Text>
               </Button>
               {renderWatchButton(pr)}
+              {pr.state === "open" && !pr.isDraft && (
+                <Button
+                  accessibilityLabel="Open merge PR bar"
+                  selected={mergeBarOpen()}
+                  disabled={mergingPr()}
+                  onPress={() => mergeBarOpen.update((v) => !v)}
+                  class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2c5742] bg-[#14271e] px-2 hover:bg-[#1a3428] selected:bg-[#1f3f30] disabled:opacity-45"
+                >
+                  <Icon name="check" size={11} color="#6ad3a6" />
+                  <Text class="text-[11px] font-medium text-[#8ee3be]">Merge</Text>
+                </Button>
+              )}
               <Button
                 accessibilityLabel="Open submit review bar"
                 selected={reviewBarOpen()}
@@ -2515,16 +2726,90 @@ export function PullRequestView(props: {
           </View>
 
           {showChecks() && checks.length > 0 && (
-            <Scroll class="max-h-[132px] rounded-md border border-[#28282d] bg-[#101014]">
-              <View class="gap-1 p-2">
-                {checks.map((check) => (
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[11px] text-[#c8c8d4]">{check.name}</Text>
-                    <Text class="text-[10.5px]" style={{ color: checkColors[check.status] }}>{checkLabels[check.status]}</Text>
-                  </View>
+            <View class="rounded-md border border-[#28282d] bg-[#101014]">
+              <View class="flex-row items-center justify-between gap-2 border-b border-[#222229] px-2 py-1">
+                <Text class="text-[10.5px] font-medium text-[#9b9ba9]">CI Checks ({checks.length})</Text>
+                <View class="flex-row items-center gap-1">
+                  {checks.some((c) => c.status === "failed") && (
+                    <Button
+                      accessibilityLabel="Re-run failed CI checks"
+                      disabled={rerunningChecks()}
+                      onPress={() => void submitRerunChecks(true)}
+                      class="h-5 rounded border border-[#4f3235] bg-[#241517] px-1.5 hover:bg-[#311b1e] disabled:opacity-45"
+                    >
+                      <Text class="text-[10px] text-[#f2a8ac]">{rerunningChecks() ? "Re-running…" : "Re-run failed"}</Text>
+                    </Button>
+                  )}
+                  <Button
+                    accessibilityLabel="Re-run all CI checks"
+                    disabled={rerunningChecks()}
+                    onPress={() => void submitRerunChecks(false)}
+                    class="h-5 rounded border border-[#2c2c35] bg-[#18181f] px-1.5 hover:bg-[#23232c] disabled:opacity-45"
+                  >
+                    <Text class="text-[10px] text-[#c4c4d0]">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
+                  </Button>
+                </View>
+              </View>
+              <Scroll class="max-h-[120px]">
+                <View class="gap-1 p-2">
+                  {checks.map((check) => (
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-[11px] text-[#c8c8d4]">{check.name}</Text>
+                      <Text class="text-[10.5px]" style={{ color: checkColors[check.status] }}>{checkLabels[check.status]}</Text>
+                    </View>
+                  ))}
+                </View>
+              </Scroll>
+            </View>
+          )}
+          {mergeBarOpen() && pr.state === "open" && !pr.isDraft && (
+            <View class="flex-row flex-wrap items-center gap-2 rounded-lg border border-[#2c5742] bg-[#111f19] px-2.5 py-2">
+              <Text class="text-[11.5px] font-medium text-[#9ce5c4]">Merge #{pr.prNumber}</Text>
+              <View class="flex-row items-center rounded-md border border-[#293d33] bg-[#0d1612] p-0.5">
+                {(["squash", "merge", "rebase"] as const).map((method) => (
+                  <Button
+                    accessibilityLabel={`Merge method ${method}`}
+                    selected={mergeMethod() === method}
+                    disabled={mergingPr()}
+                    onPress={() => mergeMethod.set(method)}
+                    class="h-5 rounded px-2 hover:bg-[#192b22] selected:bg-[#213b2e]"
+                  >
+                    <Text class={`text-[10.5px] ${mergeMethod() === method ? "font-semibold text-[#c5f5de]" : "text-[#84a696]"}`}>
+                      {method === "squash" ? "Squash" : method === "merge" ? "Merge" : "Rebase"}
+                    </Text>
+                  </Button>
                 ))}
               </View>
-            </Scroll>
+              <Button
+                accessibilityLabel="Delete head branch after merge"
+                selected={mergeDeleteBranch()}
+                disabled={mergingPr()}
+                onPress={() => mergeDeleteBranch.update((v) => !v)}
+                class="h-6 rounded border border-[#293d33] px-2 hover:bg-[#192b22] selected:border-[#3e6b54] selected:bg-[#1c3328]"
+              >
+                <Text class="text-[10.5px] text-[#b8d8c8]">
+                  {mergeDeleteBranch() ? "Delete branch: On" : "Delete branch: Off"}
+                </Text>
+              </Button>
+              <View class="flex-1" />
+              <Button
+                accessibilityLabel="Confirm merge pull request"
+                disabled={mergingPr()}
+                onPress={() => void submitMergePr()}
+                class="h-6 rounded-md bg-[#56c396] px-2.5 hover:bg-[#6bd1a6] disabled:opacity-45"
+              >
+                <Text class="text-[11px] font-semibold text-[#0e1a15]">
+                  {mergingPr() ? "Merging…" : "Confirm Merge"}
+                </Text>
+              </Button>
+              <Button
+                disabled={mergingPr()}
+                onPress={() => mergeBarOpen.set(false)}
+                class="h-6 rounded px-2 hover:bg-[#1a2c24]"
+              >
+                <Text class="text-[10.5px] text-[#9bb3a7]">Cancel</Text>
+              </Button>
+            </View>
           )}
           {reviewBarOpen() && (
             <View class="gap-2 rounded-lg border border-[#344261] bg-[#141824] p-2.5">

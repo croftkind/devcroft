@@ -10,12 +10,13 @@ use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
     CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
-    DeleteWorkspaceResponse, EventEnvelope, GetTaskDiffRequest, GetTaskDiffResponse,
-    GetTaskRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
-    RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
-    RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
-    TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpdateTaskTitleRequest,
-    UpdateWorkspaceRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    DeleteWorkspaceResponse, DiscardTaskChangesRequest, DiscardTaskChangesResponse, EventEnvelope,
+    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
+    GetWorkspaceChatDriftResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+    RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode,
+    TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskDescriptionRequest,
+    UpdateTaskStateRequest, UpdateTaskTitleRequest, UpdateWorkspaceRequest, Workspace,
+    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -28,9 +29,9 @@ use crate::{
         RepoSelection, checkout_discovery_repo_ref, compute_repo_diff_against_base,
         compute_repo_diff_commits, compute_repo_diff_uncommitted,
         compute_repo_diff_worktree_against_oid, compute_repo_stat_against_base,
-        inspect_repo_cleanup_warnings, inspect_repo_git_status, inspect_repo_head,
-        inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
-        strategy_by_id, sync_discovery_repo,
+        discard_file_changes, discard_hunk_changes, inspect_repo_cleanup_warnings,
+        inspect_repo_git_status, inspect_repo_head, inspect_repo_index_entry, repo_head_oid,
+        repo_status_porcelain, resolve_explicit_base_ref, strategy_by_id, sync_discovery_repo,
     },
     content::{
         TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx, link_task_artifact_in_tx,
@@ -3123,6 +3124,93 @@ impl WorkspaceManager {
             mode: effective_mode as i32,
             repos: diffs,
         })
+    }
+
+    pub fn discard_task_changes(
+        &self,
+        req: &DiscardTaskChangesRequest,
+    ) -> Result<DiscardTaskChangesResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let workspace_repo_id =
+            require_text(&req.workspace_repo_id, "workspace_repo_id is required")?;
+        // Preserve exact filenames (including leading/trailing spaces).
+        let file_path = req.file_path.as_str();
+        if file_path.is_empty() {
+            return Err(HostError::InvalidArgument(
+                "file_path is required".to_owned(),
+            ));
+        }
+        let old_path = (!req.old_path.is_empty()).then_some(req.old_path.as_str());
+        let hunk_patch = non_empty(&req.hunk_patch);
+
+        let ws_db = self.registry.open(workspace_id)?;
+        let ws_dir = self.registry.workspace_dir(workspace_id)?;
+        let repo_ids = vec![workspace_repo_id.to_owned()];
+
+        self.checkout_io_locks
+            .with_repo_io_locks(workspace_id, task_id, &repo_ids, || {
+                let (cleanup_phase, canonical_rel, checkout_phase, write_lock_attempt_id): (
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                ) = ws_db.with_conn(|conn| {
+                    let phase: Option<String> = conn
+                        .query_row(
+                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                            params![task_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(phase) = phase else {
+                        return Err(HostError::NotFound(format!(
+                            "task '{task_id}' was not found"
+                        )));
+                    };
+                    let repo: Option<(String, String, Option<String>)> = conn
+                        .query_row(
+                            "SELECT canonical_rel_path, checkout_phase, write_lock_attempt_id
+                             FROM task_repos
+                             WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                            params![task_id, workspace_repo_id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .optional()?;
+                    let Some((rel, cphase, lock_id)) = repo else {
+                        return Err(HostError::NotFound(format!(
+                            "repository '{workspace_repo_id}' was not found in task '{task_id}'"
+                        )));
+                    };
+                    Ok((phase, rel, cphase, lock_id))
+                })?;
+
+                if cleanup_phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "task '{task_id}' is not active (cleanup_phase='{cleanup_phase}')"
+                    )));
+                }
+                if checkout_phase != "ready" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository '{workspace_repo_id}' checkout is not ready (phase='{checkout_phase}')"
+                    )));
+                }
+                if let Some(attempt_id) = write_lock_attempt_id {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repo_locked_by_agent: repository '{workspace_repo_id}' is write-locked by attempt '{attempt_id}'"
+                    )));
+                }
+
+                let repo_path = ws_dir.join(canonical_rel);
+                let result = if let Some(patch) = hunk_patch {
+                    discard_hunk_changes(&repo_path, file_path, patch)
+                } else {
+                    discard_file_changes(&repo_path, file_path, old_path)
+                };
+                result.map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))
+            })?;
+
+        Ok(DiscardTaskChangesResponse { reverted: true })
     }
 
     pub fn get_workspace_chat_drift(

@@ -21,11 +21,12 @@ use devcroft_next_protocol::{
         ArchiveArtifactRequest, ArtifactRecord, ArtifactUploadPart, CancelAttemptRequest,
         CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
         CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateEntryRequest,
-        CreateEntryResponse, CreateTaskRequest, CreateWorkspaceRequest, DataDirectoryInfo,
-        DelegateChildRequest, DelegateChildResponse, DeleteEntryRequest, DeleteEntryResponse,
-        DeleteGeneralChatRequest, DeleteGeneralChatResponse, DeleteProfileRequest,
-        DeleteProfileResponse, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
-        DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardPrDraftCommentRequest,
+        CreateEntryResponse, CreatePullRequestRequest, CreateTaskRequest, CreateWorkspaceRequest,
+        DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse, DeleteEntryRequest,
+        DeleteEntryResponse, DeleteGeneralChatRequest, DeleteGeneralChatResponse,
+        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceChatRequest,
+        DeleteWorkspaceChatResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
+        DiscardPrDraftCommentRequest, DiscardTaskChangesRequest, DiscardTaskChangesResponse,
         EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
         GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
         GetDataDirectoryRequest, GetGitHubAccountRequest, GetGitHubAccountResponse,
@@ -42,13 +43,15 @@ use devcroft_next_protocol::{
         ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
         ListPullRequestsResponse, ListTerminalsRequest, ListTerminalsResponse,
         ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
-        MaterializePrCheckoutRequest, MaterializePrCheckoutResponse, OpenGitHubLoginRequest,
-        OpenProviderLoginRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
-        PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
-        RemoveWorkspaceRepoRequest, RenameConversationRequest, RenameEntryRequest,
-        RenameEntryResponse, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
-        RetryAttemptRequest, RetryAttemptResponse, SaveFileRequest, SaveFileResponse,
-        SearchFilesRequest, SearchFilesResponse, SetDataDirectoryRequest,
+        MaterializePrCheckoutRequest, MaterializePrCheckoutResponse, MergePullRequestRequest,
+        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest,
+        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
+        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameConversationRequest,
+        RenameEntryRequest, RenameEntryResponse, ReplyToPrCommentRequest, ReplyToPrCommentResponse,
+        RerunPrChecksRequest, RerunPrChecksResponse, ResolveUncertainAttemptRequest,
+        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+        SaveFileRequest, SaveFileResponse, SearchFilesRequest, SearchFilesResponse,
+        SetDataDirectoryRequest, SetPrThreadResolvedRequest, SetPrThreadResolvedResponse,
         SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse, StartTaskRequest,
         SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
         SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
@@ -867,6 +870,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn discard_task_changes(
+        &self,
+        request: Request<DiscardTaskChangesRequest>,
+    ) -> Result<Response<DiscardTaskChangesResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.discard_task_changes(&req))
+            .await
+    }
+
     async fn get_workspace_chat_drift(
         &self,
         request: Request<GetWorkspaceChatDriftRequest>,
@@ -1612,6 +1624,61 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
     ) -> Result<Response<SubmitPrReviewResponse>, Status> {
         self.pull_requests
             .submit_review(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn reply_to_pr_comment(
+        &self,
+        request: Request<ReplyToPrCommentRequest>,
+    ) -> Result<Response<ReplyToPrCommentResponse>, Status> {
+        self.pull_requests
+            .reply_to_comment(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn set_pr_thread_resolved(
+        &self,
+        request: Request<SetPrThreadResolvedRequest>,
+    ) -> Result<Response<SetPrThreadResolvedResponse>, Status> {
+        self.pull_requests
+            .set_thread_resolved(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn create_pull_request(
+        &self,
+        request: Request<CreatePullRequestRequest>,
+    ) -> Result<Response<PullRequestRecord>, Status> {
+        self.pull_requests
+            .create_pull_request(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn merge_pull_request(
+        &self,
+        request: Request<MergePullRequestRequest>,
+    ) -> Result<Response<PullRequestRecord>, Status> {
+        self.pull_requests
+            .merge_pull_request(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn rerun_pr_checks(
+        &self,
+        request: Request<RerunPrChecksRequest>,
+    ) -> Result<Response<RerunPrChecksResponse>, Status> {
+        self.pull_requests
+            .rerun_pr_checks(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)

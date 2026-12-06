@@ -36,15 +36,17 @@ use tokio_stream::StreamExt;
 
 use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
-    AddPullRequestRequest, DeletePrWatchRuleRequest, DiscardPrDraftCommentRequest,
-    DiscoverOpenPullRequestsRequest, DiscoveredPullRequest, GetPullRequestDiffRequest,
-    GetPullRequestRequest, InboxItem, InboxPageCursor, LinkTaskPullRequestRequest,
-    ListAgentSessionsRequest, ListInboxRequest, ListPrDraftCommentsRequest,
-    ListPrWatchRulesRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
-    MarkInboxReadRequest, MaterializePrCheckoutRequest, PrDiffFile, PrDraftCommentRecord,
-    PrGitHubComment, PrWatchRuleRecord, PullRequestRecord, SetPullRequestWatchedRequest,
-    SubmitPrReviewRequest, SubscribeInboxRequest, SyncPrWatchRulesRequest, SyncPullRequestsRequest,
-    UnlinkTaskPullRequestRequest, UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
+    AddPullRequestRequest, CreatePullRequestRequest, DeletePrWatchRuleRequest,
+    DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest, DiscoveredPullRequest,
+    GetPullRequestDiffRequest, GetPullRequestRequest, InboxItem, InboxPageCursor,
+    LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest,
+    ListPrDraftCommentsRequest, ListPrWatchRulesRequest, ListPullRequestCommentsRequest,
+    ListPullRequestsRequest, MarkInboxReadRequest, MaterializePrCheckoutRequest,
+    MergePullRequestRequest, PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PrWatchRuleRecord,
+    PullRequestRecord, ReplyToPrCommentRequest, RerunPrChecksRequest, SetPrThreadResolvedRequest,
+    SetPullRequestWatchedRequest, SubmitPrReviewRequest, SubscribeInboxRequest,
+    SyncPrWatchRulesRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
+    UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -767,6 +769,12 @@ pub struct SubmitPrReviewResultDto {
     pub drafts: Vec<PrDraftCommentDto>,
     pub github_review_id: String,
     pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct RerunPrChecksResultDto {
+    pub rerun_count: u32,
+    pub pull_request: Option<PullRequestDto>,
 }
 
 #[derive(JsObject)]
@@ -2685,6 +2693,138 @@ impl ContentHost {
             checkout_path: resp.checkout_path,
             head_oid: resp.head_oid,
             already_materialized: resp.already_materialized,
+        })
+    }
+
+    /// Replies to a GitHub PR review thread or comment.
+    pub async fn reply_to_pr_comment(
+        workspace_id: String,
+        pull_request_id: String,
+        thread_id: String,
+        comment_id: String,
+        body: String,
+    ) -> Result<PrGitHubCommentDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .reply_to_pr_comment(ReplyToPrCommentRequest {
+                    workspace_id,
+                    pull_request_id,
+                    thread_id,
+                    comment_id,
+                    body,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        let comment = resp
+            .comment
+            .ok_or_else(|| "Host did not return reply comment".to_owned())?;
+        Ok(comment.into())
+    }
+
+    /// Resolves or unresolves a GitHub PR review thread.
+    pub async fn set_pr_thread_resolved(
+        workspace_id: String,
+        pull_request_id: String,
+        thread_id: String,
+        resolved: bool,
+    ) -> Result<bool, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .set_pr_thread_resolved(SetPrThreadResolvedRequest {
+                    workspace_id,
+                    pull_request_id,
+                    thread_id,
+                    resolved,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.resolved)
+    }
+
+    /// Pushes a task repository branch and creates a GitHub pull request linked to the task.
+    pub async fn create_pull_request(
+        workspace_id: String,
+        task_id: String,
+        workspace_repo_id: String,
+        title: String,
+        body: String,
+        base_ref: String,
+        draft: bool,
+    ) -> Result<PullRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .create_pull_request(CreatePullRequestRequest {
+                    workspace_id,
+                    task_id,
+                    workspace_repo_id,
+                    title,
+                    body,
+                    base_ref,
+                    draft,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Merges a pull request on GitHub (`merge`, `squash`, or `rebase`).
+    pub async fn merge_pull_request(
+        workspace_id: String,
+        pull_request_id: String,
+        method: String,
+        delete_branch: bool,
+    ) -> Result<PullRequestDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .merge_pull_request(MergePullRequestRequest {
+                    workspace_id,
+                    pull_request_id,
+                    method,
+                    delete_branch,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(resp.into())
+    }
+
+    /// Re-runs GitHub Actions checks for a pull request's head commit.
+    pub async fn rerun_pr_checks(
+        workspace_id: String,
+        pull_request_id: String,
+        failed_only: bool,
+    ) -> Result<RerunPrChecksResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .rerun_pr_checks(RerunPrChecksRequest {
+                    workspace_id,
+                    pull_request_id,
+                    failed_only,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(RerunPrChecksResultDto {
+            rerun_count: resp.rerun_count,
+            pull_request: resp.pull_request.map(Into::into),
         })
     }
 

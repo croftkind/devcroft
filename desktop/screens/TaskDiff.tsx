@@ -8,7 +8,7 @@ import {
   type RepoDiffDto,
   type TaskDto,
 } from "devcroft-next/native";
-import { parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
+import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 
@@ -140,6 +140,8 @@ export function TaskDiff(props: {
   const selectedLines = signal<DiffLineRange | null>(null);
   const externalEditor = signal<string>(preferredExternalEditor().target);
   const editorStatus = signal("");
+  const reverting = signal(false);
+  const confirmRevertFile = signal(false);
 
   const orderedAttempts = computed(() => {
     const list = [...props.attempts].reverse();
@@ -264,6 +266,67 @@ export function TaskDiff(props: {
     const repoId = activeFile()?.workspaceRepoId;
     return props.task.repos.find((r) => r.workspaceRepoId === repoId) ?? props.task.repos[0];
   });
+  const isWriteLocked = computed(() => !!activeTaskRepo()?.writeLockAttemptId);
+  const canRevertUncommitted = computed(
+    () => mode() === "uncommitted" && props.task.summary.cleanupPhase === "active",
+  );
+
+  effect(() => {
+    // Reset pending file revert confirmation whenever active file or mode changes.
+    activeFile()?.id;
+    mode();
+    confirmRevertFile.set(false);
+  });
+
+  const discardActiveFile = async () => {
+    const file = activeFile();
+    if (!file || reverting() || isWriteLocked()) return;
+    reverting.set(true);
+    error.set("");
+    try {
+      await WorkspaceHost.discardTaskChanges(
+        props.workspaceId,
+        props.task.summary.taskId,
+        file.workspaceRepoId,
+        file.path,
+        file.oldPath ?? "",
+        "",
+      );
+      confirmRevertFile.set(false);
+      await loadDiff();
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      reverting.set(false);
+    }
+  };
+
+  const discardHunk = async (hunkIndex: number, oldStart?: number, newStart?: number) => {
+    const file = activeFile();
+    if (!file || reverting() || isWriteLocked()) return;
+    const hunkPatch = extractHunkPatch(file.patch, hunkIndex, oldStart, newStart);
+    if (!hunkPatch) {
+      error.set("Could not extract hunk patch to revert.");
+      return;
+    }
+    reverting.set(true);
+    error.set("");
+    try {
+      await WorkspaceHost.discardTaskChanges(
+        props.workspaceId,
+        props.task.summary.taskId,
+        file.workspaceRepoId,
+        file.path,
+        file.oldPath ?? "",
+        hunkPatch,
+      );
+      await loadDiff();
+    } catch (err) {
+      error.set(String(err));
+    } finally {
+      reverting.set(false);
+    }
+  };
 
   const toggleNode = (key: string) =>
     collapsedNodes.update((prev) => {
@@ -430,6 +493,15 @@ export function TaskDiff(props: {
           </View>
         ) : null}
 
+        {isWriteLocked() && canRevertUncommitted() ? (
+          <View class="shrink-0 flex-row items-center gap-1.5 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5">
+            <Icon name="lock" size={11} color="#eaa735" />
+            <Text class="text-[11px] text-[#f1bd57]">
+              Repository is write-locked by an active agent run — reverting is disabled until it finishes.
+            </Text>
+          </View>
+        ) : null}
+
         <View class="min-h-0 flex-1 flex-row">
           {() => showFileTree() && (
             <View accessibilityLabel="Diff changed files" class="w-[236px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
@@ -500,6 +572,40 @@ export function TaskDiff(props: {
                     ) : null}
                   </View>
                   <DiffCounts additions={activeFile()!.additions} deletions={activeFile()!.deletions} />
+                  {canRevertUncommitted() && (
+                    confirmRevertFile() ? (
+                      <View class="shrink-0 flex-row items-center gap-1">
+                        <Button
+                          accessibilityLabel="Confirm revert file"
+                          disabled={reverting() || isWriteLocked()}
+                          onPress={discardActiveFile}
+                          class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#6e3134] bg-[#361619] px-2 hover:bg-[#491d21] disabled:opacity-45"
+                        >
+                          <Text class="text-[11px] font-medium text-[#f5a9ad]">
+                            {reverting() ? "Reverting…" : "Confirm revert"}
+                          </Text>
+                        </Button>
+                        <Button
+                          accessibilityLabel="Cancel revert file"
+                          disabled={reverting()}
+                          onPress={() => confirmRevertFile.set(false)}
+                          class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#16161c] px-2 hover:bg-[#22222a]"
+                        >
+                          <Text class="text-[11px] text-[#a0a0ae]">Cancel</Text>
+                        </Button>
+                      </View>
+                    ) : (
+                      <Button
+                        accessibilityLabel="Revert file changes"
+                        disabled={reverting() || isWriteLocked()}
+                        onPress={() => confirmRevertFile.set(true)}
+                        class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#4a282b] bg-[#201315] px-2 hover:bg-[#2e181b] disabled:opacity-40"
+                      >
+                        <Icon name="refresh" size={10} color="#e68488" />
+                        <Text class="text-[11px] font-medium text-[#efb1b4]">Revert file</Text>
+                      </Button>
+                    )
+                  )}
                   <Button
                     accessibilityLabel="Reference diff in chat"
                     onPress={referenceActiveDiff}
@@ -534,6 +640,21 @@ export function TaskDiff(props: {
                     fontSize={scaleFont(12)}
                     lineHeight={22}
                     renderSeparator={() => <View class="h-0" />}
+                    renderHunkActions={
+                      canRevertUncommitted() && !isWriteLocked()
+                        ? (hunk) => (
+                          <Button
+                            accessibilityLabel={`Revert hunk ${hunk.index + 1}`}
+                            disabled={reverting()}
+                            onPress={() => discardHunk(hunk.index, hunk.oldStart, hunk.newStart)}
+                            class="h-5 shrink-0 flex-row items-center gap-1 rounded border border-[#4a282b] bg-[#201315] px-1.5 hover:bg-[#31191d] disabled:opacity-40"
+                          >
+                            <Icon name="refresh" size={9} color="#e68488" />
+                            <Text class="text-[10px] font-medium text-[#efb1b4]">Revert hunk</Text>
+                          </Button>
+                        )
+                        : undefined
+                    }
                     classes={{
                       side: "bg-[#0b0b0e]",
                       gutter: "bg-[#0b0b0e] px-2",
