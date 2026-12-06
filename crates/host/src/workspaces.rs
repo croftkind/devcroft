@@ -15,7 +15,7 @@ use devcroft_next_protocol::v1::{
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
     TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpdateTaskTitleRequest,
-    Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    UpdateWorkspaceRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -1044,6 +1044,174 @@ impl WorkspaceManager {
         drop(ws_db_holder);
         drop(temp_dir);
         self.get(&winner_id)
+    }
+
+    pub fn update(&self, req: UpdateWorkspaceRequest) -> Result<Workspace, HostError> {
+        let _command_id = require_text(&req.command_id, "A command ID is required")?;
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let name = require_text(&req.name, "Workspace name is required")?.to_owned();
+        let profile_id = require_text(&req.profile_id, "A profile is required")?.to_owned();
+        let routing_rules_json = if req.routing_rules_json.trim().is_empty() {
+            "{}".to_owned()
+        } else {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&req.routing_rules_json).map_err(|err| {
+                    HostError::InvalidArgument(format!(
+                        "routing_rules_json must be valid JSON: {err}"
+                    ))
+                })?;
+            if !parsed.is_object() {
+                return Err(HostError::InvalidArgument(
+                    "routing_rules_json must be a JSON object".to_owned(),
+                ));
+            }
+            req.routing_rules_json.trim().to_owned()
+        };
+
+        let new_profile = self.profiles.get(&profile_id)?;
+        let ws_db = self.registry.open(&workspace_id)?;
+        let now = now_ms();
+
+        let previous_profile_id: String = ws_db.with_conn(|conn| {
+            conn.query_row("SELECT profile_id FROM workspace_meta LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| {
+                HostError::NotFound(format!("workspace '{workspace_id}' metadata missing"))
+            })
+        })?;
+
+        // Build provider-instance remapping when reassigning to a different profile so
+        // existing conversations and queued/retryable work remain valid on the new profile.
+        let mut pi_remap: HashMap<String, String> = HashMap::new();
+        let new_pi_ids: HashSet<String> = new_profile
+            .provider_instances
+            .iter()
+            .map(|inst| inst.provider_instance_id.clone())
+            .collect();
+        let fallback_pi_id: Option<String> = new_profile
+            .provider_instances
+            .first()
+            .map(|inst| inst.provider_instance_id.clone());
+        if previous_profile_id != profile_id
+            && let Ok(old_profile) = self.profiles.get(&previous_profile_id)
+        {
+            for old_inst in &old_profile.provider_instances {
+                let mapped = new_profile
+                    .provider_instances
+                    .iter()
+                    .find(|new_inst| new_inst.provider == old_inst.provider)
+                    .map(|new_inst| new_inst.provider_instance_id.clone())
+                    .or_else(|| fallback_pi_id.clone())
+                    .unwrap_or_default();
+                pi_remap.insert(old_inst.provider_instance_id.clone(), mapped);
+            }
+        }
+
+        let ws_evt = ws_db.with_tx(|tx| {
+            if previous_profile_id != profile_id {
+                let pending_work_rows: Vec<(String, String)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT request_id, provider_instance_id
+                         FROM work_requests
+                         WHERE status IN ('queued', 'failed', 'cancelled', 'interrupted', 'uncertain')
+                           AND provider_instance_id != ''",
+                    )?;
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                for (req_id, old_pi_id) in pending_work_rows {
+                    if !new_pi_ids.contains(&old_pi_id) {
+                        let mapped_pi_id = pi_remap
+                            .get(&old_pi_id)
+                            .filter(|id| !id.is_empty())
+                            .cloned()
+                            .or_else(|| fallback_pi_id.clone())
+                            .ok_or_else(|| {
+                                HostError::FailedPrecondition(format!(
+                                    "cannot reassign workspace to profile '{}' because it has no provider instances for existing queued or retryable work",
+                                    new_profile.name
+                                ))
+                            })?;
+                        tx.execute(
+                            "UPDATE work_requests
+                             SET provider_instance_id = ?1, updated_at_ms = ?2
+                             WHERE request_id = ?3",
+                            params![mapped_pi_id, now, req_id],
+                        )?;
+                    }
+                }
+                let conv_rows: Vec<(String, String)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT conversation_id, provider_instance_id
+                         FROM conversations
+                         WHERE provider_instance_id != ''",
+                    )?;
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                for (conv_id, old_pi_id) in conv_rows {
+                    if !new_pi_ids.contains(&old_pi_id) {
+                        let mapped_pi_id = pi_remap
+                            .get(&old_pi_id)
+                            .filter(|id| !id.is_empty())
+                            .cloned()
+                            .or_else(|| fallback_pi_id.clone())
+                            .unwrap_or_default();
+                        tx.execute(
+                            "UPDATE conversations
+                             SET provider_instance_id = ?1, updated_at_ms = ?2
+                             WHERE conversation_id = ?3",
+                            params![mapped_pi_id, now, conv_id],
+                        )?;
+                    }
+                }
+            }
+            tx.execute(
+                "UPDATE workspace_meta
+                 SET name = ?1, profile_id = ?2, routing_rules_json = ?3, updated_at_ms = ?4",
+                params![name, profile_id, routing_rules_json, now],
+            )?;
+            let evt = append_stream_event(
+                tx,
+                "workspace",
+                "workspace_updated",
+                &json!({
+                    "workspace_id": workspace_id,
+                    "profile_id": profile_id,
+                    "name": name,
+                }),
+            )?;
+            Ok(evt)
+        })?;
+
+        let host_evt = self.host_db.with_tx(|tx| {
+            let evt = append_stream_event(
+                tx,
+                "host:workspaces",
+                "workspace_updated",
+                &json!({
+                    "workspace_id": workspace_id,
+                    "profile_id": profile_id,
+                    "name": name,
+                }),
+            )?;
+            Ok(evt)
+        })?;
+
+        self.events.publish_workspace(&workspace_id, ws_evt);
+        self.events.publish_host(host_evt);
+
+        if previous_profile_id != profile_id {
+            if let Err(err) = self.profiles.sync_profile_git_configs(&new_profile) {
+                eprintln!(
+                    "warn: failed to re-sync git config after workspace '{workspace_id}' profile reassignment to '{profile_id}': {err}"
+                );
+            }
+        }
+
+        self.get(&workspace_id)
     }
 
     pub fn delete(

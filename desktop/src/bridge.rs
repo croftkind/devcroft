@@ -13,21 +13,22 @@ use devcroft_next_protocol::{
     v1::{
         AgentRole, AgentRoleBinding, AnswerRequestRequest, ArtifactRecord, AttemptRecord,
         AttemptStatus, CancelAttemptRequest, CloseTerminalRequest, ConversationKind,
-        ConversationSnapshot, ConversationSummary, CreateConversationRequest, DataDirectoryInfo,
-        DelegateChildRequest, DelegationRecord, DelegationStatus, DeleteGeneralChatRequest,
-        DeleteProfileRequest, DeleteWorkspaceChatRequest, EnqueueWorkRequest, EventEnvelope,
-        FileEntry, FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
+        ConversationSnapshot, ConversationSummary, CreateConversationRequest, CreateEntryRequest,
+        DataDirectoryInfo, DelegateChildRequest, DelegationRecord, DelegationStatus,
+        DeleteEntryRequest, DeleteGeneralChatRequest, DeleteProfileRequest,
+        DeleteWorkspaceChatRequest, EnqueueWorkRequest, EventEnvelope, FileEntry, FileScope,
+        FileSearchMatch, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
         GetDataDirectoryRequest, GetGitHubAccountRequest, ListArtifactRevisionsRequest,
         ListArtifactsRequest, ListConversationsRequest, ListFilesRequest, ListProfilesRequest,
         ListProviderModelsRequest, ListProviderModelsResponse, ListTerminalsRequest,
         OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
         ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
         ProviderKind, ProviderModelInfo, ReadFileRequest, RenameConversationRequest,
-        ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
-        RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SetDataDirectoryRequest,
-        StartReviewRequest, StartTaskRequest, SubscribeEventsRequest, TerminalInfo, TerminalScope,
-        TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
-        WorkRequestStatus, WorkspaceFileRef,
+        RenameEntryRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
+        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest,
+        SearchFilesRequest, SetDataDirectoryRequest, StartReviewRequest, StartTaskRequest,
+        SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem, UpsertProfileRequest,
+        WorkRequestRecord, WorkRequestSource, WorkRequestStatus, WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
@@ -407,6 +408,38 @@ pub struct ListFilesResultDto {
     pub read_only: bool,
     pub locked_by_attempt_id: String,
     pub locked_by_conversation_id: String,
+}
+
+#[derive(JsObject)]
+pub struct FileSearchMatchDto {
+    pub workspace_repo_id: String,
+    pub repo_name: String,
+    pub rel_path: String,
+    pub line_number: i32,
+    pub line_text: String,
+}
+
+#[derive(JsObject)]
+pub struct SearchFilesResultDto {
+    pub matches: Vec<FileSearchMatchDto>,
+    pub truncated: bool,
+}
+
+#[derive(JsObject)]
+pub struct CreateEntryResultDto {
+    pub rel_path: String,
+    pub is_dir: bool,
+}
+
+#[derive(JsObject)]
+pub struct RenameEntryResultDto {
+    pub rel_path: String,
+}
+
+#[derive(JsObject)]
+pub struct DeleteEntryResultDto {
+    pub rel_path: String,
+    pub deleted: bool,
 }
 
 #[derive(JsObject)]
@@ -1256,25 +1289,59 @@ impl HostBridge {
             }
             #[cfg(target_os = "macos")]
             {
-                let app_name = match editor.as_str() {
-                    "Cursor" => "Cursor",
-                    "Zed" => "Zed",
-                    _ => "Visual Studio Code",
+                let trimmed = editor.trim();
+                let preset_app = match trimmed {
+                    "Cursor" => Some("Cursor"),
+                    "Zed" => Some("Zed"),
+                    "" | "VS Code" => Some("Visual Studio Code"),
+                    _ => None,
                 };
-                let status = Command::new("open")
-                    .arg("-a")
-                    .arg(app_name)
-                    .arg(&target)
-                    .status()
-                    .map_err(|e| format!("launch {app_name}: {e}"))?;
-                Ok::<_, String>(status.success())
+                if let Some(app_name) = preset_app {
+                    let status = Command::new("open")
+                        .arg("-a")
+                        .arg(app_name)
+                        .arg(&target)
+                        .status()
+                        .map_err(|e| format!("launch {app_name}: {e}"))?;
+                    Ok::<_, String>(status.success())
+                } else if trimmed.starts_with('/') || trimmed.starts_with('~') {
+                    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+                        env::home_dir()
+                            .map(|h| h.join(rest))
+                            .unwrap_or_else(|| PathBuf::from(trimmed))
+                    } else {
+                        PathBuf::from(trimmed)
+                    };
+                    let status = Command::new(&expanded)
+                        .arg(&target)
+                        .status()
+                        .map_err(|e| format!("launch {}: {e}", expanded.display()))?;
+                    Ok::<_, String>(status.success())
+                } else {
+                    // Try spawning as a CLI executable in PATH first, then fall back to `open -a`.
+                    match Command::new(trimmed).arg(&target).status() {
+                        Ok(status) => Ok::<_, String>(status.success()),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            let status = Command::new("open")
+                                .arg("-a")
+                                .arg(trimmed)
+                                .arg(&target)
+                                .status()
+                                .map_err(|e| format!("launch {trimmed}: {e}"))?;
+                            Ok::<_, String>(status.success())
+                        }
+                        Err(err) => Err(format!("launch {trimmed}: {err}")),
+                    }
+                }
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let bin = match editor.as_str() {
+                let trimmed = editor.trim();
+                let bin = match trimmed {
                     "Cursor" => "cursor",
                     "Zed" => "zed",
-                    _ => "code",
+                    "" | "VS Code" => "code",
+                    custom => custom,
                 };
                 let status = Command::new(bin)
                     .arg(&target)
@@ -2780,6 +2847,159 @@ impl ContentHost {
             read_only: resp.read_only,
             locked_by_attempt_id: resp.locked_by_attempt_id,
             locked_by_conversation_id: resp.locked_by_conversation_id,
+        })
+    }
+
+    /// Searches UTF-8 text files across a task checkout or workspace repositories.
+    pub async fn search_files(
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        query: String,
+        case_sensitive: Option<bool>,
+        max_matches: Option<i32>,
+    ) -> Result<SearchFilesResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .search_files(SearchFilesRequest {
+                    workspace_id,
+                    scope: scope_val,
+                    task_id,
+                    workspace_repo_id,
+                    query,
+                    case_sensitive: case_sensitive.unwrap_or(false),
+                    max_matches: max_matches.unwrap_or(200),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(SearchFilesResultDto {
+            matches: resp
+                .matches
+                .into_iter()
+                .map(|m: FileSearchMatch| FileSearchMatchDto {
+                    workspace_repo_id: m.workspace_repo_id,
+                    repo_name: m.repo_name,
+                    rel_path: m.rel_path,
+                    line_number: m.line_number,
+                    line_text: m.line_text,
+                })
+                .collect(),
+            truncated: resp.truncated,
+        })
+    }
+
+    /// Creates a new file or folder inside a task checkout or workspace repository.
+    pub async fn create_entry(
+        command_id: String,
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_path: String,
+        is_dir: bool,
+        initial_content: Option<String>,
+    ) -> Result<CreateEntryResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .create_entry(CreateEntryRequest {
+                    command_id,
+                    file_ref: Some(WorkspaceFileRef {
+                        workspace_id,
+                        scope: scope_val,
+                        task_id,
+                        workspace_repo_id,
+                        rel_path,
+                    }),
+                    is_dir,
+                    initial_content: initial_content.unwrap_or_default().into_bytes(),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(CreateEntryResultDto {
+            rel_path: resp.file_ref.map(|r| r.rel_path).unwrap_or_default(),
+            is_dir: resp.is_dir,
+        })
+    }
+
+    /// Renames or moves a file or folder inside a task checkout or workspace repository.
+    pub async fn rename_entry(
+        command_id: String,
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        from_rel_path: String,
+        new_rel_path: String,
+    ) -> Result<RenameEntryResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .rename_entry(RenameEntryRequest {
+                    command_id,
+                    from_ref: Some(WorkspaceFileRef {
+                        workspace_id,
+                        scope: scope_val,
+                        task_id,
+                        workspace_repo_id,
+                        rel_path: from_rel_path,
+                    }),
+                    new_rel_path,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(RenameEntryResultDto {
+            rel_path: resp.file_ref.map(|r| r.rel_path).unwrap_or_default(),
+        })
+    }
+
+    /// Deletes a file or folder inside a task checkout or workspace repository.
+    pub async fn delete_entry(
+        command_id: String,
+        workspace_id: String,
+        scope: String,
+        task_id: String,
+        workspace_repo_id: String,
+        rel_path: String,
+        recursive: bool,
+    ) -> Result<DeleteEntryResultDto, String> {
+        let scope_val = parse_file_scope(&scope);
+        let resp = call_host(move |client| async move {
+            client
+                .content_service()
+                .delete_entry(DeleteEntryRequest {
+                    command_id,
+                    file_ref: Some(WorkspaceFileRef {
+                        workspace_id,
+                        scope: scope_val,
+                        task_id,
+                        workspace_repo_id,
+                        rel_path,
+                    }),
+                    recursive,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(DeleteEntryResultDto {
+            rel_path: resp.file_ref.map(|r| r.rel_path).unwrap_or_default(),
+            deleted: resp.deleted,
         })
     }
 

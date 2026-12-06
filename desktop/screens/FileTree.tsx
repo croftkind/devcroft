@@ -10,16 +10,19 @@ type Branch<T> = {
 
 type Folder<T> = Branch<T> & { name: string; path: string };
 
-export function buildFileTree<T>(files: readonly T[], pathFor: (file: T) => string): Branch<T> {
+export function buildFileTree<T>(
+  files: readonly T[],
+  pathFor: (file: T) => string,
+  emptyFolders?: readonly string[],
+): Branch<T> {
   const root: Branch<T> = { folders: [], files: [] };
   const foldersByPath = new Map<string, Folder<T>>();
 
-  for (const file of files) {
-    const segments = pathFor(file).split("/");
-    const name = segments.pop()!;
-    let parent = root;
+  const ensureFolder = (segments: string[]): Branch<T> => {
+    let parent: Branch<T> = root;
     let path = "";
     for (const segment of segments) {
+      if (!segment) continue;
       path = path ? `${path}/${segment}` : segment;
       let folder = foldersByPath.get(path);
       if (!folder) {
@@ -29,6 +32,17 @@ export function buildFileTree<T>(files: readonly T[], pathFor: (file: T) => stri
       }
       parent = folder;
     }
+    return parent;
+  };
+
+  for (const dirPath of emptyFolders ?? []) {
+    ensureFolder(dirPath.split("/"));
+  }
+
+  for (const file of files) {
+    const segments = pathFor(file).split("/");
+    const name = segments.pop()!;
+    const parent = ensureFolder(segments);
     parent.files.push({ name, file });
   }
 
@@ -69,28 +83,45 @@ export function FileTree<T>(props: {
   branch: Branch<T>;
   expansion: FolderExpansion;
   folderLabel: string;
+  selectedFolder?: string;
+  onSelectFolder?: (path: string) => void;
   renderFile: (file: T, name: string) => JSX.Element;
 }) {
   return (
     <View class="min-w-0 gap-0.5">
       {props.branch.folders.map((folder) => {
         const open = () => props.expansion.isOpen(folder.path);
+        const selected = () => props.selectedFolder === folder.path;
         return (
           <View class="min-w-0 gap-0.5">
             <View
               role="button"
               accessibilityLabel={`${props.folderLabel} ${folder.path}`}
-              accessibilityState={{ expanded: open() }}
-              onPress={() => props.expansion.toggle(folder.path)}
-              class="h-7 min-w-0 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#17171e]"
+              accessibilityState={{ expanded: open(), selected: selected() }}
+              onPress={() => {
+                props.expansion.toggle(folder.path);
+                props.onSelectFolder?.(folder.path);
+              }}
+              class={`h-7 min-w-0 flex-row items-center gap-1 rounded-md border px-1 hover:bg-[#17171e] ${
+                selected() ? "border-[#2b3857] bg-[#171f31]" : "border-transparent"
+              }`}
             >
               <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
-              <Icon name="folder" size={12} color="#858591" />
-              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#a2a2ae]">{folder.name}</Text>
+              <Icon name="folder" size={12} color={selected() ? "#7aa2f7" : "#858591"} />
+              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#a2a2ae]"}`}>
+                {folder.name}
+              </Text>
             </View>
             {() => open() && (
               <View class="ml-2 min-w-0 border-l border-[#24242a] pl-0.5">
-                <FileTree branch={folder} expansion={props.expansion} folderLabel={props.folderLabel} renderFile={props.renderFile} />
+                <FileTree
+                  branch={folder}
+                  expansion={props.expansion}
+                  folderLabel={props.folderLabel}
+                  selectedFolder={props.selectedFolder}
+                  onSelectFolder={props.onSelectFolder}
+                  renderFile={props.renderFile}
+                />
               </View>
             )}
           </View>

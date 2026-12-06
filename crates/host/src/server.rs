@@ -20,8 +20,9 @@ use devcroft_next_protocol::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
         ArchiveArtifactRequest, ArtifactRecord, ArtifactUploadPart, CancelAttemptRequest,
         CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
-        CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateTaskRequest,
-        CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
+        CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateEntryRequest,
+        CreateEntryResponse, CreateTaskRequest, CreateWorkspaceRequest, DataDirectoryInfo,
+        DelegateChildRequest, DelegateChildResponse, DeleteEntryRequest, DeleteEntryResponse,
         DeleteGeneralChatRequest, DeleteGeneralChatResponse, DeleteProfileRequest,
         DeleteProfileResponse, DeleteWorkspaceChatRequest, DeleteWorkspaceChatResponse,
         DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardPrDraftCommentRequest,
@@ -44,15 +45,17 @@ use devcroft_next_protocol::{
         MaterializePrCheckoutRequest, MaterializePrCheckoutResponse, OpenGitHubLoginRequest,
         OpenProviderLoginRequest, OpenTerminalRequest, PrDraftCommentRecord, Profile,
         PullRequestRecord, ReadFileRequest, ReadFileResponse, RefreshRepoIndexRequest,
-        RemoveWorkspaceRepoRequest, RenameConversationRequest, ResolveUncertainAttemptRequest,
-        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-        SaveFileRequest, SaveFileResponse, SetDataDirectoryRequest, SetPullRequestWatchedRequest,
-        StartReviewRequest, StartReviewResponse, StartTaskRequest, SubmitPrReviewRequest,
-        SubmitPrReviewResponse, SubscribeEventsRequest, SubscribeInboxRequest,
-        SyncPullRequestsRequest, SyncPullRequestsResponse, Task, TerminalInfo, TerminalInput,
-        TerminalOutput, UpdateTaskDescriptionRequest, UpdateTaskStateRequest,
-        UpdateTaskTitleRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
-        UpsertProfileRequest, UsageSummaryResponse, Workspace,
+        RemoveWorkspaceRepoRequest, RenameConversationRequest, RenameEntryRequest,
+        RenameEntryResponse, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
+        RetryAttemptRequest, RetryAttemptResponse, SaveFileRequest, SaveFileResponse,
+        SearchFilesRequest, SearchFilesResponse, SetDataDirectoryRequest,
+        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse, StartTaskRequest,
+        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
+        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
+        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskDescriptionRequest,
+        UpdateTaskStateRequest, UpdateTaskTitleRequest, UpdateWorkspaceRequest,
+        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
+        UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -740,6 +743,14 @@ impl WorkspaceService for WorkspaceServiceImpl {
         self.execute(move |manager| manager.create(req)).await
     }
 
+    async fn update_workspace(
+        &self,
+        request: Request<UpdateWorkspaceRequest>,
+    ) -> Result<Response<Workspace>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update(req)).await
+    }
+
     async fn delete_workspace(
         &self,
         request: Request<DeleteWorkspaceRequest>,
@@ -1299,6 +1310,39 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
     ) -> Result<Response<ListFilesResponse>, Status> {
         let req = request.into_inner();
         self.execute(move |manager| manager.list_files(&req)).await
+    }
+
+    async fn search_files(
+        &self,
+        request: Request<SearchFilesRequest>,
+    ) -> Result<Response<SearchFilesResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.search_files(&req))
+            .await
+    }
+
+    async fn create_entry(
+        &self,
+        request: Request<CreateEntryRequest>,
+    ) -> Result<Response<CreateEntryResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.create_entry(req)).await
+    }
+
+    async fn rename_entry(
+        &self,
+        request: Request<RenameEntryRequest>,
+    ) -> Result<Response<RenameEntryResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.rename_entry(req)).await
+    }
+
+    async fn delete_entry(
+        &self,
+        request: Request<DeleteEntryRequest>,
+    ) -> Result<Response<DeleteEntryResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.delete_entry(req)).await
     }
 
     async fn list_artifacts(

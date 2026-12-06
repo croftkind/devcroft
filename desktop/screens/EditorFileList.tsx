@@ -12,16 +12,22 @@ export function EditorFileList(props: {
   repository?: boolean;
   filter?: string;
   activePath: string;
+  selectedFolder?: string;
+  onSelectFolder?: (path: string) => void;
   isDirty: (path: string) => boolean;
   onOpen: (path: string) => void;
 }) {
   const normalizedFilter = computed(() => (props.filter ?? "").trim().toLowerCase());
   const tree = computed(() => {
     const q = normalizedFilter();
-    const files = (props.state?.entries ?? []).filter(
+    const entries = props.state?.entries ?? [];
+    const files = entries.filter(
       (entry) => !entry.isDir && (!q || entry.relPath.toLowerCase().includes(q)),
     );
-    return buildFileTree(files, (entry) => entry.relPath);
+    const emptyFolders = entries
+      .filter((entry) => entry.isDir && (!q || entry.relPath.toLowerCase().includes(q)))
+      .map((entry) => entry.relPath);
+    return buildFileTree(files, (entry) => entry.relPath, emptyFolders);
   });
   const effectiveExpansion: FolderExpansion = {
     isOpen: (path) => (normalizedFilter() ? true : props.expansion.isOpen(path)),
@@ -47,6 +53,8 @@ export function EditorFileList(props: {
             branch={branch}
             expansion={effectiveExpansion}
             folderLabel={props.repository ? "Repo folder" : "Folder"}
+            selectedFolder={props.selectedFolder}
+            onSelectFolder={props.onSelectFolder}
             renderFile={(file, name) => {
               const path = file.relPath;
               const selected = () => props.activePath === path;

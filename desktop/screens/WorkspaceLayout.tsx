@@ -37,7 +37,7 @@ import { CreateTaskDialog } from "./CreateTaskDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { GeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
 import { OnboardingView } from "./OnboardingView";
-import { createEditorStore, bufferKeyFor, repoKeyFor } from "./editorStore";
+import { createEditorStore, bufferKeyFor, repoKeyFor, scopeIdFor } from "./editorStore";
 import { EditorFileList } from "./EditorFileList";
 import { createFolderExpansion } from "./FileTree";
 import { createInboxStore, type InboxStore } from "./inboxStore";
@@ -88,6 +88,12 @@ import {
 } from "./workspaceModels";
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
+import {
+  CodeSearchDialog,
+  codeSearchShortcut,
+  quickOpenShortcut,
+  type CodeSearchMode,
+} from "./CodeSearchDialog";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import { RepositoryTerminal, TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
@@ -506,6 +512,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const query = signal("");
   const sidebarTab = signal<"all" | "tasks" | "chats">("all");
   const headerDialog = signal<HeaderDialog | undefined>();
+  const codeSearchMode = signal<CodeSearchMode | null>(null);
   const artifactWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId ?? "");
   const workspaceArtifacts = computed(() => {
     const list = artifactList();
@@ -2172,6 +2179,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     "mod+0": () => resetAppFontScale(),
     [terminalShortcut]: () => toggleHeaderDialog("terminal"),
     [quickSwitcherShortcut]: () => toggleHeaderDialog("switcher"),
+    [quickOpenShortcut]: () => {
+      if (!modalOpen() && activeWorkspace()) codeSearchMode.set("quick-open");
+    },
+    [codeSearchShortcut]: () => {
+      if (!modalOpen() && activeWorkspace()) codeSearchMode.set("search");
+    },
   }, { when: "always" }));
 
   effect(() => {
@@ -3779,6 +3792,59 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {() => headerDialog() === "switcher" && (
         <WorkspaceQuickSwitcher groups={switcherGroups()} onOpenWiki={openWikiEntry} onClose={() => closeHeaderDialog("switcher")} />
       )}
+
+      {() => {
+        const mode = codeSearchMode();
+        const ws = activeWorkspace();
+        if (!mode || !ws) return null;
+        const task = isTaskSelected() ? activeTask() : null;
+        const repos = task
+          ? task.repos
+              .filter((r) => r.checkoutPhase === "ready")
+              .map((r) => ({ workspaceRepoId: r.workspaceRepoId, repoName: r.repoName }))
+          : ws.repos
+              .filter((r) => !r.removedAtMs)
+              .map((r) => ({ workspaceRepoId: r.workspaceRepoId, repoName: r.repoName }));
+        return (
+          <CodeSearchDialog
+            mode={mode}
+            workspaceId={ws.summary.workspaceId}
+            taskId={task?.summary.taskId ?? ""}
+            repos={repos}
+            onClose={() => codeSearchMode.set(null)}
+            onOpenFile={(repoId, relPath) => {
+              batch(() => {
+                if (task) {
+                  toolInitialRepoId.set(repoId);
+                  editorStore.setSelectedRepo(
+                    scopeIdFor("task_repo", ws.summary.workspaceId, task.summary.taskId),
+                    repoId,
+                  );
+                  editorStore.openFile(
+                    "task_repo",
+                    ws.summary.workspaceId,
+                    task.summary.taskId,
+                    repoId,
+                    relPath,
+                  );
+                  page.set("threads");
+                  tool.set("editor");
+                } else {
+                  selectWorkspaceRepo(repoId);
+                  page.set("repositories");
+                  editorStore.openFile(
+                    "workspace_root",
+                    ws.summary.workspaceId,
+                    "",
+                    repoId,
+                    relPath,
+                  );
+                }
+              });
+            }}
+          />
+        );
+      }}
 
       {() => artifactChatOpen() && (
         <ArtifactChatDialog

@@ -9,8 +9,10 @@ use std::{
 
 use anyhow::Context;
 use devcroft_next_protocol::v1::{
-    FileEntry, FileScope, ListFilesRequest, ListFilesResponse, ReadFileRequest, ReadFileResponse,
-    SaveFileRequest, SaveFileResponse, WorkspaceFileRef,
+    CreateEntryRequest, CreateEntryResponse, DeleteEntryRequest, DeleteEntryResponse, FileEntry,
+    FileScope, FileSearchMatch, ListFilesRequest, ListFilesResponse, ReadFileRequest,
+    ReadFileResponse, RenameEntryRequest, RenameEntryResponse, SaveFileRequest, SaveFileResponse,
+    SearchFilesRequest, SearchFilesResponse, WorkspaceFileRef,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -455,6 +457,350 @@ impl ContentManager {
                 })
             }
         }
+    }
+
+    pub fn search_files(&self, req: &SearchFilesRequest) -> Result<SearchFilesResponse, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
+        let scope = FileScope::try_from(req.scope).map_err(|_| {
+            HostError::InvalidArgument(format!("invalid FileScope value {}", req.scope))
+        })?;
+        if scope == FileScope::Unspecified {
+            return Err(HostError::InvalidArgument(
+                "file scope is required".to_owned(),
+            ));
+        }
+        let query = req.query.trim();
+        if query.is_empty() {
+            return Err(HostError::InvalidArgument("query is required".to_owned()));
+        }
+        let max_matches = if req.max_matches <= 0 {
+            200usize
+        } else {
+            (req.max_matches as usize).min(1000)
+        };
+        let query_needle = if req.case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_ascii_lowercase()
+        };
+        let ws_db = self.registry.open(&workspace_id)?;
+        let repo_filter = req.workspace_repo_id.trim();
+
+        let targets: Vec<(String, String, PathBuf)> = match scope {
+            FileScope::Unspecified => unreachable!(),
+            FileScope::TaskRepo => {
+                let task_id =
+                    require_text(&req.task_id, "task_id is required for FILE_SCOPE_TASK_REPO")?
+                        .to_owned();
+                ws_db.with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path
+                         FROM task_repos tr
+                         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                         JOIN tasks t ON t.task_id = tr.task_id
+                         WHERE tr.task_id = ?1
+                           AND t.cleanup_phase IN ('active', 'confirming')
+                           AND tr.checkout_phase = 'ready'
+                         ORDER BY wr.repo_name ASC",
+                    )?;
+                    let rows = stmt
+                        .query_map(params![task_id], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows
+                        .into_iter()
+                        .filter(|(rid, _, _)| repo_filter.is_empty() || rid == repo_filter)
+                        .map(|(rid, name, rel)| (rid, name, ws_db.workspace_dir().join(rel)))
+                        .collect())
+                })?
+            }
+            FileScope::WorkspaceRoot => {
+                if !req.task_id.trim().is_empty() {
+                    return Err(HostError::InvalidArgument(
+                        "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                    ));
+                }
+                ws_db.with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT workspace_repo_id, repo_name, discovery_rel_path
+                         FROM workspace_repos
+                         WHERE removed_at_ms IS NULL
+                         ORDER BY repo_name ASC",
+                    )?;
+                    let rows = stmt
+                        .query_map([], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows
+                        .into_iter()
+                        .filter(|(rid, _, _)| repo_filter.is_empty() || rid == repo_filter)
+                        .map(|(rid, name, rel)| (rid, name, ws_db.workspace_dir().join(rel)))
+                        .collect())
+                })?
+            }
+        };
+
+        let mut matches = Vec::new();
+        let mut truncated = false;
+        let mut hit_match_limit = false;
+        const MAX_SEARCH_FILE_BYTES: i64 = 1024 * 1024;
+
+        for (workspace_repo_id, repo_name, root_dir) in targets {
+            let (entries, walk_truncated) =
+                walk_safe_files(&ws_db, &root_dir, &[], 10_000, false, None)?;
+            if walk_truncated {
+                truncated = true;
+            }
+            for entry in entries {
+                if entry.is_dir || entry.size_bytes > MAX_SEARCH_FILE_BYTES {
+                    continue;
+                }
+                let full_path = root_dir.join(&entry.rel_path);
+                let Ok(bytes) = read_regular_file_nofollow(&full_path) else {
+                    continue;
+                };
+                if bytes.contains(&0) {
+                    continue;
+                }
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    continue;
+                };
+                for (idx, line) in text.lines().enumerate() {
+                    let matched = if req.case_sensitive {
+                        line.contains(&query_needle)
+                    } else {
+                        line.to_ascii_lowercase().contains(&query_needle)
+                    };
+                    if matched {
+                        if matches.len() >= max_matches {
+                            truncated = true;
+                            hit_match_limit = true;
+                            break;
+                        }
+                        let trimmed = line.trim();
+                        let snippet: String = trimmed.chars().take(240).collect();
+                        matches.push(FileSearchMatch {
+                            workspace_repo_id: workspace_repo_id.clone(),
+                            repo_name: repo_name.clone(),
+                            rel_path: entry.rel_path.clone(),
+                            line_number: (idx + 1) as i32,
+                            line_text: snippet,
+                        });
+                    }
+                }
+                if hit_match_limit {
+                    break;
+                }
+            }
+            if hit_match_limit {
+                break;
+            }
+        }
+
+        Ok(SearchFilesResponse { matches, truncated })
+    }
+
+    fn with_mutable_target<R>(
+        &self,
+        file_ref: &WorkspaceFileRef,
+        f: impl FnOnce(&WorkspaceDb, &Path, &[String], WorkspaceFileRef, bool) -> Result<R, HostError>,
+    ) -> Result<R, HostError> {
+        let target = parse_file_target(file_ref)?;
+        let workspace_id = target.normalized_ref().workspace_id.clone();
+        let ws_db = self.registry.open(&workspace_id)?;
+
+        match target {
+            ParsedFileTarget::TaskRepo {
+                normalized_ref,
+                task_id,
+                workspace_repo_id,
+                rel_components,
+            } => self.checkout_io_locks.with_repo_io_locks(
+                &workspace_id,
+                &task_id,
+                std::slice::from_ref(&workspace_repo_id),
+                || {
+                    let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                    if state.cleanup_phase != "active" {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot modify files while task '{task_id}' cleanup_phase is '{}'",
+                            state.cleanup_phase
+                        )));
+                    }
+                    if state.checkout_phase != "ready" {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                            state.checkout_phase
+                        )));
+                    }
+                    if let Some(lock_attempt) = state.locked_by_attempt_id.as_deref() {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "repository '{workspace_repo_id}' is locked by active attempt '{lock_attempt}'"
+                        )));
+                    }
+                    let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
+                    f(&ws_db, &repo_root, &rel_components, normalized_ref, false)
+                },
+            ),
+            ParsedFileTarget::WorkspaceRepoById {
+                normalized_ref,
+                workspace_repo_id,
+                rel_components,
+            } => self.workspaces.with_repo_locks(
+                &workspace_id,
+                std::slice::from_ref(&workspace_repo_id),
+                || {
+                    let discovery_rel_path =
+                        load_active_repo_discovery_rel_path(&ws_db, &workspace_repo_id)?;
+                    let repo_root = ws_db.workspace_dir().join(discovery_rel_path);
+                    f(&ws_db, &repo_root, &rel_components, normalized_ref, false)
+                },
+            ),
+            ParsedFileTarget::WorkspaceRepoByPath {
+                normalized_ref,
+                repo_name,
+                repo_rel_components,
+            } => {
+                let workspace_repo_id = resolve_active_repo_id_by_name(&ws_db, &repo_name)?;
+                self.workspaces.with_repo_locks(
+                    &workspace_id,
+                    std::slice::from_ref(&workspace_repo_id),
+                    || {
+                        let discovery_rel_path =
+                            load_active_repo_discovery_rel_path(&ws_db, &workspace_repo_id)?;
+                        let repo_root = ws_db.workspace_dir().join(&discovery_rel_path);
+                        f(
+                            &ws_db,
+                            &repo_root,
+                            &repo_rel_components,
+                            normalized_ref,
+                            false,
+                        )
+                    },
+                )
+            }
+            ParsedFileTarget::WorkspaceRootOther {
+                normalized_ref,
+                rel_components,
+            } => self.with_workspace_root_lock(&workspace_id, || {
+                let root_dir = ws_db.workspace_dir().to_path_buf();
+                f(&ws_db, &root_dir, &rel_components, normalized_ref, true)
+            }),
+        }
+    }
+
+    pub fn create_entry(&self, req: CreateEntryRequest) -> Result<CreateEntryResponse, HostError> {
+        let _command_id = require_text(&req.command_id, "command_id is required")?;
+        let file_ref = req
+            .file_ref
+            .as_ref()
+            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".to_owned()))?;
+        self.with_mutable_target(
+            file_ref,
+            |ws_db, root_dir, rel_components, normalized_ref, _| {
+                ensure_root_dir_safe(ws_db, root_dir)?;
+                let parent_dir =
+                    ensure_safe_parent_dirs(root_dir, &rel_components[..rel_components.len() - 1])?;
+                let target_path =
+                    parent_dir.join(rel_components.last().expect("non-empty components"));
+                if fs::symlink_metadata(&target_path).is_ok() {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "'{}' already exists",
+                        rel_components.join("/")
+                    )));
+                }
+                if req.is_dir {
+                    fs::create_dir(&target_path)?;
+                } else {
+                    atomic_write_file(root_dir, rel_components, &req.initial_content)?;
+                }
+                Ok(CreateEntryResponse {
+                    file_ref: Some(normalized_ref),
+                    is_dir: req.is_dir,
+                })
+            },
+        )
+    }
+
+    pub fn rename_entry(&self, req: RenameEntryRequest) -> Result<RenameEntryResponse, HostError> {
+        let _command_id = require_text(&req.command_id, "command_id is required")?;
+        let from_ref = req
+            .from_ref
+            .as_ref()
+            .ok_or_else(|| HostError::InvalidArgument("from_ref is required".to_owned()))?;
+        let new_components = parse_safe_rel_path(&req.new_rel_path)?;
+        self.with_mutable_target(
+            from_ref,
+            |ws_db, root_dir, from_components, mut normalized_ref, check_root_forbidden| {
+                if check_root_forbidden
+                    && (is_forbidden_workspace_root_entry(&new_components[0])
+                        || new_components[0].eq_ignore_ascii_case("repos"))
+                {
+                    return Err(HostError::InvalidArgument(format!(
+                        "path '{}' is not accessible via FILE_SCOPE_WORKSPACE_ROOT",
+                        new_components.join("/")
+                    )));
+                }
+                let src_path = resolve_existing_entry_path(ws_db, root_dir, from_components)?;
+                let dest_parent =
+                    ensure_safe_parent_dirs(root_dir, &new_components[..new_components.len() - 1])?;
+                let dest_path = dest_parent.join(new_components.last().expect("non-empty"));
+                if fs::symlink_metadata(&dest_path).is_ok() {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "'{}' already exists",
+                        new_components.join("/")
+                    )));
+                }
+                fs::rename(&src_path, &dest_path)?;
+                normalized_ref.rel_path = new_components.join("/");
+                Ok(RenameEntryResponse {
+                    file_ref: Some(normalized_ref),
+                })
+            },
+        )
+    }
+
+    pub fn delete_entry(&self, req: DeleteEntryRequest) -> Result<DeleteEntryResponse, HostError> {
+        let _command_id = require_text(&req.command_id, "command_id is required")?;
+        let file_ref = req
+            .file_ref
+            .as_ref()
+            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".to_owned()))?;
+        self.with_mutable_target(
+            file_ref,
+            |ws_db, root_dir, rel_components, normalized_ref, _| {
+                let target_path = resolve_existing_entry_path(ws_db, root_dir, rel_components)?;
+                let meta = fs::symlink_metadata(&target_path)?;
+                if meta.is_dir() {
+                    if req.recursive {
+                        fs::remove_dir_all(&target_path)?;
+                    } else {
+                        fs::remove_dir(&target_path).map_err(|err| {
+                        HostError::FailedPrecondition(format!(
+                            "directory '{}' is not empty (pass recursive=true to delete): {err}",
+                            rel_components.join("/")
+                        ))
+                    })?;
+                    }
+                } else {
+                    fs::remove_file(&target_path)?;
+                }
+                Ok(DeleteEntryResponse {
+                    file_ref: Some(normalized_ref),
+                    deleted: true,
+                })
+            },
+        )
     }
 
     pub fn save_file(&self, req: SaveFileRequest) -> Result<SaveFileResponse, HostError> {
@@ -1262,6 +1608,84 @@ fn ensure_root_dir_safe(ws_db: &WorkspaceDb, root_dir: &Path) -> Result<(), Host
     Ok(())
 }
 
+fn resolve_existing_entry_path(
+    ws_db: &WorkspaceDb,
+    root_dir: &Path,
+    rel_components: &[String],
+) -> Result<PathBuf, HostError> {
+    ensure_root_dir_safe(ws_db, root_dir)?;
+    let mut cur = root_dir.to_path_buf();
+    let (parents, name) = rel_components.split_at(rel_components.len() - 1);
+    for seg in parents {
+        cur.push(seg);
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(HostError::NotFound(format!(
+                    "path '{}' was not found",
+                    rel_components.join("/")
+                )));
+            }
+            Err(err) => return Err(HostError::from(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(HostError::InvalidArgument(format!(
+                "refusing to traverse symlink at '{seg}'"
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(HostError::NotFound(format!(
+                "path '{}' was not found",
+                rel_components.join("/")
+            )));
+        }
+    }
+    cur.push(&name[0]);
+    let meta = match fs::symlink_metadata(&cur) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(HostError::NotFound(format!(
+                "path '{}' was not found",
+                rel_components.join("/")
+            )));
+        }
+        Err(err) => return Err(HostError::from(err)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(HostError::InvalidArgument(format!(
+            "refusing to modify symlink '{}'",
+            rel_components.join("/")
+        )));
+    }
+    Ok(cur)
+}
+
+fn ensure_safe_parent_dirs(root_dir: &Path, parents: &[String]) -> Result<PathBuf, HostError> {
+    let mut cur = root_dir.to_path_buf();
+    for seg in parents {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "refusing to traverse symlink at '{seg}'"
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(HostError::InvalidArgument(format!(
+                        "parent component '{seg}' is not a directory"
+                    )));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)?;
+            }
+            Err(err) => return Err(HostError::from(err)),
+        }
+    }
+    Ok(cur)
+}
+
 fn resolve_existing_file_path(
     ws_db: &WorkspaceDb,
     root_dir: &Path,
@@ -1582,6 +2006,7 @@ fn walk_safe_files(
         children.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut subdirs = Vec::new();
+        let mut saw_child = false;
         for (name, path) in children {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
@@ -1595,8 +2020,10 @@ fn walk_safe_files(
                 format!("{rel_prefix}/{name}")
             };
             if meta.is_dir() {
+                saw_child = true;
                 subdirs.push((path, rel_path, false));
             } else if meta.is_file() {
+                saw_child = true;
                 if let Some(q) = query_lower
                     && !rel_path.to_ascii_lowercase().contains(q)
                 {
@@ -1615,6 +2042,22 @@ fn walk_safe_files(
         }
         if truncated {
             break;
+        }
+        if !saw_child && !rel_prefix.is_empty() {
+            let matches_query = query_lower
+                .map(|q| rel_prefix.to_ascii_lowercase().contains(q))
+                .unwrap_or(true);
+            if matches_query {
+                if entries.len() >= max_entries {
+                    truncated = true;
+                    break;
+                }
+                entries.push(FileEntry {
+                    rel_path: rel_prefix,
+                    is_dir: true,
+                    size_bytes: 0,
+                });
+            }
         }
         for sub in subdirs.into_iter().rev() {
             stack.push(sub);

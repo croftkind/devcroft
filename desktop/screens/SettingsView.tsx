@@ -8,6 +8,13 @@ import {
   setAppFontScale,
   stepAppFontScale,
 } from "./fontScale";
+import {
+  EXTERNAL_EDITOR_PRESETS,
+  externalEditorCustomTarget,
+  externalEditorPreset,
+  setExternalEditorCustomTarget,
+  setExternalEditorPreset,
+} from "./editorPreference";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
 import {
@@ -622,6 +629,64 @@ export function SettingsView(props: {
   const wsError = signal("");
   const wsMessage = signal("");
   const confirmDeleteWs = signal(false);
+  const wsEditId = signal("");
+  const wsEditName = signal("");
+  const wsEditProfileId = signal("");
+  const wsEditRoutingJson = signal("{}");
+
+  effect(() => {
+    const ws = props.workspace;
+    if (!ws) return;
+    if (wsEditId() !== ws.summary.workspaceId) {
+      batch(() => {
+        wsEditId.set(ws.summary.workspaceId);
+        wsEditName.set(ws.summary.name);
+        wsEditProfileId.set(ws.summary.profileId);
+        wsEditRoutingJson.set(ws.routingRulesJson || "{}");
+      });
+    }
+  });
+
+  const saveWorkspaceSettings = async () => {
+    const ws = props.workspace;
+    if (!ws || wsPending()) return;
+    const nextName = wsEditName().trim();
+    if (!nextName) {
+      wsError.set("Workspace name is required.");
+      return;
+    }
+    const nextProfileId = wsEditProfileId() || ws.summary.profileId;
+    const rawRouting = wsEditRoutingJson().trim() || "{}";
+    try {
+      const parsed = JSON.parse(rawRouting);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        wsError.set("Routing rules must be a JSON object.");
+        return;
+      }
+    } catch (err) {
+      wsError.set(`Invalid routing rules JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    wsPending.set(true);
+    wsError.set("");
+    wsMessage.set("");
+    try {
+      const updated = await WorkspaceHost.update(
+        nextCommandId("update-ws"),
+        ws.summary.workspaceId,
+        nextName,
+        nextProfileId,
+        rawRouting,
+      );
+      props.onWorkspaceChanged(updated);
+      await props.onProfilesChanged();
+      wsMessage.set("Workspace settings saved.");
+    } catch (err) {
+      wsError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      wsPending.set(false);
+    }
+  };
 
   const inferRepoName = (rawUrl: string) => {
     const trimmed = rawUrl.trim().replace(/[\\/]+$/, "");
@@ -937,6 +1002,48 @@ export function SettingsView(props: {
                   fn seal_cookie(cluster_id: &amp;str, ttl: Duration) -&gt; Result&lt;String&gt;
                 </Text>
               </View>
+            </View>
+
+            <View class={cardClass}>
+              <View class="gap-1">
+                <Text class="text-[13px] font-semibold text-[#ededf2]">Preferred External Editor</Text>
+                <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                  Used by "Open in Editor" buttons in Task Editor, Task Diff, and Workspace Inspector.
+                </Text>
+              </View>
+
+              <View class="flex-row flex-wrap gap-2">
+                {EXTERNAL_EDITOR_PRESETS.map((preset) => {
+                  const active = () => externalEditorPreset() === preset;
+                  return (
+                    <Button
+                      accessibilityLabel={`External editor preset: ${preset}`}
+                      selected={active()}
+                      onPress={() => setExternalEditorPreset(preset)}
+                      class="min-w-[110px] flex-1 items-center justify-center rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
+                    >
+                      <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
+                        {preset}
+                      </Text>
+                    </Button>
+                  );
+                })}
+              </View>
+
+              {externalEditorPreset() === "Custom" && (
+                <View class="gap-1.5">
+                  <Text class="text-[11px] font-medium text-[#b8b8c6]">Custom App Name or CLI Binary</Text>
+                  <Input
+                    accessibilityLabel="Custom external editor target"
+                    value={externalEditorCustomTarget()}
+                    onChange={({ value }) => setExternalEditorCustomTarget(value)}
+                    placeholder="e.g. Windsurf, Sublime Text, /usr/local/bin/nvim"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+              )}
             </View>
           </View>
         ) : props.section === "Provider Usage" ? (
@@ -1868,6 +1975,58 @@ export function SettingsView(props: {
                         <Text class="font-mono text-[11px] text-[#7c7c8a]">ID: {ws.summary.workspaceId}</Text>
                       </View>
                       {boundProfile && <WorkspaceBadge label={boundProfile.name} />}
+                    </View>
+
+                    <View class="gap-3 border-t border-[#22222a] pt-3">
+                      <Text class="text-[12px] font-semibold text-[#e6e6ee]">Workspace Details</Text>
+                      <View class="flex-row flex-wrap gap-3">
+                        <View class="min-w-[200px] flex-1 gap-1">
+                          <Text class="text-[11px] font-medium text-[#b8b8c6]">Workspace Name</Text>
+                          <Input
+                            accessibilityLabel="Workspace name"
+                            value={wsEditName()}
+                            onChange={({ value }) => wsEditName.set(value)}
+                            class={inputClass}
+                          />
+                        </View>
+                        <View class="min-w-[200px] flex-1 gap-1">
+                          <Text class="text-[11px] font-medium text-[#b8b8c6]">Bound Profile</Text>
+                          <Select
+                            accessibilityLabel="Workspace bound profile"
+                            items={props.profiles.map((p) => ({ value: p.profileId, title: p.name }))}
+                            value={wsEditProfileId()}
+                            onChange={({ value }) => { if (value) wsEditProfileId.set(value); }}
+                            cover={false}
+                            offset={4}
+                            popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
+                            itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
+                            class={inputClass}
+                          />
+                        </View>
+                      </View>
+                      <View class="gap-1">
+                        <Text class="text-[11px] font-medium text-[#b8b8c6]">Routing Rules (JSON)</Text>
+                        <Input
+                          accessibilityLabel="Workspace routing rules JSON"
+                          value={wsEditRoutingJson()}
+                          onChange={({ value }) => wsEditRoutingJson.set(value)}
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class={monoInputClass}
+                        />
+                      </View>
+                      <View class="flex-row justify-end">
+                        <Button
+                          accessibilityLabel="Save workspace settings"
+                          disabled={wsPending() || !wsEditName().trim()}
+                          onPress={() => void saveWorkspaceSettings()}
+                          class={primaryBtnClass}
+                        >
+                          <Text class="text-[12px] font-semibold text-[#141419]">
+                            {wsPending() ? "Saving…" : "Save Workspace"}
+                          </Text>
+                        </Button>
+                      </View>
                     </View>
 
                     <View class="gap-2 border-t border-[#22222a] pt-3">

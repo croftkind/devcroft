@@ -398,6 +398,145 @@ export function createEditorStore() {
     );
   };
 
+  const createEntry = async (
+    scope: EditorScopeKind,
+    workspaceId: string,
+    taskId: string,
+    workspaceRepoId: string,
+    relPath: string,
+    isDir: boolean,
+    initialContent = "",
+  ) => {
+    const res = await ContentHost.createEntry(
+      nextCommandId("create-entry"),
+      workspaceId,
+      scope,
+      taskId,
+      workspaceRepoId,
+      relPath,
+      isDir,
+      initialContent,
+    );
+    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    if (!isDir && res.relPath) {
+      openFile(scope, workspaceId, taskId, workspaceRepoId, res.relPath);
+      await loadFile(scope, workspaceId, taskId, workspaceRepoId, res.relPath, { forceReload: true });
+    }
+    return res;
+  };
+
+  const renameEntry = async (
+    scope: EditorScopeKind,
+    workspaceId: string,
+    taskId: string,
+    workspaceRepoId: string,
+    fromRelPath: string,
+    newRelPath: string,
+  ) => {
+    const res = await ContentHost.renameEntry(
+      nextCommandId("rename-entry"),
+      workspaceId,
+      scope,
+      taskId,
+      workspaceRepoId,
+      fromRelPath,
+      newRelPath,
+    );
+    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const newPath = res.relPath || newRelPath;
+    const oldPrefix = `${fromRelPath}/`;
+    const remapPath = (path: string): string | null => {
+      if (path === fromRelPath) return newPath;
+      if (path.startsWith(oldPrefix)) return `${newPath}${path.slice(fromRelPath.length)}`;
+      return null;
+    };
+    batch(() => {
+      openTabsByRepo.update((prev) => {
+        const tabs = prev[rKey] ?? [];
+        let changed = false;
+        const nextTabs = tabs.map((t) => {
+          const mapped = remapPath(t);
+          if (mapped !== null) {
+            changed = true;
+            return mapped;
+          }
+          return t;
+        });
+        return changed ? { ...prev, [rKey]: nextTabs } : prev;
+      });
+      const currentActive = activeTabByRepo()[rKey];
+      if (currentActive) {
+        const mappedActive = remapPath(currentActive);
+        if (mappedActive !== null) {
+          activeTabByRepo.update((prev) => ({ ...prev, [rKey]: mappedActive }));
+        }
+      }
+      const repoBufPrefix = `${rKey}::`;
+      buffers.update((prev) => {
+        let changed = false;
+        const next: Record<string, EditorBuffer> = {};
+        for (const [key, buf] of Object.entries(prev)) {
+          if (key.startsWith(repoBufPrefix)) {
+            const mapped = remapPath(buf.relPath);
+            if (mapped !== null) {
+              changed = true;
+              const nextKey = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, mapped);
+              next[nextKey] = { ...buf, relPath: mapped };
+              continue;
+            }
+          }
+          next[key] = buf;
+        }
+        return changed ? next : prev;
+      });
+    });
+    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    return res;
+  };
+
+  const deleteEntry = async (
+    scope: EditorScopeKind,
+    workspaceId: string,
+    taskId: string,
+    workspaceRepoId: string,
+    relPath: string,
+    recursive = false,
+  ) => {
+    const res = await ContentHost.deleteEntry(
+      nextCommandId("delete-entry"),
+      workspaceId,
+      scope,
+      taskId,
+      workspaceRepoId,
+      relPath,
+      recursive,
+    );
+    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const prefix = `${relPath}/`;
+    const openTabs = openTabsByRepo()[rKey] ?? [];
+    for (const tab of openTabs) {
+      if (tab === relPath || tab.startsWith(prefix)) {
+        closeTab(scope, workspaceId, taskId, workspaceRepoId, tab);
+      }
+    }
+    const exactBufKey = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, relPath);
+    const prefixBufKey = `${rKey}::${prefix}`;
+    buffers.update((prev) => {
+      let changed = false;
+      const next: Record<string, EditorBuffer> = {};
+      for (const [key, buf] of Object.entries(prev)) {
+        if (key === exactBufKey || key.startsWith(prefixBufKey)) {
+          changed = true;
+          continue;
+        }
+        next[key] = buf;
+      }
+      return changed ? next : prev;
+    });
+    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    return res;
+  };
+
   return {
     selectedRepoByScope,
     openTabsByRepo,
@@ -415,6 +554,9 @@ export function createEditorStore() {
     reloadFromDisk,
     keepDraft,
     saveBuffer,
+    createEntry,
+    renameEntry,
+    deleteEntry,
     refreshOpenBuffersForTask,
     refreshOpenBuffersForWorkspace,
   };

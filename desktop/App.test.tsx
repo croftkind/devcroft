@@ -800,6 +800,17 @@ function buildNativeMocks(state: MockState) {
       state.workspaces = [...state.workspaces, ws];
       return ws;
     },
+    "WorkspaceHost.update": async (...args: unknown[]) => {
+      record("WorkspaceHost.update", args);
+      const [, wsId, name, profileId, routingRulesJson] = args as [string, string, string, string, string];
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
+      if (!ws) throw new Error(`workspace ${wsId} not found`);
+      ws.summary.name = name;
+      ws.summary.profileId = profileId;
+      ws.routingRulesJson = routingRulesJson;
+      ws.summary.updatedAtMs = Date.now();
+      return clone(ws);
+    },
     "WorkspaceHost.delete": async () => true,
     "WorkspaceHost.addRepo": async (_cmd: string, wsId: string, cloneUrl: string) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
@@ -1351,11 +1362,21 @@ function buildNativeMocks(state: MockState) {
       return { close: () => {} };
     },
 
-    "ContentHost.listFiles": async (_wsId: string, scope: string, taskId: string, repoId: string) => {
+    "ContentHost.listFiles": async (
+      _wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      _relPrefix = "",
+      _maxEntries = 1000,
+      query = "",
+    ) => {
       const prefix = `${scope}:${taskId}:${repoId}:`;
+      const q = (query || "").toLowerCase();
       const entries = Object.keys(state.files)
         .filter((k) => k.startsWith(prefix))
-        .map((k) => ({ relPath: k.slice(prefix.length), isDir: false, sizeBytes: state.files[k].content.length }));
+        .map((k) => ({ relPath: k.slice(prefix.length), isDir: false, sizeBytes: state.files[k].content.length }))
+        .filter((e) => !q || e.relPath.toLowerCase().includes(q));
       const taskRepo = scope === "task_repo" ? state.tasks[taskId]?.repos.find((r) => r.workspaceRepoId === repoId) : undefined;
       return {
         entries,
@@ -1364,6 +1385,84 @@ function buildNativeMocks(state: MockState) {
         lockedByAttemptId: taskRepo?.writeLockAttemptId ?? "",
         lockedByConversationId: "",
       };
+    },
+    "ContentHost.searchFiles": async (
+      wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      query: string,
+      caseSensitive = false,
+    ) => {
+      record("ContentHost.searchFiles", [wsId, scope, taskId, repoId, query, caseSensitive]);
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
+      const needle = caseSensitive ? query : query.toLowerCase();
+      const matches: Array<{ workspaceRepoId: string; repoName: string; relPath: string; lineNumber: number; lineText: string }> = [];
+      for (const [k, f] of Object.entries(state.files)) {
+        const parts = k.split(":");
+        if (parts[0] !== scope || parts[1] !== taskId) continue;
+        if (repoId && parts[2] !== repoId) continue;
+        const rId = parts[2];
+        const relPath = parts.slice(3).join(":");
+        const repoName = ws?.repos.find((r) => r.workspaceRepoId === rId)?.repoName ?? rId;
+        const lines = f.content.split("\n");
+        lines.forEach((line, idx) => {
+          const hay = caseSensitive ? line : line.toLowerCase();
+          if (needle && hay.includes(needle)) {
+            matches.push({ workspaceRepoId: rId, repoName, relPath, lineNumber: idx + 1, lineText: line.trim() });
+          }
+        });
+      }
+      return { matches, truncated: false };
+    },
+    "ContentHost.createEntry": async (
+      _cmd: string,
+      _wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      relPath: string,
+      isDir: boolean,
+      initialContent = "",
+    ) => {
+      record("ContentHost.createEntry", [scope, taskId, repoId, relPath, isDir]);
+      if (!isDir) {
+        const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+        state.files[key] = { content: initialContent, sha: `sha-${Date.now()}` };
+      }
+      return { relPath, isDir };
+    },
+    "ContentHost.renameEntry": async (
+      _cmd: string,
+      _wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      fromRelPath: string,
+      newRelPath: string,
+    ) => {
+      record("ContentHost.renameEntry", [scope, taskId, repoId, fromRelPath, newRelPath]);
+      const oldKey = `${scope}:${taskId}:${repoId}:${fromRelPath}`;
+      const newKey = `${scope}:${taskId}:${repoId}:${newRelPath}`;
+      if (state.files[oldKey]) {
+        state.files[newKey] = state.files[oldKey];
+        delete state.files[oldKey];
+      }
+      return { relPath: newRelPath };
+    },
+    "ContentHost.deleteEntry": async (
+      _cmd: string,
+      _wsId: string,
+      scope: string,
+      taskId: string,
+      repoId: string,
+      relPath: string,
+      recursive: boolean,
+    ) => {
+      record("ContentHost.deleteEntry", [scope, taskId, repoId, relPath, recursive]);
+      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+      delete state.files[key];
+      return { relPath, deleted: true };
     },
     "ContentHost.readFile": async (_wsId: string, scope: string, taskId: string, repoId: string, relPath: string) => {
       const key = `${scope}:${taskId}:${repoId}:${relPath}`;
@@ -6124,4 +6223,70 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
     command: "npx",
     args: ["-y", "/Users/dev/My Projects"],
   });
+});
+
+test("Phase 3: quick open, code search, editor file tree mutations, external IDE preference, and workspace editing", async () => {
+  const state = createFixtureState();
+  // Unlock the task repo so file tree mutations are enabled in TaskEditor.
+  for (const repo of state.tasks["task-1"].repos) {
+    repo.writeLockAttemptId = "";
+  }
+  for (const file of Object.values(state.files)) {
+    file.readOnly = false;
+    file.lockedByAttemptId = "";
+  }
+  const app = await open("./App.tsx", {
+    width: 1180,
+    height: 780,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // 1. Set preferred external editor to Cursor in Appearance settings.
+  await app.press("label:Settings");
+  await app.waitFor("label:Appearance");
+  await app.press("label:Appearance");
+  await app.waitFor("label:External editor preset: Cursor");
+  await app.press("label:External editor preset: Cursor");
+
+  // 2. Edit workspace name and routing rules in Workspace Settings.
+  await app.press("label:Workspaces");
+  await app.waitFor("label:Workspace Settings");
+  await app.press("label:Workspace Settings");
+  await app.waitFor("label:Workspace name");
+  await app.clear("label:Workspace name");
+  await app.type("label:Workspace name", "Renamed Core Workspace");
+  await app.press("label:Save workspace settings");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.update"));
+  const updateCall = state.calls.find((c) => c.name === "WorkspaceHost.update")!;
+  expect(updateCall.args[2]).toBe("Renamed Core Workspace");
+
+  // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in Task Editor.
+  await app.press("label:Workspaces");
+  await app.waitFor("Add rate limiting");
+  await app.keyboard.press("mod+p");
+  await app.waitFor("label:Quick open file query");
+  await app.type("label:Quick open file query", "limiter");
+  await app.waitFor("label:Open api/src/limiter.rs");
+  await app.press("label:Open api/src/limiter.rs");
+
+  // Task Editor opens with Cursor as the preferred external editor.
+  await app.waitFor("label:Open in Cursor");
+
+  // 4. Create a new file in the Editor file tree.
+  await app.press("label:New file");
+  await app.waitFor("label:File tree mutation path");
+  await app.clear("label:File tree mutation path");
+  await app.type("label:File tree mutation path", "src/new_helper.rs");
+  await app.press("label:Confirm file tree action");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ContentHost.createEntry"));
+
+  // 5. Use Cmd+Shift+F Search in Files to find a text match.
+  await app.keyboard.press("mod+shift+f");
+  await app.waitFor("label:Search in files query");
+  await app.type("label:Search in files query", "check_rate_limit");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ContentHost.searchFiles"));
 });

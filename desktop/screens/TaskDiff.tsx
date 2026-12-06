@@ -10,6 +10,7 @@ import {
 } from "devcroft-next/native";
 import { parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
 import { Icon } from "./workspaceUI";
+import { preferredExternalEditor } from "./editorPreference";
 
 export type DiffModeOption = {
   id: "against_base" | "uncommitted" | "attempt_checkpoint";
@@ -137,7 +138,7 @@ export function TaskDiff(props: {
   const selectedFileId = signal<string | undefined>();
   const collapsedNodes = signal(new Set<string>());
   const selectedLines = signal<DiffLineRange | null>(null);
-  const externalEditor = signal<(typeof externalEditors)[number]>("VS Code");
+  const externalEditor = signal<string>(preferredExternalEditor().target);
   const editorStatus = signal("");
 
   const orderedAttempts = computed(() => {

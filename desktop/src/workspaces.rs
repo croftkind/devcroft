@@ -6,8 +6,7 @@ use devcroft_next_protocol::v1::{
     RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin, RepoDiff,
     RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode, TaskPullRequestSummary, TaskRepo,
     TaskSummary, UpdateTaskDescriptionRequest, UpdateTaskStateRequest, UpdateTaskTitleRequest,
-    Workspace,
-    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    UpdateWorkspaceRequest, Workspace, WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
 
@@ -272,6 +271,32 @@ impl WorkspaceHost {
                     profile_id,
                     name,
                     clone_urls,
+                    routing_rules_json,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Updates a workspace's name, bound profile, and routing rules JSON.
+    pub async fn update(
+        command_id: String,
+        workspace_id: String,
+        name: String,
+        profile_id: String,
+        routing_rules_json: String,
+    ) -> Result<WorkspaceDto, String> {
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_workspace(UpdateWorkspaceRequest {
+                    command_id,
+                    workspace_id,
+                    name,
+                    profile_id,
                     routing_rules_json,
                 })
                 .await

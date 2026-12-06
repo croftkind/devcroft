@@ -14,6 +14,7 @@ import {
   type WorkspaceRepoDto,
 } from "devcroft-next/native";
 import { artifactFormat } from "./ArtifactView";
+import { preferredExternalEditor } from "./editorPreference";
 import { shortSha, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {
   buildReviewRepoPills,
@@ -168,7 +169,7 @@ function RepoRow(props: {
   const openExternal = async () => {
     externalStatus.set("Opening…");
     try {
-      await HostBridge.openExternalEditor("VS Code", props.workspaceId, props.repo.canonicalRelPath);
+      await HostBridge.openExternalEditor(preferredExternalEditor().target, props.workspaceId, props.repo.canonicalRelPath);
       externalStatus.set("");
     } catch (err) {
       externalStatus.set(err instanceof Error ? err.message : String(err));

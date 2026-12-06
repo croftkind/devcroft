@@ -66,6 +66,62 @@ message ListFilesResponse {
   string locked_by_conversation_id = 5;
 }
 
+message SearchFilesRequest {
+  string workspace_id = 1;
+  FileScope scope = 2;
+  string task_id = 3;
+  string workspace_repo_id = 4;
+  string query = 5;
+  bool case_sensitive = 6;
+  int32 max_matches = 7;
+}
+
+message FileSearchMatch {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string rel_path = 3;
+  int32 line_number = 4;
+  string line_text = 5;
+}
+
+message SearchFilesResponse {
+  repeated FileSearchMatch matches = 1;
+  bool truncated = 2;
+}
+
+message CreateEntryRequest {
+  string command_id = 1;
+  WorkspaceFileRef file_ref = 2;
+  bool is_dir = 3;
+  bytes initial_content = 4;
+}
+
+message CreateEntryResponse {
+  WorkspaceFileRef file_ref = 1;
+  bool is_dir = 2;
+}
+
+message RenameEntryRequest {
+  string command_id = 1;
+  WorkspaceFileRef from_ref = 2;
+  string new_rel_path = 3;
+}
+
+message RenameEntryResponse {
+  WorkspaceFileRef file_ref = 1;
+}
+
+message DeleteEntryRequest {
+  string command_id = 1;
+  WorkspaceFileRef file_ref = 2;
+  bool recursive = 3;
+}
+
+message DeleteEntryResponse {
+  WorkspaceFileRef file_ref = 1;
+  bool deleted = 2;
+}
+
 message ArtifactRecord {
   string artifact_id = 1;
   string workspace_id = 2;
@@ -501,6 +557,10 @@ service WorkspaceContentService {
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
   rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc SearchFiles(SearchFilesRequest) returns (SearchFilesResponse);
+  rpc CreateEntry(CreateEntryRequest) returns (CreateEntryResponse);
+  rpc RenameEntry(RenameEntryRequest) returns (RenameEntryResponse);
+  rpc DeleteEntry(DeleteEntryRequest) returns (DeleteEntryResponse);
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
   rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
   rpc ListArtifactRevisions(ListArtifactRevisionsRequest) returns (ListArtifactRevisionsResponse);

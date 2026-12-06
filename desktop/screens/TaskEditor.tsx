@@ -1,5 +1,5 @@
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
-import { Text, scaleFont } from "./fontScale";
+import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuItem } from "nsh/base";
 import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
 import {
@@ -8,6 +8,7 @@ import {
   scopeIdFor,
   type EditorStore,
 } from "./editorStore";
+import { preferredExternalEditor } from "./editorPreference";
 import { EditorFileList } from "./EditorFileList";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
@@ -21,6 +22,18 @@ export function TaskEditor(props: {
   onBack: () => void;
 }) {
   const externalStatus = signal("");
+  const selectedFolder = signal("");
+  const treeAction = signal<null | {
+    kind: "create-file" | "create-folder" | "rename" | "delete";
+    workspaceId: string;
+    taskId: string;
+    repoId: string;
+    targetPath: string;
+    isDir: boolean;
+  }>(null);
+  const treeInput = signal("");
+  const treeError = signal("");
+  const treeBusy = signal(false);
 
   const taskScopeId = computed(() =>
     scopeIdFor("task_repo", props.workspaceId, props.task.summary.taskId),
@@ -49,8 +62,11 @@ export function TaskEditor(props: {
 
   effect(() => {
     const repo = activeRepo();
-    if (!repo) return;
     const key = activeRepoKey();
+    selectedFolder.set("");
+    treeAction.set(null);
+    treeError.set("");
+    if (!repo) return;
     if (!props.store.fileListsByRepo()[key]) {
       void props.store.loadFiles("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId);
     }
@@ -102,12 +118,137 @@ export function TaskEditor(props: {
   const openExternal = async () => {
     const repo = activeRepo();
     if (!repo) return;
+    const editorPref = preferredExternalEditor();
     externalStatus.set("Opening…");
     try {
-      await HostBridge.openExternalEditor("VS Code", props.workspaceId, repo.canonicalRelPath);
+      await HostBridge.openExternalEditor(editorPref.target, props.workspaceId, repo.canonicalRelPath);
       externalStatus.set("Opened");
     } catch (err) {
       externalStatus.set(String(err));
+    }
+  };
+
+  const activeTreeTarget = computed(() => {
+    const folder = selectedFolder();
+    if (folder) return { path: folder, isDir: true };
+    const file = activePath();
+    if (file) return { path: file, isDir: false };
+    return null;
+  });
+
+  const openTreeAction = (kind: "create-file" | "create-folder" | "rename" | "delete") => {
+    const repo = activeRepo();
+    if (isLocked() || !repo) return;
+    const target = activeTreeTarget();
+    if ((kind === "rename" || kind === "delete") && !target) return;
+    treeError.set("");
+    treeAction.set({
+      kind,
+      workspaceId: props.workspaceId,
+      taskId: props.task.summary.taskId,
+      repoId: repo.workspaceRepoId,
+      targetPath: target?.path ?? "",
+      isDir: target?.isDir ?? false,
+    });
+    if (kind === "rename" && target) {
+      treeInput.set(target.path);
+    } else if (kind === "create-file" || kind === "create-folder") {
+      const dir = target
+        ? target.isDir
+          ? `${target.path}/`
+          : target.path.includes("/")
+            ? `${target.path.slice(0, target.path.lastIndexOf("/") + 1)}`
+            : ""
+        : "";
+      treeInput.set(dir);
+    } else {
+      treeInput.set("");
+    }
+  };
+
+  const submitTreeAction = async () => {
+    const action = treeAction();
+    const repo = activeRepo();
+    if (
+      !action
+      || !repo
+      || repo.workspaceRepoId !== action.repoId
+      || props.workspaceId !== action.workspaceId
+      || props.task.summary.taskId !== action.taskId
+      || isLocked()
+      || treeBusy()
+    ) {
+      return;
+    }
+    const stillSameContext = () =>
+      activeRepo()?.workspaceRepoId === action.repoId
+      && props.workspaceId === action.workspaceId
+      && props.task.summary.taskId === action.taskId;
+
+    treeBusy.set(true);
+    treeError.set("");
+    try {
+      if (action.kind === "create-file" || action.kind === "create-folder") {
+        const path = treeInput().trim();
+        if (!path) {
+          treeError.set("Path is required.");
+          return;
+        }
+        await props.store.createEntry(
+          "task_repo",
+          action.workspaceId,
+          action.taskId,
+          action.repoId,
+          path,
+          action.kind === "create-folder",
+          "",
+        );
+        if (!stillSameContext()) return;
+        if (action.kind === "create-folder") {
+          selectedFolder.set(path.replace(/^\/+|\/+$/g, ""));
+        } else {
+          selectedFolder.set("");
+        }
+      } else if (action.kind === "rename") {
+        const nextPath = treeInput().trim();
+        if (!nextPath || nextPath === action.targetPath) {
+          treeAction.set(null);
+          return;
+        }
+        await props.store.renameEntry(
+          "task_repo",
+          action.workspaceId,
+          action.taskId,
+          action.repoId,
+          action.targetPath,
+          nextPath,
+        );
+        if (!stillSameContext()) return;
+        if (action.isDir) {
+          selectedFolder.set(nextPath.replace(/^\/+|\/+$/g, ""));
+        }
+      } else if (action.kind === "delete") {
+        await props.store.deleteEntry(
+          "task_repo",
+          action.workspaceId,
+          action.taskId,
+          action.repoId,
+          action.targetPath,
+          action.isDir,
+        );
+        if (!stillSameContext()) return;
+        if (action.isDir && selectedFolder() === action.targetPath) {
+          selectedFolder.set("");
+        }
+      }
+      treeAction.set(null);
+      treeInput.set("");
+    } catch (err) {
+      if (stillSameContext()) {
+        treeError.set(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      treeBusy.set(false);
     }
   };
 
@@ -159,12 +300,14 @@ export function TaskEditor(props: {
             </Text>
           </Button>
           <Button
-            accessibilityLabel="Open in VS Code"
+            accessibilityLabel={`Open in ${preferredExternalEditor().label}`}
             onPress={() => void openExternal()}
             class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
           >
             <Icon name="externalLink" size={11} color="#7aa2f7" />
-            <Text class="text-[11px] font-medium text-[#dce4f7]">{externalStatus() || "VS Code"}</Text>
+            <Text class="text-[11px] font-medium text-[#dce4f7]">
+              {externalStatus() || preferredExternalEditor().label}
+            </Text>
           </Button>
         </View>
 
@@ -280,17 +423,108 @@ export function TaskEditor(props: {
                 )}
               </View>
 
-              <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
+              <View class="flex-row items-center justify-between gap-1 px-2.5 pb-1.5 pt-2">
                 <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
-                <Text class="font-mono text-[10px] text-[#6d6d7b]">
-                  {fileListState()?.loading ? "…" : fileListState()?.entries.length ?? 0}
-                </Text>
+                <View class="flex-row items-center gap-1">
+                  <Button
+                    accessibilityLabel="New file"
+                    disabled={isLocked() || !activeRepo()}
+                    onPress={() => openTreeAction("create-file")}
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                  >
+                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ File</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="New folder"
+                    disabled={isLocked() || !activeRepo()}
+                    onPress={() => openTreeAction("create-folder")}
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                  >
+                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Dir</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Rename selected entry"
+                    disabled={isLocked() || !activeTreeTarget()}
+                    onPress={() => openTreeAction("rename")}
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                  >
+                    <Text class="text-[10px] font-medium text-[#c8c8d4]">Ren</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Delete selected entry"
+                    disabled={isLocked() || !activeTreeTarget()}
+                    onPress={() => openTreeAction("delete")}
+                    class="h-5 items-center justify-center rounded border border-[#3a262a] bg-[#1a1316] px-1.5 hover:bg-[#2a1a1f] disabled:opacity-40"
+                  >
+                    <Text class="text-[10px] font-medium text-[#e69ca1]">Del</Text>
+                  </Button>
+                </View>
               </View>
+
+              {() => {
+                const action = treeAction();
+                if (!action) return null;
+                const title =
+                  action.kind === "create-file"
+                    ? "New file path"
+                    : action.kind === "create-folder"
+                      ? "New folder path"
+                      : action.kind === "rename"
+                        ? "Rename file"
+                        : `Delete ${action.targetPath}?`;
+                return (
+                  <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-[#2e2e38] bg-[#14141a] p-2">
+                    <Text class="text-[10.5px] font-medium text-[#d8d8e4]">{title}</Text>
+                    {action.kind !== "delete" && (
+                      <Input
+                        accessibilityLabel="File tree mutation path"
+                        value={treeInput()}
+                        onChange={({ value }) => treeInput.set(value)}
+                        submitBehavior="submit"
+                        onSubmit={() => void submitTreeAction()}
+                        placeholder="src/new_file.ts"
+                        class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-[#ededf2]"
+                      />
+                    )}
+                    {treeError() && (
+                      <Text role="alert" class="text-[10.5px] text-[#f2a8ac]">{treeError()}</Text>
+                    )}
+                    <View class="flex-row items-center justify-end gap-1.5">
+                      <Button
+                        accessibilityLabel="Cancel file tree action"
+                        onPress={() => {
+                          treeAction.set(null);
+                          treeError.set("");
+                        }}
+                        class="h-6 items-center justify-center rounded border border-[#2a2a33] bg-[#17171d] px-2 hover:bg-[#23232c]"
+                      >
+                        <Text class="text-[10.5px] text-[#b4b4c2]">Cancel</Text>
+                      </Button>
+                      <Button
+                        accessibilityLabel="Confirm file tree action"
+                        disabled={treeBusy()}
+                        onPress={() => void submitTreeAction()}
+                        class={`h-6 items-center justify-center rounded px-2 ${
+                          action.kind === "delete"
+                            ? "bg-[#9c323b] hover:bg-[#b53d47]"
+                            : "bg-[#3d6ee8] hover:bg-[#4c7cf0]"
+                        }`}
+                      >
+                        <Text class="text-[10.5px] font-medium text-white">
+                          {treeBusy() ? "…" : action.kind === "delete" ? "Delete" : "Apply"}
+                        </Text>
+                      </Button>
+                    </View>
+                  </View>
+                );
+              }}
 
               <EditorFileList
                 state={fileListState()}
                 expansion={folderExpansion}
-                activePath={activePath()}
+                activePath={selectedFolder() ? "" : activePath()}
+                selectedFolder={selectedFolder()}
+                onSelectFolder={(path) => selectedFolder.set(path)}
                 isDirty={(path) => {
                   const repo = activeRepo();
                   if (!repo) return false;
@@ -300,6 +534,7 @@ export function TaskEditor(props: {
                   return !!buffer && buffer.content !== buffer.savedContent;
                 }}
                 onOpen={(path) => {
+                  selectedFolder.set("");
                   const repo = activeRepo();
                   if (repo) props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
                 }}

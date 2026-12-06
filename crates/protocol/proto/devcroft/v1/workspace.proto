@@ -168,6 +168,14 @@ message CreateWorkspaceRequest {
   string routing_rules_json = 5;
 }
 
+message UpdateWorkspaceRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string profile_id = 4;
+  string routing_rules_json = 5;
+}
+
 message DeleteWorkspaceRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -298,6 +306,7 @@ service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
   rpc AddWorkspaceRepo(AddWorkspaceRepoRequest) returns (Workspace);
   rpc RemoveWorkspaceRepo(RemoveWorkspaceRepoRequest) returns (Workspace);
