@@ -45,7 +45,7 @@ use crate::{
     },
     error::{HostError, hash_payload, now_ms, require_text},
     inbox::{resolve_for_task_in_tx, resolve_for_workspace_in_tx},
-    profiles::ProfileManager,
+    profiles::{ProfileGitIdentity, ProfileManager},
     terminal::TerminalManager,
     threads::{append_system_timeline_item_in_tx, load_workspace_conversation_summaries},
 };
@@ -355,6 +355,17 @@ impl WorkspaceManager {
             repo_locks: Mutex::new(HashMap::new()),
             command_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn workspace_git_identity(&self, ws_db: &WorkspaceDb) -> Result<ProfileGitIdentity, HostError> {
+        let profile_id: String = ws_db.with_conn(|conn| {
+            conn.query_row("SELECT profile_id FROM workspace_meta LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(Into::into)
+        })?;
+        let profile = self.profiles.get(&profile_id)?;
+        Ok(ProfileGitIdentity::from_profile(&profile))
     }
 
     pub(crate) fn with_repo_locks<R>(
@@ -843,11 +854,8 @@ impl WorkspaceManager {
             }
         }
 
-        if !self.profiles.exists(profile_id)? {
-            return Err(HostError::NotFound(format!(
-                "profile '{profile_id}' was not found"
-            )));
-        }
+        let profile = self.profiles.get(profile_id)?;
+        let git_identity = ProfileGitIdentity::from_profile(&profile);
 
         let workspaces_root = self.registry.workspaces_root();
         validate_directory_prefix(self.registry.data_root(), &workspaces_root)?;
@@ -888,46 +896,50 @@ impl WorkspaceManager {
                 .to_string(),
                 resnapshot_required: false,
             });
-            let default_branch =
-                match clone_repository(url, &repo_name, &repos_root.join(&repo_name)) {
-                    Ok(branch) => {
-                        self.events.publish_host(EventEnvelope {
-                            seq: 0,
-                            scope: "host:workspace_clone".to_owned(),
-                            kind: "workspace_repo_clone_progress".to_owned(),
-                            payload_json: json!({
-                                "command_id": command_id,
-                                "clone_url": url,
-                                "repo_name": repo_name,
-                                "index": index,
-                                "total": total_repos,
-                                "phase": "completed",
-                            })
-                            .to_string(),
-                            resnapshot_required: false,
-                        });
-                        branch
-                    }
-                    Err(err) => {
-                        self.events.publish_host(EventEnvelope {
-                            seq: 0,
-                            scope: "host:workspace_clone".to_owned(),
-                            kind: "workspace_repo_clone_progress".to_owned(),
-                            payload_json: json!({
-                                "command_id": command_id,
-                                "clone_url": url,
-                                "repo_name": repo_name,
-                                "index": index,
-                                "total": total_repos,
-                                "phase": "failed",
-                                "error": err.to_string(),
-                            })
-                            .to_string(),
-                            resnapshot_required: false,
-                        });
-                        return Err(err);
-                    }
-                };
+            let default_branch = match clone_repository(
+                url,
+                &repo_name,
+                &repos_root.join(&repo_name),
+                &git_identity,
+            ) {
+                Ok(branch) => {
+                    self.events.publish_host(EventEnvelope {
+                        seq: 0,
+                        scope: "host:workspace_clone".to_owned(),
+                        kind: "workspace_repo_clone_progress".to_owned(),
+                        payload_json: json!({
+                            "command_id": command_id,
+                            "clone_url": url,
+                            "repo_name": repo_name,
+                            "index": index,
+                            "total": total_repos,
+                            "phase": "completed",
+                        })
+                        .to_string(),
+                        resnapshot_required: false,
+                    });
+                    branch
+                }
+                Err(err) => {
+                    self.events.publish_host(EventEnvelope {
+                        seq: 0,
+                        scope: "host:workspace_clone".to_owned(),
+                        kind: "workspace_repo_clone_progress".to_owned(),
+                        payload_json: json!({
+                            "command_id": command_id,
+                            "clone_url": url,
+                            "repo_name": repo_name,
+                            "index": index,
+                            "total": total_repos,
+                            "phase": "failed",
+                            "error": err.to_string(),
+                        })
+                        .to_string(),
+                        resnapshot_required: false,
+                    });
+                    return Err(err);
+                }
+            };
             prepared.push((
                 format!("repo-{}", Uuid::new_v4()),
                 repo_name,
@@ -1181,12 +1193,13 @@ impl WorkspaceManager {
             )));
         }
 
+        let git_identity = self.workspace_git_identity(&ws_db)?;
         let staging = tempfile::Builder::new()
             .prefix(".add-repo-")
             .tempdir_in(&repos_root)
             .context("create repo clone staging directory")?;
         let staged_dest = staging.path().join(&repo_name);
-        let default_branch = clone_repository(url, &repo_name, &staged_dest)?;
+        let default_branch = clone_repository(url, &repo_name, &staged_dest, &git_identity)?;
         fs::rename(&staged_dest, &destination).context("publish added repository clone")?;
 
         let repo_id = format!("repo-{}", Uuid::new_v4());
@@ -1332,13 +1345,15 @@ impl WorkspaceManager {
                                     return Ok(());
                                 }
                                 let task_root = ws_db.workspace_dir().join(&task_rel_path);
-                                let _ = CheckoutManager::new(&ws_db).prepare_task_checkouts(
-                                    &task_id,
-                                    &task_root,
-                                    std::slice::from_ref(&selection),
-                                    strategy.as_ref(),
-                                    None,
-                                )?;
+                                let _ = CheckoutManager::new(&ws_db)
+                                    .with_git_identity(git_identity.clone())
+                                    .prepare_task_checkouts(
+                                        &task_id,
+                                        &task_root,
+                                        std::slice::from_ref(&selection),
+                                        strategy.as_ref(),
+                                        None,
+                                    )?;
                                 Ok(())
                             },
                         )
@@ -1813,9 +1828,10 @@ impl WorkspaceManager {
                     })
                 })?;
 
+                let git_identity = self.workspace_git_identity(&ws_db)?;
                 let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
                 validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-                let synced = sync_discovery_repo(&discovery_path)?;
+                let synced = sync_discovery_repo(&discovery_path, git_identity.ssh_command())?;
 
                 let output = WorkspaceRepoSyncOutput {
                     workspace_repo_id: repo.workspace_repo_id.clone(),
@@ -1973,9 +1989,14 @@ impl WorkspaceManager {
                     })
                 })?;
 
+                let git_identity = self.workspace_git_identity(&ws_db)?;
                 let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
                 validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-                let checked = checkout_discovery_repo_ref(&discovery_path, target_ref)?;
+                let checked = checkout_discovery_repo_ref(
+                    &discovery_path,
+                    target_ref,
+                    git_identity.ssh_command(),
+                )?;
 
                 let output = WorkspaceRepoCheckoutOutput {
                     workspace_repo_id: repo.workspace_repo_id.clone(),
@@ -2399,6 +2420,7 @@ impl WorkspaceManager {
                     ));
                 }
 
+                let git_identity = self.workspace_git_identity(&ws_db)?;
                 let mut resolved_pins: HashMap<String, (String, String)> = HashMap::new();
                 let mut disclosures: Vec<RepoDriftDisclosure> = Vec::new();
 
@@ -2407,7 +2429,11 @@ impl WorkspaceManager {
                     validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
 
                     if let Some(explicit_ref) = explicit_pin_refs.get(repo_id) {
-                        let resolved = resolve_explicit_base_ref(&discovery_path, explicit_ref)?;
+                        let resolved = resolve_explicit_base_ref(
+                            &discovery_path,
+                            explicit_ref,
+                            git_identity.ssh_command(),
+                        )?;
                         resolved_pins.insert(repo_id.clone(), resolved);
                         continue;
                     }
@@ -2415,8 +2441,11 @@ impl WorkspaceManager {
                     if let Some((discussed_ref_name, discussed_oid)) = chat_repo_refs.get(repo_id) {
                         // Verify the discussed commit still exists in the discovery clone and pin
                         // the task checkout to `discussed_oid` (never silently picking live HEAD).
-                        let (_, verified_oid) =
-                            resolve_explicit_base_ref(&discovery_path, discussed_oid)?;
+                        let (_, verified_oid) = resolve_explicit_base_ref(
+                            &discovery_path,
+                            discussed_oid,
+                            git_identity.ssh_command(),
+                        )?;
                         let display_ref = if discussed_ref_name.trim().is_empty() {
                             verified_oid.clone()
                         } else {
@@ -3174,15 +3203,18 @@ impl WorkspaceManager {
                     });
                 }
 
+                let git_identity = self.workspace_git_identity(&ws_db)?;
                 let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
                 self.with_repo_locks(workspace_id, &repo_ids, || {
-                    CheckoutManager::new(&ws_db).prepare_task_checkouts(
-                        task_id,
-                        &task_root,
-                        &selections,
-                        strategy.as_ref(),
-                        None,
-                    )
+                    CheckoutManager::new(&ws_db)
+                        .with_git_identity(git_identity)
+                        .prepare_task_checkouts(
+                            task_id,
+                            &task_root,
+                            &selections,
+                            strategy.as_ref(),
+                            None,
+                        )
                 })?;
                 ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))
             },
@@ -3250,15 +3282,18 @@ impl WorkspaceManager {
                     });
                 }
 
+                let git_identity = self.workspace_git_identity(&ws_db)?;
                 let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
                 let outcome = self.with_repo_locks(workspace_id, &repo_ids, || {
-                    CheckoutManager::new(&ws_db).prepare_task_checkouts(
-                        task_id,
-                        &task_root,
-                        &selections,
-                        strategy.as_ref(),
-                        None,
-                    )
+                    CheckoutManager::new(&ws_db)
+                        .with_git_identity(git_identity)
+                        .prepare_task_checkouts(
+                            task_id,
+                            &task_root,
+                            &selections,
+                            strategy.as_ref(),
+                            None,
+                        )
                 })?;
 
                 if !outcome.materialized_repos.is_empty() || !outcome.reused_repos.is_empty() {
@@ -4490,8 +4525,14 @@ fn repository_name(url: &str) -> Result<&str, HostError> {
     Ok(name)
 }
 
-fn clone_repository(url: &str, name: &str, destination: &Path) -> Result<String, HostError> {
-    let output = Command::new("git")
+fn clone_repository(
+    url: &str,
+    name: &str,
+    destination: &Path,
+    git_identity: &ProfileGitIdentity,
+) -> Result<String, HostError> {
+    let mut clone_cmd = Command::new("git");
+    clone_cmd
         .args([
             "-c",
             "protocol.allow=never",
@@ -4510,9 +4551,11 @@ fn clone_repository(url: &str, name: &str, destination: &Path) -> Result<String,
             url,
         ])
         .arg(destination)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .context("start Git clone")?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(ssh) = git_identity.ssh_command() {
+        clone_cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    let output = clone_cmd.output().context("start Git clone")?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).replace(url, name);
         return Err(HostError::FailedPrecondition(format!(
@@ -4537,6 +4580,7 @@ fn clone_repository(url: &str, name: &str, destination: &Path) -> Result<String,
             "{name} needs a default branch with a commit"
         )));
     }
+    git_identity.apply_to_repo(destination)?;
     Ok(String::from_utf8_lossy(&head.stdout).trim().to_owned())
 }
 

@@ -38,9 +38,9 @@ use crate::{
         lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
-    github::GitHubCli,
+    github::{DEFAULT_GITHUB_HOST, GitHubCli, profile_github_host},
     inbox::InboxManager,
-    profiles::ProfileManager,
+    profiles::{ProfileGitIdentity, ProfileManager},
 };
 
 const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels";
@@ -165,7 +165,8 @@ impl PullRequestManager {
         }
         let (origin, repo_name) =
             db.with_conn(|conn| task_repo_origin_and_name(conn, task_id, repo_id))?;
-        let repo = GitHubRepo::from_origin(&origin)?;
+        let host = self.github_host_for_workspace(&db);
+        let repo = GitHubRepo::from_origin(&origin, &host)?;
         let number = repo.parse_input(input)?;
         let _guard = self.lock(&req.workspace_id, repo_id, number).await;
 
@@ -384,8 +385,9 @@ impl PullRequestManager {
         }
 
         let active_repos = list_active_workspace_repos(&db)?;
+        let host = self.github_host_for_workspace(&db);
         let (repo_id, repo_name, gh_repo, number) =
-            resolve_pr_input(&active_repos, requested_repo_id, input)?;
+            resolve_pr_input(&active_repos, requested_repo_id, input, &host)?;
         let _guard = self.lock(&req.workspace_id, &repo_id, number).await;
 
         let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
@@ -488,11 +490,12 @@ impl PullRequestManager {
         let mut github_repo_count = 0usize;
         let mut first_error: Option<String> = None;
 
+        let host = self.github_host_for_workspace(&db);
         for (repo_id, repo_name, clone_url) in &active_repos {
             if !filter_repo_id.is_empty() && repo_id != filter_repo_id {
                 continue;
             }
-            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                 continue;
             };
             github_repo_count += 1;
@@ -752,11 +755,12 @@ impl PullRequestManager {
         let mut added_count = 0usize;
         let mut watched_count = 0usize;
 
+        let host = self.github_host_for_workspace(db);
         for (repo_id, repo_name, clone_url) in &active_repos {
             if !covers_all && !targeted_repos.contains(repo_id.as_str()) {
                 continue;
             }
-            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                 continue;
             };
             let Ok(discovered) = self.list_repo_prs(db, &gh_repo, viewer.as_deref()).await else {
@@ -813,9 +817,10 @@ impl PullRequestManager {
         // Workspace-wide discovery across all active workspace GitHub repos.
         let active_repos = list_active_workspace_repos(&db)?;
 
+        let host = self.github_host_for_workspace(&db);
         let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
         for (repo_id, repo_name, clone_url) in &active_repos {
-            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url) else {
+            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                 continue;
             };
             let Ok(discovered) = self.list_repo_prs(&db, &gh_repo, viewer.as_deref()).await else {
@@ -915,9 +920,9 @@ impl PullRequestManager {
                     "The repository is no longer registered in this workspace".into(),
                 )
             })?;
-        let repo = GitHubRepo::from_origin(&origin)?;
         let gh = self.gh_for_workspace(&db)?;
-        let repo_arg = format!("github.com/{}", repo.0);
+        let repo = GitHubRepo::from_origin(&origin, gh.host())?;
+        let repo_arg = repo.repo_arg();
         let output = run_gh_read(
             self.registry.data_root(),
             &gh,
@@ -953,8 +958,8 @@ impl PullRequestManager {
                     "The repository is no longer registered in this workspace".into(),
                 )
             })?;
-        let repo = GitHubRepo::from_origin(&origin)?;
         let gh = self.gh_for_workspace(&db)?;
+        let repo = GitHubRepo::from_origin(&origin, gh.host())?;
         let comments = fetch_pr_comments(self.registry.data_root(), &gh, &repo, pr.pr_number)
             .await
             .map_err(HostError::FailedPrecondition)?;
@@ -991,6 +996,7 @@ impl PullRequestManager {
                 })
             })?;
 
+        let git_identity = ProfileGitIdentity::from_profile(&self.workspace_profile(&db)?);
         let checkout_dir = pr_checkout_dir(db.workspace_dir(), &repo_name, pr.pr_number);
         let discovery_dir = db.workspace_dir().join(&discovery_rel_path);
         let head_oid = pr.head_oid.clone();
@@ -1003,6 +1009,7 @@ impl PullRequestManager {
                 &clone_url,
                 pr_number,
                 &head_oid,
+                &git_identity,
             )
         })
         .await
@@ -1303,8 +1310,8 @@ impl PullRequestManager {
                     "The repository is no longer registered in this workspace".into(),
                 )
             })?;
-        let repo = GitHubRepo::from_origin(&origin)?;
         let gh = self.gh_for_workspace(&db)?;
+        let repo = GitHubRepo::from_origin(&origin, gh.host())?;
 
         // Durable write-ahead transition: `draft` -> `submitting`.
         let now = now_ms();
@@ -1359,7 +1366,7 @@ impl PullRequestManager {
                 payload["start_line"] = json!(draft.line_start);
                 payload["start_side"] = json!(draft.side);
             }
-            let endpoint = format!("repos/{}/pulls/{}/comments", repo.0, pr.pr_number);
+            let endpoint = format!("repos/{}/pulls/{}/comments", repo.slug, pr.pr_number);
             run_gh_write_json(self.registry.data_root(), &gh, &endpoint, &payload)
                 .await
                 .map(|val| {
@@ -1397,7 +1404,7 @@ impl PullRequestManager {
             if !comments_json.is_empty() {
                 payload["comments"] = Value::Array(comments_json);
             }
-            let endpoint = format!("repos/{}/pulls/{}/reviews", repo.0, pr.pr_number);
+            let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, pr.pr_number);
             run_gh_write_json(self.registry.data_root(), &gh, &endpoint, &payload)
                 .await
                 .map(|val| {
@@ -1530,8 +1537,8 @@ impl PullRequestManager {
         else {
             return Ok(0);
         };
-        let repo = GitHubRepo::from_origin(&origin)?;
         let gh = self.gh_for_workspace(db)?;
+        let repo = GitHubRepo::from_origin(&origin, gh.host())?;
         let viewer = gh.account(self.registry.data_root()).await?;
         let live_comments =
             fetch_pr_review_comments_raw(self.registry.data_root(), &gh, &repo, pr.pr_number)
@@ -1811,7 +1818,11 @@ impl PullRequestManager {
             .map(|(_, name)| name.clone())
             .unwrap_or_else(|| current_pr.repo_name.clone());
 
-        let snapshot = match origin.as_deref().map(GitHubRepo::from_origin) {
+        let host = self.github_host_for_workspace(db);
+        let snapshot = match origin
+            .as_deref()
+            .map(|origin| GitHubRepo::from_origin(origin, &host))
+        {
             Some(Ok(repo)) => self.fetch(db, &repo, pr.pr_number, viewer).await,
             Some(Err(error)) => Err(error.to_string()),
             None => Err("The repository is no longer registered in this workspace".into()),
@@ -1943,11 +1954,24 @@ impl PullRequestManager {
         lock.lock_owned().await
     }
 
-    fn gh_for_workspace(&self, db: &WorkspaceDb) -> Result<GitHubCli, HostError> {
+    fn workspace_profile(
+        &self,
+        db: &WorkspaceDb,
+    ) -> Result<devcroft_next_protocol::v1::Profile, HostError> {
         let profile_id = db
             .profile_id()?
             .ok_or_else(|| HostError::FailedPrecondition("This workspace has no Profile".into()))?;
-        let profile = self.profiles.get(&profile_id)?;
+        self.profiles.get(&profile_id)
+    }
+
+    fn github_host_for_workspace(&self, db: &WorkspaceDb) -> String {
+        self.workspace_profile(db)
+            .map(|profile| profile_github_host(&profile).to_owned())
+            .unwrap_or_else(|_| DEFAULT_GITHUB_HOST.to_owned())
+    }
+
+    fn gh_for_workspace(&self, db: &WorkspaceDb) -> Result<GitHubCli, HostError> {
+        let profile = self.workspace_profile(db)?;
         GitHubCli::for_profile(self.registry.data_root(), &profile)
     }
 
@@ -1974,7 +1998,7 @@ impl PullRequestManager {
         viewer: Option<&str>,
     ) -> Result<Vec<Snapshot>, String> {
         let gh = self.gh_for_workspace(db).map_err(|e| e.to_string())?;
-        let repo_arg = format!("github.com/{}", repo.0);
+        let repo_arg = repo.repo_arg();
         let output = run_gh_read(
             self.registry.data_root(),
             &gh,
@@ -2041,6 +2065,7 @@ fn materialize_pr_checkout_blocking(
     clone_url: &str,
     pr_number: i64,
     head_oid: &str,
+    git_identity: &ProfileGitIdentity,
 ) -> Result<bool, HostError> {
     fs::create_dir_all(checkout_dir).map_err(|err| {
         HostError::Internal(anyhow::anyhow!(
@@ -2049,6 +2074,7 @@ fn materialize_pr_checkout_blocking(
         ))
     })?;
 
+    let ssh_command = git_identity.ssh_command();
     let git_dir = checkout_dir.join(".git");
     if git_dir.exists() {
         if let Ok(out) = StdCommand::new("git")
@@ -2058,10 +2084,11 @@ fn materialize_pr_checkout_blocking(
             && out.status.success()
             && String::from_utf8_lossy(&out.stdout).trim() == head_oid
         {
+            git_identity.apply_to_repo(checkout_dir)?;
             return Ok(true);
         }
     } else {
-        run_git(checkout_dir, &["init", "-q"])?;
+        run_git(checkout_dir, &["init", "-q"], None)?;
         if discovery_dir.join(".git").exists() {
             let objects = discovery_dir.join(".git/objects");
             if objects.is_dir() {
@@ -2072,13 +2099,17 @@ fn materialize_pr_checkout_blocking(
                 let _ = fs::write(&alternates, format!("{}\n", objects.display()));
             }
         }
-        run_git(checkout_dir, &["remote", "add", "origin", clone_url])?;
+        run_git(checkout_dir, &["remote", "add", "origin", clone_url], None)?;
     }
 
     let refspec = format!("+refs/pull/{pr_number}/head:refs/remotes/origin/pr-{pr_number}");
     // Try fetching from origin first; if the test uses a local discovery clone that already has
     // the commit object (e.g. fake GitHub URL), fall back to checking out directly when present.
-    let fetch_res = run_git(checkout_dir, &["fetch", "--no-tags", "origin", &refspec]);
+    let fetch_res = run_git(
+        checkout_dir,
+        &["fetch", "--no-tags", "origin", &refspec],
+        ssh_command,
+    );
     if let Err(fetch_err) = fetch_res {
         let has_obj = StdCommand::new("git")
             .args(["cat-file", "-e", &format!("{head_oid}^{{commit}}")])
@@ -2089,15 +2120,24 @@ fn materialize_pr_checkout_blocking(
             return Err(fetch_err);
         }
     }
-    run_git(checkout_dir, &["checkout", "--detach", "--force", head_oid])?;
+    run_git(
+        checkout_dir,
+        &["checkout", "--detach", "--force", head_oid],
+        None,
+    )?;
+    git_identity.apply_to_repo(checkout_dir)?;
     Ok(false)
 }
 
-fn run_git(cwd: &Path, args: &[&str]) -> Result<(), HostError> {
-    let out = StdCommand::new("git")
-        .args(args)
+fn run_git(cwd: &Path, args: &[&str], ssh_command: Option<&str>) -> Result<(), HostError> {
+    let mut cmd = StdCommand::new("git");
+    cmd.args(args)
         .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(ssh) = ssh_command.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    let out = cmd
         .output()
         .map_err(|err| HostError::Internal(anyhow::anyhow!("run git {:?}: {err}", args)))?;
     if !out.status.success() {
@@ -2210,20 +2250,21 @@ fn resolve_pr_input(
     active_repos: &[(String, String, String)],
     requested_repo_id: &str,
     input: &str,
+    host: &str,
 ) -> Result<(String, String, GitHubRepo, i64), HostError> {
     let trimmed = input.trim();
 
-    // 1. Full GitHub PR URL: https://github.com/owner/repo/pull/82
-    if let Some((parsed_repo, number)) = GitHubRepo::parse_url(trimmed) {
+    // 1. Full GitHub PR URL: https://<host>/owner/repo/pull/82
+    if let Some((parsed_repo, number)) = GitHubRepo::parse_url(trimmed, host) {
         let matched = active_repos.iter().find(|(_, _, clone_url)| {
-            GitHubRepo::from_origin(clone_url)
+            GitHubRepo::from_origin(clone_url, host)
                 .ok()
                 .is_some_and(|r| r == parsed_repo)
         });
         let (repo_id, repo_name, _) = matched.ok_or_else(|| {
             HostError::InvalidArgument(format!(
                 "Repository '{}' is not attached to this workspace",
-                parsed_repo.0
+                parsed_repo.slug
             ))
         })?;
         return Ok((repo_id.clone(), repo_name.clone(), parsed_repo, number));
@@ -2237,11 +2278,11 @@ fn resolve_pr_input(
             let number = positive_number(num_part).ok_or_else(|| {
                 HostError::InvalidArgument("Enter a valid positive PR number after '#'".into())
             })?;
-            let parsed_owner_repo = GitHubRepo::parse_repo(repo_ref);
+            let parsed_owner_repo = GitHubRepo::parse_repo(repo_ref, host);
             let matched = active_repos.iter().find(|(_, repo_name, clone_url)| {
                 repo_name.eq_ignore_ascii_case(repo_ref)
                     || parsed_owner_repo.as_ref().is_some_and(|target| {
-                        GitHubRepo::from_origin(clone_url)
+                        GitHubRepo::from_origin(clone_url, host)
                             .ok()
                             .is_some_and(|r| &r == target)
                     })
@@ -2251,7 +2292,7 @@ fn resolve_pr_input(
                     "Repository '{repo_ref}' is not attached to this workspace"
                 ))
             })?;
-            let gh_repo = GitHubRepo::from_origin(clone_url)?;
+            let gh_repo = GitHubRepo::from_origin(clone_url, host)?;
             return Ok((repo_id.clone(), repo_name.clone(), gh_repo, number));
         }
     }
@@ -2281,7 +2322,7 @@ fn resolve_pr_input(
         ));
     };
 
-    let gh_repo = GitHubRepo::from_origin(&selected.2)?;
+    let gh_repo = GitHubRepo::from_origin(&selected.2, host)?;
     Ok((selected.0.clone(), selected.1.clone(), gh_repo, number))
 }
 
@@ -2541,39 +2582,53 @@ fn decode_draft(row: &Row<'_>) -> rusqlite::Result<PrDraftCommentRecord> {
 }
 
 #[derive(PartialEq, Eq)]
-struct GitHubRepo(String);
+struct GitHubRepo {
+    host: String,
+    slug: String,
+}
 
 impl GitHubRepo {
-    fn from_origin(origin: &str) -> Result<Self, HostError> {
+    fn repo_arg(&self) -> String {
+        format!("{}/{}", self.host, self.slug)
+    }
+
+    fn pr_url(&self, number: i64) -> String {
+        format!("https://{}/{}/pull/{number}", self.host, self.slug)
+    }
+
+    fn from_origin(origin: &str, expected_host: &str) -> Result<Self, HostError> {
+        let expected_host = expected_host.trim().to_ascii_lowercase();
+        let git_at_host = format!("git@{expected_host}");
         let path = if let Some((scheme, rest)) = origin.split_once("://") {
             rest.split_once('/').and_then(|(host, path)| {
                 let allowed = match scheme {
-                    "https" | "git" => host.eq_ignore_ascii_case("github.com"),
+                    "https" | "git" => host.eq_ignore_ascii_case(&expected_host),
                     "ssh" => {
-                        host.eq_ignore_ascii_case("git@github.com")
-                            || host.eq_ignore_ascii_case("git@ssh.github.com:443")
+                        host.eq_ignore_ascii_case(&git_at_host)
+                            || (expected_host == DEFAULT_GITHUB_HOST
+                                && host.eq_ignore_ascii_case("git@ssh.github.com:443"))
                     }
                     _ => false,
                 };
                 allowed.then_some(path)
             })
         } else {
-            origin.split_once(':').and_then(|(host, path)| {
-                host.eq_ignore_ascii_case("git@github.com").then_some(path)
-            })
+            origin
+                .split_once(':')
+                .and_then(|(host, path)| host.eq_ignore_ascii_case(&git_at_host).then_some(path))
         };
         path.and_then(|path| {
             let path = path.trim_end_matches('/');
-            Self::parse_repo(path.strip_suffix(".git").unwrap_or(path))
+            Self::parse_repo(path.strip_suffix(".git").unwrap_or(path), &expected_host)
         })
         .ok_or_else(|| {
-            HostError::FailedPrecondition(
-                "This repository needs a github.com origin to link a PR".into(),
-            )
+            HostError::FailedPrecondition(format!(
+                "This repository needs a {expected_host} origin to link a PR"
+            ))
         })
     }
 
-    fn parse_repo(path: &str) -> Option<Self> {
+    fn parse_repo(path: &str, host: &str) -> Option<Self> {
         let (owner, repo) = path.split_once('/')?;
         let valid = |name: &str| {
             !name.is_empty()
@@ -2582,17 +2637,21 @@ impl GitHubRepo {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         };
-        (valid(owner) && valid(repo)).then(|| Self(path.to_ascii_lowercase()))
+        (valid(owner) && valid(repo)).then(|| Self {
+            host: host.to_ascii_lowercase(),
+            slug: path.to_ascii_lowercase(),
+        })
     }
 
     fn parse_input(&self, input: &str) -> Result<i64, HostError> {
         if let Some(number) = positive_number(input) {
             return Ok(number);
         }
-        let (repo, number) = Self::parse_url(input).ok_or_else(|| {
-            HostError::InvalidArgument(
-                "Enter a github.com pull request URL or a positive PR number".into(),
-            )
+        let (repo, number) = Self::parse_url(input, &self.host).ok_or_else(|| {
+            HostError::InvalidArgument(format!(
+                "Enter a {} pull request URL or a positive PR number",
+                self.host
+            ))
         })?;
         if &repo != self {
             return Err(HostError::InvalidArgument(
@@ -2602,14 +2661,17 @@ impl GitHubRepo {
         Ok(number)
     }
 
-    fn parse_url(url: &str) -> Option<(Self, i64)> {
+    fn parse_url(url: &str, expected_host: &str) -> Option<(Self, i64)> {
         let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-        if !host.eq_ignore_ascii_case("github.com") {
+        if !host.eq_ignore_ascii_case(expected_host) {
             return None;
         }
         let path = path.split(['?', '#']).next()?.trim_end_matches('/');
         let (repo, number) = path.split_once("/pull/")?;
-        Some((Self::parse_repo(repo)?, positive_number(number)?))
+        Some((
+            Self::parse_repo(repo, expected_host)?,
+            positive_number(number)?,
+        ))
     }
 }
 
@@ -2808,7 +2870,7 @@ fn snapshot_from_gh(
         .collect();
     Ok(Snapshot {
         number: pr.number,
-        url: format!("https://github.com/{}/pull/{}", repo.0, pr.number),
+        url: repo.pr_url(pr.number),
         title: pr.title,
         body: pr.body,
         author,
@@ -2835,7 +2897,7 @@ async fn fetch_pr(
     number: i64,
     viewer: Option<&str>,
 ) -> Result<Snapshot, String> {
-    let repo_arg = format!("github.com/{}", repo.0);
+    let repo_arg = repo.repo_arg();
     let output = run_gh_read(
         cwd,
         gh,
@@ -2854,7 +2916,7 @@ async fn fetch_pr(
     let pr: GhPullRequest = serde_json::from_slice(&output)
         .map_err(|_| "GitHub CLI returned an unexpected PR response")?;
     if pr.number != number
-        || !GitHubRepo::parse_url(&pr.url)
+        || !GitHubRepo::parse_url(&pr.url, &repo.host)
             .is_some_and(|(target, found)| &target == repo && found == number)
     {
         return Err(
@@ -2904,7 +2966,19 @@ async fn run_gh_write_json(
     payload: &Value,
 ) -> Result<Value, String> {
     let mut command = gh
-        .write_command(cwd, &["api", "--method", "POST", endpoint, "--input", "-"])
+        .write_command(
+            cwd,
+            &[
+                "api",
+                "--hostname",
+                gh.host(),
+                "--method",
+                "POST",
+                endpoint,
+                "--input",
+                "-",
+            ],
+        )
         .await
         .map_err(|error| error.to_string())?;
     let mut child = command.spawn().map_err(|_| "Could not start GitHub CLI")?;
@@ -2953,8 +3027,14 @@ async fn fetch_pr_review_comments_raw(
     repo: &GitHubRepo,
     number: i64,
 ) -> Result<Vec<RawReviewComment>, String> {
-    let endpoint = format!("repos/{}/pulls/{number}/comments", repo.0);
-    let out = run_gh_read(cwd, gh, &["api", &endpoint], MAX_GH_OUTPUT).await?;
+    let endpoint = format!("repos/{}/pulls/{number}/comments", repo.slug);
+    let out = run_gh_read(
+        cwd,
+        gh,
+        &["api", &endpoint, "--hostname", gh.host()],
+        MAX_GH_OUTPUT,
+    )
+    .await?;
     let arr: Vec<Value> = serde_json::from_slice(&out).unwrap_or_default();
     Ok(arr
         .into_iter()
@@ -2992,8 +3072,14 @@ async fn fetch_pr_comments(
 ) -> Result<Vec<PrGitHubComment>, String> {
     let mut all = Vec::new();
 
-    let issue_ep = format!("repos/{}/issues/{number}/comments", repo.0);
-    if let Ok(out) = run_gh_read(cwd, gh, &["api", &issue_ep], MAX_GH_OUTPUT).await
+    let issue_ep = format!("repos/{}/issues/{number}/comments", repo.slug);
+    if let Ok(out) = run_gh_read(
+        cwd,
+        gh,
+        &["api", &issue_ep, "--hostname", gh.host()],
+        MAX_GH_OUTPUT,
+    )
+    .await
         && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
     {
         for v in arr {
@@ -3020,8 +3106,14 @@ async fn fetch_pr_comments(
         }
     }
 
-    let reviews_ep = format!("repos/{}/pulls/{number}/reviews", repo.0);
-    if let Ok(out) = run_gh_read(cwd, gh, &["api", &reviews_ep], MAX_GH_OUTPUT).await
+    let reviews_ep = format!("repos/{}/pulls/{number}/reviews", repo.slug);
+    if let Ok(out) = run_gh_read(
+        cwd,
+        gh,
+        &["api", &reviews_ep, "--hostname", gh.host()],
+        MAX_GH_OUTPUT,
+    )
+    .await
         && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
     {
         for v in arr {

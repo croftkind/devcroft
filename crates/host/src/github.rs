@@ -12,13 +12,29 @@ use tokio::{process::Command, time::timeout};
 
 use crate::{error::HostError, profiles::managed_github_dir};
 
+pub(crate) const DEFAULT_GITHUB_HOST: &str = "github.com";
+
+pub(crate) fn profile_github_host(profile: &Profile) -> &str {
+    let trimmed = profile.github_host.trim();
+    if trimmed.is_empty() {
+        DEFAULT_GITHUB_HOST
+    } else {
+        trimmed
+    }
+}
+
 pub(crate) struct GitHubCli {
     pub config_dir: PathBuf,
+    host: String,
     managed: bool,
     custom: bool,
 }
 
 impl GitHubCli {
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     pub fn for_profile(data_root: &Path, profile: &Profile) -> Result<Self, HostError> {
         let custom = !profile.gh_config_dir.is_empty();
         let config_dir = if profile.use_managed_github_config {
@@ -45,6 +61,7 @@ impl GitHubCli {
         }
         Ok(Self {
             config_dir,
+            host: profile_github_host(profile).to_owned(),
             managed: profile.use_managed_github_config,
             custom,
         })
@@ -60,7 +77,7 @@ impl GitHubCli {
                 )
             };
             let configured = self
-                .capture(self.command(cwd, &["config", "get", "user", "--host", "github.com"])?)
+                .capture(self.command(cwd, &["config", "get", "user", "--host", &self.host])?)
                 .await?;
             let login = github_login_name(&configured.stdout)
                 .filter(|_| configured.status.success())
@@ -70,7 +87,7 @@ impl GitHubCli {
             let output = self
                 .capture(self.command(
                     cwd,
-                    &["auth", "token", "--hostname", "github.com", "--user", login],
+                    &["auth", "token", "--hostname", &self.host, "--user", login],
                 )?)
                 .await?;
             let token = std::str::from_utf8(&output.stdout)
@@ -83,7 +100,8 @@ impl GitHubCli {
             {
                 return Err(sign_in());
             }
-            cmd.env("GH_TOKEN", token);
+            let token_var = token_env_var_for_host(&self.host);
+            cmd.env(token_var, token);
         }
         Ok(cmd)
     }
@@ -117,7 +135,7 @@ impl GitHubCli {
         let cmd = self
             .read_command(
                 cwd,
-                &["api", "user", "--hostname", "github.com", "--jq", ".login"],
+                &["api", "user", "--hostname", &self.host, "--jq", ".login"],
             )
             .await?;
         let output = self.capture(cmd).await?;
@@ -159,7 +177,7 @@ impl GitHubCli {
             "auth",
             "login",
             "--hostname",
-            "github.com",
+            &self.host,
             "--web",
             "--insecure-storage",
         ])?;
@@ -237,6 +255,22 @@ impl GitHubCli {
     }
 }
 
+fn token_env_var_for_host(host: &str) -> &'static str {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    // Matches `gh help environment`: github.com, subdomains of ghe.com, and github.localhost
+    // use GH_TOKEN; all other hosts are treated as GitHub Enterprise Server (GH_ENTERPRISE_TOKEN).
+    let uses_gh_token = normalized == DEFAULT_GITHUB_HOST
+        || normalized == "github.localhost"
+        || normalized
+            .strip_suffix(".ghe.com")
+            .is_some_and(|prefix| !prefix.is_empty());
+    if uses_gh_token {
+        "GH_TOKEN"
+    } else {
+        "GH_ENTERPRISE_TOKEN"
+    }
+}
+
 fn github_login_name(output: &[u8]) -> Option<&str> {
     let login = std::str::from_utf8(output).ok()?.trim();
     (!login.is_empty()
@@ -267,4 +301,75 @@ fn find_gh() -> Option<PathBuf> {
             path.metadata()
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enterprise_hosts_use_gh_enterprise_token() {
+        assert_eq!(token_env_var_for_host("github.com"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("GITHUB.COM"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("GitHub.Com"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("acme.ghe.com"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("ACME.GHE.COM"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("sub.acme.ghe.com"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("github.localhost"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("GITHUB.LOCALHOST"), "GH_TOKEN");
+        assert_eq!(token_env_var_for_host("ghe.com"), "GH_ENTERPRISE_TOKEN");
+        assert_eq!(token_env_var_for_host("notghe.com"), "GH_ENTERPRISE_TOKEN");
+        assert_eq!(
+            token_env_var_for_host("github.corp.example"),
+            "GH_ENTERPRISE_TOKEN"
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_enterprise_config_sets_gh_enterprise_token_on_command() {
+        let Some(gh_bin) = find_gh() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        for (host, expected_token) in [
+            ("github.corp.example", "ghe_server_selected_token"),
+            ("acme.ghe.com", "ghe_cloud_selected_token"),
+        ] {
+            let cfg_dir = temp.path().join(format!("gh-{host}"));
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            std::fs::write(
+                cfg_dir.join("hosts.yml"),
+                format!(
+                    "{host}:\n  oauth_token: fallback_host_token\n  user: work-user\n  users:\n    work-user:\n      oauth_token: {expected_token}\n"
+                ),
+            )
+            .unwrap();
+            let profile = Profile {
+                profile_id: format!("prof-{host}"),
+                name: format!("Corp-{host}"),
+                directory_name: "corp".into(),
+                gh_config_dir: cfg_dir.to_string_lossy().into_owned(),
+                use_managed_github_config: false,
+                github_host: host.into(),
+                ..Default::default()
+            };
+            let gh = GitHubCli::for_profile(temp.path(), &profile).unwrap();
+            let cmd = gh
+                .read_command(temp.path(), &["auth", "token", "--hostname", host])
+                .await
+                .unwrap();
+            let out = gh.capture(cmd).await.unwrap();
+            assert!(
+                out.status.success(),
+                "gh ({}) for {host} failed: {}",
+                gh_bin.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                expected_token,
+                "selected user's token for {host} must override the host-level fallback token"
+            );
+        }
+    }
 }

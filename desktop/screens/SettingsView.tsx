@@ -228,6 +228,9 @@ export function SettingsView(props: {
   const gitAuthorName = signal("");
   const gitAuthorEmail = signal("");
   const sshCommand = signal("");
+  const githubHost = signal("");
+  const gitSigningFormat = signal("");
+  const gitSigningKey = signal("");
   const skillsDir = signal("");
   const instructionsMd = signal("");
   const agentRoles = signal<EditableAgentRole[]>(
@@ -253,6 +256,9 @@ export function SettingsView(props: {
         gitAuthorName.set("");
         gitAuthorEmail.set("");
         sshCommand.set("");
+        githubHost.set("");
+        gitSigningFormat.set("");
+        gitSigningKey.set("");
         skillsDir.set("");
         instructionsMd.set("");
         agentRoles.set(DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)));
@@ -273,6 +279,9 @@ export function SettingsView(props: {
       gitAuthorName.set(found.gitAuthorName);
       gitAuthorEmail.set(found.gitAuthorEmail);
       sshCommand.set(found.sshCommand);
+      githubHost.set(found.githubHost ?? "");
+      gitSigningFormat.set(found.gitSigningFormat ?? "");
+      gitSigningKey.set(found.gitSigningKey ?? "");
       skillsDir.set(found.skillsDir);
       instructionsMd.set(found.instructionsMd);
       agentRoles.set(loadedRoles);
@@ -439,6 +448,9 @@ export function SettingsView(props: {
         githubMode() === "managed",
         payloadRoles,
         routingRulesMd(),
+        githubHost().trim(),
+        gitSigningFormat().trim(),
+        gitSigningKey().trim(),
       );
       resetModelCatalogCache();
       await props.onProfilesChanged();
@@ -967,11 +979,49 @@ export function SettingsView(props: {
                         accessibilityLabel="Git SSH Command"
                         value={sshCommand()}
                         onChange={({ value }) => sshCommand.set(value)}
-                        placeholder="Use Git default"
+                        placeholder="ssh -i ~/.ssh/id_ed25519_work -o IdentitiesOnly=yes"
                         autoCorrect={false}
                         autoCapitalize="none"
                         class={monoInputClass}
                       />
+                    </View>
+                    <View class="gap-1.5">
+                      <Text class={labelClass}>GitHub Host</Text>
+                      <Input
+                        accessibilityLabel="GitHub Host"
+                        value={githubHost()}
+                        onChange={({ value }) => githubHost.set(value)}
+                        placeholder="github.com"
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        class={monoInputClass}
+                      />
+                    </View>
+                    <View class="flex-row gap-3">
+                      <View class="min-w-0 flex-1 gap-1.5">
+                        <Text class={labelClass}>Commit Signing Format</Text>
+                        <Input
+                          accessibilityLabel="Commit Signing Format"
+                          value={gitSigningFormat()}
+                          onChange={({ value }) => gitSigningFormat.set(value)}
+                          placeholder="ssh, openpgp, or default"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class={monoInputClass}
+                        />
+                      </View>
+                      <View class="min-w-0 flex-1 gap-1.5">
+                        <Text class={labelClass}>Commit Signing Key</Text>
+                        <Input
+                          accessibilityLabel="Commit Signing Key"
+                          value={gitSigningKey()}
+                          onChange={({ value }) => gitSigningKey.set(value)}
+                          placeholder="~/.ssh/id_ed25519.pub or GPG key ID"
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class={monoInputClass}
+                        />
+                      </View>
                     </View>
                   </View>
                 )}

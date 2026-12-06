@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{db::WorkspaceDb, error::HostError};
+use crate::{db::WorkspaceDb, error::HostError, profiles::ProfileGitIdentity};
 
 /// Shared in-memory serialization locks protecting task checkout layout transitions
 /// (`AddWorkspaceRepo` materialization vs. root-writable attempt admission) and per-repo
@@ -704,8 +704,9 @@ fn validate_checkout_git_state(
 pub fn resolve_explicit_base_ref(
     discovery_path: &Path,
     explicit_ref: &str,
+    ssh_command: Option<&str>,
 ) -> Result<(String, String), HostError> {
-    resolve_explicit_ref(discovery_path, explicit_ref).map(|r| (r.display_ref, r.oid))
+    resolve_explicit_ref(discovery_path, explicit_ref, ssh_command).map(|r| (r.display_ref, r.oid))
 }
 
 /// Which namespace an explicit ref resolved in, so callers act on the resolution rather than
@@ -729,6 +730,7 @@ struct ResolvedRef {
 fn resolve_explicit_ref(
     discovery_path: &Path,
     explicit_ref: &str,
+    ssh_command: Option<&str>,
 ) -> Result<ResolvedRef, HostError> {
     let explicit = explicit_ref.trim();
     if explicit.is_empty() || explicit.starts_with('-') {
@@ -738,7 +740,7 @@ fn resolve_explicit_ref(
     }
 
     // Offline-tolerant fetch so newly pushed remote refs are visible when online.
-    let _ = git_output(discovery_path, ["fetch", "--quiet", "origin"]);
+    let _ = git_output_with_ssh(discovery_path, ["fetch", "--quiet", "origin"], ssh_command);
 
     // 1. Exact OID / detached HEAD.
     if explicit == "HEAD" {
@@ -828,8 +830,9 @@ fn resolve_explicit_ref(
 pub fn resolve_default_base_ref(
     discovery_path: &Path,
     default_branch: &str,
+    ssh_command: Option<&str>,
 ) -> Result<(String, String), HostError> {
-    let _ = git_output(discovery_path, ["fetch", "--quiet", "origin"]);
+    let _ = git_output_with_ssh(discovery_path, ["fetch", "--quiet", "origin"], ssh_command);
 
     let candidates = [
         (
@@ -864,11 +867,20 @@ fn looks_like_hex_oid(value: &str) -> bool {
 
 pub struct CheckoutManager<'a> {
     db: &'a WorkspaceDb,
+    git_identity: Option<ProfileGitIdentity>,
 }
 
 impl<'a> CheckoutManager<'a> {
     pub fn new(db: &'a WorkspaceDb) -> Self {
-        Self { db }
+        Self {
+            db,
+            git_identity: None,
+        }
+    }
+
+    pub(crate) fn with_git_identity(mut self, identity: ProfileGitIdentity) -> Self {
+        self.git_identity = Some(identity);
+        self
     }
 
     pub fn resolve_base_ref(
@@ -877,10 +889,14 @@ impl<'a> CheckoutManager<'a> {
         default_branch: &str,
         requested_base_ref: Option<&str>,
     ) -> Result<(String, String), HostError> {
+        let ssh_command = self
+            .git_identity
+            .as_ref()
+            .and_then(ProfileGitIdentity::ssh_command);
         if let Some(explicit) = requested_base_ref.filter(|r| !r.trim().is_empty()) {
-            resolve_explicit_base_ref(discovery_path, explicit)
+            resolve_explicit_base_ref(discovery_path, explicit, ssh_command)
         } else {
-            resolve_default_base_ref(discovery_path, default_branch)
+            resolve_default_base_ref(discovery_path, default_branch, ssh_command)
         }
     }
 
@@ -975,6 +991,11 @@ impl<'a> CheckoutManager<'a> {
                         "The existing {} checkout differs from its recorded branch or base. Move it out of the task or restore its branch before retrying.",
                         spec.repo_name
                     );
+                    if let Some(identity) = &self.git_identity {
+                        identity
+                            .apply_to_repo(&spec.canonical_path)
+                            .map_err(|err| anyhow::anyhow!("{err}"))?;
+                    }
                     return Ok(true);
                 }
                 ensure!(
@@ -983,6 +1004,11 @@ impl<'a> CheckoutManager<'a> {
                     spec.repo_name
                 );
                 strategy.materialize(&spec)?;
+                if let Some(identity) = &self.git_identity {
+                    identity
+                        .apply_to_repo(&spec.canonical_path)
+                        .map_err(|err| anyhow::anyhow!("{err}"))?;
+                }
                 Ok(false)
             };
             match prepare() {
@@ -1905,7 +1931,10 @@ pub fn inspect_repo_git_status(repo_path: &Path) -> Result<RepoGitStatus> {
 
 /// Fetches from `origin` (`--prune`) and fast-forwards the current branch on a workspace discovery
 /// clone. Never clobbers uncommitted edits or performs non-fast-forward merges.
-pub fn sync_discovery_repo(repo_path: &Path) -> Result<RepoSyncResult, HostError> {
+pub fn sync_discovery_repo(
+    repo_path: &Path,
+    ssh_command: Option<&str>,
+) -> Result<RepoSyncResult, HostError> {
     let before = inspect_repo_head(repo_path)?;
     let porcelain = repo_status_porcelain(repo_path)?;
     if !porcelain.trim().is_empty() {
@@ -1915,7 +1944,7 @@ pub fn sync_discovery_repo(repo_path: &Path) -> Result<RepoSyncResult, HostError
         ));
     }
 
-    git_output(
+    git_output_with_ssh(
         repo_path,
         [
             "-c",
@@ -1924,6 +1953,7 @@ pub fn sync_discovery_repo(repo_path: &Path) -> Result<RepoSyncResult, HostError
             "--prune",
             "origin",
         ],
+        ssh_command,
     )
     .map_err(|err| HostError::FailedPrecondition(format!("git fetch origin failed: {err:#}")))?;
 
@@ -1996,6 +2026,7 @@ pub fn sync_discovery_repo(repo_path: &Path) -> Result<RepoSyncResult, HostError
 pub fn checkout_discovery_repo_ref(
     repo_path: &Path,
     target_ref: &str,
+    ssh_command: Option<&str>,
 ) -> Result<RepoCheckoutResult, HostError> {
     let explicit = target_ref.trim();
     if explicit.is_empty() || explicit.starts_with('-') {
@@ -2013,7 +2044,7 @@ pub fn checkout_discovery_repo_ref(
         ));
     }
 
-    let resolved = resolve_explicit_ref(repo_path, explicit)?;
+    let resolved = resolve_explicit_ref(repo_path, explicit, ssh_command)?;
     let checkout = |extra: &[&str]| -> Result<(), HostError> {
         let mut args = vec![
             "-c",
@@ -2621,10 +2652,20 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    git_output_with_ssh(repo_path, args, None)
+}
+
+fn git_output_with_ssh<I, S>(repo_path: &Path, args: I, ssh_command: Option<&str>) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_path).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(ssh) = ssh_command.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    let output = cmd
         .args(args)
         .output()
         .with_context(|| format!("execute git in {}", repo_path.display()))?;

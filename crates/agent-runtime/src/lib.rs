@@ -16,7 +16,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-pub use accounts::{ProfileAccountConfig, ProviderDriver, ScrubbedEnv};
+pub use accounts::{
+    ProfileAccountConfig, ProviderDriver, ScrubbedEnv, expand_ssh_command_for_current_home,
+    expand_tilde_path_for_current_home,
+};
 pub use antigravity::AntigravityAdapter;
 pub use claude::{ClaudeAdapter, build_claude_settings};
 pub use codex::{CodexAdapter, build_codex_sandbox_policy};
@@ -307,6 +310,7 @@ mod sandbox_policy_tests {
                 managed_home: None,
                 home_dir: None,
                 gh_config_dir: None,
+                github_host: None,
                 git_author_name: None,
                 git_author_email: None,
                 ssh_command: None,

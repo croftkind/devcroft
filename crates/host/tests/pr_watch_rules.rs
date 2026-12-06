@@ -173,7 +173,7 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
                 role_bindings: vec![],
             }],
             agent_roles: vec![],
-            routing_rules_md: String::new(),
+            ..Default::default()
         })
         .unwrap();
 

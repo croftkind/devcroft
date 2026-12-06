@@ -521,37 +521,37 @@ fn strict_explicit_base_ref_resolution_order_and_invalid_argument() {
     assert_ne!(local_main_oid, initial_oid);
 
     // 1. Exact OID (full & short) and HEAD.
-    let (_, oid_full) = resolve_explicit_base_ref(repo, &initial_oid).unwrap();
+    let (_, oid_full) = resolve_explicit_base_ref(repo, &initial_oid, None).unwrap();
     assert_eq!(oid_full, initial_oid);
-    let (_, oid_short) = resolve_explicit_base_ref(repo, &initial_oid[..8]).unwrap();
+    let (_, oid_short) = resolve_explicit_base_ref(repo, &initial_oid[..8], None).unwrap();
     assert_eq!(oid_short, initial_oid);
-    let (head_ref, head_oid) = resolve_explicit_base_ref(repo, "HEAD").unwrap();
+    let (head_ref, head_oid) = resolve_explicit_base_ref(repo, "HEAD", None).unwrap();
     assert_eq!(head_ref, "HEAD");
     assert_eq!(head_oid, local_main_oid);
 
     // 2. Local branch beats origin/<branch>.
-    let (local_ref, local_oid) = resolve_explicit_base_ref(repo, "main").unwrap();
+    let (local_ref, local_oid) = resolve_explicit_base_ref(repo, "main", None).unwrap();
     assert_eq!(local_ref, "main");
     assert_eq!(local_oid, local_main_oid);
 
     // Explicit `origin/main` resolves remote tracking ref.
-    let (origin_ref, origin_oid) = resolve_explicit_base_ref(repo, "origin/main").unwrap();
+    let (origin_ref, origin_oid) = resolve_explicit_base_ref(repo, "origin/main", None).unwrap();
     assert_eq!(origin_ref, "origin/main");
     assert_eq!(origin_oid, initial_oid);
 
     // 3. Remote-only branch resolves via refs/remotes/origin/<ref>.
-    let (rem_ref, rem_oid) = resolve_explicit_base_ref(repo, "remote-feat").unwrap();
+    let (rem_ref, rem_oid) = resolve_explicit_base_ref(repo, "remote-feat", None).unwrap();
     assert_eq!(rem_ref, "origin/remote-feat");
     assert_eq!(rem_oid, remote_only_oid);
 
     // 4. Unresolvable explicit ref MUST fail with InvalidArgument (never fall back!).
-    let missing = resolve_explicit_base_ref(repo, "nonexistent-branch-xyz").unwrap_err();
+    let missing = resolve_explicit_base_ref(repo, "nonexistent-branch-xyz", None).unwrap_err();
     assert!(matches!(missing, HostError::InvalidArgument(_)));
-    let bad_oid = resolve_explicit_base_ref(repo, "deadbeefdeadbeef").unwrap_err();
+    let bad_oid = resolve_explicit_base_ref(repo, "deadbeefdeadbeef", None).unwrap_err();
     assert!(matches!(bad_oid, HostError::InvalidArgument(_)));
 
     // Default resolution (no explicit ref) still prefers origin/<default_branch>.
-    let (def_ref, def_oid) = resolve_default_base_ref(repo, "main").unwrap();
+    let (def_ref, def_oid) = resolve_default_base_ref(repo, "main", None).unwrap();
     assert_eq!(def_ref, "origin/main");
     assert_eq!(def_oid, initial_oid);
 }

@@ -62,9 +62,12 @@ function createFixtureState(): MockState {
     name: "Work",
     ghConfigDir: "/tmp/gh-work",
     useManagedGithubConfig: false,
+    githubHost: "",
     gitAuthorName: "Dev User",
     gitAuthorEmail: "dev@example.com",
     sshCommand: "",
+    gitSigningFormat: "",
+    gitSigningKey: "",
     instructionsMd: "",
     skillsDir: "",
     agentRoles: [
@@ -585,6 +588,9 @@ function buildNativeMocks(state: MockState) {
         useManagedGithubConfig,
         agentRoles,
         routingRulesMd,
+        githubHost,
+        gitSigningFormat,
+        gitSigningKey,
       ] = args as [
         string,
         string,
@@ -607,6 +613,9 @@ function buildNativeMocks(state: MockState) {
         boolean,
         Array<{ name: string; description: string }> | undefined,
         string | undefined,
+        string | undefined,
+        string | undefined,
+        string | undefined,
       ];
       const existing = state.profiles.find((p) => p.profileId === profileId);
       const now = Date.now();
@@ -616,9 +625,12 @@ function buildNativeMocks(state: MockState) {
         name,
         ghConfigDir: ghConfigDir ?? "",
         useManagedGithubConfig,
+        githubHost: githubHost ?? "",
         gitAuthorName: gitAuthorName ?? "",
         gitAuthorEmail: gitAuthorEmail ?? "",
         sshCommand: sshCommand ?? "",
+        gitSigningFormat: gitSigningFormat ?? "",
+        gitSigningKey: gitSigningKey ?? "",
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
         agentRoles: (agentRoles ?? []).map((r) => ({ name: r.name, description: r.description })),

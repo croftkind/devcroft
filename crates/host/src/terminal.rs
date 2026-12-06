@@ -27,7 +27,11 @@ use rusqlite::{OptionalExtension, params};
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
-use crate::{db::WorkspaceRegistry, error::HostError};
+use crate::{
+    db::WorkspaceRegistry,
+    error::HostError,
+    profiles::{ProfileManager, profile_terminal_env},
+};
 
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 30;
@@ -206,7 +210,15 @@ impl TerminalManager {
     }
 
     pub fn open(&self, req: &OpenTerminalRequest) -> Result<TerminalInfo, HostError> {
-        self.open_with_env(req, None, None)
+        self.open_internal(req, None, None, None)
+    }
+
+    pub(crate) fn open_with_profiles(
+        &self,
+        req: &OpenTerminalRequest,
+        profiles: &ProfileManager,
+    ) -> Result<TerminalInfo, HostError> {
+        self.open_internal(req, None, None, Some(profiles))
     }
 
     pub(crate) fn open_with_env(
@@ -214,6 +226,16 @@ impl TerminalManager {
         req: &OpenTerminalRequest,
         env: Option<&ScrubbedEnv>,
         login_lock: Option<File>,
+    ) -> Result<TerminalInfo, HostError> {
+        self.open_internal(req, env, login_lock, None)
+    }
+
+    fn open_internal(
+        &self,
+        req: &OpenTerminalRequest,
+        env: Option<&ScrubbedEnv>,
+        login_lock: Option<File>,
+        profiles: Option<&ProfileManager>,
     ) -> Result<TerminalInfo, HostError> {
         let cols = if req.cols == 0 {
             DEFAULT_COLS
@@ -238,8 +260,16 @@ impl TerminalManager {
         let _cleanup_fence = is_task_terminal.then(|| self.lock_task_cleanup_fence());
         let _repo_fence = is_workspace_root_terminal.then(|| self.lock_repo_removal_fence());
 
+        let mut derived_env: Option<ScrubbedEnv> = None;
         if !effective_workspace_id.is_empty() {
             let ws_db = self.workspaces.open(&effective_workspace_id)?;
+            if env.is_none()
+                && let Some(profiles) = profiles
+                && let Some(profile_id) = ws_db.profile_id()?
+            {
+                let profile = profiles.get(&profile_id)?;
+                derived_env = Some(profile_terminal_env(self.workspaces.data_root(), &profile)?);
+            }
             if is_task_terminal {
                 if effective_task_id.is_empty() {
                     return Err(HostError::InvalidArgument(
@@ -319,7 +349,7 @@ impl TerminalManager {
             cmd
         };
         command.cwd(&cwd);
-        if let Some(env) = env {
+        if let Some(env) = env.or(derived_env.as_ref()) {
             for key in &env.unset {
                 command.env_remove(key);
             }

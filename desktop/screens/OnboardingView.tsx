@@ -357,6 +357,9 @@ export function OnboardingView(props: {
         false,
         DEFAULT_AGENT_ROLES,
         "",
+        "",
+        "",
+        "",
       );
       activeProfile.set(saved);
       await props.onProfileCreated(saved);

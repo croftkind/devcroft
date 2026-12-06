@@ -193,9 +193,12 @@ pub struct ProfileDto {
     pub name: String,
     pub gh_config_dir: String,
     pub use_managed_github_config: bool,
+    pub github_host: String,
     pub git_author_name: String,
     pub git_author_email: String,
     pub ssh_command: String,
+    pub git_signing_format: String,
+    pub git_signing_key: String,
     pub instructions_md: String,
     pub skills_dir: String,
     pub agent_roles: Vec<AgentRoleDto>,
@@ -1114,6 +1117,9 @@ impl HostBridge {
         use_managed_github_config: bool,
         agent_roles: Vec<AgentRoleDto>,
         routing_rules_md: String,
+        github_host: String,
+        git_signing_format: String,
+        git_signing_key: String,
     ) -> Result<ProfileDto, String> {
         let instances: Vec<ProviderInstanceInput> = provider_instances
             .into_iter()
@@ -1159,6 +1165,9 @@ impl HostBridge {
                     use_managed_github_config,
                     agent_roles: roles,
                     routing_rules_md,
+                    github_host,
+                    git_signing_format,
+                    git_signing_key,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -2901,9 +2910,12 @@ fn profile_to_dto(profile: Profile) -> ProfileDto {
         name: profile.name,
         gh_config_dir: profile.gh_config_dir,
         use_managed_github_config: profile.use_managed_github_config,
+        github_host: profile.github_host,
         git_author_name: profile.git_author_name,
         git_author_email: profile.git_author_email,
         ssh_command: profile.ssh_command,
+        git_signing_format: profile.git_signing_format,
+        git_signing_key: profile.git_signing_key,
         instructions_md: profile.instructions_md,
         skills_dir: profile.skills_dir,
         agent_roles: profile

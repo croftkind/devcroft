@@ -20,8 +20,8 @@ use devcroft_next_protocol::v1::{
 
 mod managed_account;
 pub(crate) use managed_account::{
-    inherit_git_defaults, lock_account_for_turn, managed_account, managed_github_dir,
-    migrate_profile_directories,
+    ProfileGitIdentity, inherit_git_defaults, lock_account_for_turn, managed_account,
+    managed_github_dir, migrate_profile_directories, profile_terminal_env,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -70,6 +70,7 @@ pub struct ProfileManager {
     workspaces: Arc<WorkspaceRegistry>,
     events: Arc<EventBus>,
     model_cache: Mutex<ModelCacheState>,
+    pending_git_config_sync: Mutex<HashSet<String>>,
 }
 
 impl ProfileManager {
@@ -99,6 +100,7 @@ impl ProfileManager {
             workspaces,
             events,
             model_cache: Mutex::new(ModelCacheState::default()),
+            pending_git_config_sync: Mutex::new(HashSet::new()),
         }
     }
 
@@ -108,10 +110,12 @@ impl ProfileManager {
 
     pub fn get(&self, profile_id: &str) -> Result<Profile, HostError> {
         let profile_id = require_text(profile_id, "profile_id is required")?;
-        self.host_db.with_conn(|conn| {
+        let profile = self.host_db.with_conn(|conn| {
             load_profile(conn, profile_id)?
                 .ok_or_else(|| HostError::NotFound(format!("profile '{profile_id}' was not found")))
-        })
+        })?;
+        self.retry_pending_git_config_sync(&profile);
+        Ok(profile)
     }
 
     pub fn exists(&self, profile_id: &str) -> Result<bool, HostError> {
@@ -179,6 +183,7 @@ impl ProfileManager {
         let mut account = managed_account(data_root, &profile, &instance, driver)?;
         // Authentication uses provider credentials only. Git identity and hooks are for agent runs.
         account.gh_config_dir = None;
+        account.github_host = None;
         account.git_author_name = None;
         account.git_author_email = None;
         account.ssh_command = None;
@@ -267,6 +272,9 @@ impl ProfileManager {
                 "Set an absolute directory for a custom GitHub CLI sign-in.".into(),
             ));
         }
+        let github_host = validate_github_host(&req.github_host)?;
+        let git_signing_format = validate_git_signing_format(&req.git_signing_format)?;
+        let git_signing_key = validate_git_signing_key(&req.git_signing_key)?;
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
         let validated_roles = validate_agent_roles(&req.agent_roles)?;
 
@@ -275,9 +283,12 @@ impl ProfileManager {
             "name": name,
             "gh_config_dir": gh_config_dir,
             "use_managed_github_config": req.use_managed_github_config,
+            "github_host": github_host,
             "git_author_name": req.git_author_name.trim(),
             "git_author_email": req.git_author_email.trim(),
             "ssh_command": req.ssh_command.trim(),
+            "git_signing_format": git_signing_format,
+            "git_signing_key": git_signing_key,
             "instructions_md": req.instructions_md,
             "skills_dir": req.skills_dir.trim(),
             "routing_rules_md": req.routing_rules_md,
@@ -356,8 +367,10 @@ impl ProfileManager {
                          SET name = ?1, gh_config_dir = ?2, git_author_name = ?3,
                              git_author_email = ?4, ssh_command = ?5, instructions_md = ?6,
                              skills_dir = ?7, use_managed_github_config = ?8,
-                             agent_roles_json = ?9, routing_rules_md = ?10, updated_at_ms = ?11
-                         WHERE profile_id = ?12",
+                             agent_roles_json = ?9, routing_rules_md = ?10,
+                             github_host = ?11, git_signing_format = ?12, git_signing_key = ?13,
+                             updated_at_ms = ?14
+                         WHERE profile_id = ?15",
                         params![
                             name,
                             gh_config_dir,
@@ -369,6 +382,9 @@ impl ProfileManager {
                             req.use_managed_github_config,
                             roles_json,
                             req.routing_rules_md,
+                            github_host,
+                            git_signing_format,
+                            git_signing_key,
                             now,
                             profile_id
                         ],
@@ -390,8 +406,9 @@ impl ProfileManager {
                         "INSERT INTO profiles (
                              profile_id, name, gh_config_dir, git_author_name, git_author_email,
                              ssh_command, instructions_md, skills_dir, use_managed_github_config,
-                             agent_roles_json, routing_rules_md, created_at_ms, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                             agent_roles_json, routing_rules_md, github_host, git_signing_format,
+                             git_signing_key, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                         params![
                             profile_id,
                             name,
@@ -404,6 +421,9 @@ impl ProfileManager {
                             req.use_managed_github_config,
                             roles_json,
                             req.routing_rules_md,
+                            github_host,
+                            git_signing_format,
+                            git_signing_key,
                             now,
                             now
                         ],
@@ -531,7 +551,140 @@ impl ProfileManager {
             },
         )?;
 
-        self.get(&profile_id)
+        let profile = self.get(&profile_id)?;
+        // Always reconcile repo-local `.git/config`, including on command_id retries after
+        // an earlier post-commit config sync failure (e.g., transient `.git/config.lock`).
+        self.sync_profile_git_configs(&profile)?;
+        Ok(profile)
+    }
+
+    pub fn sync_all_profile_git_configs(&self) {
+        let profiles = match self.list() {
+            Ok(profiles) => profiles,
+            Err(err) => {
+                eprintln!(
+                    "devcroft-next-host: failed to list profiles for startup Git config sync: {err}"
+                );
+                return;
+            }
+        };
+        for profile in &profiles {
+            if let Err(err) = self.sync_profile_git_configs(profile) {
+                self.pending_git_config_sync
+                    .lock()
+                    .expect("pending git config sync lock")
+                    .insert(profile.profile_id.clone());
+                eprintln!(
+                    "devcroft-next-host: failed to sync Git configs for profile '{}' on startup (will retry on next access): {err}",
+                    profile.profile_id
+                );
+            }
+        }
+    }
+
+    fn retry_pending_git_config_sync(&self, profile: &Profile) {
+        let needs_retry = self
+            .pending_git_config_sync
+            .lock()
+            .expect("pending git config sync lock")
+            .contains(&profile.profile_id);
+        if !needs_retry {
+            return;
+        }
+        if let Err(err) = self.sync_profile_git_configs(profile) {
+            eprintln!(
+                "devcroft-next-host: retry Git config sync for profile '{}' failed: {err}",
+                profile.profile_id
+            );
+        }
+    }
+
+    pub(crate) fn sync_profile_git_configs(&self, profile: &Profile) -> Result<(), HostError> {
+        let identity = ProfileGitIdentity::from_profile(profile);
+        let (deleting, committed_creations) = self.host_db.with_conn(|conn| {
+            Ok((
+                query_pending_workspace_deletion_ids(conn)?,
+                query_committed_creation_workspace_ids(conn)?,
+            ))
+        })?;
+
+        let mut failures: Vec<String> = Vec::new();
+        for ws_db in self
+            .workspaces
+            .open_all_strict_with_state(&deleting, &committed_creations)?
+        {
+            let ws_profile = match ws_db.profile_id() {
+                Ok(id) => id,
+                Err(err) => {
+                    failures.push(format!("{}: {err}", ws_db.workspace_dir().display()));
+                    continue;
+                }
+            };
+            if ws_profile.as_deref() != Some(profile.profile_id.as_str()) {
+                continue;
+            }
+            let ws_dir = ws_db.workspace_dir().to_path_buf();
+            let repo_paths: Vec<PathBuf> = match ws_db.with_conn(|conn| {
+                let mut paths = Vec::new();
+                let mut repo_stmt = conn.prepare(
+                    "SELECT discovery_rel_path FROM workspace_repos WHERE removed_at_ms IS NULL",
+                )?;
+                for rel in repo_stmt.query_map([], |row| row.get::<_, String>(0))? {
+                    paths.push(ws_dir.join(rel?));
+                }
+                let mut task_stmt = conn.prepare(
+                    "SELECT tr.canonical_rel_path
+                     FROM task_repos tr
+                     JOIN tasks t USING (task_id)
+                     WHERE t.cleanup_phase = 'active' AND tr.checkout_phase = 'ready'",
+                )?;
+                for rel in task_stmt.query_map([], |row| row.get::<_, String>(0))? {
+                    paths.push(ws_dir.join(rel?));
+                }
+                let mut pr_stmt = conn.prepare(
+                    "SELECT wr.repo_name, pr.pr_number
+                     FROM pull_requests pr
+                     JOIN workspace_repos wr USING (workspace_repo_id)",
+                )?;
+                for row in pr_stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })? {
+                    let (repo_name, pr_number) = row?;
+                    paths.push(crate::pull_requests::pr_checkout_dir(
+                        &ws_dir, &repo_name, pr_number,
+                    ));
+                }
+                Ok(paths)
+            }) {
+                Ok(paths) => paths,
+                Err(err) => {
+                    failures.push(format!("{}: {err}", ws_dir.display()));
+                    continue;
+                }
+            };
+            for repo_path in repo_paths {
+                if let Err(err) = identity.apply_to_repo(&repo_path) {
+                    failures.push(format!("{}: {err}", repo_path.display()));
+                }
+            }
+        }
+        if failures.is_empty() {
+            self.pending_git_config_sync
+                .lock()
+                .expect("pending git config sync lock")
+                .remove(&profile.profile_id);
+            Ok(())
+        } else {
+            self.pending_git_config_sync
+                .lock()
+                .expect("pending git config sync lock")
+                .insert(profile.profile_id.clone());
+            Err(HostError::Internal(anyhow::anyhow!(
+                "failed to sync local Git config for {} path(s): {}",
+                failures.len(),
+                failures.join("; ")
+            )))
+        }
     }
 
     pub fn delete(&self, req: DeleteProfileRequest) -> Result<DeleteProfileResponse, HostError> {
@@ -1224,6 +1377,52 @@ fn validate_provider_instances(
     Ok(out)
 }
 
+fn validate_github_host(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let host = trimmed.to_ascii_lowercase();
+    if host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return Err(HostError::InvalidArgument(format!(
+            "Invalid GitHub host '{trimmed}'. Enter a hostname such as github.com or github.company.com."
+        )));
+    }
+    Ok(host)
+}
+
+fn validate_git_signing_format(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" | "openpgp" | "ssh" | "x509" => Ok(trimmed),
+        _ => Err(HostError::InvalidArgument(format!(
+            "Unsupported git_signing_format '{trimmed}'. Expected openpgp, ssh, or x509."
+        ))),
+    }
+}
+
+fn validate_git_signing_key(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(HostError::InvalidArgument(
+            "git_signing_key must not contain control characters.".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn load_all_profiles(conn: &Connection) -> Result<Vec<Profile>, HostError> {
     let mut stmt =
         conn.prepare("SELECT profile_id FROM profiles ORDER BY created_at_ms ASC, name ASC")?;
@@ -1273,7 +1472,8 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
         .query_row(
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
                     ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms,
-                    directory_name, use_managed_github_config, agent_roles_json, routing_rules_md
+                    directory_name, use_managed_github_config, agent_roles_json, routing_rules_md,
+                    github_host, git_signing_format, git_signing_key
              FROM profiles
              JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
@@ -1296,6 +1496,9 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     use_managed_github_config: row.get(11)?,
                     agent_roles: deserialize_agent_roles(&agent_roles_json),
                     routing_rules_md: row.get(13)?,
+                    github_host: row.get(14)?,
+                    git_signing_format: row.get(15)?,
+                    git_signing_key: row.get(16)?,
                 })
             },
         )

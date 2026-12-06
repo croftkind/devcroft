@@ -104,7 +104,12 @@ pub fn github_env_vars(gh_config_dir: &Path) -> Vec<(String, String)> {
     )]
 }
 
-const GITHUB_CREDENTIAL_UNSET: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
+const GITHUB_CREDENTIAL_UNSET: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileAccountConfig {
@@ -117,6 +122,8 @@ pub struct ProfileAccountConfig {
     pub login_generation: Option<String>,
     #[serde(default)]
     pub gh_config_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub github_host: Option<String>,
     #[serde(default)]
     pub git_author_name: Option<String>,
     #[serde(default)]
@@ -136,6 +143,7 @@ impl ProfileAccountConfig {
             home_dir: None,
             login_generation: None,
             gh_config_dir: None,
+            github_host: None,
             git_author_name: None,
             git_author_email: None,
             ssh_command: None,
@@ -205,6 +213,18 @@ impl ScrubbedEnv {
             }
         }
 
+        if let Some(host) = non_empty_trimmed(account.github_host.as_deref()) {
+            unset.remove("GH_HOST");
+            set.insert("GH_HOST".to_owned(), host.to_owned());
+        } else if account
+            .gh_config_dir
+            .as_ref()
+            .is_some_and(|p| !p.as_os_str().is_empty())
+        {
+            unset.remove("GH_HOST");
+            set.insert("GH_HOST".to_owned(), "github.com".to_owned());
+        }
+
         if let Some(name) = non_empty_trimmed(account.git_author_name.as_deref()) {
             set.insert("GIT_AUTHOR_NAME".to_owned(), name.to_owned());
             set.insert("GIT_COMMITTER_NAME".to_owned(), name.to_owned());
@@ -214,7 +234,8 @@ impl ScrubbedEnv {
             set.insert("GIT_COMMITTER_EMAIL".to_owned(), email.to_owned());
         }
         if let Some(ssh) = non_empty_trimmed(account.ssh_command.as_deref()) {
-            set.insert("GIT_SSH_COMMAND".to_owned(), ssh.to_owned());
+            let expanded = expand_ssh_command_for_current_home(ssh);
+            set.insert("GIT_SSH_COMMAND".to_owned(), expanded);
         }
 
         // Never hang waiting for interactive git credential prompts inside agent turns.
@@ -244,6 +265,17 @@ impl ScrubbedEnv {
         }
 
         if let Some(home) = &account.managed_home {
+            // Preserve the user's real OpenPGP keyring before overriding HOME to managed_home
+            // so GPG commit signing continues to work inside agent turns.
+            if !set.contains_key("GNUPGHOME")
+                && let Some(gnupg_home) = real_user_gnupg_home()
+            {
+                unset.remove("GNUPGHOME");
+                set.insert(
+                    "GNUPGHOME".to_owned(),
+                    gnupg_home.to_string_lossy().into_owned(),
+                );
+            }
             let home = home.to_string_lossy();
             for (key, value) in [
                 ("HOME", home.to_string()),
@@ -281,4 +313,228 @@ impl ScrubbedEnv {
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+pub fn expand_tilde_path(raw: &str, home: &Path) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home.to_string_lossy().into_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        let mut out = home.to_string_lossy().into_owned();
+        if !out.ends_with('/') {
+            out.push('/');
+        }
+        out.push_str(rest);
+        return out;
+    }
+    trimmed.to_owned()
+}
+
+pub fn expand_tilde_path_for_current_home(raw: &str) -> String {
+    match real_user_home() {
+        Some(home) => expand_tilde_path(raw, &home),
+        None => raw.trim().to_owned(),
+    }
+}
+
+/// Expands `~/` occurrences in a `GIT_SSH_COMMAND` string against `home` so key paths
+/// remain valid even when `HOME` is later overridden to a managed provider directory.
+pub fn expand_ssh_command_tildes(ssh_cmd: &str, home: &Path) -> String {
+    let home_str = home.to_string_lossy();
+    let home_str = home_str.trim_end_matches('/');
+    let bytes = ssh_cmd.as_bytes();
+    let mut out = String::with_capacity(ssh_cmd.len() + 32);
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => {
+                quote = None;
+                out.push(b as char);
+                i += 1;
+                continue;
+            }
+            Some(b'"') if b == b'\\' => {
+                if let Some(next_ch) = ssh_cmd[i + 1..].chars().next() {
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+            }
+            None if b == b'\'' || b == b'"' => {
+                quote = Some(b);
+                out.push(b as char);
+                i += 1;
+                continue;
+            }
+            None if b == b'\\' => {
+                if let Some(next_ch) = ssh_cmd[i + 1..].chars().next() {
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+            }
+            _ => {}
+        }
+
+        if b == b'~' {
+            let at_tilde_boundary = i == 0
+                || matches!(bytes[i - 1], b' ' | b'\t' | b'=' | b'\'' | b'"')
+                || (i >= 2
+                    && bytes[i - 2] == b'-'
+                    && matches!(bytes[i - 1], b'i' | b'F' | b'S')
+                    && (i == 2 || matches!(bytes[i - 3], b' ' | b'\t')));
+            let followed_by_slash_or_end =
+                i + 1 == bytes.len() || matches!(bytes[i + 1], b'/' | b' ' | b'\t' | b'\'' | b'"');
+            if at_tilde_boundary && followed_by_slash_or_end {
+                if quote.is_none() && home_str.contains([' ', '\t']) {
+                    out.push('\'');
+                    out.push_str(&home_str.replace('\'', "'\\''"));
+                    out.push('\'');
+                } else {
+                    out.push_str(home_str);
+                }
+                i += 1;
+                continue;
+            }
+        }
+
+        let ch = ssh_cmd[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub fn expand_ssh_command_for_current_home(ssh_cmd: &str) -> String {
+    match real_user_home() {
+        Some(home) => expand_ssh_command_tildes(ssh_cmd, &home),
+        None => ssh_cmd.to_owned(),
+    }
+}
+
+fn real_user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+}
+
+fn real_user_gnupg_home() -> Option<PathBuf> {
+    std::env::var_os("GNUPGHOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| real_user_home().map(|home| home.join(".gnupg")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_tilde_in_ssh_command_variants() {
+        let home = Path::new("/Users/ada");
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes", home),
+            "ssh -i /Users/ada/.ssh/id_work -o IdentitiesOnly=yes"
+        );
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i~/.ssh/id_work -F ~/.ssh/config", home),
+            "ssh -i/Users/ada/.ssh/id_work -F /Users/ada/.ssh/config"
+        );
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -o IdentityFile=~/.ssh/id_work", home),
+            "ssh -o IdentityFile=/Users/ada/.ssh/id_work"
+        );
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i '~/.ssh/work key'", home),
+            "ssh -i '/Users/ada/.ssh/work key'"
+        );
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i \"~/.ssh/work key\"", home),
+            "ssh -i \"/Users/ada/.ssh/work key\""
+        );
+        // Never touch ~otheruser
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i ~other/.ssh/id_work", home),
+            "ssh -i ~other/.ssh/id_work"
+        );
+        // Paths with spaces in $HOME are single-quoted when unquoted.
+        let space_home = Path::new("/Users/Ada Lovelace");
+        assert_eq!(
+            expand_ssh_command_tildes("ssh -i ~/.ssh/id_work", space_home),
+            "ssh -i '/Users/Ada Lovelace'/.ssh/id_work"
+        );
+        // Escaped multibyte UTF-8 characters inside and outside double quotes must not panic.
+        assert_eq!(
+            expand_ssh_command_tildes(r"ssh -i ~/keys/id_\é -o IdentitiesOnly=yes", home),
+            r"ssh -i /Users/ada/keys/id_\é -o IdentitiesOnly=yes"
+        );
+        assert_eq!(
+            expand_ssh_command_tildes(r#"ssh -i "~/keys/id_\é""#, home),
+            r#"ssh -i "/Users/ada/keys/id_\é""#
+        );
+    }
+
+    #[test]
+    fn scrubbed_env_preserves_gnupghome_and_defaults_gh_host() {
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.managed_home = Some(PathBuf::from("/tmp/managed-home"));
+        account.gh_config_dir = Some(PathBuf::from("/tmp/managed-gh"));
+
+        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        assert_eq!(
+            env.set.get("GH_HOST").map(String::as_str),
+            Some("github.com")
+        );
+        let gnupg_home = env
+            .set
+            .get("GNUPGHOME")
+            .expect("GNUPGHOME preserved when managed_home is set");
+        assert!(
+            !gnupg_home.starts_with("/tmp/managed-home"),
+            "GNUPGHOME must point to real user keyring, not managed_home: {gnupg_home}"
+        );
+    }
+
+    #[test]
+    fn scrubbed_env_expands_ssh_command_before_overriding_home() {
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.managed_home = Some(PathBuf::from("/tmp/managed-home"));
+        account.ssh_command = Some("ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes".to_owned());
+        account.gh_config_dir = Some(PathBuf::from("/tmp/managed-gh"));
+        account.github_host = Some("github.corp.example".to_owned());
+
+        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        assert_eq!(
+            env.set.get("HOME").map(String::as_str),
+            Some("/tmp/managed-home")
+        );
+        let ssh_val = env.set.get("GIT_SSH_COMMAND").expect("GIT_SSH_COMMAND set");
+        assert!(
+            !ssh_val.contains("~/"),
+            "expected tilde expanded, got: {ssh_val}"
+        );
+        assert!(
+            !ssh_val.contains("/tmp/managed-home"),
+            "must expand against real HOME, not managed_home: {ssh_val}"
+        );
+        assert_eq!(
+            env.set.get("GH_CONFIG_DIR").map(String::as_str),
+            Some("/tmp/managed-gh")
+        );
+        assert_eq!(
+            env.set.get("GH_HOST").map(String::as_str),
+            Some("github.corp.example")
+        );
+        assert!(env.unset.contains("GH_TOKEN"));
+        assert!(env.unset.contains("GITHUB_TOKEN"));
+        assert!(env.unset.contains("GH_ENTERPRISE_TOKEN"));
+        assert!(env.unset.contains("GITHUB_ENTERPRISE_TOKEN"));
+    }
 }

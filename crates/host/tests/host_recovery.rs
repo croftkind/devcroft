@@ -8274,16 +8274,16 @@ fn m2_5_review_checkout_ref_honors_resolved_local_branch_kind() {
 
     let symbolic_head = || git_in(&clone, &["symbolic-ref", "-q", "HEAD"]);
 
-    let year = checkout_discovery_repo_ref(&clone, "2026").unwrap();
+    let year = checkout_discovery_repo_ref(&clone, "2026", None).unwrap();
     assert!(!year.detached, "local branch `2026` must not detach HEAD");
     assert_eq!(year.head_oid, year_oid);
     assert_eq!(symbolic_head(), "refs/heads/2026");
 
-    let full = checkout_discovery_repo_ref(&clone, "refs/heads/main").unwrap();
+    let full = checkout_discovery_repo_ref(&clone, "refs/heads/main", None).unwrap();
     assert!(!full.detached);
     assert_eq!(symbolic_head(), "refs/heads/main");
 
-    let local_topic = checkout_discovery_repo_ref(&clone, "origin/topic").unwrap();
+    let local_topic = checkout_discovery_repo_ref(&clone, "origin/topic", None).unwrap();
     assert!(
         !local_topic.detached,
         "local branch `origin/topic` must not detach HEAD"
@@ -8292,7 +8292,7 @@ fn m2_5_review_checkout_ref_honors_resolved_local_branch_kind() {
     assert_eq!(symbolic_head(), "refs/heads/origin/topic");
 
     // A remote-only branch requested by bare name creates a tracking branch.
-    let remote_only = checkout_discovery_repo_ref(&clone, "remote-only").unwrap();
+    let remote_only = checkout_discovery_repo_ref(&clone, "remote-only", None).unwrap();
     assert!(!remote_only.detached);
     assert_eq!(symbolic_head(), "refs/heads/remote-only");
     assert_eq!(
@@ -8301,7 +8301,7 @@ fn m2_5_review_checkout_ref_honors_resolved_local_branch_kind() {
     );
 
     // An explicit `origin/<branch>` with no same-named local branch inspects it detached.
-    let remote_explicit = checkout_discovery_repo_ref(&clone, "origin/remote-only").unwrap();
+    let remote_explicit = checkout_discovery_repo_ref(&clone, "origin/remote-only", None).unwrap();
     assert!(remote_explicit.detached);
     assert_eq!(
         remote_explicit.head_oid,

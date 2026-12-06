@@ -146,6 +146,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&registry),
         Arc::clone(&event_bus),
     ));
+    profile_manager.sync_all_profile_git_configs();
     let inbox_manager = InboxManager::new(
         Arc::clone(&host_db),
         Arc::clone(&registry),
@@ -1049,8 +1050,9 @@ impl TerminalService for TerminalServiceImpl {
         request: Request<OpenTerminalRequest>,
     ) -> Result<Response<TerminalInfo>, Status> {
         let manager = Arc::clone(&self.manager);
+        let profiles = Arc::clone(&self.profiles);
         let req = request.into_inner();
-        tokio::task::spawn_blocking(move || manager.open(&req))
+        tokio::task::spawn_blocking(move || manager.open_with_profiles(&req, &profiles))
             .await
             .map_err(|error| Status::internal(format!("Terminal worker: {error}")))?
             .map(Response::new)
