@@ -42,8 +42,9 @@ use crate::{
         reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
     },
     content::{
-        MessageAnchor, TaskArtifactRelation, link_task_artifact_in_tx, parse_message_anchors,
-        prompt_with_artifact_anchors, validate_artifact_anchor,
+        MessageAnchor, TaskArtifactRelation, extract_prompt_attachments, link_task_artifact_in_tx,
+        materialize_file_attachments, parse_message_anchors, prompt_with_artifact_anchors,
+        validate_artifact_anchor, validate_provider_attachments,
     },
     db::{
         AttemptCheckpointRow, EventBus, HostDb, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
@@ -249,6 +250,7 @@ struct PreparedDispatch {
     profile_agent_roles: Vec<AgentRoleSpec>,
     profile_routing_rules_md: String,
     profile_providers: Vec<ProviderRoutingSummary>,
+    profile_mcp_servers: Vec<devcroft_next_agent_runtime::McpServerSpec>,
     workspace_dir: PathBuf,
     routing_rules_json: String,
     repo_index_md: String,
@@ -256,6 +258,7 @@ struct PreparedDispatch {
     effort: String,
     options_json: String,
     prompt: String,
+    attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
     cwd: PathBuf,
     temp_dir: Option<PathBuf>,
     sandbox: SandboxMode,
@@ -662,8 +665,8 @@ impl Orchestrator {
         }
 
         let options_json = validate_json_object(&req.options_json, "options_json")?;
-        let anchors = parse_message_anchors(&req.anchors_json)?;
-        let anchors_json = serde_json::to_string(&anchors)?;
+        let mut anchors = parse_message_anchors(&req.anchors_json)?;
+        let raw_anchors_json = serde_json::to_string(&anchors)?;
         let requested_pi_id = req.provider_instance_id.trim().to_owned();
         let requested_model = req.model.trim().to_owned();
         let requested_effort = req.effort.trim().to_owned();
@@ -678,7 +681,7 @@ impl Orchestrator {
             "options_json": options_json,
             "prompt": requested_prompt,
             "target_repos": req.target_repos,
-            "anchors_json": anchors_json,
+            "anchors_json": raw_anchors_json,
             "expected_revision": req.expected_revision,
         }));
 
@@ -690,6 +693,13 @@ impl Orchestrator {
         {
             return load_enqueue_receipt_response(&ws_db, &receipt_json);
         }
+
+        // Copy attached local files/images into workspace-owned storage so queued/retried turns
+        // remain self-contained even if the original file is moved or deleted. Dropped copies are
+        // cleaned up automatically if validation or the transaction fails.
+        let staged_attachments =
+            materialize_file_attachments(&ws_db.workspace_dir().join("attachments"), &mut anchors)?;
+        let anchors_json = serde_json::to_string(&anchors)?;
 
         // Load workspace profile & routing defaults before opening the workspace write tx
         // (respecting lock order: host.db before workspace.db).
@@ -877,6 +887,7 @@ impl Orchestrator {
                             driver.as_str()
                         )));
                     }
+                    validate_provider_attachments(driver, requested_prompt, &anchors)?;
 
                     let resolved_model = if !requested_model.is_empty() {
                         requested_model.clone()
@@ -1083,6 +1094,7 @@ impl Orchestrator {
             .to_string();
             return load_enqueue_receipt_response(&ws_db, &receipt_json);
         }
+        staged_attachments.commit();
 
         for source_kind in ["wake_limit_reached", "child_blocker"] {
             let _ =
@@ -2680,7 +2692,26 @@ impl Orchestrator {
                         Ok(spec)
                     }
                 })
-                .collect::<anyhow::Result<Vec<_>>>();
+                .collect::<anyhow::Result<Vec<_>>>()
+                .map(|mut servers| {
+                    for custom in &dispatch.profile_mcp_servers {
+                        if dispatch.driver == ProviderDriver::Antigravity {
+                            let is_abs_stdio = custom
+                                .command
+                                .as_deref()
+                                .is_some_and(|c| Path::new(c).is_absolute());
+                            if !is_abs_stdio {
+                                eprintln!(
+                                    "devcroft-next-host: skipping custom MCP server '{}' for Antigravity (requires a resolved stdio executable)",
+                                    custom.name
+                                );
+                                continue;
+                            }
+                        }
+                        servers.push(custom.clone());
+                    }
+                    servers
+                });
 
             let turn_req = DispatchTurnRequest {
                 attempt_id: dispatch.attempt_id.clone(),
@@ -2694,6 +2725,7 @@ impl Orchestrator {
                 model: non_empty(&dispatch.model).map(str::to_owned),
                 effort: non_empty(&dispatch.effort).map(str::to_owned),
                 prompt: dispatch.prompt.clone(),
+                attachments: dispatch.attachments.clone(),
                 launch_context,
                 resume_session: dispatch.resume_session.clone(),
                 mcp_servers: Vec::new(),
@@ -7851,6 +7883,9 @@ fn admit_conversation_locked(
             profile_agent_roles: Vec::new(),
             profile_routing_rules_md: String::new(),
             profile_providers: Vec::new(),
+            profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
+                &profile.mcp_servers_json,
+            ),
             workspace_dir: ws_dir,
             routing_rules_json: routing_rules_json.to_owned(),
             repo_index_md: repo_index_md.to_owned(),
@@ -7858,6 +7893,7 @@ fn admit_conversation_locked(
             effort: candidate.effort,
             options_json: candidate.options_json,
             prompt: candidate.prompt,
+            attachments: candidate.attachments,
             cwd: canonical_cwd,
             temp_dir: None,
             sandbox: SandboxMode::ReadOnly { network_access },
@@ -8117,6 +8153,9 @@ fn admit_conversation_locked(
                     profile_agent_roles: Vec::new(),
                     profile_routing_rules_md: String::new(),
                     profile_providers: Vec::new(),
+                    profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
+                        &profile.mcp_servers_json,
+                    ),
                     workspace_dir: ws_dir,
                     routing_rules_json: routing_rules_json.to_owned(),
                     repo_index_md: repo_index_md.to_owned(),
@@ -8124,6 +8163,7 @@ fn admit_conversation_locked(
                     effort: candidate.effort,
                     options_json: candidate.options_json,
                     prompt: candidate.prompt,
+                    attachments: candidate.attachments,
                     cwd: canonical_snapshot_dir.clone(),
                     temp_dir: scratch_path,
                     sandbox,
@@ -8538,6 +8578,9 @@ fn admit_conversation_locked(
             profile_agent_roles,
             profile_routing_rules_md,
             profile_providers,
+            profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
+                &profile.mcp_servers_json,
+            ),
             workspace_dir: ws_dir,
             routing_rules_json: routing_rules_json.to_owned(),
             repo_index_md: repo_index_md.to_owned(),
@@ -8545,6 +8588,7 @@ fn admit_conversation_locked(
             effort: candidate.effort,
             options_json: candidate.options_json,
             prompt: candidate.prompt,
+            attachments: candidate.attachments,
             cwd: layout.cwd,
             temp_dir: scratch_path,
             sandbox: layout.sandbox,
@@ -9042,6 +9086,7 @@ struct AdmissionCandidate {
     options_json: String,
     target_repos: Vec<String>,
     prompt: String,
+    attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
 }
 
 fn load_admission_candidate(
@@ -9088,6 +9133,7 @@ fn load_admission_candidate(
         params![conversation_id],
         |row| {
             let target_json: String = row.get(8)?;
+            let anchors_json: String = row.get(10)?;
             Ok(AdmissionCandidate {
                 conversation_kind: row.get(0)?,
                 task_id: row.get(1)?,
@@ -9098,7 +9144,8 @@ fn load_admission_candidate(
                 effort: row.get(6)?,
                 options_json: row.get(7)?,
                 target_repos: serde_json::from_str(&target_json).unwrap_or_default(),
-                prompt: prompt_with_artifact_anchors(row.get(9)?, &row.get::<_, String>(10)?),
+                prompt: prompt_with_artifact_anchors(row.get(9)?, &anchors_json),
+                attachments: extract_prompt_attachments(&anchors_json),
             })
         },
     )

@@ -360,6 +360,7 @@ export function OnboardingView(props: {
         "",
         "",
         "",
+        "[]",
       );
       activeProfile.set(saved);
       await props.onProfileCreated(saved);

@@ -30,7 +30,7 @@ import {
 import { AddPullRequestDialog } from "./AddPullRequestDialog";
 import { ArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
 import { ArtifactChatDialog } from "./ArtifactChatDialog";
-import { maxArtifactAnchors, type ArtifactAnchor } from "./artifactAnchors";
+import { maxArtifactAnchors, type ArtifactAnchor, type MessageAnchor } from "./artifactAnchors";
 import { CreateChatDialog } from "./CreateChatDialog";
 import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateTaskDialog } from "./CreateTaskDialog";
@@ -81,7 +81,10 @@ import {
   effortToWire,
   prefetchModelsForProfiles,
   reconcileSelectionForInstances,
+  defaultExecutionOptionsForInstance,
+  serializeTurnExecutionOptions,
   type ThreadModelSelection,
+  type TurnExecutionOptions,
 } from "./workspaceModels";
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
@@ -479,7 +482,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Conversation interaction state ---
   const drafts = signal<Record<string, string>>({});
-  const draftAnchors = signal<Record<string, ArtifactAnchor[]>>({});
+  const executionOptionsByConv = signal<Record<string, TurnExecutionOptions>>({});
+  const draftAnchors = signal<Record<string, MessageAnchor[]>>({});
   const enqueueReceipts = new Map<string, { key: string; commandId: string }>();
   const modelSelections = signal<Record<string, ThreadModelSelection>>({});
   const streamingByConv = signal<Record<string, string>>({});
@@ -1834,17 +1838,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const convId = snap.summary.conversationId;
     const providerId = snap.summary.providerInstanceId || sel.providerInstanceId;
     const effort = effortToWire(sel.effort);
+    const inst = (activeProfile()?.providerInstances ?? []).find((p) => p.providerInstanceId === providerId);
+    const execOpts = executionOptionsByConv()[convId] ?? defaultExecutionOptionsForInstance(inst);
+    const optionsJson = serializeTurnExecutionOptions(execOpts);
     const anchors = draftAnchors()[convId] ?? [];
     const anchorsJson = JSON.stringify(anchors);
     const initialDraft = drafts()[convId];
-    const key = JSON.stringify([wsId, providerId, sel.model, effort, text, anchorsJson]);
+    const key = JSON.stringify([wsId, providerId, sel.model, effort, optionsJson, text, anchorsJson]);
     let receipt = enqueueReceipts.get(convId);
     if (receipt?.key !== key) {
       receipt = { key, commandId: nextCommandId("enqueue") };
       enqueueReceipts.set(convId, receipt);
     }
     await ThreadHost.enqueueWork(
-      receipt.commandId, wsId, "", convId, providerId, sel.model, effort, "{}", text, [], anchorsJson, 0,
+      receipt.commandId, wsId, "", convId, providerId, sel.model, effort, optionsJson, text, [], anchorsJson, 0,
     );
     enqueueReceipts.delete(convId);
     if (disposed) return;
@@ -2303,6 +2310,85 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         sidePane={props.sidePane}
         instances={profileInstances()}
         selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : defaultSelectionForInstances(profileInstances())}
+        executionOptions={executionOptionsByConv()[convId()]}
+        onExecutionOptionsChange={(next) =>
+          executionOptionsByConv.update((current) => ({ ...current, [convId()]: next }))}
+        artifacts={workspaceArtifacts()?.entries ?? []}
+        onLoadMentionFiles={async (query = "") => {
+          const ws = activeWorkspace();
+          if (!ws) return { files: [], truncated: false };
+          const taskId = props.snapshot?.summary.taskId || "";
+          const scope = taskId ? "task_repo" : "workspace_root";
+          const results: string[] = [];
+          let anyTruncated = false;
+          const trimmedQuery = query.trim();
+          for (const repo of ws.repos.filter((r) => !r.removedAtMs)) {
+            let repoQuery = trimmedQuery;
+            if (trimmedQuery) {
+              const repoPrefixHead = `${repo.repoName.toLowerCase()}/`;
+              if (trimmedQuery.toLowerCase() === repo.repoName.toLowerCase()) {
+                repoQuery = "";
+              } else if (trimmedQuery.toLowerCase().startsWith(repoPrefixHead)) {
+                repoQuery = trimmedQuery.slice(repoPrefixHead.length);
+              }
+            }
+            try {
+              const res = await ContentHost.listFiles(
+                ws.summary.workspaceId,
+                scope,
+                taskId,
+                repo.workspaceRepoId,
+                "",
+                5000,
+                repoQuery,
+              );
+              if (res.truncated) {
+                anyTruncated = true;
+              }
+              for (const entry of res.entries) {
+                if (!entry.isDir) {
+                  results.push(`${repo.repoName}/${entry.relPath}`);
+                }
+              }
+            } catch {
+              // Ignore repo listing errors during autocomplete.
+            }
+          }
+          return { files: results, truncated: anyTruncated };
+        }}
+        onOpenProviderLogin={() => {
+          const ws = activeWorkspace();
+          const snap = props.snapshot;
+          if (!ws || !snap) return;
+          const sel = currentSelectionForConversation(snap);
+          const profile = profiles().find((item) => item.profileId === ws.summary.profileId);
+          const instance = profile?.providerInstances.find((item) => item.providerInstanceId === sel.providerInstanceId);
+          if (!profile || !instance || instance.provider === "scripted") {
+            actionError.set("Select a provider that supports sign-in on this workspace’s profile.");
+            return;
+          }
+          batch(() => {
+            actionError.set("");
+            providerLogin.set({ profileId: profile.profileId, instance });
+          });
+        }}
+        onAddDraftAnchor={(anchor) => {
+          const cid = convId();
+          if (!cid) return;
+          draftAnchors.update((prev) => {
+            const list = prev[cid] ?? [];
+            if (list.length >= maxArtifactAnchors) return prev;
+            if (anchor.kind === "file_attachment" && list.some((a) => a.kind === "file_attachment" && a.path === anchor.path)) {
+              return prev;
+            }
+            return { ...prev, [cid]: [...list, anchor] };
+          });
+        }}
+        onClearDraft={() => {
+          const cid = convId();
+          if (!cid) return;
+          draftAnchors.update((prev) => ({ ...prev, [cid]: [] }));
+        }}
         draft={drafts()[convId()] ?? ""}
         draftAnchors={draftAnchors()[convId()] ?? []}
         onOpenArtifactAnchor={(anchor) => {

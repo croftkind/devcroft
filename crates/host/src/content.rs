@@ -30,9 +30,10 @@ use crate::{
 mod artifacts;
 pub(crate) use artifacts::{
     MessageAnchor, TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx,
-    link_task_artifact_in_tx, parse_message_anchors, prepare_artifact_assets,
-    prompt_with_artifact_anchors, receive_artifact_upload, remove_deleted_artifact_storage,
-    validate_artifact_anchor,
+    extract_prompt_attachments, link_task_artifact_in_tx, materialize_file_attachments,
+    parse_message_anchors, prepare_artifact_assets, prompt_with_artifact_anchors,
+    receive_artifact_upload, remove_deleted_artifact_storage, validate_artifact_anchor,
+    validate_provider_attachments,
 };
 
 /// Optional test hooks allowing deterministic concurrency and crash-recovery tests of `SaveFile`.
@@ -344,6 +345,8 @@ impl ContentManager {
         } else {
             parse_safe_rel_path(&req.rel_prefix)?
         };
+        let query_lower = req.query.trim().to_ascii_lowercase();
+        let query_filter = (!query_lower.is_empty()).then_some(query_lower.as_str());
         let ws_db = self.registry.open(&workspace_id)?;
 
         match scope {
@@ -382,6 +385,7 @@ impl ContentManager {
                             &prefix_components,
                             max_entries,
                             false,
+                            query_filter,
                         )?;
                         let read_only =
                             state.cleanup_phase != "active" || state.locked_by_attempt_id.is_some();
@@ -419,6 +423,7 @@ impl ContentManager {
                                 &prefix_components,
                                 max_entries,
                                 false,
+                                query_filter,
                             )?;
                             Ok(ListFilesResponse {
                                 entries,
@@ -432,8 +437,14 @@ impl ContentManager {
                 }
                 self.with_workspace_root_lock(&workspace_id, || {
                     let root_dir = ws_db.workspace_dir().to_path_buf();
-                    let (entries, truncated) =
-                        walk_safe_files(&ws_db, &root_dir, &prefix_components, max_entries, true)?;
+                    let (entries, truncated) = walk_safe_files(
+                        &ws_db,
+                        &root_dir,
+                        &prefix_components,
+                        max_entries,
+                        true,
+                        query_filter,
+                    )?;
                     Ok(ListFilesResponse {
                         entries,
                         truncated,
@@ -1151,8 +1162,10 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
 
 fn is_forbidden_workspace_root_entry(first_component: &str) -> bool {
     let lower = first_component.to_ascii_lowercase();
-    matches!(lower.as_str(), "tasks" | "pr-checkouts" | "artifacts")
-        || lower == "workspace.db"
+    matches!(
+        lower.as_str(),
+        "tasks" | "pr-checkouts" | "artifacts" | "attachments"
+    ) || lower == "workspace.db"
         || lower.starts_with("workspace.db-")
         || lower.starts_with(".devcroft-")
 }
@@ -1508,6 +1521,7 @@ fn walk_safe_files(
     prefix_components: &[String],
     max_entries: usize,
     filter_workspace_root_entries: bool,
+    query_lower: Option<&str>,
 ) -> Result<(Vec<FileEntry>, bool), HostError> {
     ensure_root_dir_safe(ws_db, root_dir)?;
     let mut start_dir = root_dir.to_path_buf();
@@ -1583,6 +1597,11 @@ fn walk_safe_files(
             if meta.is_dir() {
                 subdirs.push((path, rel_path, false));
             } else if meta.is_file() {
+                if let Some(q) = query_lower
+                    && !rel_path.to_ascii_lowercase().contains(q)
+                {
+                    continue;
+                }
                 if entries.len() >= max_entries {
                     truncated = true;
                     break;

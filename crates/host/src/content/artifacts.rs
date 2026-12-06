@@ -28,7 +28,8 @@ use crate::{
 mod anchors;
 mod assets;
 pub(crate) use anchors::{
-    MessageAnchor, parse_message_anchors, prompt_with_artifact_anchors, validate_artifact_anchor,
+    MessageAnchor, extract_prompt_attachments, materialize_file_attachments, parse_message_anchors,
+    prompt_with_artifact_anchors, validate_artifact_anchor, validate_provider_attachments,
 };
 use assets::{UploadedAsset, load_manifest};
 pub(crate) use assets::{prepare_artifact_assets, receive_artifact_upload};

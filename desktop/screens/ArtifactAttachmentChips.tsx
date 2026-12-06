@@ -35,6 +35,25 @@ export function ArtifactAttachmentChips(props: {
             </View>
           );
         }
+        if (anchor.kind === "file_attachment") {
+          const isImage = (anchor.mime_type ?? "").startsWith("image/")
+            || /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(anchor.name);
+          return (
+            <View class="max-w-full flex-row items-center rounded-md border border-[#32463d] bg-[#14201b]">
+              <Button
+                accessibilityLabel={`Attached ${isImage ? "image" : "file"} ${anchor.name}`}
+                class="min-w-0 max-w-[260px] shrink flex-row items-center gap-1.5 px-2 py-0.5 hover:bg-[#1c2e27]"
+                onPress={() => props.onOpen(anchor)}
+              >
+                <Icon name={isImage ? "eye" : "file"} size={11} color="#7ed4ad" />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-[#c7eedc]">{anchor.name}</Text>
+              </Button>
+              {props.onRemove && (
+                <IconButton label={`Remove attachment ${anchor.name}`} icon="close" size={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
+              )}
+            </View>
+          );
+        }
         return (
           <View class="max-w-full flex-row items-center rounded-lg border border-[#343c56] bg-[#1b2130]">
             <Button

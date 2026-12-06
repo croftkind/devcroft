@@ -1217,13 +1217,33 @@ async fn run_turn(
             req.prompt.clone()
         };
 
-        // 3. Send user turn message.
+        // 3. Send user turn message (with native base64 image blocks & inlined text attachments).
+        let enriched_text =
+            crate::format_non_image_attachments_for_prompt(&prompt_text, &req.attachments);
+        let content_value = if req.attachments.iter().any(|a| a.is_image()) {
+            let mut blocks = vec![json!({ "type": "text", "text": enriched_text })];
+            for att in req.attachments.iter().filter(|a| a.is_image()) {
+                if let Ok(data) = att.read_base64() {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": att.effective_image_mime(),
+                            "data": data,
+                        }
+                    }));
+                }
+            }
+            Value::Array(blocks)
+        } else {
+            Value::String(enriched_text)
+        };
         stream
             .send(&json!({
                 "type": "user",
                 "message": {
                     "role": "user",
-                    "content": prompt_text,
+                    "content": content_value,
                 },
                 "session_id": resumed_session_id.as_deref().unwrap_or(""),
                 "parent_tool_use_id": Value::Null,

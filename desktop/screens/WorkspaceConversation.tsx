@@ -1,20 +1,22 @@
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, TextView, Tooltip } from "nsh/base";
+import { Button, Select, TextView, Tooltip } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
-import type {
-  ArtifactPublicationDto,
-  AttemptDto,
-  ConversationSnapshotDto,
-  ConversationSummaryDto,
-  InboxItemDto,
-  ProviderInstanceDto,
-  RepoBasePinInputDto,
-  RepoDriftDisclosureDto,
-  RuntimeRequestDto,
-  TaskRepoDto,
-  TimelineItemDto,
-  WorkRequestDto,
+import {
+  HostBridge,
+  type ArtifactPublicationDto,
+  type ArtifactSummaryDto,
+  type AttemptDto,
+  type ConversationSnapshotDto,
+  type ConversationSummaryDto,
+  type InboxItemDto,
+  type ProviderInstanceDto,
+  type RepoBasePinInputDto,
+  type RepoDriftDisclosureDto,
+  type RuntimeRequestDto,
+  type TaskRepoDto,
+  type TimelineItemDto,
+  type WorkRequestDto,
 } from "devcroft-next/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
@@ -34,8 +36,16 @@ import {
   type ReviewRepoPill,
 } from "./threadUiHelpers";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
-import { Icon, StatusDot } from "./workspaceUI";
+import {
+  approvalPolicyOptionsForProvider,
+  defaultExecutionOptionsForInstance,
+  providerMeta,
+  providerRequiresNetworkAccess,
+  type ApprovalPolicyId,
+  type ThreadModelSelection,
+  type TurnExecutionOptions,
+} from "./workspaceModels";
+import { Icon, StatusDot, workspaceSurfaceClass } from "./workspaceUI";
 
 const chatColumnClass = "w-full max-w-[752px] self-center";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
@@ -881,6 +891,13 @@ export function WorkspaceConversation(props: {
   composerFocusRequest?: number;
   instances: ProviderInstanceDto[];
   selection: ThreadModelSelection;
+  executionOptions?: TurnExecutionOptions;
+  onExecutionOptionsChange?: (next: TurnExecutionOptions) => void;
+  artifacts?: ArtifactSummaryDto[];
+  onLoadMentionFiles?: (query?: string) => Promise<{ files: string[]; truncated: boolean }>;
+  onAddDraftAnchor?: (anchor: MessageAnchor) => void;
+  onClearDraft?: () => void;
+  onOpenProviderLogin?: () => void;
   draft: string;
   draftAnchors: MessageAnchor[];
   onOpenArtifactAnchor: (anchor: MessageAnchor) => void;
@@ -1005,6 +1022,17 @@ export function WorkspaceConversation(props: {
     return props.instances.find((instance) => instance.providerInstanceId === id);
   });
   const requestById = computed(() => new Map((props.snapshot?.workRequests ?? []).map((r) => [r.requestId, r])));
+  const isNetworkLockedOn = computed(() =>
+    isGeneralChat() || providerRequiresNetworkAccess(composerProvider()?.provider),
+  );
+  const activeApprovalOptions = computed(() =>
+    approvalPolicyOptionsForProvider(composerProvider()?.provider),
+  );
+  const resolvedExecutionOptions = computed<TurnExecutionOptions>(() => {
+    const base = props.executionOptions ?? defaultExecutionOptionsForInstance(composerProvider());
+    return isNetworkLockedOn() ? { ...base, networkAccess: true } : base;
+  });
+
   const composerContext = computed(() => {
     const attempts = props.snapshot.attempts;
     const latest = attempts.findLast((attempt) => !!attempt.nativeConversationId);
@@ -1121,10 +1149,292 @@ export function WorkspaceConversation(props: {
     providerBadgeLabel(props.snapshot.summary.providerInstanceId, props.instances),
   );
 
+  const mentionFiles = signal<string[]>([]);
+  const mentionFilesLoadedFor = signal("");
+  const mentionFilesTruncated = signal(false);
+  const mentionQueryFetched = signal<Record<string, boolean>>({});
+  const attachError = signal("");
+
+  type AutocompleteTrigger = {
+    kind: "slash" | "file" | "artifact";
+    query: string;
+    rawQuery: string;
+    start: number;
+    end: number;
+  };
+
+  type AutocompleteItem = {
+    id: string;
+    label: string;
+    detail: string;
+    onSelect: () => void;
+  };
+
+  const detectAutocompleteTrigger = (text: string): AutocompleteTrigger | null => {
+    const slashMatch = /^\/([^\s]*)$/.exec(text);
+    if (slashMatch) {
+      return {
+        kind: "slash",
+        query: slashMatch[1].toLowerCase(),
+        rawQuery: slashMatch[1],
+        start: 0,
+        end: text.length,
+      };
+    }
+    const tokenMatch = /(?:^|\s)([@$])([^\s]*)$/.exec(text);
+    if (tokenMatch) {
+      const sigil = tokenMatch[1];
+      const rawQuery = tokenMatch[2];
+      const query = rawQuery.toLowerCase();
+      const start = text.length - rawQuery.length - 1;
+      return {
+        kind: sigil === "@" ? "file" : "artifact",
+        query,
+        rawQuery,
+        start,
+        end: text.length,
+      };
+    }
+    return null;
+  };
+
+  const activeTrigger = computed(() => detectAutocompleteTrigger(props.draft));
+
+  effect(() => {
+    void props.snapshot.summary.conversationId;
+    attachError.set("");
+  });
+
+  effect(() => {
+    const trig = activeTrigger();
+    const key = `${props.workspaceId}:${props.snapshot.summary.taskId}`;
+    if (trig?.kind !== "file" || !props.onLoadMentionFiles) return;
+    if (mentionFilesLoadedFor() !== key) {
+      mentionFilesLoadedFor.set(key);
+      mentionFilesTruncated.set(false);
+      mentionQueryFetched.set({});
+      void props.onLoadMentionFiles("").then(({ files, truncated }) => {
+        if (mentionFilesLoadedFor() !== key) return;
+        mentionFiles.set(files);
+        mentionFilesTruncated.set(truncated);
+      }).catch(() => {});
+      return;
+    }
+    if (mentionFilesTruncated() && trig.rawQuery.length > 0) {
+      const queryKey = `${key}:${trig.query}`;
+      if (!mentionQueryFetched()[queryKey]) {
+        mentionQueryFetched.update((prev) => ({ ...prev, [queryKey]: true }));
+        void props.onLoadMentionFiles(trig.rawQuery).then(({ files }) => {
+          if (mentionFilesLoadedFor() !== key || files.length === 0) return;
+          mentionFiles.update((prev) => {
+            const seen = new Set(prev);
+            const merged = [...prev];
+            for (const f of files) {
+              if (!seen.has(f)) {
+                seen.add(f);
+                merged.push(f);
+              }
+            }
+            return merged;
+          });
+        }).catch(() => {});
+      }
+    }
+  });
+
+  const guessMimeType = (filePath: string): string => {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+    if (lower.endsWith(".gif")) return "image/gif";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".svg")) return "image/svg+xml";
+    if (lower.endsWith(".pdf")) return "application/pdf";
+    return "application/octet-stream";
+  };
+
+  const attachLocalPaths = (paths: string[]) => {
+    if (!props.onAddDraftAnchor) return;
+    attachError.set("");
+    for (const rawPath of paths) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) continue;
+      const name = trimmed.split("/").pop() || trimmed;
+      props.onAddDraftAnchor({
+        kind: "file_attachment",
+        path: trimmed,
+        name,
+        mime_type: guessMimeType(trimmed),
+      });
+    }
+  };
+
+  const attachFiles = async () => {
+    if (!props.onAddDraftAnchor) return;
+    const originConvId = props.snapshot.summary.conversationId;
+    const originWorkspaceId = props.workspaceId;
+    attachError.set("");
+    try {
+      const picked = await HostBridge.pickFiles("Attach Files or Images", "");
+      if (
+        props.snapshot.summary.conversationId !== originConvId
+        || props.workspaceId !== originWorkspaceId
+      ) {
+        return;
+      }
+      if (picked && picked.length > 0) {
+        attachLocalPaths(picked);
+      }
+    } catch (err) {
+      if (
+        props.snapshot.summary.conversationId === originConvId
+        && props.workspaceId === originWorkspaceId
+      ) {
+        attachError.set(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const pasteImage = async () => {
+    if (!props.onAddDraftAnchor) return;
+    const originConvId = props.snapshot.summary.conversationId;
+    const originWorkspaceId = props.workspaceId;
+    attachError.set("");
+    try {
+      const path = await HostBridge.pasteClipboardImage();
+      if (
+        props.snapshot.summary.conversationId !== originConvId
+        || props.workspaceId !== originWorkspaceId
+      ) {
+        return;
+      }
+      if (path) {
+        attachLocalPaths([path]);
+      } else {
+        attachError.set("Clipboard does not contain an image.");
+      }
+    } catch (err) {
+      if (
+        props.snapshot.summary.conversationId === originConvId
+        && props.workspaceId === originWorkspaceId
+      ) {
+        attachError.set(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const runSlashCommand = (cmd: string): boolean => {
+    switch (cmd) {
+      case "/login":
+        if (!props.onOpenProviderLogin) return false;
+        props.onDraft("");
+        props.onOpenProviderLogin();
+        return true;
+      case "/compact":
+        props.onDraft("");
+        props.onCompact();
+        return true;
+      case "/network":
+        if (isNetworkLockedOn() || !props.onExecutionOptionsChange) return false;
+        props.onDraft("");
+        {
+          const cur = resolvedExecutionOptions();
+          props.onExecutionOptionsChange({ ...cur, networkAccess: !cur.networkAccess });
+        }
+        return true;
+      case "/attach":
+        if (!props.onAddDraftAnchor) return false;
+        props.onDraft("");
+        void attachFiles();
+        return true;
+      case "/clear":
+        props.onDraft("");
+        props.onClearDraft?.();
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const autocompleteItems = computed<AutocompleteItem[]>(() => {
+    const trig = activeTrigger();
+    if (!trig) return [];
+    if (trig.kind === "slash") {
+      const commands = [
+        ...(props.onOpenProviderLogin
+          ? [{ cmd: "/login", detail: "Sign in to the active provider" }]
+          : []),
+        { cmd: "/compact", detail: "Toggle compact conversation view" },
+        ...(props.onExecutionOptionsChange && !isNetworkLockedOn()
+          ? [{ cmd: "/network", detail: "Toggle network access for the next turn" }]
+          : []),
+        ...(props.onAddDraftAnchor
+          ? [{ cmd: "/attach", detail: "Attach local files or images" }]
+          : []),
+        { cmd: "/clear", detail: "Clear draft and attachments" },
+      ];
+      return commands
+        .filter((c) => c.cmd.slice(1).includes(trig.query))
+        .map((c) => ({
+          id: c.cmd,
+          label: c.cmd,
+          detail: c.detail,
+          onSelect: () => {
+            runSlashCommand(c.cmd);
+          },
+        }));
+    }
+    if (trig.kind === "file") {
+      return mentionFiles()
+        .filter((path) => path.toLowerCase().includes(trig.query))
+        .slice(0, 8)
+        .map((path) => ({
+          id: `file:${path}`,
+          label: `@${path}`,
+          detail: "File mention",
+          onSelect: () => {
+            const next = `${props.draft.slice(0, trig.start)}@${path} `;
+            props.onDraft(next);
+          },
+        }));
+    }
+    const artifacts = props.artifacts ?? [];
+    return artifacts
+      .filter((art) =>
+        art.title.toLowerCase().includes(trig.query)
+        || art.artifactId.toLowerCase().includes(trig.query),
+      )
+      .slice(0, 8)
+      .map((art) => ({
+        id: `art:${art.artifactId}`,
+        label: `$${art.title || art.artifactId}`,
+        detail: `r${art.latestRev} · ${art.artifactId}`,
+        onSelect: () => {
+          const next = `${props.draft.slice(0, trig.start)}$${art.title || art.artifactId} `;
+          props.onDraft(next);
+          if (props.onAddDraftAnchor && art.latestRev >= 1) {
+            props.onAddDraftAnchor({
+              kind: "artifact",
+              artifact_id: art.artifactId,
+              rev: art.latestRev,
+              selection: {
+                kind: "document",
+                quote: art.title || art.artifactId,
+              },
+            });
+          }
+        },
+      }));
+  });
+
   const submit = (text: string) => {
-    if (!text.trim() || props.actionBusy) return;
+    const trimmed = text.trim();
+    if (props.actionBusy) return;
+    if (trimmed && runSlashCommand(trimmed)) return;
+    if (!trimmed && props.draftAnchors.length === 0) return;
+    const effectiveText = trimmed || "Please inspect the attached file(s).";
     followingLatest = true;
-    props.onSubmit(text.trim());
+    props.onSubmit(effectiveText);
     timeline?.scrollToEnd({ animated: false });
   };
 
@@ -1503,10 +1813,27 @@ export function WorkspaceConversation(props: {
       </Scroll>
 
       <View class={`${chatColumnClass} ${chatGutterClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
-        {props.actionError ? (
-          <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError}</Text>
+        {props.actionError || attachError() ? (
+          <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError || attachError()}</Text>
         ) : null}
         {props.composerActions}
+        {autocompleteItems().length > 0 && (
+          <View
+            accessibilityLabel="Composer autocomplete"
+            class={`${workspaceSurfaceClass} gap-0.5 rounded-xl p-1.5 shadow-xl`}
+          >
+            {autocompleteItems().map((item) => (
+              <Button
+                accessibilityLabel={`Autocomplete ${item.label}`}
+                onPress={item.onSelect}
+                class="flex-row items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 hover:bg-[#252530]"
+              >
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] text-[#ededf4]">{item.label}</Text>
+                <Text class="shrink-0 text-[10.5px] text-[#8d8d9c]">{item.detail}</Text>
+              </Button>
+            ))}
+          </View>
+        )}
         <View testID="conversation-composer" class="gap-1.5 rounded-2xl border border-[#2a2a33] bg-[#141418] px-3.5 pb-2.5 pt-2.5">
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
@@ -1537,6 +1864,88 @@ export function WorkspaceConversation(props: {
                 <Icon name="compact" size={13} color="#7e7e8c" />
                 {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Compact</Text>}
               </Button>
+              {props.onAddDraftAnchor && (
+                <View class="flex-row items-center gap-1">
+                  <Button
+                    accessibilityLabel="Attach file or image"
+                    onPress={() => void attachFiles()}
+                    class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027]"
+                  >
+                    <Icon name="plus" size={12} color="#8c8c9c" />
+                    {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Attach</Text>}
+                  </Button>
+                  <Button
+                    accessibilityLabel="Paste clipboard image"
+                    onPress={() => void pasteImage()}
+                    class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027]"
+                  >
+                    <Icon name="copy" size={11} color="#8c8c9c" />
+                    {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Paste img</Text>}
+                  </Button>
+                </View>
+              )}
+              {props.onExecutionOptionsChange && (
+                <View class="flex-row items-center gap-1">
+                  <Select
+                    accessibilityLabel="Turn approval policy"
+                    items={activeApprovalOptions().map((opt) => ({ value: opt.value, title: opt.title }))}
+                    value={resolvedExecutionOptions().approvalPolicy}
+                    onChange={({ value }) => {
+                      if (value === "on-request" || value === "untrusted" || value === "never") {
+                        props.onExecutionOptionsChange?.({
+                          ...resolvedExecutionOptions(),
+                          approvalPolicy: value as ApprovalPolicyId,
+                        });
+                      }
+                    }}
+                    cover={false}
+                    offset={4}
+                    popupClass={`${workspaceSurfaceClass} min-w-[168px] rounded-xl p-1.5 shadow-xl`}
+                    itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                    trigger={(
+                      <View class="h-7 flex-row items-center gap-1 rounded-md border border-[#282832] bg-[#17171d] px-2 hover:bg-[#202029]">
+                        <Text class="text-[10.5px] font-medium text-[#b5b5c4]">
+                          {activeApprovalOptions().find((o) => o.value === resolvedExecutionOptions().approvalPolicy)?.shortLabel ?? "On request"}
+                        </Text>
+                        <Icon name="chevron" size={9} color="#7c7c8a" />
+                      </View>
+                    )}
+                  />
+                  {isNetworkLockedOn() ? (
+                    <View
+                      accessibilityLabel="Turn network access always on"
+                      class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-[#214a39] bg-[#11241c] px-2 opacity-75"
+                    >
+                      <StatusDot color="#5cc494" />
+                      <Text class="text-[10.5px] font-medium text-[#7ee0b1]">Net: On</Text>
+                    </View>
+                  ) : (
+                    <Button
+                      accessibilityLabel="Toggle turn network access"
+                      selected={resolvedExecutionOptions().networkAccess}
+                      onPress={() =>
+                        props.onExecutionOptionsChange?.({
+                          ...resolvedExecutionOptions(),
+                          networkAccess: !resolvedExecutionOptions().networkAccess,
+                        })}
+                      class={`h-7 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
+                        resolvedExecutionOptions().networkAccess
+                          ? "border-[#214a39] bg-[#11241c] hover:bg-[#173026]"
+                          : "border-[#5e4419] bg-[#261d0e] hover:bg-[#312512]"
+                      }`}
+                    >
+                      <StatusDot color={resolvedExecutionOptions().networkAccess ? "#5cc494" : "#eab854"} />
+                      <Text
+                        class={`text-[10.5px] font-medium ${
+                          resolvedExecutionOptions().networkAccess ? "text-[#7ee0b1]" : "text-[#f0c770]"
+                        }`}
+                      >
+                        {resolvedExecutionOptions().networkAccess ? "Net: On" : "Net: Off"}
+                      </Text>
+                    </Button>
+                  )}
+                </View>
+              )}
               <ComposerStatus
                 profileId={composerProvider()?.profileId ?? ""}
                 providerInstanceId={composerProvider()?.providerInstanceId ?? ""}
@@ -1554,7 +1963,7 @@ export function WorkspaceConversation(props: {
               />
               <Button
                 accessibilityLabel="Send message"
-                disabled={props.actionBusy || !props.draft.trim() || !props.selection.providerInstanceId}
+                disabled={props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId}
                 class="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#e6e6ec] hover:bg-white disabled:opacity-40"
                 onPress={() => submit(props.draft)}
               >

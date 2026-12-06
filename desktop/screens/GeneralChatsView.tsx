@@ -12,8 +12,14 @@ import {
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { applyContextUpdate } from "./providerUsage";
+import { maxArtifactAnchors, type MessageAnchor } from "./artifactAnchors";
 import { WorkspaceConversation } from "./WorkspaceConversation";
-import { type ThreadModelSelection } from "./workspaceModels";
+import {
+  defaultExecutionOptionsForInstance,
+  serializeTurnExecutionOptions,
+  type ThreadModelSelection,
+  type TurnExecutionOptions,
+} from "./workspaceModels";
 import {
   Icon,
   SIDEBAR_MAX_WIDTH,
@@ -87,6 +93,17 @@ export function GeneralChatsView(props: {
     model: "",
     effort: "",
   });
+  const executionOptions = signal<TurnExecutionOptions | undefined>(undefined);
+  const draftAnchorsByKey = signal<Record<string, MessageAnchor[]>>({});
+  const currentAnchorKey = () => {
+    const profile = selectedProfile();
+    const convId = activeSnapshot()?.summary.conversationId ?? "";
+    return profile && convId ? `${profile.profileId}:${convId}` : "";
+  };
+  const currentDraftAnchors = () => {
+    const key = currentAnchorKey();
+    return key ? (draftAnchorsByKey()[key] ?? []) : [];
+  };
 
   let disposed = false;
   let listGen = 0;
@@ -432,12 +449,18 @@ export function GeneralChatsView(props: {
     if (!profile || !snap || !text.trim() || actionBusy()) return;
     const sel = selection();
     const piId = sel.providerInstanceId || snap.summary.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
+    const anchorKey = `${profile.profileId}:${snap.summary.conversationId}`;
+    const anchors = draftAnchorsByKey()[anchorKey] ?? [];
+    const anchorsJson = JSON.stringify(anchors);
     actionBusy.set(true);
     actionError.set("");
     draft.set("");
+    draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
     streamingText.set("");
     toolActivity.set("");
     try {
+      const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
+      const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
       await ThreadHost.enqueueWork(
         nextCommandId("enqueue-general"),
         "",
@@ -446,10 +469,10 @@ export function GeneralChatsView(props: {
         piId,
         sel.model,
         sel.effort,
-        "{}",
+        serializeTurnExecutionOptions({ ...opts, networkAccess: true }),
         text,
         [],
-        "[]",
+        anchorsJson,
         snap.summary.revision,
       );
       if (!disposed) {
@@ -458,6 +481,7 @@ export function GeneralChatsView(props: {
     } catch (error) {
       if (!disposed) {
         draft.set(text);
+        draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: anchors }));
         actionError.set(String(error));
       }
     } finally {
@@ -753,10 +777,36 @@ export function GeneralChatsView(props: {
             workspaceId=""
             instances={selectedProfile()?.providerInstances ?? []}
             selection={selection()}
+            executionOptions={executionOptions()}
+            onExecutionOptionsChange={(next) => executionOptions.set(next)}
             draft={draft()}
-            draftAnchors={[]}
+            draftAnchors={currentDraftAnchors()}
+            onAddDraftAnchor={(anchor) => {
+              const key = currentAnchorKey();
+              if (!key) return;
+              draftAnchorsByKey.update((prev) => {
+                const list = prev[key] ?? [];
+                if (list.length >= maxArtifactAnchors) return prev;
+                if (anchor.kind === "file_attachment" && list.some((a) => a.kind === "file_attachment" && a.path === anchor.path)) {
+                  return prev;
+                }
+                return { ...prev, [key]: [...list, anchor] };
+              });
+            }}
+            onClearDraft={() => {
+              const key = currentAnchorKey();
+              if (!key) return;
+              draftAnchorsByKey.update((prev) => ({ ...prev, [key]: [] }));
+            }}
             onOpenArtifactAnchor={() => {}}
-            onRemoveArtifactAnchor={() => {}}
+            onRemoveArtifactAnchor={(anchor) => {
+              const key = currentAnchorKey();
+              if (!key) return;
+              draftAnchorsByKey.update((prev) => ({
+                ...prev,
+                [key]: (prev[key] ?? []).filter((item) => item !== anchor),
+              }));
+            }}
             onOpenArtifact={() => {}}
             onOpenArtifactRevision={() => {}}
             onOpenWiki={props.onOpenWiki}

@@ -7,7 +7,7 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    AntigravityAdapter, ClaudeAdapter, CodexAdapter, ProviderAvailabilityReport,
+    AntigravityAdapter, ClaudeAdapter, CodexAdapter, McpServerSpec, ProviderAvailabilityReport,
     ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
     usage::ProviderUsage,
 };
@@ -275,6 +275,7 @@ impl ProfileManager {
         let github_host = validate_github_host(&req.github_host)?;
         let git_signing_format = validate_git_signing_format(&req.git_signing_format)?;
         let git_signing_key = validate_git_signing_key(&req.git_signing_key)?;
+        let mcp_servers_json = validate_mcp_servers_json(&req.mcp_servers_json)?;
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
         let validated_roles = validate_agent_roles(&req.agent_roles)?;
 
@@ -289,6 +290,7 @@ impl ProfileManager {
             "ssh_command": req.ssh_command.trim(),
             "git_signing_format": git_signing_format,
             "git_signing_key": git_signing_key,
+            "mcp_servers_json": mcp_servers_json,
             "instructions_md": req.instructions_md,
             "skills_dir": req.skills_dir.trim(),
             "routing_rules_md": req.routing_rules_md,
@@ -369,8 +371,8 @@ impl ProfileManager {
                              skills_dir = ?7, use_managed_github_config = ?8,
                              agent_roles_json = ?9, routing_rules_md = ?10,
                              github_host = ?11, git_signing_format = ?12, git_signing_key = ?13,
-                             updated_at_ms = ?14
-                         WHERE profile_id = ?15",
+                             mcp_servers_json = ?14, updated_at_ms = ?15
+                         WHERE profile_id = ?16",
                         params![
                             name,
                             gh_config_dir,
@@ -385,6 +387,7 @@ impl ProfileManager {
                             github_host,
                             git_signing_format,
                             git_signing_key,
+                            mcp_servers_json,
                             now,
                             profile_id
                         ],
@@ -407,8 +410,8 @@ impl ProfileManager {
                              profile_id, name, gh_config_dir, git_author_name, git_author_email,
                              ssh_command, instructions_md, skills_dir, use_managed_github_config,
                              agent_roles_json, routing_rules_md, github_host, git_signing_format,
-                             git_signing_key, created_at_ms, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                             git_signing_key, mcp_servers_json, created_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                         params![
                             profile_id,
                             name,
@@ -424,6 +427,7 @@ impl ProfileManager {
                             github_host,
                             git_signing_format,
                             git_signing_key,
+                            mcp_servers_json,
                             now,
                             now
                         ],
@@ -1423,6 +1427,158 @@ fn validate_git_signing_key(raw: &str) -> Result<String, HostError> {
     Ok(trimmed.to_owned())
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct CustomMcpServerConfig {
+    pub name: String,
+    #[serde(default = "default_mcp_enabled")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env_var: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_headers: BTreeMap<String, String>,
+}
+
+fn default_mcp_enabled() -> bool {
+    true
+}
+
+fn validate_mcp_servers_json(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("[]".to_owned());
+    }
+    let parsed: Vec<CustomMcpServerConfig> = serde_json::from_str(trimmed)
+        .map_err(|err| HostError::InvalidArgument(format!("invalid mcp_servers_json: {err}")))?;
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(parsed.len());
+    for mut server in parsed {
+        server.name = server.name.trim().to_owned();
+        if server.name.is_empty()
+            || server.name.len() > 64
+            || !server
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(HostError::InvalidArgument(format!(
+                "Invalid MCP server name '{}'. Use 1-64 ASCII letters, digits, '-' or '_'.",
+                server.name
+            )));
+        }
+        let lower = server.name.to_ascii_lowercase();
+        if lower == "devcroft" {
+            return Err(HostError::InvalidArgument(
+                "MCP server name 'devcroft' is reserved for Devcroft's built-in server.".into(),
+            ));
+        }
+        if !seen.insert(lower) {
+            return Err(HostError::InvalidArgument(format!(
+                "Duplicate MCP server name '{}'.",
+                server.name
+            )));
+        }
+        server.command = server
+            .command
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
+        server.url = server
+            .url
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty());
+        server.bearer_token_env_var = server
+            .bearer_token_env_var
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        match (&server.command, &server.url) {
+            (Some(_), Some(_)) => {
+                return Err(HostError::InvalidArgument(format!(
+                    "MCP server '{}' cannot set both command and url.",
+                    server.name
+                )));
+            }
+            (None, None) => {
+                return Err(HostError::InvalidArgument(format!(
+                    "MCP server '{}' must set either command (stdio) or url (http).",
+                    server.name
+                )));
+            }
+            (None, Some(url)) if !url.starts_with("http://") && !url.starts_with("https://") => {
+                return Err(HostError::InvalidArgument(format!(
+                    "MCP server '{}' url must start with http:// or https://.",
+                    server.name
+                )));
+            }
+            _ => {}
+        }
+        normalized.push(server);
+    }
+    serde_json::to_string(&normalized)
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("serialize mcp_servers_json: {err}")))
+}
+
+fn resolve_mcp_command_path(command: &str) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    let env_path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    std::env::split_paths(&env_path)
+        .chain(home.into_iter().flat_map(|home| {
+            [
+                home.join(".local/bin"),
+                home.join(".local/share/mise/shims"),
+            ]
+        }))
+        .chain([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ])
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(command))
+        .find(|candidate| {
+            use std::os::unix::fs::PermissionsExt;
+            candidate
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+pub(crate) fn parse_profile_mcp_servers(raw: &str) -> Vec<McpServerSpec> {
+    let Ok(configs) = serde_json::from_str::<Vec<CustomMcpServerConfig>>(raw) else {
+        return Vec::new();
+    };
+    configs
+        .into_iter()
+        .filter(|cfg| cfg.enabled)
+        .map(|cfg| {
+            let resolved_command = cfg.command.map(|cmd| {
+                resolve_mcp_command_path(&cmd)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(cmd)
+            });
+            McpServerSpec {
+                name: cfg.name,
+                trusted_tools: Vec::new(),
+                command: resolved_command,
+                args: cfg.args,
+                env: cfg.env,
+                url: cfg.url,
+                bearer_token_env_var: cfg.bearer_token_env_var,
+                http_headers: cfg.http_headers,
+            }
+        })
+        .collect()
+}
+
 fn load_all_profiles(conn: &Connection) -> Result<Vec<Profile>, HostError> {
     let mut stmt =
         conn.prepare("SELECT profile_id FROM profiles ORDER BY created_at_ms ASC, name ASC")?;
@@ -1473,7 +1629,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
                     ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms,
                     directory_name, use_managed_github_config, agent_roles_json, routing_rules_md,
-                    github_host, git_signing_format, git_signing_key
+                    github_host, git_signing_format, git_signing_key, mcp_servers_json
              FROM profiles
              JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
@@ -1499,6 +1655,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     github_host: row.get(14)?,
                     git_signing_format: row.get(15)?,
                     git_signing_key: row.get(16)?,
+                    mcp_servers_json: row.get(17)?,
                 })
             },
         )
@@ -1777,5 +1934,65 @@ mod tests {
             ..Default::default()
         });
         assert!(dup_err.is_err());
+    }
+
+    #[test]
+    fn custom_mcp_servers_validate_and_convert_enabled_entries() {
+        assert_eq!(validate_mcp_servers_json("").unwrap(), "[]");
+        assert!(
+            validate_mcp_servers_json(r#"[{"name":"devcroft","command":"npx"}]"#).is_err(),
+            "reserved devcroft name must be rejected"
+        );
+        assert!(
+            validate_mcp_servers_json(
+                r#"[{"name":"fs","command":"npx"},{"name":"FS","url":"https://example.com"}]"#
+            )
+            .is_err(),
+            "duplicate server names must be rejected"
+        );
+        assert!(
+            validate_mcp_servers_json(r#"[{"name":"bad","url":"ftp://example.com"}]"#).is_err(),
+            "non-http URLs must be rejected"
+        );
+
+        let valid = validate_mcp_servers_json(
+            r#"[
+                {"name":"fs","enabled":true,"command":"npx","args":["-y","server-fs"],"env":{"ROOT":"/tmp"}},
+                {"name":"disabled-one","enabled":false,"command":"node"},
+                {"name":"docs","enabled":true,"url":"https://mcp.example.com/mcp","http_headers":{"X-Api":"1"}}
+            ]"#,
+        )
+        .unwrap();
+        let specs = parse_profile_mcp_servers(&valid);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].name, "fs");
+        assert!(
+            specs[0]
+                .command
+                .as_deref()
+                .is_some_and(|c| c == "npx" || c.ends_with("/npx")),
+            "expected npx or resolved absolute path, got {:?}",
+            specs[0].command
+        );
+        assert_eq!(specs[0].args, vec!["-y", "server-fs"]);
+        assert_eq!(specs[0].env.get("ROOT").map(String::as_str), Some("/tmp"));
+        assert!(specs[0].trusted_tools.is_empty());
+        assert_eq!(specs[1].name, "docs");
+        assert_eq!(specs[1].url.as_deref(), Some("https://mcp.example.com/mcp"));
+        assert_eq!(
+            specs[1].http_headers.get("X-Api").map(String::as_str),
+            Some("1")
+        );
+
+        // PATH-based stdio commands (e.g. `sh`) resolve to absolute executables for Antigravity.
+        let sh_json =
+            validate_mcp_servers_json(r#"[{"name":"shell-mcp","command":"sh"}]"#).unwrap();
+        let sh_specs = parse_profile_mcp_servers(&sh_json);
+        assert_eq!(sh_specs.len(), 1);
+        assert!(
+            Path::new(sh_specs[0].command.as_deref().unwrap()).is_absolute(),
+            "expected absolute resolved path for sh, got {:?}",
+            sh_specs[0].command
+        );
     }
 }

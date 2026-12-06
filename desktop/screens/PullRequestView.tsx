@@ -884,6 +884,7 @@ export function PullRequestView(props: {
       props.onOpenArtifactRevision?.(anchor.artifact_id, anchor.rev);
       return;
     }
+    if (anchor.kind !== "pr_diff") return;
     if (anchor.pull_request_id === selectedPrId()) {
       jumpToFile(anchor.file_path, {
         side: toDiffSide(anchor.side),

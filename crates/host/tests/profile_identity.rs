@@ -191,6 +191,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             }],
             agent_roles: vec![],
             routing_rules_md: String::new(),
+            mcp_servers_json: String::new(),
         })
         .unwrap();
 
@@ -220,6 +221,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             }],
             agent_roles: vec![],
             routing_rules_md: String::new(),
+            mcp_servers_json: String::new(),
         })
         .unwrap();
 
@@ -490,6 +492,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             }],
             agent_roles: vec![],
             routing_rules_md: String::new(),
+            mcp_servers_json: String::new(),
         })
         .unwrap();
     assert_eq!(
@@ -551,6 +554,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         }],
         agent_roles: vec![],
         routing_rules_md: String::new(),
+        mcp_servers_json: String::new(),
     };
     assert!(
         profiles.upsert(retry_req.clone()).is_err(),

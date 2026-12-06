@@ -57,10 +57,12 @@ struct PreparedGeneralDispatch {
     account: ProfileAccountConfig,
     profile_instructions_md: String,
     profile_skills_dir: Option<PathBuf>,
+    profile_mcp_servers: Vec<devcroft_next_agent_runtime::McpServerSpec>,
     model: String,
     effort: String,
     options_json: String,
     prompt: String,
+    attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
     cwd: PathBuf,
     temp_dir: Option<PathBuf>,
     approval_policy: ApprovalPolicy,
@@ -622,14 +624,8 @@ impl Orchestrator {
         let requested_pi_id = req.provider_instance_id.trim().to_owned();
         let requested_model = req.model.trim().to_owned();
         let requested_effort = req.effort.trim().to_owned();
-        let anchors_json = if req.anchors_json.trim().is_empty() {
-            "[]".to_owned()
-        } else {
-            let parsed: Value = serde_json::from_str(&req.anchors_json).map_err(|err| {
-                HostError::InvalidArgument(format!("anchors_json must be valid JSON: {err}"))
-            })?;
-            serde_json::to_string(&parsed)?
-        };
+        let mut parsed_anchors = crate::content::parse_message_anchors(&req.anchors_json)?;
+        let raw_anchors_json = serde_json::to_string(&parsed_anchors)?;
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": "",
@@ -640,7 +636,7 @@ impl Orchestrator {
             "effort": requested_effort,
             "options_json": options_json,
             "prompt": prompt,
-            "anchors_json": anchors_json,
+            "anchors_json": raw_anchors_json,
             "expected_revision": req.expected_revision,
         }));
 
@@ -686,6 +682,12 @@ impl Orchestrator {
                 driver.as_str()
             )));
         }
+        crate::content::validate_provider_attachments(driver, &prompt, &parsed_anchors)?;
+        let staged_attachments = crate::content::materialize_file_attachments(
+            &self.workspaces.data_root().join("general-attachments"),
+            &mut parsed_anchors,
+        )?;
+        let anchors_json = serde_json::to_string(&parsed_anchors)?;
         let resolved_model = non_empty(&requested_model)
             .or_else(|| non_empty(&instance.default_model))
             .unwrap_or("default")
@@ -841,6 +843,7 @@ impl Orchestrator {
                 })
             });
         }
+        staged_attachments.commit();
 
         let attempt = self
             .try_admit_general_conversation(&conversation_id)
@@ -882,7 +885,16 @@ impl Orchestrator {
         conversation_id: &str,
     ) -> Result<Option<PreparedGeneralDispatch>, HostError> {
         // Peek candidate first so we can load profile/account info before opening the write tx.
-        let candidate: Option<(String, String, String, String, String, String, String)> =
+        let candidate: Option<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        )> =
             self.host_db.with_conn(|conn| {
                 let has_blocker: bool = conn.query_row(
                     "SELECT EXISTS (
@@ -899,7 +911,7 @@ impl Orchestrator {
                 }
                 conn.query_row(
                     "SELECT wr.request_id, c.profile_id, wr.provider_instance_id,
-                            wr.model, wr.effort, wr.options_json, wr.prompt
+                            wr.model, wr.effort, wr.options_json, wr.prompt, wr.anchors_json
                      FROM general_work_requests wr
                      JOIN general_conversations c ON c.conversation_id = wr.conversation_id
                      WHERE wr.conversation_id = ?1 AND wr.status = 'queued'
@@ -908,13 +920,14 @@ impl Orchestrator {
                     params![conversation_id],
                     |r| {
                         Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, String>(7)?,
                         ))
                     },
                 )
@@ -922,10 +935,21 @@ impl Orchestrator {
                 .map_err(Into::into)
             })?;
 
-        let Some((request_id, profile_id, pi_id, model, effort, options_json, prompt)) = candidate
+        let Some((
+            request_id,
+            profile_id,
+            pi_id,
+            model,
+            effort,
+            options_json,
+            raw_prompt,
+            anchors_json,
+        )) = candidate
         else {
             return Ok(None);
         };
+        let prompt = crate::content::prompt_with_artifact_anchors(raw_prompt, &anchors_json);
+        let attachments = crate::content::extract_prompt_attachments(&anchors_json);
 
         let profile = self.profiles.get(&profile_id)?;
         let instance = profile
@@ -947,6 +971,8 @@ impl Orchestrator {
         )?;
         let profile_instructions_md = profile.instructions_md.clone();
         let profile_skills_dir = non_empty(&profile.skills_dir).map(PathBuf::from);
+        let profile_mcp_servers =
+            crate::profiles::parse_profile_mcp_servers(&profile.mcp_servers_json);
         let approval_policy = resolve_approval_policy(&options_json, &instance);
         let cancel_grace_ms = resolve_cancel_grace_ms(&options_json, driver);
 
@@ -1051,10 +1077,12 @@ impl Orchestrator {
             account,
             profile_instructions_md,
             profile_skills_dir,
+            profile_mcp_servers,
             model,
             effort,
             options_json,
             prompt,
+            attachments,
             cwd,
             temp_dir: Some(temp_dir_path),
             approval_policy,
@@ -1326,7 +1354,7 @@ impl Orchestrator {
                 return;
             }
 
-            let mcp_servers: Vec<_> = match mcp_lease
+            let mut mcp_servers: Vec<_> = match mcp_lease
                 .server_spec
                 .into_iter()
                 .map(|spec| {
@@ -1363,6 +1391,22 @@ impl Orchestrator {
                     return;
                 }
             };
+            for custom in &dispatch.profile_mcp_servers {
+                if dispatch.driver == ProviderDriver::Antigravity {
+                    let is_abs_stdio = custom
+                        .command
+                        .as_deref()
+                        .is_some_and(|c| std::path::Path::new(c).is_absolute());
+                    if !is_abs_stdio {
+                        eprintln!(
+                            "devcroft-next-host: skipping custom MCP server '{}' for Antigravity (requires a resolved stdio executable)",
+                            custom.name
+                        );
+                        continue;
+                    }
+                }
+                mcp_servers.push(custom.clone());
+            }
 
             let (tx, mut rx) = mpsc::unbounded_channel::<ProviderEvent>();
             let turn_req = DispatchTurnRequest {
@@ -1377,6 +1421,7 @@ impl Orchestrator {
                 model: non_empty(&dispatch.model).map(str::to_owned),
                 effort: non_empty(&dispatch.effort).map(str::to_owned),
                 prompt: dispatch.prompt.clone(),
+                attachments: dispatch.attachments.clone(),
                 launch_context,
                 resume_session: dispatch.resume_session.clone(),
                 mcp_servers,

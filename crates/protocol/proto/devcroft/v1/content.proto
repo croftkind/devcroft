@@ -55,6 +55,7 @@ message ListFilesRequest {
   string workspace_repo_id = 4;
   string rel_prefix = 5;
   int32 max_entries = 6;
+  string query = 7;
 }
 
 message ListFilesResponse {

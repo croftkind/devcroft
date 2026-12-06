@@ -25,17 +25,25 @@ import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDi
 import {
   DEFAULT_AGENT_ROLES,
   DEFAULT_ROUTING_RULES_MD,
+  approvalPolicyOptionsForProvider,
   availabilityBadge,
+  defaultNetworkAccessForProvider,
   ensureModelsLoadedForConfig,
   findModelOption,
   formatEffortLabel,
+  formatMcpArgsText,
   getCachedModelsForConfig,
   modelsForConfig,
   modelsForProviderKind,
+  parseMcpArgsText,
+  parseProviderConfigJson,
   providerKindIds,
   providerMeta,
+  providerRequiresNetworkAccess,
   providers,
   resetModelCatalogCache,
+  serializeProviderConfigJson,
+  type ApprovalPolicyId,
   type ProviderKindId,
 } from "./workspaceModels";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
@@ -91,12 +99,111 @@ function makeEditableRole(name = "", description = ""): EditableAgentRole {
   };
 }
 
+type EditableMcpServer = {
+  id: string;
+  name: Signal<string>;
+  enabled: Signal<boolean>;
+  transport: Signal<"stdio" | "http">;
+  command: Signal<string>;
+  argsText: Signal<string>;
+  url: Signal<string>;
+  envText: Signal<string>;
+};
+
+let nextEditableMcpSeq = 1;
+function makeEditableMcpServer(partial?: {
+  name?: string;
+  enabled?: boolean;
+  transport?: "stdio" | "http";
+  command?: string;
+  argsText?: string;
+  url?: string;
+  envText?: string;
+}): EditableMcpServer {
+  return {
+    id: `mcp-${nextEditableMcpSeq++}`,
+    name: signal(partial?.name ?? ""),
+    enabled: signal(partial?.enabled ?? true),
+    transport: signal(partial?.transport ?? "stdio"),
+    command: signal(partial?.command ?? ""),
+    argsText: signal(partial?.argsText ?? ""),
+    url: signal(partial?.url ?? ""),
+    envText: signal(partial?.envText ?? ""),
+  };
+}
+
+function parseMcpServersJson(raw?: string): EditableMcpServer[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const isHttp = typeof item.url === "string" && item.url.trim().length > 0;
+        const kvObj = (isHttp ? item.http_headers : item.env) as Record<string, unknown> | undefined;
+        const envText = kvObj && typeof kvObj === "object"
+          ? Object.entries(kvObj)
+              .map(([k, v]) => `${k}=${String(v ?? "")}`)
+              .join("\n")
+          : "";
+        return makeEditableMcpServer({
+          name: typeof item.name === "string" ? item.name : "",
+          enabled: item.enabled !== false,
+          transport: isHttp ? "http" : "stdio",
+          command: typeof item.command === "string" ? item.command : "",
+          argsText: Array.isArray(item.args) ? formatMcpArgsText(item.args.map(String)) : "",
+          url: typeof item.url === "string" ? item.url : "",
+          envText,
+        });
+      });
+  } catch {
+    return [];
+  }
+}
+
+function serializeMcpServersJson(servers: EditableMcpServer[]): string {
+  const payload = servers
+    .filter((s) => s.name().trim().length > 0 || s.command().trim().length > 0 || s.url().trim().length > 0)
+    .map((s) => {
+      const kv: Record<string, string> = {};
+      for (const line of s.envText().split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const eq = trimmed.indexOf("=");
+        if (eq > 0) {
+          kv[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+        }
+      }
+      if (s.transport() === "http") {
+        return {
+          name: s.name().trim(),
+          enabled: s.enabled(),
+          url: s.url().trim(),
+          http_headers: kv,
+        };
+      }
+      const args = parseMcpArgsText(s.argsText());
+      return {
+        name: s.name().trim(),
+        enabled: s.enabled(),
+        command: s.command().trim(),
+        args,
+        env: kv,
+      };
+    });
+  return JSON.stringify(payload);
+}
+
 type EditableInstance = {
   providerInstanceId: string;
   provider: ProviderKindId;
   displayName: string;
   defaultModel: string;
   defaultEffort: string;
+  approvalPolicy: ApprovalPolicyId;
+  networkAccess: boolean;
+  extraConfig: Record<string, unknown>;
   roleBindings: Record<string, RoleBindingValue>;
 };
 
@@ -123,6 +230,9 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
     displayName: providers[kind].name,
     defaultModel: firstModel.slug,
     defaultEffort,
+    approvalPolicy: "on-request",
+    networkAccess: defaultNetworkAccessForProvider(kind),
+    extraConfig: {},
     roleBindings: {},
   };
 }
@@ -237,6 +347,7 @@ export function SettingsView(props: {
     DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)),
   );
   const routingRulesMd = signal("");
+  const mcpServers = signal<EditableMcpServer[]>([]);
   const instances = signal<EditableInstance[]>([makeInstance("codex")]);
   const profilePending = signal(false);
   const providerLogin = signal<ProviderLoginTarget | { profileId: string; github: true } | null>(null);
@@ -263,6 +374,7 @@ export function SettingsView(props: {
         instructionsMd.set("");
         agentRoles.set(DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)));
         routingRulesMd.set("");
+        mcpServers.set([]);
         instances.set([makeInstance("codex")]);
       });
       return;
@@ -286,16 +398,24 @@ export function SettingsView(props: {
       instructionsMd.set(found.instructionsMd);
       agentRoles.set(loadedRoles);
       routingRulesMd.set(found.routingRulesMd ?? "");
+      mcpServers.set(parseMcpServersJson(found.mcpServersJson));
       instances.set(
         found.providerInstances.length > 0
-          ? found.providerInstances.map((inst) => ({
-              providerInstanceId: inst.providerInstanceId,
-              provider: (inst.provider in providers ? inst.provider : "codex") as ProviderKindId,
-              displayName: inst.displayName,
-              defaultModel: inst.defaultModel,
-              defaultEffort: inst.defaultEffort,
-              roleBindings: roleBindingsToMap(loadedRoles, inst.roleBindings),
-            }))
+          ? found.providerInstances.map((inst) => {
+              const kind = (inst.provider in providers ? inst.provider : "codex") as ProviderKindId;
+              const parsedCfg = parseProviderConfigJson(kind, inst.configJson);
+              return {
+                providerInstanceId: inst.providerInstanceId,
+                provider: kind,
+                displayName: inst.displayName,
+                defaultModel: inst.defaultModel,
+                defaultEffort: inst.defaultEffort,
+                approvalPolicy: parsedCfg.approvalPolicy,
+                networkAccess: parsedCfg.networkAccess,
+                extraConfig: parsedCfg.extraConfig,
+                roleBindings: roleBindingsToMap(loadedRoles, inst.roleBindings),
+              };
+            })
           : [makeInstance("codex")],
       );
     });
@@ -430,7 +550,11 @@ export function SettingsView(props: {
           displayName: inst.displayName.trim() || providers[inst.provider].name,
           defaultModel: inst.defaultModel.trim(),
           defaultEffort: inst.defaultEffort.trim(),
-          configJson: "{}",
+          configJson: serializeProviderConfigJson(
+            inst.approvalPolicy,
+            inst.networkAccess,
+            inst.extraConfig,
+          ),
           roleBindings,
         };
       });
@@ -451,6 +575,7 @@ export function SettingsView(props: {
         githubHost().trim(),
         gitSigningFormat().trim(),
         gitSigningKey().trim(),
+        serializeMcpServersJson(mcpServers()),
       );
       resetModelCatalogCache();
       await props.onProfilesChanged();
@@ -1156,6 +1281,7 @@ export function SettingsView(props: {
                               displayName: providers[nextKind].name,
                               defaultModel: firstModel.slug,
                               defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
+                              networkAccess: defaultNetworkAccessForProvider(nextKind),
                               roleBindings: {},
                             });
                         }}
@@ -1317,6 +1443,81 @@ export function SettingsView(props: {
                       </View>
                     </View>
 
+                    <View class="flex-row flex-wrap items-end gap-2.5 border-t border-[#1e1e26] pt-2.5">
+                      <View class="w-[172px] shrink-0 gap-1">
+                        <Text class="text-[10.5px] text-[#858594]">Approval Policy</Text>
+                        <Select
+                          accessibilityLabel={`Provider approval policy ${index + 1}`}
+                          items={approvalPolicyOptionsForProvider(inst.provider).map((opt) => ({
+                            value: opt.value,
+                            title: opt.title,
+                          }))}
+                          value={inst.approvalPolicy}
+                          onChange={({ value }) => {
+                            if (value === "on-request" || value === "untrusted" || value === "never") {
+                              updateInstance(index, { approvalPolicy: value });
+                            }
+                          }}
+                          cover={false}
+                          offset={4}
+                          popupClass={`${workspaceSurfaceClass} min-w-[172px] rounded-xl p-1.5 shadow-xl`}
+                          itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                          trigger={(
+                            <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                              <Text class="text-[11px] font-medium text-[#e5e5ef]">
+                                {approvalPolicyOptionsForProvider(inst.provider).find((o) => o.value === inst.approvalPolicy)?.title ?? "On request"}
+                              </Text>
+                              <Icon name="chevron" size={10} color="#7c7c8a" />
+                            </View>
+                          )}
+                        />
+                      </View>
+                      <View class="min-w-0 flex-1 gap-1">
+                        <Text class="text-[10.5px] text-[#858594]">Network Access</Text>
+                        <View class="flex-row items-center gap-2">
+                          {providerRequiresNetworkAccess(inst.provider) ? (
+                            <View
+                              accessibilityLabel={`Provider network access ${index + 1}`}
+                              class="h-8 flex-row items-center gap-1.5 rounded-md border border-[#214a39] bg-[#11241c] px-2.5 opacity-80"
+                            >
+                              <StatusDot color="#5cc494" />
+                              <Text class="text-[11px] font-medium text-[#7ee0b1]">Network: Always On</Text>
+                            </View>
+                          ) : (
+                            <Button
+                              accessibilityLabel={`Provider network access ${index + 1}`}
+                              selected={inst.networkAccess}
+                              onPress={() => updateInstance(index, { networkAccess: !inst.networkAccess })}
+                              class={`h-8 flex-row items-center gap-1.5 rounded-md border px-2.5 ${
+                                inst.networkAccess
+                                  ? "border-[#214a39] bg-[#11241c] hover:bg-[#173026]"
+                                  : "border-[#5e4419] bg-[#261d0e] hover:bg-[#312512]"
+                              }`}
+                            >
+                              <StatusDot color={inst.networkAccess ? "#5cc494" : "#eab854"} />
+                              <Text
+                                class={`text-[11px] font-medium ${
+                                  inst.networkAccess ? "text-[#7ee0b1]" : "text-[#f0c770]"
+                                }`}
+                              >
+                                {inst.networkAccess ? "Network: On" : "Network: Off"}
+                              </Text>
+                            </Button>
+                          )}
+                          {providerRequiresNetworkAccess(inst.provider) && (
+                            <Text class="min-w-0 flex-1 text-[10px] text-[#9a9aa8]">
+                              Claude requires network access for provider inference.
+                            </Text>
+                          )}
+                          {!inst.networkAccess && inst.provider === "codex" && (
+                            <Text class="min-w-0 flex-1 text-[10px] text-[#9a9aa8]">
+                              Codex defaults to offline sandbox; enable for cargo/npm/git/gh.
+                            </Text>
+                          )}
+                        </View>
+                      </View>
+                    </View>
+
                     {agentRoles().length > 0 && (
                       <View class="gap-1.5 border-t border-[#1e1e26] pt-2.5">
                         <Text class="text-[10.5px] font-medium text-[#9a9aa8]">
@@ -1440,6 +1641,135 @@ export function SettingsView(props: {
                   </View>
                   );
                 })}
+              </View>
+
+              <View class="gap-2.5 border-t border-[#22222a] pt-3">
+                <View class="flex-row items-start justify-between gap-3">
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <Text class="text-[12.5px] font-semibold text-[#efeff4]">Custom MCP Servers</Text>
+                    <Text class="text-[11px] leading-[16px] text-[#858594]">
+                      Optional external MCP servers injected alongside Devcroft&apos;s built-in MCP server. Quote arguments containing spaces. Antigravity supports stdio servers only (HTTP servers apply to Codex/Claude).
+                    </Text>
+                  </View>
+                  <Button
+                    accessibilityLabel="Add MCP server"
+                    onPress={() => mcpServers.update((list) => [...list, makeEditableMcpServer()])}
+                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                  >
+                    <Icon name="plus" size={10} color="#c5c5d2" />
+                    <Text class="text-[10.5px] text-[#d5d5e2]">Add MCP</Text>
+                  </Button>
+                </View>
+
+                {mcpServers().length === 0 ? (
+                  <Text class="text-[11px] text-[#787886]">No custom MCP servers configured.</Text>
+                ) : (
+                  <View class="gap-2">
+                    {mcpServers().map((server, idx) => (
+                      <View class="gap-2 rounded-lg border border-[#25252e] bg-[#0d0d11] p-2.5">
+                        <View class="flex-row items-center gap-2">
+                          <Input
+                            accessibilityLabel={`MCP server name ${idx + 1}`}
+                            value={server.name()}
+                            onChange={({ value }) => server.name.set(value)}
+                            placeholder="server-name"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            class="h-7 min-w-0 flex-1 rounded-md border border-[#2c2c35] bg-[#121217] px-2 font-mono text-[11.5px] text-[#ededf2]"
+                          />
+                          <Select
+                            accessibilityLabel={`MCP server transport ${idx + 1}`}
+                            items={[
+                              { value: "stdio", title: "stdio" },
+                              { value: "http", title: "http" },
+                            ]}
+                            value={server.transport()}
+                            onChange={({ value }) => {
+                              if (value === "stdio" || value === "http") {
+                                server.transport.set(value);
+                              }
+                            }}
+                            cover={false}
+                            offset={4}
+                            popupClass={`${workspaceSurfaceClass} min-w-[110px] rounded-xl p-1.5 shadow-xl`}
+                            itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                            trigger={(
+                              <View class="h-7 flex-row items-center gap-1 rounded-md border border-[#2c2c35] bg-[#141418] px-2">
+                                <Text class="font-mono text-[11px] text-[#dedee6]">{server.transport()}</Text>
+                                <Icon name="chevron" size={9} color="#7c7c8a" />
+                              </View>
+                            )}
+                          />
+                          <Button
+                            accessibilityLabel={`Toggle MCP server ${idx + 1}`}
+                            selected={server.enabled()}
+                            onPress={() => server.enabled.set(!server.enabled())}
+                            class={`h-7 rounded-md border px-2 ${
+                              server.enabled()
+                                ? "border-[#214a39] bg-[#11241c]"
+                                : "border-[#2c2c35] bg-[#17171d]"
+                            }`}
+                          >
+                            <Text class={`text-[10.5px] ${server.enabled() ? "text-[#7ee0b1]" : "text-[#8d8d9b]"}`}>
+                              {server.enabled() ? "Enabled" : "Disabled"}
+                            </Text>
+                          </Button>
+                          <IconButton
+                            label={`Remove MCP server ${idx + 1}`}
+                            icon="trash"
+                            size={12}
+                            class="h-7 w-7"
+                            onPress={() => mcpServers.update((list) => list.filter((s) => s.id !== server.id))}
+                          />
+                        </View>
+
+                        {server.transport() === "stdio" ? (
+                          <View class="flex-row gap-2">
+                            <Input
+                              accessibilityLabel={`MCP server command ${idx + 1}`}
+                              value={server.command()}
+                              onChange={({ value }) => server.command.set(value)}
+                              placeholder="npx"
+                              autoCorrect={false}
+                              autoCapitalize="none"
+                              class="h-7 w-[140px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                            />
+                            <Input
+                              accessibilityLabel={`MCP server args ${idx + 1}`}
+                              value={server.argsText()}
+                              onChange={({ value }) => server.argsText.set(value)}
+                              placeholder="-y @modelcontextprotocol/server-filesystem /path"
+                              autoCorrect={false}
+                              autoCapitalize="none"
+                              class="h-7 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                            />
+                          </View>
+                        ) : (
+                          <Input
+                            accessibilityLabel={`MCP server url ${idx + 1}`}
+                            value={server.url()}
+                            onChange={({ value }) => server.url.set(value)}
+                            placeholder="https://mcp.example.com/mcp"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            class="h-7 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                          />
+                        )}
+
+                        <Input
+                          accessibilityLabel={`MCP server env ${idx + 1}`}
+                          multiline
+                          value={server.envText()}
+                          onChange={({ value }) => server.envText.set(value)}
+                          placeholder={server.transport() === "stdio" ? "Optional ENV_VAR=value (one per line)" : "Optional Header-Name=value (one per line)"}
+                          autoCorrect={false}
+                          autoCapitalize="none"
+                          class="h-12 rounded-md border border-[#282832] bg-[#121217] p-2 font-mono text-[10.5px] text-[#dedee6]"
+                        />
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
 
               <View class="gap-1.5 border-t border-[#22222a] pt-3">

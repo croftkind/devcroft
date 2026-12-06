@@ -20,7 +20,7 @@ pub use accounts::{
     ProfileAccountConfig, ProviderDriver, ScrubbedEnv, expand_ssh_command_for_current_home,
     expand_tilde_path_for_current_home,
 };
-pub use antigravity::AntigravityAdapter;
+pub use antigravity::{AntigravityAdapter, MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX_ACP_FRAME_BYTES};
 pub use claude::{ClaudeAdapter, build_claude_settings};
 pub use codex::{CodexAdapter, build_codex_sandbox_policy};
 pub use context::{
@@ -226,6 +226,128 @@ pub enum ProviderEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptAttachment {
+    pub path: PathBuf,
+    pub name: String,
+    pub mime_type: String,
+}
+
+impl PromptAttachment {
+    pub fn is_image(&self) -> bool {
+        let mime = self.mime_type.trim().to_ascii_lowercase();
+        if mime.starts_with("image/") {
+            return true;
+        }
+        let lower = self.name.to_ascii_lowercase();
+        lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".gif")
+            || lower.ends_with(".webp")
+    }
+
+    pub fn effective_image_mime(&self) -> &str {
+        let mime = self.mime_type.trim();
+        if mime.starts_with("image/") {
+            return mime;
+        }
+        let lower = self.name.to_ascii_lowercase();
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            "image/jpeg"
+        } else if lower.ends_with(".gif") {
+            "image/gif"
+        } else if lower.ends_with(".webp") {
+            "image/webp"
+        } else {
+            "image/png"
+        }
+    }
+
+    pub fn read_base64(&self) -> Result<String> {
+        let bytes = std::fs::read(&self.path)?;
+        Ok(encode_base64(&bytes))
+    }
+
+    pub fn read_utf8_text(&self, max_bytes: usize) -> Option<String> {
+        if self.is_image() {
+            return None;
+        }
+        let bytes = std::fs::read(&self.path).ok()?;
+        let truncated = bytes.len() > max_bytes;
+        let slice = if truncated {
+            &bytes[..max_bytes]
+        } else {
+            &bytes
+        };
+        let text = match std::str::from_utf8(slice) {
+            Ok(s) => s,
+            Err(err) if truncated && err.error_len().is_none() => {
+                // Multibyte UTF-8 character straddled `max_bytes`; keep the valid prefix.
+                std::str::from_utf8(&slice[..err.valid_up_to()]).ok()?
+            }
+            Err(_) => return None,
+        };
+        if text.contains('\0') {
+            return None;
+        }
+        if truncated {
+            Some(format!("{text}\n[... truncated at {max_bytes} bytes]"))
+        } else {
+            Some(text.to_owned())
+        }
+    }
+}
+
+pub fn format_non_image_attachments_for_prompt(
+    prompt: &str,
+    attachments: &[PromptAttachment],
+) -> String {
+    let mut out = prompt.to_owned();
+    for att in attachments.iter().filter(|a| !a.is_image()) {
+        if let Some(content) = att.read_utf8_text(64 * 1024) {
+            out.push_str(&format!(
+                "\n\n<attached_file name=\"{}\" path=\"{}\">\n{}\n</attached_file>",
+                att.name,
+                att.path.display(),
+                content
+            ));
+        } else {
+            out.push_str(&format!(
+                "\n\n[Attached binary file: {} ({}) at {}]",
+                att.name,
+                att.mime_type,
+                att.path.display()
+            ));
+        }
+    }
+    out
+}
+
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct DispatchTurnRequest {
     pub attempt_id: String,
@@ -239,6 +361,7 @@ pub struct DispatchTurnRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: String,
+    pub attachments: Vec<PromptAttachment>,
     pub launch_context: MaterializedLaunchContext,
     pub resume_session: Option<NativeSessionRecord>,
     pub mcp_servers: Vec<McpServerSpec>,
@@ -324,6 +447,7 @@ mod sandbox_policy_tests {
             model: Some("default".to_owned()),
             effort: None,
             prompt: "hello".to_owned(),
+            attachments: Vec::new(),
             launch_context: MaterializedLaunchContext {
                 conversation_kind: kind,
                 ..Default::default()
@@ -428,5 +552,36 @@ mod sandbox_policy_tests {
             std::fs::read_to_string(&outside_file).unwrap(),
             "fixed on host\n"
         );
+    }
+
+    #[test]
+    fn read_utf8_text_preserves_valid_prefix_when_multibyte_char_crosses_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let utf8_file = dir.path().join("boundary.txt");
+        let mut content = "a".repeat(65_535);
+        content.push('é');
+        content.push_str(" trailing text");
+        std::fs::write(&utf8_file, content.as_bytes()).unwrap();
+
+        let att = PromptAttachment {
+            path: utf8_file,
+            name: "boundary.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+        };
+        let text = att
+            .read_utf8_text(64 * 1024)
+            .expect("multibyte boundary truncation must preserve valid UTF-8 prefix");
+        assert!(text.starts_with(&"a".repeat(65_535)));
+        assert!(text.ends_with("\n[... truncated at 65536 bytes]"));
+
+        // Actual invalid UTF-8 bytes are still rejected as binary.
+        let bin_file = dir.path().join("binary.bin");
+        std::fs::write(&bin_file, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+        let bin_att = PromptAttachment {
+            path: bin_file,
+            name: "binary.bin".to_owned(),
+            mime_type: "application/octet-stream".to_owned(),
+        };
+        assert!(bin_att.read_utf8_text(64 * 1024).is_none());
     }
 }

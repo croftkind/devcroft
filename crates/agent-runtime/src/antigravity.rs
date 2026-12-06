@@ -27,7 +27,8 @@ use crate::{
 };
 
 const SEATBELT: &str = "/usr/bin/sandbox-exec";
-const MAX_FRAME: usize = 4 * 1024 * 1024;
+pub const MAX_ACP_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FRAME: usize = MAX_ACP_FRAME_BYTES;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(55);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -995,9 +996,20 @@ async fn run(
         let turn_id = Uuid::new_v4().to_string();
         let prompt = req.launch_context.instructions_for_session(!session.reused)
             .map_or_else(|| req.prompt.clone(), |context| format!("{context}\n\n## User request\n\n{}", req.prompt));
+        let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);
+        let mut prompt_blocks = vec![json!({"type": "text", "text": prompt_text})];
+        for att in req.attachments.iter().filter(|a| a.is_image()) {
+            if let Ok(data) = att.read_base64() {
+                prompt_blocks.push(json!({
+                    "type": "image",
+                    "mimeType": att.effective_image_mime(),
+                    "data": data,
+                }));
+            }
+        }
         prompt_started = true;
         let id = acp.request("session/prompt", json!({
-            "sessionId":session.id,"prompt":[{"type":"text","text":prompt}]
+            "sessionId": session.id, "prompt": prompt_blocks
         })).await?;
         let _ = events.send(ProviderEvent::Acknowledged {
             native_conversation_id: format!("{key}:{}",session.id),

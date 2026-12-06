@@ -112,6 +112,7 @@ message Profile {
   string github_host = 16;
   string git_signing_format = 17;
   string git_signing_key = 18;
+  string mcp_servers_json = 19;
 }
 
 message ListProfilesRequest {}
@@ -141,6 +142,7 @@ message UpsertProfileRequest {
   string github_host = 14;
   string git_signing_format = 15;
   string git_signing_key = 16;
+  string mcp_servers_json = 17;
 }
 
 message GetGitHubAccountRequest {

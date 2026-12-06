@@ -605,3 +605,170 @@ export function applyRolePresetToSelection(
     effort: normalizeEffort(fallbackEffort, modelOpt.efforts),
   };
 }
+
+export type ApprovalPolicyId = "on-request" | "untrusted" | "never";
+
+export const approvalPolicyOptions: { value: ApprovalPolicyId; title: string; shortLabel: string }[] = [
+  { value: "on-request", title: "On request", shortLabel: "On request" },
+  { value: "untrusted", title: "Untrusted only", shortLabel: "Untrusted" },
+  { value: "never", title: "Never (auto-approve)", shortLabel: "Auto" },
+];
+
+export function approvalPolicyOptionsForProvider(
+  provider?: string,
+): { value: ApprovalPolicyId; title: string; shortLabel: string }[] {
+  const normalized = (provider ?? "").trim().toLowerCase();
+  if (normalized === "antigravity") {
+    return [
+      { value: "on-request", title: "On request", shortLabel: "On request" },
+      { value: "untrusted", title: "Untrusted only", shortLabel: "Untrusted" },
+      { value: "never", title: "Never (auto-deny)", shortLabel: "Deny" },
+    ];
+  }
+  return approvalPolicyOptions;
+}
+
+export function providerRequiresNetworkAccess(provider?: string): boolean {
+  return (provider ?? "").trim().toLowerCase() === "claude";
+}
+
+export function formatMcpArgsText(args: string[]): string {
+  return args
+    .map((arg) => {
+      if (arg.length === 0) return '""';
+      if (/[\s"'\\]/.test(arg)) {
+        return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+      }
+      return arg;
+    })
+    .join(" ");
+}
+
+export function parseMcpArgsText(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < raw.length) {
+        current += raw[++i];
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    inToken = true;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "\\" && i + 1 < raw.length) {
+      current += raw[++i];
+    } else {
+      current += ch;
+    }
+  }
+  if (inToken) {
+    args.push(current);
+  }
+  return args;
+}
+
+export type TurnExecutionOptions = {
+  approvalPolicy: ApprovalPolicyId;
+  networkAccess: boolean;
+};
+
+export function defaultNetworkAccessForProvider(provider: string): boolean {
+  const normalized = provider.trim().toLowerCase();
+  return normalized === "claude" || normalized === "antigravity";
+}
+
+export function normalizeApprovalPolicy(raw: unknown): ApprovalPolicyId {
+  if (typeof raw !== "string") return "on-request";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "never") return "never";
+  if (normalized === "untrusted") return "untrusted";
+  return "on-request";
+}
+
+export function parseProviderConfigJson(
+  provider: string,
+  configJson?: string,
+): {
+  approvalPolicy: ApprovalPolicyId;
+  networkAccess: boolean;
+  extraConfig: Record<string, unknown>;
+} {
+  let obj: Record<string, unknown> = {};
+  if (configJson && configJson.trim()) {
+    try {
+      const parsed = JSON.parse(configJson);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // Ignore malformed JSON and fall back to defaults.
+    }
+  }
+  const approvalPolicy = normalizeApprovalPolicy(obj.approval_policy);
+  const networkAccess = providerRequiresNetworkAccess(provider)
+    ? true
+    : typeof obj.network_access === "boolean"
+      ? obj.network_access
+      : defaultNetworkAccessForProvider(provider);
+  const extraConfig = { ...obj };
+  delete extraConfig.approval_policy;
+  delete extraConfig.network_access;
+  return { approvalPolicy, networkAccess, extraConfig };
+}
+
+export function serializeProviderConfigJson(
+  approvalPolicy: ApprovalPolicyId,
+  networkAccess: boolean,
+  extraConfig?: Record<string, unknown>,
+): string {
+  return JSON.stringify({
+    ...(extraConfig ?? {}),
+    approval_policy: approvalPolicy,
+    network_access: networkAccess,
+  });
+}
+
+export function defaultExecutionOptionsForInstance(
+  inst?: ProviderInstanceDto,
+): TurnExecutionOptions {
+  if (!inst) {
+    return { approvalPolicy: "on-request", networkAccess: false };
+  }
+  const parsed = parseProviderConfigJson(inst.provider, inst.configJson);
+  return {
+    approvalPolicy: parsed.approvalPolicy,
+    networkAccess: parsed.networkAccess,
+  };
+}
+
+export function serializeTurnExecutionOptions(opts: TurnExecutionOptions): string {
+  return JSON.stringify({
+    approval_policy: opts.approvalPolicy,
+    network_access: opts.networkAccess,
+  });
+}

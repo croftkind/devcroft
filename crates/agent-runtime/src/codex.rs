@@ -1337,7 +1337,7 @@ async fn setup_codex_turn(
     turn_params.insert("sandboxPolicy".into(), sandbox_policy);
     turn_params.insert(
         "input".into(),
-        json!([{ "type": "text", "text": req.prompt }]),
+        build_codex_turn_input(&req.prompt, &req.attachments),
     );
     if let Some(model) = non_empty(req.model.as_deref()) {
         turn_params.insert("model".into(), Value::String(model.to_owned()));
@@ -1379,6 +1379,18 @@ async fn setup_codex_turn(
 /// `request_permissions: false` so Codex never escalates outside the host-admitted Seatbelt
 /// writable roots even if an interactive approval is requested, while keeping MCP elicitations
 /// enabled.
+pub fn build_codex_turn_input(prompt: &str, attachments: &[crate::PromptAttachment]) -> Value {
+    let text = crate::format_non_image_attachments_for_prompt(prompt, attachments);
+    let mut items = vec![json!({ "type": "text", "text": text })];
+    for att in attachments.iter().filter(|a| a.is_image()) {
+        items.push(json!({
+            "type": "localImage",
+            "path": att.path.to_string_lossy(),
+        }));
+    }
+    Value::Array(items)
+}
+
 pub fn build_codex_approval_policy(policy: ApprovalPolicy) -> Value {
     match policy {
         ApprovalPolicy::OnRequest => json!({
@@ -2237,5 +2249,38 @@ for line in sys.stdin:
             "item/commandExecution/requestApproval",
             &json!({"cwd": api, "command": "cargo test"}),
         ));
+    }
+
+    #[test]
+    fn build_codex_turn_input_includes_local_images_and_text_attachments() {
+        let temp = tempfile::tempdir().unwrap();
+        let img = temp.path().join("shot.png");
+        let txt = temp.path().join("notes.txt");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&txt, "hello from attached file").unwrap();
+
+        let input = build_codex_turn_input(
+            "Inspect these",
+            &[
+                crate::PromptAttachment {
+                    path: img.clone(),
+                    name: "shot.png".into(),
+                    mime_type: "image/png".into(),
+                },
+                crate::PromptAttachment {
+                    path: txt.clone(),
+                    name: "notes.txt".into(),
+                    mime_type: "text/plain".into(),
+                },
+            ],
+        );
+        let items = input.as_array().expect("input array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "text");
+        let text = items[0]["text"].as_str().unwrap();
+        assert!(text.contains("Inspect these"));
+        assert!(text.contains("hello from attached file"));
+        assert_eq!(items[1]["type"], "localImage");
+        assert_eq!(items[1]["path"], img.to_string_lossy().as_ref());
     }
 }

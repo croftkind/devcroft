@@ -2,11 +2,12 @@ import type { EditorPosition, EditorSelection } from "nsh/base";
 
 export type HtmlLocator = { path: number[]; quote: string };
 export type MarkdownRange = { kind: "markdown"; start: number; end: number; quote: string };
+export type DocumentAnchorSelection = { kind: "document"; quote: string };
 export type ArtifactAnchor = {
   kind: "artifact";
   artifact_id: string;
   rev: number;
-  selection: MarkdownRange | ({ kind: "html" } & HtmlLocator);
+  selection: MarkdownRange | ({ kind: "html" } & HtmlLocator) | DocumentAnchorSelection;
 };
 export type PrDiffAnchor = {
   kind: "pr_diff";
@@ -18,7 +19,13 @@ export type PrDiffAnchor = {
   line_end: number;
   quote: string;
 };
-export type MessageAnchor = ArtifactAnchor | PrDiffAnchor;
+export type FileAttachmentAnchor = {
+  kind: "file_attachment";
+  path: string;
+  name: string;
+  mime_type?: string;
+};
+export type MessageAnchor = ArtifactAnchor | PrDiffAnchor | FileAttachmentAnchor;
 
 export const maxArtifactAnchors = 8;
 const maxQuoteBytes = 1024;
@@ -76,6 +83,9 @@ export function parseMessageAnchors(json: string): MessageAnchor[] {
             || !Number.isSafeInteger(entry.rev) || entry.rev < 1 || entry.rev > 2147483647) return false;
         const range = entry.selection;
         if (range?.kind === "html") return isHtmlLocator(range);
+        if (range?.kind === "document") {
+          return typeof range.quote === "string" && !!range.quote.trim() && utf8Length(range.quote) <= maxQuoteBytes;
+        }
         return range?.kind === "markdown" && Number.isSafeInteger(range.start) && range.start >= 0
           && Number.isSafeInteger(range.end) && typeof range.quote === "string"
           && !!range.quote.trim() && range.quote.length <= maxQuoteBytes
@@ -90,6 +100,11 @@ export function parseMessageAnchors(json: string): MessageAnchor[] {
           && Number.isSafeInteger(entry.line_start) && entry.line_start >= 1
           && Number.isSafeInteger(entry.line_end) && entry.line_end >= entry.line_start
           && utf8Length(quote) <= maxQuoteBytes;
+      }
+      if (entry.kind === "file_attachment") {
+        return typeof entry.path === "string" && !!entry.path.trim()
+          && typeof entry.name === "string" && !!entry.name.trim()
+          && (entry.mime_type === undefined || typeof entry.mime_type === "string");
       }
       return false;
     });

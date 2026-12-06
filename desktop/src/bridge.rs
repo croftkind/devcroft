@@ -199,6 +199,7 @@ pub struct ProfileDto {
     pub ssh_command: String,
     pub git_signing_format: String,
     pub git_signing_key: String,
+    pub mcp_servers_json: String,
     pub instructions_md: String,
     pub skills_dir: String,
     pub agent_roles: Vec<AgentRoleDto>,
@@ -1120,6 +1121,7 @@ impl HostBridge {
         github_host: String,
         git_signing_format: String,
         git_signing_key: String,
+        mcp_servers_json: String,
     ) -> Result<ProfileDto, String> {
         let instances: Vec<ProviderInstanceInput> = provider_instances
             .into_iter()
@@ -1168,6 +1170,7 @@ impl HostBridge {
                     github_host,
                     git_signing_format,
                     git_signing_key,
+                    mcp_servers_json,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -1376,6 +1379,167 @@ impl HostBridge {
         })
         .await
         .map_err(|error| format!("folder chooser worker: {error}"))?
+    }
+
+    /// Opens the native OS file chooser dialog (multi-select) and returns selected file paths.
+    pub async fn pick_files(title: String, initial_dir: String) -> Result<Vec<String>, String> {
+        background(async move {
+            let prompt = if title.trim().is_empty() {
+                "Attach Files or Images".to_owned()
+            } else {
+                title
+            };
+            let existing_dir = initial_dir
+                .trim()
+                .strip_suffix('/')
+                .unwrap_or(initial_dir.trim())
+                .to_owned();
+            let has_initial = !existing_dir.is_empty() && Path::new(&existing_dir).is_dir();
+
+            #[cfg(target_os = "macos")]
+            {
+                let script = if has_initial {
+                    "on run argv\nset picked to choose file with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)) with multiple selections allowed\nset out to \"\"\nrepeat with f in picked\nset out to out & (POSIX path of f) & linefeed\nend repeat\nreturn out\nend run"
+                } else {
+                    "on run argv\nset picked to choose file with prompt (item 1 of argv) with multiple selections allowed\nset out to \"\"\nrepeat with f in picked\nset out to out & (POSIX path of f) & linefeed\nend repeat\nreturn out\nend run"
+                };
+                let mut cmd = Command::new("osascript");
+                cmd.arg("-e").arg(script).arg("--").arg(&prompt);
+                if has_initial {
+                    cmd.arg(&existing_dir);
+                }
+                let output = cmd
+                    .output()
+                    .map_err(|e| format!("open file chooser: {e}"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if stderr.contains("-128") || stderr.contains("User canceled") {
+                        return Ok(Vec::new());
+                    }
+                    return Err(format!("file chooser failed: {}", stderr.trim()));
+                }
+                let paths = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Ok(paths)
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut cmd = Command::new("zenity");
+                cmd.arg("--file-selection")
+                    .arg("--multiple")
+                    .arg("--separator=\n")
+                    .arg("--title")
+                    .arg(&prompt);
+                if has_initial {
+                    cmd.arg("--filename").arg(format!("{existing_dir}/"));
+                }
+                let output = cmd
+                    .output()
+                    .map_err(|e| format!("open file chooser: {e}"))?;
+                if !output.status.success() {
+                    return Ok(Vec::new());
+                }
+                let paths = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Ok(paths)
+            }
+        })
+        .await
+        .map_err(|error| format!("file chooser worker: {error}"))?
+    }
+
+    /// Reads an image from the OS clipboard, saves it as a PNG under the Devcroft temp attachments
+    /// folder, and returns its absolute path (or null if the clipboard has no image).
+    pub async fn paste_clipboard_image() -> Result<Option<String>, String> {
+        background(async move {
+            let dir = std::env::temp_dir().join("devcroft-next-attachments");
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("create attachment dir: {e}"))?;
+            let filename = format!(
+                "clipboard-{}.png",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let target = dir.join(filename);
+            let target_str = target.to_string_lossy().into_owned();
+
+            #[cfg(target_os = "macos")]
+            {
+                let script = "on run argv\nset targetPath to (item 1 of argv)\ntry\nset imgData to (the clipboard as «class PNGf»)\nset outFile to open for access (POSIX file targetPath) with write permission\nset eof outFile to 0\nwrite imgData to outFile\nclose access outFile\nreturn targetPath\non error\ntry\nclose access (POSIX file targetPath)\nend try\nreturn \"\"\nend try\nend run";
+                let output = Command::new("osascript")
+                    .arg("-e")
+                    .arg(script)
+                    .arg("--")
+                    .arg(&target_str)
+                    .output()
+                    .map_err(|e| format!("read clipboard image: {e}"))?;
+                if !output.status.success() {
+                    return Ok(None);
+                }
+                let saved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if saved.is_empty() || !target.is_file() {
+                    return Ok(None);
+                }
+                Ok(Some(saved))
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                let prefer_wayland = env::var_os("WAYLAND_DISPLAY").is_some();
+                let candidates: &[(&str, &[&str])] = if prefer_wayland {
+                    &[
+                        ("wl-paste", &["--no-newline", "--type", "image/png"]),
+                        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+                    ]
+                } else {
+                    &[
+                        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+                        ("wl-paste", &["--no-newline", "--type", "image/png"]),
+                    ]
+                };
+                let mut found_tool = false;
+                for (bin, args) in candidates {
+                    match Command::new(bin).args(*args).output() {
+                        Ok(output) => {
+                            found_tool = true;
+                            if output.status.success() && !output.stdout.is_empty() {
+                                std::fs::write(&target, &output.stdout)
+                                    .map_err(|e| format!("write clipboard image: {e}"))?;
+                                return Ok(Some(target_str));
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(format!("read clipboard image via {bin}: {err}")),
+                    }
+                }
+                if !found_tool {
+                    return Err(
+                        "Clipboard image paste on Linux requires 'wl-paste' (Wayland) or 'xclip' (X11)."
+                            .to_owned(),
+                    );
+                }
+                Ok(None)
+            }
+
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let _ = target_str;
+                Err("Clipboard image paste is not supported on this platform.".to_owned())
+            }
+        })
+        .await
+        .map_err(|error| format!("clipboard image worker: {error}"))?
     }
 
     /// Detects local Git identity, installed provider CLIs, and existing credential directories for onboarding defaults.
@@ -2582,6 +2746,7 @@ impl ContentHost {
         workspace_repo_id: String,
         rel_prefix: String,
         max_entries: Option<i32>,
+        query: Option<String>,
     ) -> Result<ListFilesResultDto, String> {
         let scope_val = parse_file_scope(&scope);
         let resp = call_host(move |client| async move {
@@ -2594,6 +2759,7 @@ impl ContentHost {
                     workspace_repo_id,
                     rel_prefix,
                     max_entries: max_entries.unwrap_or(1000),
+                    query: query.unwrap_or_default(),
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -2916,6 +3082,7 @@ fn profile_to_dto(profile: Profile) -> ProfileDto {
         ssh_command: profile.ssh_command,
         git_signing_format: profile.git_signing_format,
         git_signing_key: profile.git_signing_key,
+        mcp_servers_json: profile.mcp_servers_json,
         instructions_md: profile.instructions_md,
         skills_dir: profile.skills_dir,
         agent_roles: profile

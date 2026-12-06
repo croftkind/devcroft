@@ -68,6 +68,7 @@ function createFixtureState(): MockState {
     sshCommand: "",
     gitSigningFormat: "",
     gitSigningKey: "",
+    mcpServersJson: "[]",
     instructionsMd: "",
     skillsDir: "",
     agentRoles: [
@@ -591,6 +592,7 @@ function buildNativeMocks(state: MockState) {
         githubHost,
         gitSigningFormat,
         gitSigningKey,
+        mcpServersJson,
       ] = args as [
         string,
         string,
@@ -616,6 +618,7 @@ function buildNativeMocks(state: MockState) {
         string | undefined,
         string | undefined,
         string | undefined,
+        string | undefined,
       ];
       const existing = state.profiles.find((p) => p.profileId === profileId);
       const now = Date.now();
@@ -631,6 +634,7 @@ function buildNativeMocks(state: MockState) {
         sshCommand: sshCommand ?? "",
         gitSigningFormat: gitSigningFormat ?? "",
         gitSigningKey: gitSigningKey ?? "",
+        mcpServersJson: mcpServersJson ?? "[]",
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
         agentRoles: (agentRoles ?? []).map((r) => ({ name: r.name, description: r.description })),
@@ -736,6 +740,14 @@ function buildNativeMocks(state: MockState) {
       if (title.includes("Repository")) return "/Users/dev/repos/solo-app";
       if (title.includes("CODEX_HOME")) return "/Users/dev/.codex-work";
       return "/Users/dev/CustomDevcroftNext";
+    },
+    "HostBridge.pickFiles": async (...args: unknown[]) => {
+      record("HostBridge.pickFiles", args);
+      return ["/tmp/mock-screenshot.png"];
+    },
+    "HostBridge.pasteClipboardImage": async (...args: unknown[]) => {
+      record("HostBridge.pasteClipboardImage", args);
+      return "/tmp/clipboard-pasted.png";
     },
     "HostBridge.detectEnvironment": async () => ({
       gitUserName: "Ada Lovelace",
@@ -6042,4 +6054,74 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
   await app.press("label:Sync PR watch rules");
   await app.waitFor("Added 1 matching PR (1 watched).");
   expect(prCalls.some((c) => c.name === "syncPrWatchRules")).toBe(true);
+});
+
+test("Phase 2: execution controls, custom MCP servers, composer autocomplete, and attachments", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // 1. In workspace thread, test @ file autocomplete (verifying supported bridge scope),
+  //    $ artifact autocomplete (attaching exact artifact_id + rev), / slash menu (/network),
+  //    and file + clipboard image attachments.
+  await app.waitFor("label:Message");
+  await app.type("label:Message", "/net");
+  await app.waitFor("label:Autocomplete /network");
+  await app.press("label:Autocomplete /network");
+
+  await app.type("label:Message", "@");
+  await app.waitFor("label:Autocomplete @api/src/limiter.rs");
+  await app.press("label:Autocomplete @api/src/limiter.rs");
+
+  await app.press("label:Attach file or image");
+  await app.waitFor("label:Attached image mock-screenshot.png");
+  await app.press("label:Paste clipboard image");
+  await app.waitFor("label:Attached image clipboard-pasted.png");
+
+  await app.type("label:Message", "Check these screenshots");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.enqueueWork"));
+  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork")!;
+  const optionsObj = JSON.parse(enqueueCall.args[7] as string);
+  expect(optionsObj).toMatchObject({
+    approval_policy: "on-request",
+    network_access: true,
+  });
+  const anchorsArr = JSON.parse(enqueueCall.args[10] as string) as Array<{ kind: string; name: string }>;
+  expect(anchorsArr.map((a) => `${a.kind}:${a.name}`)).toEqual([
+    "file_attachment:mock-screenshot.png",
+    "file_attachment:clipboard-pasted.png",
+  ]);
+
+  // 2. Open Settings -> Profiles & Providers, toggle Codex network access on, add custom MCP server
+  //    with quoted arguments containing spaces, and save.
+  await app.press("label:Settings");
+  await app.waitFor("label:Profiles & Providers");
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Provider network access 1");
+
+  await app.press("label:Provider network access 1");
+  await app.press("label:Add MCP server");
+  await app.type("label:MCP server name 1", "docs-mcp");
+  await app.type("label:MCP server command 1", "npx");
+  await app.type("label:MCP server args 1", '-y "/Users/dev/My Projects"');
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "HostBridge.upsertProfile"));
+  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile")!;
+  const savedInstances = upsertCall.args[9] as Array<{ configJson: string }>;
+  expect(JSON.parse(savedInstances[0].configJson)).toMatchObject({
+    approval_policy: "on-request",
+    network_access: true,
+  });
+  const savedMcp = JSON.parse(upsertCall.args[16] as string) as Array<{ name: string; command: string; args: string[] }>;
+  expect(savedMcp[0]).toMatchObject({
+    name: "docs-mcp",
+    command: "npx",
+    args: ["-y", "/Users/dev/My Projects"],
+  });
 });

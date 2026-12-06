@@ -6416,6 +6416,7 @@ async fn grpc_list_files_and_workspace_chat_drift_for_slice1_ui() {
             workspace_repo_id: repo_id.clone(),
             rel_prefix: String::new(),
             max_entries: 100,
+            query: String::new(),
         })
         .await
         .unwrap()
@@ -6558,6 +6559,7 @@ async fn grpc_list_files_and_workspace_chat_drift_for_slice1_ui() {
             workspace_repo_id: repo_id,
             rel_prefix: String::new(),
             max_entries: 100,
+            query: String::new(),
         })
         .await
         .unwrap()

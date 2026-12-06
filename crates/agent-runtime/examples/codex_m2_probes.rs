@@ -349,6 +349,7 @@ mod tests {
             model: None,
             effort: Some("low".into()),
             prompt,
+            attachments: Vec::new(),
             launch_context: Default::default(),
             resume_session: None,
             mcp_servers: Vec::new(),
@@ -469,6 +470,7 @@ mod tests {
             model: None,
             effort: Some("low".into()),
             prompt,
+            attachments: Vec::new(),
             launch_context: Default::default(),
             resume_session: None,
             mcp_servers: Vec::new(),
@@ -590,6 +592,7 @@ async fn run_subset_repo_seatbelt_probe(
             model: None,
             effort: Some("low".into()),
             prompt: prompt.into(),
+            attachments: Vec::new(),
             launch_context,
             resume_session: None,
             mcp_servers: Vec::new(),
@@ -927,6 +930,7 @@ async fn run_context_and_resume_probe(
             effort: Some("low".into()),
             prompt: "Remember the token `RESUME-ANCHOR-91`. Also read the `probe-skill` skill and reply on one line with: profile codeword, workspace codeword, skill codeword, and 'noted'."
                 .into(),
+            attachments: Vec::new(),
             launch_context: launch_ctx.clone(),
             resume_session: None,
             mcp_servers: Vec::new(),
@@ -959,6 +963,7 @@ async fn run_context_and_resume_probe(
             effort: Some("low".into()),
             prompt: "What exact RESUME-ANCHOR token did I ask you to remember in Turn 1? Reply with ONLY the token."
                 .into(),
+            attachments: Vec::new(),
             launch_context: launch_ctx.clone(),
             resume_session: Some(NativeSessionRecord {
                 native_session_id: "ns-p3".into(),
@@ -996,6 +1001,7 @@ async fn run_context_and_resume_probe(
             model: None,
             effort: Some("low".into()),
             prompt: "Reply with ONLY the Handoff token from your developer instructions.".into(),
+            attachments: Vec::new(),
             launch_context: launch_ctx,
             resume_session: Some(NativeSessionRecord {
                 native_session_id: "ns-p3".into(),
