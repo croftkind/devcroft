@@ -11,9 +11,12 @@ export type ContextUsage = {
   usedTokens?: number | null;
   capacityTokens: number;
   estimated?: boolean;
+  systemTokens?: number | null;
+  filesTokens?: number | null;
+  historyTokens?: number | null;
 };
 
-type TurnUsage = {
+export type TurnUsage = {
   inputTokens?: number | null;
   outputTokens?: number | null;
   cachedReadTokens?: number | null;
@@ -21,6 +24,18 @@ type TurnUsage = {
   thinkingTokens?: number | null;
   totalTokens?: number | null;
   costUsd?: number | null;
+};
+
+export type TurnUsageBreakdown = {
+  totalInputTokens: number | null;
+  uncachedInputTokens: number | null;
+  cachedReadTokens: number | null;
+  cachedWriteTokens: number | null;
+  cachedPercent: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+  costUsd: number | null;
 };
 
 const tokenMetrics = [
@@ -35,6 +50,116 @@ const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximum
 
 export function formatCompactTokens(tokens: number): string {
   return compactNumber.format(tokens).toLowerCase();
+}
+
+export function formatDurationCompact(durationMs?: number | null): string | null {
+  if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return null;
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  const seconds = durationMs / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const remSec = Math.round(seconds % 60);
+  return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+}
+
+export function formatCostUsd(costUsd?: number | null): string | null {
+  if (costUsd == null || !Number.isFinite(costUsd) || costUsd < 0) return null;
+  if (costUsd === 0) return "$0.00";
+  if (costUsd < 0.01) return `$${costUsd.toFixed(4)}`;
+  if (costUsd < 1) return `$${costUsd.toFixed(3)}`;
+  return `$${costUsd.toFixed(2)}`;
+}
+
+export function computeTurnUsageBreakdown(turn?: TurnUsage | null): TurnUsageBreakdown | null {
+  if (!turn) return null;
+  const rawInput = turn.inputTokens ?? null;
+  const cachedRead = turn.cachedReadTokens ?? null;
+  const cachedWrite = turn.cachedWriteTokens ?? null;
+  const output = turn.outputTokens ?? null;
+  const reasoning = turn.thinkingTokens ?? null;
+  const rawTotal = turn.totalTokens ?? null;
+
+  let uncachedInput = rawInput;
+  let totalInput = rawInput;
+  if (rawInput != null && cachedRead != null && cachedRead > 0) {
+    // Codex reports inputTokens inclusive of cachedReadTokens; Claude & Antigravity report uncached inputTokens separately.
+    const inclusiveLooksRight =
+      rawInput >= cachedRead &&
+      rawTotal != null &&
+      rawInput + cachedRead > rawTotal;
+    if (inclusiveLooksRight) {
+      uncachedInput = Math.max(0, rawInput - cachedRead);
+      totalInput = rawInput;
+    } else {
+      uncachedInput = rawInput;
+      totalInput = rawInput + cachedRead + (cachedWrite ?? 0);
+    }
+  } else if (rawInput != null && cachedWrite != null && cachedWrite > 0) {
+    totalInput = rawInput + cachedWrite;
+  }
+
+  const cachedPercent =
+    totalInput != null && totalInput > 0 && cachedRead != null && cachedRead > 0
+      ? Math.min(100, Math.round((cachedRead / totalInput) * 100))
+      : null;
+
+  const computedTotal =
+    rawTotal ??
+    (totalInput != null || output != null || reasoning != null
+      ? (totalInput ?? 0) + (output ?? 0) + (reasoning ?? 0)
+      : null);
+
+  if (
+    totalInput == null &&
+    output == null &&
+    cachedRead == null &&
+    cachedWrite == null &&
+    reasoning == null &&
+    computedTotal == null &&
+    turn.costUsd == null
+  ) {
+    return null;
+  }
+
+  return {
+    totalInputTokens: totalInput,
+    uncachedInputTokens: uncachedInput,
+    cachedReadTokens: cachedRead,
+    cachedWriteTokens: cachedWrite,
+    cachedPercent,
+    outputTokens: output,
+    reasoningTokens: reasoning,
+    totalTokens: computedTotal,
+    costUsd: turn.costUsd ?? null,
+  };
+}
+
+export function formatWindowCountdown(resetsAtMs?: number | null, now = Date.now()): string | null {
+  if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return null;
+  const diffMs = resetsAtMs - now;
+  if (diffMs <= 0) return null;
+  const totalMins = Math.max(1, Math.round(diffMs / 60_000));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours <= 0) return `${mins}m`;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function formatWindowResetWeekday(resetsAtMs?: number | null): string | null {
+  if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return null;
+  const d = new Date(resetsAtMs);
+  const weekday = d.toLocaleDateString("en-US", { weekday: "short" });
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${weekday} ${hh}:${mm}`;
+}
+
+export function formatWindowResetClock(resetsAtMs?: number | null): string | null {
+  if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return null;
+  const d = new Date(resetsAtMs);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
 }
 
 export function parseUsage(json?: string | null): ProviderUsage {

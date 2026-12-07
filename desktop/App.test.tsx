@@ -1609,7 +1609,7 @@ test("connects to host, renders task main with fixed provider pill, approval car
   await app.waitFor("Add rate limiting");
   await app.waitFor("Run cargo test in api");
   await app.waitFor("Waiting for your approval or answer…");
-  expect(app.shows("Codex Work ·")).toBe(true);
+  expect(app.shows("Codex Work")).toBe(true);
 
   await app.press("label:Allow request");
   await app.waitFor("label:Cancel active run");
@@ -3506,20 +3506,24 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(created?.args[8]).toBe("");
 
   await app.press("label:Model");
+  await app.press("label:Choose provider");
+  await app.press("label:Antigravity Personal");
   await app.waitFor("label:Gemini 4 Neon");
   await app.waitFor("label:Gemini 4 Carbon");
   await app.waitFor("label:Refresh Antigravity Personal models");
   await app.press("label:Gemini 4 Carbon");
+  await app.keyboard.press("escape");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
   const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
   expect(queued?.args[4]).toBe("pi-antigravity-1");
   expect(queued?.args[5]).toBe("gemini-4-carbon");
   expect(queued?.args[6]).toBe("low");
-  await app.waitFor("Antigravity Personal ·");
+  await app.waitFor("Antigravity Personal");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
   await app.waitFor("label:Reasoning effort: Fixed");
+  await app.keyboard.press("escape");
   await app.type("label:Message", "Continue using Orchestrator");
   await app.press("label:Send message");
   const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")[1];
@@ -3574,9 +3578,13 @@ test("new workspace chat can send a selected live Claude model", async () => {
   await app.waitFor("label:Claude Investigation");
 
   await app.press("label:Model");
+  await app.press("label:Choose provider");
+  await app.press("label:Claude Personal");
   await app.waitFor("label:Sonnet 5.5");
   await app.waitFor("label:Refresh Claude Personal models");
   await app.press("label:Sonnet 5.5");
+  await app.press("label:Reasoning effort: High");
+  await app.keyboard.press("escape");
   await app.type("label:Message", "Explore with Claude");
   await app.press("label:Send message");
   const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
@@ -3599,10 +3607,9 @@ test("loads live Codex models from host and sends chosen model and Ultra effort"
   await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra");
   await app.press("label:GPT-6.2-Astra");
-
-  await app.press("label:Reasoning effort: High");
-  await app.waitFor("label:Ultra");
-  await app.press("label:Ultra");
+  await app.waitFor("label:Reasoning effort: Ultra");
+  await app.press("label:Reasoning effort: Ultra");
+  await app.keyboard.press("escape");
 
   await app.type("label:Message", "Run with Astra ultra");
   await app.press("label:Send message");
@@ -5292,28 +5299,21 @@ test("composer quota follows the selected provider account and hides unavailable
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Chats");
-  await app.press("label:New Chat");
-  await app.press("label:Start Chat");
-  await app.waitFor("5h 58%");
-  await app.waitFor("7d 70%");
-  await app.press("label:Model");
-  await app.press("label:Scripted v1");
-  await app.waitUntil(() => !app.shows("id:composer-quota"));
-  await app.press("label:Model");
-  await app.press("label:GPT-6.2-Sol");
-  await app.waitFor("5h 58%");
-  await app.waitFor("7d 70%");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("id:usage-limits-popover");
+  await app.waitFor("58% left");
+  await app.waitFor("70% left");
+  await app.waitFor("No usage observed yet.");
 
   fiveHourUsedPercent = 100;
-  await app.wait(30_000);
-  await app.waitFor("5h 0%");
-  await app.wait(15_000);
-  await app.waitUntil(() => !app.shows("5h 0%"));
-  expect(app.shows("7d 70%")).toBe(true);
+  await app.press("label:Refresh usage and limits");
+  await app.waitFor("0% left");
+  await app.wait(60_000);
+  await app.waitUntil(() => !app.shows("0% left"));
+  expect(app.shows("70% left")).toBe(true);
 });
 
-test("assistant response metadata shows compact token counts with details on hover", async () => {
+test("assistant response metadata shows compact token counts with details on click and context window popover", async () => {
   const state = createFixtureState();
   const conversation = state.conversations["conv-task-1"];
   const attempt = conversation.attempts[0];
@@ -5339,25 +5339,31 @@ test("assistant response metadata shows compact token counts with details on hov
   });
 
   await app.waitFor("label:Turn token usage");
-  await app.waitFor("In: 16.2k, Out: 5k");
-  expect(app.shows("800 thinking tokens")).toBe(false);
-  await app.hover("label:Turn token usage");
-  for (const label of ["16,200 input tokens", "5,000 output tokens", "800 thinking tokens", "15,000 cache-read tokens", "0 cache-write tokens"]) {
+  await app.waitFor("31.2k in");
+  await app.waitFor("5k out");
+  await app.waitFor("48% cached");
+  expect(app.shows("Turn Usage")).toBe(false);
+  await app.press("label:Turn token usage");
+  for (const label of ["Turn Usage", "Input (uncached)", "16,200", "Cache read", "15,000", "Output", "5,000", "Reasoning", "800", "Total tokens", "37,000"]) {
     await app.waitFor(label);
   }
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("800 thinking tokens"));
-  const statusLabels = ["Ctx: ≈32k/100k", "5h 70%", "7d 88%"];
+  await app.waitUntil(() => !app.shows("Turn Usage"));
+
   const composer = app.layout("id:conversation-composer")!;
-  const compact = app.layout("label:Compact conversation")!;
-  for (const label of statusLabels) {
-    await app.waitFor(label);
-    const status = app.layout(`text:${label}`)!;
-    expect(status.x).toBeGreaterThanOrEqual(compact.x + compact.width);
-    expect(status.y).toBeGreaterThanOrEqual(compact.y);
-    expect(status.y + status.height).toBeLessThanOrEqual(composer.y + composer.height);
-  }
-  await app.waitFor("label:Weekly limit, 88% left");
+  await app.waitFor("id:composer-context-trigger");
+  await app.waitFor("32%");
+  const ctxTrigger = app.layout("id:composer-context-trigger")!;
+  expect(ctxTrigger.y).toBeGreaterThanOrEqual(composer.y);
+  expect(ctxTrigger.y + ctxTrigger.height).toBeLessThanOrEqual(composer.y + composer.height);
+  await app.press("id:composer-context-trigger");
+  await app.waitFor("Context Window");
+  await app.waitFor("≈32k / 100k (32%)");
+  await app.waitFor("Remaining headroom");
+  await app.waitFor("68k");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Context Window"));
+
   const context = { usedTokens: 40_000, capacityTokens: 100_000, estimated: true };
   attempt.usageJson = JSON.stringify({ context, turn });
   await app.host.send("devcroft:event", {
@@ -5371,7 +5377,7 @@ test("assistant response metadata shows compact token counts with details on hov
     }),
     resnapshotRequired: false,
   });
-  await app.waitFor("Ctx: ≈40k/100k");
+  await app.waitFor("40%");
 
   conversation.attempts.push({
     ...attempt,
@@ -5396,13 +5402,13 @@ test("assistant response metadata shows compact token counts with details on hov
     resnapshotRequired: false,
   });
   await app.waitFor("A follow-up without usage data.");
-  await app.waitFor("Ctx: ≈40k/100k");
-  expect(app.shows("In: 16.2k, Out: 5k")).toBe(true);
+  await app.waitFor("40%");
+  expect(app.shows("31.2k in")).toBe(true);
 
   await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.waitFor("Where should rate limiting live?");
-  expect(app.shows("Ctx: ≈40k/100k")).toBe(false);
+  expect(app.shows("id:composer-context-trigger")).toBe(false);
   expect(app.shows("label:Turn token usage")).toBe(false);
 });
 
@@ -5577,7 +5583,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   expect(enqueueCall?.args[2]).toBe("prof-work");
 
   await app.waitFor("The hosts file contains local hostname mappings.");
-  await app.waitFor("In: 400");
+  await app.waitFor("400 in");
 
   await app.press("label:Rename chat");
   await app.type("label:Rename general chat", " — Diagnostics");
@@ -6207,14 +6213,19 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.waitFor("label:Autocomplete /network");
   await app.press("label:Autocomplete /network");
 
+  await app.type("label:Message", "/paste");
+  await app.waitFor("label:Autocomplete /paste");
+  await app.press("label:Autocomplete /paste");
+  await app.waitFor("label:Attached image clipboard-pasted.png");
+
   await app.type("label:Message", "@");
   await app.waitFor("label:Autocomplete @api/src/limiter.rs");
   await app.press("label:Autocomplete @api/src/limiter.rs");
 
-  await app.press("label:Attach file or image");
+  await app.press("label:Add context or attachment");
+  await app.waitFor("label:Upload File");
+  await app.press("label:Upload File");
   await app.waitFor("label:Attached image mock-screenshot.png");
-  await app.press("label:Paste clipboard image");
-  await app.waitFor("label:Attached image clipboard-pasted.png");
 
   await app.type("label:Message", "Check these screenshots");
   await app.press("label:Send message");
@@ -6227,8 +6238,8 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   });
   const anchorsArr = JSON.parse(enqueueCall.args[10] as string) as Array<{ kind: string; name: string }>;
   expect(anchorsArr.map((a) => `${a.kind}:${a.name}`)).toEqual([
-    "file_attachment:mock-screenshot.png",
     "file_attachment:clipboard-pasted.png",
+    "file_attachment:mock-screenshot.png",
   ]);
 
   // 2. Open Settings -> Profiles & Providers, toggle Codex network access on, add custom MCP server

@@ -125,6 +125,7 @@ import {
   type CodeSearchMode,
 } from "./CodeSearchDialog";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { UsageLimitsPopover } from "./UsageLimitsPopover";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import { RepositoryTerminal, TaskTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
 import {
@@ -4144,12 +4145,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ) : (
         <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
           <View class="z-20 w-[44px] shrink-0 items-center gap-1.5 border-r border-[#1f1f24] bg-[#0c0c0f] pb-2 pt-1.5">
-            {globalDestinations.map(({ id, label, icon }) => (
-              <View class={id === "settings" ? "mt-auto" : ""}>
+            {globalDestinations
+              .filter(({ id }) => id !== "settings")
+              .map(({ id, label, icon }) => (
                 <IconButton label={label} icon={icon} size={16}
                   selected={id === "threads" ? workspacePage() : page() === id} onPress={() => navigate(id)} />
-              </View>
-            ))}
+              ))}
+            <View class="mt-auto items-center gap-1.5">
+              <UsageLimitsPopover
+                profiles={profiles()}
+                activeProfileId={activeWorkspace()?.summary.profileId}
+                onManageProfiles={() => {
+                  settingsSection.set("Profiles & Providers");
+                  navigate("settings");
+                }}
+              />
+              <IconButton label="Settings" icon="settings" size={16}
+                selected={page() === "settings"} onPress={() => navigate("settings")} />
+            </View>
           </View>
 
           {() => sidebarOpen() && !prSurface() && !sidebarDocked() && (

@@ -1,6 +1,6 @@
-import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Select, TextView, Tooltip } from "nsh/base";
+import { Button, Popover, TextView } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   HostBridge,
@@ -23,7 +23,14 @@ import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";
 import { ComposerStatus } from "./ComposerStatus";
 import { formatRelativeTime } from "./hostUtils";
-import { formatCompactTokens, parseUsage, turnUsageLabels } from "./providerUsage";
+import {
+  computeTurnUsageBreakdown,
+  formatCompactTokens,
+  formatCostUsd,
+  formatDurationCompact,
+  parseUsage,
+  turnUsageLabels,
+} from "./providerUsage";
 import { RichMessage, messageMarkdownClasses } from "./RichMessage";
 import {
   buildReviewRepoPills,
@@ -35,7 +42,7 @@ import {
   type CoordinationCardData,
   type ReviewRepoPill,
 } from "./threadUiHelpers";
-import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
+import { CompactModelSelector } from "./WorkspaceModelPicker";
 import {
   approvalPolicyOptionsForProvider,
   defaultExecutionOptionsForInstance,
@@ -45,7 +52,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { Icon, StatusDot, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, StatusDot, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -856,14 +863,14 @@ function TimelineEntry(props: {
     );
   }
 
-  const footerMeta = () => {
+  const usageOpen = signal(false);
+  const footerTime = () => {
     const parts: string[] = [];
-    if (props.request?.model) parts.push(props.request.model);
-    else if (props.providerName) parts.push(props.providerName);
-    if (props.request?.effort) parts.push(props.request.effort);
     const rel = formatRelativeTime(props.item.createdAtMs);
     if (rel) parts.push(rel);
-    if (props.item.kind && props.item.kind !== "message") parts.push(props.item.kind);
+    if (props.item.kind && props.item.kind !== "message" && props.item.kind !== "assistant_message") {
+      parts.push(props.item.kind);
+    }
     return parts.join(" · ");
   };
   const turnUsage = computed(() =>
@@ -872,12 +879,19 @@ function TimelineEntry(props: {
       : undefined,
   );
   const usageDetails = computed(() => turnUsageLabels(turnUsage()));
-  const usageSummary = computed(() => {
-    const usage = turnUsage();
-    const counts: string[] = [];
-    if (usage?.inputTokens != null) counts.push(`In: ${formatCompactTokens(usage.inputTokens)}`);
-    if (usage?.outputTokens != null) counts.push(`Out: ${formatCompactTokens(usage.outputTokens)}`);
-    return counts.join(", ") || "Tokens";
+  const usageBreakdown = computed(() => computeTurnUsageBreakdown(turnUsage()));
+  const turnDurationText = computed(() => {
+    const att = props.attempt;
+    if (!att || !att.createdAtMs || !att.completedAtMs || att.completedAtMs <= att.createdAtMs) return null;
+    return formatDurationCompact(att.completedAtMs - att.createdAtMs);
+  });
+  const turnHeaderMeta = computed(() => {
+    const parts: string[] = [];
+    const dur = turnDurationText();
+    if (dur) parts.push(dur);
+    const cost = formatCostUsd(usageBreakdown()?.costUsd);
+    if (cost) parts.push(cost);
+    return parts.join(" · ");
   });
   return (
     <View
@@ -929,37 +943,138 @@ function TimelineEntry(props: {
           </Button>
         </View>
       ) : null}
-      <View class="flex-row items-center justify-between gap-2">
+      <View class="flex-row items-center justify-between gap-2 pt-0.5">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
-          <Text class="max-w-full line-clamp-1 text-[11px] text-[#5e5e6c]">
-            {footerMeta()}
-          </Text>
-          <If when={usageDetails().length > 0}>
-            <View
-              accessible
-              focusable
-              accessibilityLabel="Turn token usage"
-              accessibilityDescription={usageDetails().join(", ")}
-              class="max-w-full rounded px-1 hover:bg-[#1b1b22] focus-visible:bg-[#25252e]"
-              tooltip={
-                <Tooltip align="start" class="gap-0.5 rounded-md border border-[#353540] bg-[#202027] px-2.5 py-1.5">
-                  <Each of={usageDetails()} key={(label) => label}>
-                    {(label) => <Text class="text-[11px] text-[#d4d4de]">{label()}</Text>}
-                  </Each>
-                </Tooltip>
-              }
-            >
-              <Text class="text-[11px] text-[#9292a0]">{usageSummary()}</Text>
-            </View>
-          </If>
+          {footerTime() ? (
+            <Text class="shrink-0 font-mono text-[11px] text-[#666674]">
+              {footerTime()}
+            </Text>
+          ) : null}
+          {() => {
+            const b = usageBreakdown();
+            if (!b) return null;
+            const hasIn = b.totalInputTokens != null;
+            const hasOut = b.outputTokens != null;
+            const hasCached = b.cachedPercent != null && b.cachedPercent > 0;
+            return (
+              <Popover
+                open={usageOpen()}
+                onOpenChange={({ open: next }) => usageOpen.set(next)}
+                placement="top"
+                align="start"
+                offset={6}
+                popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+                popupStyle={{ width: Math.min(264, windowSize().width - 24) }}
+                trigger={
+                  <Button
+                    accessibilityLabel="Turn token usage"
+                    accessibilityHint={usageDetails().join(", ")}
+                    selected={usageOpen()}
+                    class="max-w-full flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 hover:border-[#2e2e38] hover:bg-[#17171d] selected:border-[#343440] selected:bg-[#1a1a22] focus-visible:border-[#729ce3]"
+                  >
+                    {hasIn && (
+                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                        {formatCompactTokens(b.totalInputTokens!)} in
+                      </Text>
+                    )}
+                    {hasIn && hasOut && (
+                      <Text class="font-mono text-[11px] text-[#4e4e5c]">·</Text>
+                    )}
+                    {hasOut && (
+                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                        {formatCompactTokens(b.outputTokens!)} out
+                      </Text>
+                    )}
+                    {hasCached && (hasIn || hasOut) && (
+                      <Text class="font-mono text-[11px] text-[#4e4e5c]">·</Text>
+                    )}
+                    {hasCached && (
+                      <Text class="font-mono text-[11px] text-[#44c797]">
+                        {b.cachedPercent}% cached
+                      </Text>
+                    )}
+                    {!hasIn && !hasOut && b.totalTokens != null && (
+                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                        {formatCompactTokens(b.totalTokens)} tokens
+                      </Text>
+                    )}
+                  </Button>
+                }
+              >
+                <View>
+                  <View class="flex-row items-center justify-between gap-2 border-b border-[#24242d] px-3.5 py-2.5">
+                    <Text class="text-[12px] font-medium text-[#dcdce5]">Turn Usage</Text>
+                    {turnHeaderMeta() ? (
+                      <Text class="font-mono text-[11px] text-[#8a8a98]">{turnHeaderMeta()}</Text>
+                    ) : null}
+                  </View>
+                  <View class="gap-2 px-3.5 py-2.5">
+                    {b.uncachedInputTokens != null && (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="font-mono text-[11.5px] text-[#858594]">Input (uncached)</Text>
+                        <Text class="font-mono text-[12px] text-[#dcdce5]">
+                          {b.uncachedInputTokens.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+                    {b.cachedReadTokens != null && b.cachedReadTokens > 0 && (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class="font-mono text-[11.5px] text-[#858594]">Cache read</Text>
+                          {b.cachedPercent != null && (
+                            <Text class="font-mono text-[11px] text-[#44c797]">{b.cachedPercent}%</Text>
+                          )}
+                        </View>
+                        <Text class="font-mono text-[12px] text-[#44c797]">
+                          {b.cachedReadTokens.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+                    {b.cachedWriteTokens != null && b.cachedWriteTokens > 0 && (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="font-mono text-[11.5px] text-[#858594]">Cache write</Text>
+                        <Text class="font-mono text-[12px] text-[#dcdce5]">
+                          {b.cachedWriteTokens.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+                    {b.outputTokens != null && (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="font-mono text-[11.5px] text-[#858594]">Output</Text>
+                        <Text class="font-mono text-[12px] text-[#dcdce5]">
+                          {b.outputTokens.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+                    {b.reasoningTokens != null && b.reasoningTokens > 0 && (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="font-mono text-[11.5px] text-[#858594]">Reasoning</Text>
+                        <Text class="font-mono text-[12px] text-[#a78bfa]">
+                          {b.reasoningTokens.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  {b.totalTokens != null && (
+                    <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
+                      <Text class="font-mono text-[11.5px] text-[#9b9ba8]">Total tokens</Text>
+                      <Text class="font-mono text-[12.5px] font-semibold text-[#f2f2f6]">
+                        {b.totalTokens.toLocaleString()}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              </Popover>
+            );
+          }}
         </View>
         {hasContent() && (
           <Button
             accessibilityLabel="Copy message"
             onPress={copyContent}
-            class="h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-[#1b1b22]"
+            class="h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[#1b1b22]"
           >
-            <Icon name={copied() ? "check" : "copy"} size={11} color={copied() ? "#58b78f" : "#5e5e6c"} />
+            <Icon name={copied() ? "check" : "copy"} size={12} color={copied() ? "#44c797" : "#666674"} />
           </Button>
         )}
       </View>
@@ -1102,10 +1217,8 @@ export function WorkspaceConversation(props: {
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
-  const quotaRefreshKey = computed(() => {
-    const attempt = activeAttempt();
-    return `${conversationId()}:${attempt?.attemptId ?? ""}:${attempt?.status ?? ""}`;
-  });
+  const insertMenuOpen = signal(false);
+  const approvalMenuOpen = signal(false);
   const composerProvider = computed(() => {
     const id = props.selection.providerInstanceId || props.snapshot.summary.providerInstanceId;
     return props.instances.find((instance) => instance.providerInstanceId === id);
@@ -1119,13 +1232,60 @@ export function WorkspaceConversation(props: {
   const isNetworkLockedOn = computed(() =>
     isGeneralChat() || providerRequiresNetworkAccess(composerProvider()?.provider),
   );
-  const activeApprovalOptions = computed(() =>
-    approvalPolicyOptionsForProvider(composerProvider()?.provider),
+  const approvalScopeLabel = computed(() =>
+    isGeneralChat() ? "Host" : isWorkspaceChat() ? "Read-only" : "Worktree",
   );
+  const activeApprovalOptions = computed(() => {
+    const isAgy = (composerProvider()?.provider ?? "").trim().toLowerCase() === "antigravity";
+    const hostMode = isGeneralChat();
+    return approvalPolicyOptionsForProvider(composerProvider()?.provider).map((opt) => {
+      if (opt.value === "on-request") {
+        return {
+          value: opt.value,
+          label: "Ask",
+          icon: "shield" as IconName,
+          iconColor: "#9a9aa8",
+          description: "Confirm before file edits & shell commands",
+        };
+      }
+      if (opt.value === "untrusted") {
+        return {
+          value: opt.value,
+          label: "Auto-edit",
+          icon: "edit" as IconName,
+          iconColor: "#7aa2f7",
+          description: hostMode
+            ? "Auto-approve safe edits; ask on shell"
+            : "Auto-approve worktree edits; ask on shell",
+        };
+      }
+      return {
+        value: opt.value,
+        label: isAgy ? "Auto-deny" : "Auto-approve",
+        icon: (isAgy ? "alert" : "spark") as IconName,
+        iconColor: isAgy ? "#e56b73" : "#eab854",
+        description: isAgy
+          ? "Auto-deny tool requests without prompting"
+          : hostMode
+            ? "Auto-approve edits & commands on host"
+            : "Auto-approve edits & commands in worktree",
+      };
+    });
+  });
   const resolvedExecutionOptions = computed<TurnExecutionOptions>(() => {
     const base = props.executionOptions ?? defaultExecutionOptionsForInstance(composerProvider());
     return isNetworkLockedOn() ? { ...base, networkAccess: true } : base;
   });
+  const currentApprovalOption = computed(() =>
+    activeApprovalOptions().find((opt) => opt.value === resolvedExecutionOptions().approvalPolicy)
+    ?? activeApprovalOptions()[0],
+  );
+  const insertComposerToken = (token: string) => {
+    const cur = props.draft;
+    const prefix = cur.length > 0 && !/\s$/.test(cur) ? `${cur} ` : cur;
+    props.onDraft(`${prefix}${token}`);
+    input?.focus();
+  };
 
   const composerContext = computed(() => {
     const attempts = props.snapshot.attempts;
@@ -1441,6 +1601,11 @@ export function WorkspaceConversation(props: {
         props.onDraft("");
         void attachFiles();
         return true;
+      case "/paste":
+        if (!props.onAddDraftAnchor) return false;
+        props.onDraft("");
+        void pasteImage();
+        return true;
       case "/clear":
         props.onDraft("");
         props.onClearDraft?.();
@@ -1463,7 +1628,10 @@ export function WorkspaceConversation(props: {
           ? [{ cmd: "/network", detail: "Toggle network access for the next turn" }]
           : []),
         ...(props.onAddDraftAnchor
-          ? [{ cmd: "/attach", detail: "Attach local files or images" }]
+          ? [
+              { cmd: "/attach", detail: "Attach local files or images" },
+              { cmd: "/paste", detail: "Paste image from clipboard" },
+            ]
           : []),
         { cmd: "/clear", detail: "Clear draft and attachments" },
       ];
@@ -1546,7 +1714,7 @@ export function WorkspaceConversation(props: {
     if (isTaskChild()) {
       return `Steer "${props.snapshot.summary.title || "Child thread"}"...`;
     }
-    return "Ask anything. @ files, $ artifacts, / commands";
+    return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
 
   const paneId = computed<PaneId>(() => {
@@ -2038,7 +2206,7 @@ export function WorkspaceConversation(props: {
             ))}
           </View>
         )}
-        <View testID="conversation-composer" class="gap-1.5 rounded-2xl border border-[#2a2a33] bg-[#141418] px-3.5 pb-2.5 pt-2.5">
+        <View testID="conversation-composer" class="gap-2 rounded-2xl border border-[#2a2a33] bg-[#141418] px-3.5 pb-2.5 pt-3">
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
               anchors={props.draftAnchors}
@@ -2048,7 +2216,7 @@ export function WorkspaceConversation(props: {
           )}
           <Input
             ref={(node) => { input = node; }}
-            class="h-10 text-[13px] text-[#ededf1] placeholder:text-[#6f6f7d]"
+            class="h-10 text-[13.5px] text-[#ededf1] placeholder:text-[#6f6f7d]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}
@@ -2057,125 +2225,218 @@ export function WorkspaceConversation(props: {
             multiline
             submitBehavior="submit"
           />
-          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-            <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-x-2 gap-y-1">
-              <Button
-                accessibilityLabel="Compact conversation"
-                selected={props.compact}
-                onPress={props.onCompact}
-                class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027] selected:bg-[#272730]"
-              >
-                <Icon name="compact" size={13} color="#7e7e8c" />
-                {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Compact</Text>}
-              </Button>
-              {props.onAddDraftAnchor && (
-                <View class="flex-row items-center gap-1">
+          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1.5">
+            <View class="min-w-0 max-w-full flex-row items-center gap-1">
+              <Popover
+                open={insertMenuOpen()}
+                onOpenChange={({ open: next }) => insertMenuOpen.set(next)}
+                placement="top"
+                align="start"
+                offset={8}
+                popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] p-1.5 shadow-2xl"
+                popupStyle={{ width: Math.min(248, windowSize().width - 24) }}
+                trigger={
                   <Button
-                    accessibilityLabel="Attach file or image"
-                    onPress={() => void attachFiles()}
-                    class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027]"
+                    accessibilityLabel="Add context or attachment"
+                    selected={insertMenuOpen()}
+                    class="h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
                   >
-                    <Icon name="plus" size={12} color="#8c8c9c" />
-                    {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Attach</Text>}
+                    <Icon name="plus" size={14} color={insertMenuOpen() ? "#ededf2" : "#9a9aa8"} />
+                  </Button>
+                }
+              >
+                <View class="gap-0.5">
+                  <Button
+                    accessibilityLabel="Workspace File"
+                    onPress={() => {
+                      insertMenuOpen.set(false);
+                      insertComposerToken("@");
+                    }}
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                  >
+                    <Icon name="fileCode" size={14} color="#8e8e9c" />
+                    <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Workspace File</Text>
+                    <Text class="font-mono text-[11px] text-[#6d6d7b]">@</Text>
+                    <Icon name="right" size={11} color="#6d6d7b" />
+                  </Button>
+                  {props.onAddDraftAnchor && (
+                    <>
+                      <Button
+                        accessibilityLabel="Upload Image"
+                        onPress={() => {
+                          insertMenuOpen.set(false);
+                          void attachFiles();
+                        }}
+                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                      >
+                        <Icon name="image" size={14} color="#8e8e9c" />
+                        <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload Image</Text>
+                      </Button>
+                      <Button
+                        accessibilityLabel="Upload File"
+                        onPress={() => {
+                          insertMenuOpen.set(false);
+                          void attachFiles();
+                        }}
+                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                      >
+                        <Icon name="clip" size={14} color="#8e8e9c" />
+                        <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload File</Text>
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    accessibilityLabel="Wiki Page"
+                    onPress={() => {
+                      insertMenuOpen.set(false);
+                      insertComposerToken("[[");
+                    }}
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                  >
+                    <Icon name="book" size={14} color="#8e8e9c" />
+                    <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Wiki Page</Text>
+                    <Text class="font-mono text-[11px] text-[#6d6d7b]">[[</Text>
+                    <Icon name="right" size={11} color="#6d6d7b" />
                   </Button>
                   <Button
-                    accessibilityLabel="Paste clipboard image"
-                    onPress={() => void pasteImage()}
-                    class="h-7 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#202027]"
+                    accessibilityLabel="Artifact"
+                    onPress={() => {
+                      insertMenuOpen.set(false);
+                      insertComposerToken("$");
+                    }}
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
                   >
-                    <Icon name="copy" size={11} color="#8c8c9c" />
-                    {!props.sidePane && <Text class="text-[11px] text-[#8d8d9b]">Paste img</Text>}
+                    <Icon name="layers" size={14} color="#8e8e9c" />
+                    <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Artifact</Text>
+                    <Text class="font-mono text-[11px] text-[#6d6d7b]">$</Text>
+                    <Icon name="right" size={11} color="#6d6d7b" />
                   </Button>
                 </View>
-              )}
+              </Popover>
+
               {props.onExecutionOptionsChange && (
-                <View class="flex-row items-center gap-1">
-                  <Select
-                    accessibilityLabel="Turn approval policy"
-                    items={activeApprovalOptions().map((opt) => ({ value: opt.value, title: opt.title }))}
-                    value={resolvedExecutionOptions().approvalPolicy}
-                    onChange={({ value }) => {
-                      if (value === "on-request" || value === "untrusted" || value === "never") {
-                        props.onExecutionOptionsChange?.({
-                          ...resolvedExecutionOptions(),
-                          approvalPolicy: value as ApprovalPolicyId,
-                        });
-                      }
-                    }}
-                    cover={false}
-                    offset={4}
-                    popupClass={`${workspaceSurfaceClass} min-w-[168px] rounded-xl p-1.5 shadow-xl`}
-                    itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
-                    trigger={(
-                      <View class="h-7 flex-row items-center gap-1 rounded-md border border-[#282832] bg-[#17171d] px-2 hover:bg-[#202029]">
-                        <Text class="text-[10.5px] font-medium text-[#b5b5c4]">
-                          {activeApprovalOptions().find((o) => o.value === resolvedExecutionOptions().approvalPolicy)?.shortLabel ?? "On request"}
-                        </Text>
-                        <Icon name="chevron" size={9} color="#7c7c8a" />
+                <Popover
+                  open={approvalMenuOpen()}
+                  onOpenChange={({ open: next }) => approvalMenuOpen.set(next)}
+                  placement="top"
+                  align="start"
+                  offset={8}
+                  popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+                  popupStyle={{ width: Math.min(304, windowSize().width - 24) }}
+                  trigger={
+                    <Button
+                      accessibilityLabel="Turn approval policy"
+                      selected={approvalMenuOpen()}
+                      class="h-7 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+                    >
+                      <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
+                      <Text class="text-[12px] font-medium text-[#b5b5c4]">
+                        {currentApprovalOption().label}
+                      </Text>
+                      <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color="#7c7c8a" />
+                    </Button>
+                  }
+                >
+                  <View>
+                    <View class="flex-row items-center justify-between gap-2 border-b border-[#24242d] px-3.5 py-2.5">
+                      <Text class="text-[12px] font-medium text-[#dcdce5]">Approval Mode</Text>
+                      <Text class="font-mono text-[11px] text-[#7c7c8a]">{approvalScopeLabel()}</Text>
+                    </View>
+                    <View class="gap-1 p-1.5">
+                      {activeApprovalOptions().map((opt) => {
+                        const selected = opt.value === resolvedExecutionOptions().approvalPolicy;
+                        return (
+                          <Button
+                            accessibilityLabel={opt.label}
+                            selected={selected}
+                            onPress={() => {
+                              approvalMenuOpen.set(false);
+                              props.onExecutionOptionsChange?.({
+                                ...resolvedExecutionOptions(),
+                                approvalPolicy: opt.value,
+                              });
+                            }}
+                            class="flex-row items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#23232c] focus-visible:border-[#729ce3]"
+                          >
+                            <View class="pt-0.5">
+                              <Icon name={opt.icon} size={14} color={opt.iconColor} />
+                            </View>
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <Text class={`text-[12.5px] font-medium ${selected ? "text-[#f2f2f6]" : "text-[#d4d4de]"}`}>
+                                {opt.label}
+                              </Text>
+                              <Text class="text-[11px] leading-[15px] text-[#858594]">
+                                {opt.description}
+                              </Text>
+                            </View>
+                            {selected && (
+                              <View class="pt-0.5">
+                                <Icon name="check" size={12} color="#44c797" />
+                              </View>
+                            )}
+                          </Button>
+                        );
+                      })}
+                    </View>
+                    {!isNetworkLockedOn() && (
+                      <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2">
+                        <Text class="text-[11.5px] text-[#8a8a98]">Network access</Text>
+                        <Button
+                          accessibilityLabel="Toggle turn network access"
+                          selected={resolvedExecutionOptions().networkAccess}
+                          onPress={() =>
+                            props.onExecutionOptionsChange?.({
+                              ...resolvedExecutionOptions(),
+                              networkAccess: !resolvedExecutionOptions().networkAccess,
+                            })}
+                          class={`h-6 flex-row items-center gap-1.5 rounded-md border px-2 ${
+                            resolvedExecutionOptions().networkAccess
+                              ? "border-[#214a39] bg-[#11241c] hover:bg-[#173026]"
+                              : "border-[#5e4419] bg-[#261d0e] hover:bg-[#312512]"
+                          }`}
+                        >
+                          <StatusDot color={resolvedExecutionOptions().networkAccess ? "#44c797" : "#eab854"} />
+                          <Text
+                            class={`font-mono text-[10.5px] font-medium ${
+                              resolvedExecutionOptions().networkAccess ? "text-[#7ee0b1]" : "text-[#f0c770]"
+                            }`}
+                          >
+                            {resolvedExecutionOptions().networkAccess ? "On" : "Off"}
+                          </Text>
+                        </Button>
                       </View>
                     )}
-                  />
-                  {isNetworkLockedOn() ? (
-                    <View
-                      accessibilityLabel="Turn network access always on"
-                      class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-[#214a39] bg-[#11241c] px-2 opacity-75"
-                    >
-                      <StatusDot color="#5cc494" />
-                      <Text class="text-[10.5px] font-medium text-[#7ee0b1]">Net: On</Text>
-                    </View>
-                  ) : (
-                    <Button
-                      accessibilityLabel="Toggle turn network access"
-                      selected={resolvedExecutionOptions().networkAccess}
-                      onPress={() =>
-                        props.onExecutionOptionsChange?.({
-                          ...resolvedExecutionOptions(),
-                          networkAccess: !resolvedExecutionOptions().networkAccess,
-                        })}
-                      class={`h-7 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
-                        resolvedExecutionOptions().networkAccess
-                          ? "border-[#214a39] bg-[#11241c] hover:bg-[#173026]"
-                          : "border-[#5e4419] bg-[#261d0e] hover:bg-[#312512]"
-                      }`}
-                    >
-                      <StatusDot color={resolvedExecutionOptions().networkAccess ? "#5cc494" : "#eab854"} />
-                      <Text
-                        class={`text-[10.5px] font-medium ${
-                          resolvedExecutionOptions().networkAccess ? "text-[#7ee0b1]" : "text-[#f0c770]"
-                        }`}
-                      >
-                        {resolvedExecutionOptions().networkAccess ? "Net: On" : "Net: Off"}
-                      </Text>
-                    </Button>
-                  )}
-                </View>
+                  </View>
+                </Popover>
               )}
-              <ComposerStatus
-                profileId={composerProvider()?.profileId ?? ""}
-                providerInstanceId={composerProvider()?.providerInstanceId ?? ""}
-                refreshKey={quotaRefreshKey()}
-                context={composerContext()}
-              />
             </View>
+
             <View class="ml-auto min-w-0 max-w-full flex-row items-center gap-1.5">
               {isSwitchingProvider() && (
                 <View class="shrink-0 rounded-md border border-[#4c3c1c] bg-[#211a0e] px-1.5 py-0.5">
                   <Text class="text-[10.5px] text-[#e6ba63]">Handoff</Text>
                 </View>
               )}
-              <WorkspaceModelPicker
+              <ComposerStatus
+                context={composerContext()}
+                compact={props.compact}
+                onCompact={props.onCompact}
+              />
+              <CompactModelSelector
                 instances={props.instances}
                 compact={props.sidePane}
+                variant="composer"
+                align="end"
                 value={props.selection}
                 onChange={props.onSelectionChange}
               />
               <Button
                 accessibilityLabel="Send message"
                 disabled={props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId}
-                class="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#e6e6ec] hover:bg-white disabled:opacity-40"
+                class="h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ededf2] hover:bg-white disabled:opacity-40"
                 onPress={() => submit(props.draft)}
               >
-                <Icon name="send" size={14} color="#18181f" />
+                <Icon name="send" size={14} color="#141418" />
               </Button>
             </View>
           </View>
