@@ -4,6 +4,7 @@ import { Button, Collapsible, Select } from "nsh/base";
 import { ContentHost, type TaskDto, type TaskPullRequestSummaryDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { Icon } from "./workspaceUI";
+import { hintRef } from "./navigation/hintRegistry";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]";
 const actionText = "text-[11px] text-[#7c7c8c]";
@@ -32,6 +33,7 @@ function PullRequestCard(props: {
   busy: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   onOpenReview?: () => void;
   onUnlink: () => void;
   onError: (message: string) => void;
@@ -48,9 +50,24 @@ function PullRequestCard(props: {
     void openUrl(props.pr.url).catch(() => props.onError("Could not open the pull request in your browser."));
   };
 
+  let primaryButtonRef: ViewRef | undefined;
+
   return (
     <View
-      ref={props.rowRef}
+      ref={hintRef(
+        {
+          id: `inspector-pr:${props.pr.pullRequestId}`,
+          label: `PR #${props.pr.prNumber} ${props.pr.title}`,
+          paneId: "inspector",
+          priority: 8,
+          clipRef: props.clipRef,
+          getFocusRef: () => primaryButtonRef,
+          onActivate: props.onOpenReview,
+          onSecondary: props.pr.url ? openOnGitHub : undefined,
+          getYankText: () => props.pr.url || props.pr.headOid || `#${props.pr.prNumber}`,
+        },
+        props.rowRef,
+      )}
       class={`gap-1 rounded-lg border px-2 py-1.5 hover:bg-[#16161d] ${
         props.cursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
       }`}
@@ -74,7 +91,12 @@ function PullRequestCard(props: {
       )}
       <View class="ml-[13px] flex-row flex-wrap items-center gap-1">
         {props.onOpenReview && (
-          <Button class={actionClass} accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`} onPress={props.onOpenReview}>
+          <Button
+            ref={(node) => { primaryButtonRef = node; }}
+            class={actionClass}
+            accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
+            onPress={props.onOpenReview}
+          >
             <Text class="text-[11px] font-medium text-[#8ad9bc]">Open Review</Text>
           </Button>
         )}
@@ -125,6 +147,7 @@ export function TaskPullRequests(props: {
   headerRef?: (node: ViewRef | undefined) => void;
   activePrCursorId?: string;
   bindPrRowRef?: (prId: string) => (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   onToggle: () => void;
   onOpenReview?: (pullRequestId: string) => void;
   onProjectionChanged: (taskId: string) => Promise<void>;
@@ -404,6 +427,7 @@ export function TaskPullRequests(props: {
                 busy={!!busy()}
                 cursor={props.activePrCursorId === pr().pullRequestId}
                 rowRef={props.bindPrRowRef?.(pr().pullRequestId)}
+                clipRef={props.clipRef}
                 onOpenReview={props.onOpenReview ? () => props.onOpenReview?.(pr().pullRequestId) : undefined}
                 onUnlink={() => unlink(pr())}
                 onError={(message) => error.set(message)}

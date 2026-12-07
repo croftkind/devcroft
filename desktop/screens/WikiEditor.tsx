@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { Text } from "./fontScale";
-import { View, cleanup, computed, signal } from "nsh";
+import { View, cleanup, computed, signal, type ViewRef } from "nsh";
 import {
   Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
   TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,
@@ -16,9 +16,15 @@ export function wikiAssetPrefix(slug: string) {
   return "../".repeat(slug.split("/").length) + "assets/";
 }
 
-export function WikiButton(props: { label: string; onPress: () => void; disabled?: boolean; selected?: boolean }) {
+export function WikiButton(props: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  selected?: boolean;
+  buttonRef?: (node: ViewRef) => void;
+}) {
   return (
-    <Button class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
+    <Button ref={props.buttonRef} class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
       onPress={props.onPress} disabled={props.disabled} selected={props.selected}>
       <Text class="text-[11px] font-medium text-[#e0e0e8]">{props.label}</Text>
     </Button>

@@ -32,6 +32,7 @@ import {
   setPaneCursor,
 } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
+import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 export type TaskInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
 export type TaskTool = "diff" | "editor" | "terminal";
@@ -42,32 +43,43 @@ const card = "min-w-0 rounded-lg border border-transparent";
 const rowFocus = "focus-visible:border-[#729ce3] hover:bg-[#17171e]";
 
 function ArtifactInspectorRow(props: {
-  artifact: Pick<ArtifactSummaryDto, "title" | "latestRev">;
+  artifact: Pick<ArtifactSummaryDto, "title" | "latestRev"> & { artifactId?: string };
   detail: string;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   onOpen: () => void;
 }) {
   return (
-    <View ref={props.rowRef}>
-      <Button
-        accessibilityLabel={props.artifact.title}
-        accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
-        class={`min-w-0 rounded-lg border gap-0.5 px-2 py-1.5 focus-visible:border-[#729ce3] ${
-          props.cursor
-            ? "border-[#4f7ce0] bg-[#172136]"
-            : "border-transparent hover:bg-[#17171e]"
-        }`}
-        onPress={props.onOpen}
-      >
-        <View class="flex-row items-center gap-2">
-          <Icon name="layers" size={12} color="#8b8b9c" />
-          <Text class={`${rowText} font-medium`}>{props.artifact.title}</Text>
-          <Text class={`${mono} shrink-0 text-[#666674]`}>v{props.artifact.latestRev}</Text>
-        </View>
-        <Text class="ml-5 text-[11px] text-[#6d6d7c]">{props.detail}</Text>
-      </Button>
-    </View>
+    <Button
+      ref={hintRef(
+        {
+          id: `inspector-artifact:${props.artifact.artifactId ?? props.artifact.title}`,
+          label: props.artifact.title,
+          paneId: "inspector",
+          priority: 8,
+          clipRef: props.clipRef,
+          onActivate: props.onOpen,
+          getYankText: () => props.artifact.artifactId || props.artifact.title,
+        },
+        props.rowRef,
+      )}
+      accessibilityLabel={props.artifact.title}
+      accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
+      class={`min-w-0 rounded-lg border gap-0.5 px-2 py-1.5 focus-visible:border-[#729ce3] ${
+        props.cursor
+          ? "border-[#4f7ce0] bg-[#172136]"
+          : "border-transparent hover:bg-[#17171e]"
+      }`}
+      onPress={props.onOpen}
+    >
+      <View class="flex-row items-center gap-2">
+        <Icon name="layers" size={12} color="#8b8b9c" />
+        <Text class={`${rowText} font-medium`}>{props.artifact.title}</Text>
+        <Text class={`${mono} shrink-0 text-[#666674]`}>v{props.artifact.latestRev}</Text>
+      </View>
+      <Text class="ml-5 text-[11px] text-[#6d6d7c]">{props.detail}</Text>
+    </Button>
   );
 }
 
@@ -176,6 +188,7 @@ function RepoRow(props: {
   repo: TaskRepoDto;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   onOpenDiff: (repo: TaskRepoDto) => void;
   onOpenEditor: (repo: TaskRepoDto) => void;
   onStartReview: (repo: TaskRepoDto) => void;
@@ -196,7 +209,19 @@ function RepoRow(props: {
 
   return (
     <View
-      ref={props.rowRef}
+      ref={hintRef(
+        {
+          id: `inspector-repo:${props.repo.workspaceRepoId}`,
+          label: `${props.repo.repoName} (${props.repo.branchName || props.repo.canonicalRelPath})`,
+          paneId: "inspector",
+          priority: 9,
+          clipRef: props.clipRef,
+          onActivate: () => props.onOpenDiff(props.repo),
+          onSecondary: () => props.onOpenEditor(props.repo),
+          getYankText: () => props.repo.latestCheckpointOid || props.repo.branchName || props.repo.canonicalRelPath,
+        },
+        props.rowRef,
+      )}
       class={`gap-1 rounded-lg border px-1.5 py-1.5 ${
         props.cursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
       }`}
@@ -230,6 +255,13 @@ function RepoRow(props: {
 
       <View class="ml-[14px] flex-row flex-wrap items-center gap-2">
         <Button
+          ref={hintRef({
+            id: `inspector-repo-diff:${props.repo.workspaceRepoId}`,
+            label: `Diff ${props.repo.repoName}`,
+            paneId: "inspector",
+            clipRef: props.clipRef,
+            onActivate: () => props.onOpenDiff(props.repo),
+          })}
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           onPress={() => props.onOpenDiff(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
@@ -237,6 +269,13 @@ function RepoRow(props: {
           <Text class="text-[11px] text-[#6f6f7e]">Diff</Text>
         </Button>
         <Button
+          ref={hintRef({
+            id: `inspector-repo-editor:${props.repo.workspaceRepoId}`,
+            label: `Editor ${props.repo.repoName}`,
+            paneId: "inspector",
+            clipRef: props.clipRef,
+            onActivate: () => props.onOpenEditor(props.repo),
+          })}
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           onPress={() => props.onOpenEditor(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
@@ -244,6 +283,13 @@ function RepoRow(props: {
           <Text class="text-[11px] text-[#6f6f7e]">Editor</Text>
         </Button>
         <Button
+          ref={hintRef({
+            id: `inspector-repo-review:${props.repo.workspaceRepoId}`,
+            label: `Review ${props.repo.repoName}`,
+            paneId: "inspector",
+            clipRef: props.clipRef,
+            onActivate: () => props.onStartReview(props.repo),
+          })}
           accessibilityLabel={`Review: ${props.repo.repoName}`}
           onPress={() => props.onStartReview(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
@@ -251,6 +297,14 @@ function RepoRow(props: {
           <Text class="text-[11px] text-[#6f6f7e]">Review</Text>
         </Button>
         <Button
+          ref={hintRef({
+            id: `inspector-repo-ide:${props.repo.workspaceRepoId}`,
+            label: `IDE ${props.repo.repoName}`,
+            paneId: "inspector",
+            clipRef: props.clipRef,
+            onActivate: () => void openExternal(),
+            getYankText: () => props.repo.canonicalRelPath,
+          })}
           accessibilityLabel={`Open in external IDE: ${props.repo.repoName}`}
           onPress={() => void openExternal()}
           class="h-5 flex-row items-center gap-0.5 rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
@@ -264,12 +318,14 @@ function RepoRow(props: {
 }
 
 function ThreadRow(props: {
+  id: string;
   title: string;
   accessibilityLabel: string;
   summary?: ConversationSummaryDto | null;
   selected: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   provider?: { name: string; color: string } | null;
   isReview?: boolean;
   reviewSubtitle?: string;
@@ -283,19 +339,30 @@ function ThreadRow(props: {
   const isRunning = () => status().tone === "running";
 
   return (
-    <View ref={props.rowRef}>
-      <Button
-        accessibilityLabel={props.accessibilityLabel}
-        selected={props.selected}
-        onPress={props.onPress}
-        class={`min-w-0 gap-0.5 rounded-lg border px-2 py-1.5 focus-visible:border-[#729ce3] ${
-          props.cursor
-            ? "border-[#4f7ce0] bg-[#172136]"
-            : needsApproval()
-              ? "border-[#5e4419] bg-[#1e170c] hover:bg-[#261d0e]"
-              : "border-transparent hover:bg-[#16161d] selected:border-[#2c2c35] selected:bg-[#17171f]"
-        }`}
-      >
+    <Button
+      ref={hintRef(
+        {
+          id: `inspector-thread:${props.id}`,
+          label: props.title,
+          paneId: "inspector",
+          priority: 8,
+          clipRef: props.clipRef,
+          onActivate: props.onPress,
+          getYankText: () => props.title,
+        },
+        props.rowRef,
+      )}
+      accessibilityLabel={props.accessibilityLabel}
+      selected={props.selected}
+      onPress={props.onPress}
+      class={`min-w-0 gap-0.5 rounded-lg border px-2 py-1.5 focus-visible:border-[#729ce3] ${
+        props.cursor
+          ? "border-[#4f7ce0] bg-[#172136]"
+          : needsApproval()
+            ? "border-[#5e4419] bg-[#1e170c] hover:bg-[#261d0e]"
+            : "border-transparent hover:bg-[#16161d] selected:border-[#2c2c35] selected:bg-[#17171f]"
+      }`}
+    >
       <View class="min-w-0 flex-row items-center gap-2">
         {needsApproval() ? (
           <Spinner size={11} color="#e5a63a" label="Waiting for approval" />
@@ -334,8 +401,7 @@ function ThreadRow(props: {
           </Text>
         )}
       </View>
-      </Button>
-    </View>
+    </Button>
   );
 }
 
@@ -504,6 +570,7 @@ export function WorkspaceInspector(props: {
     return registerPane({
       id: "inspector",
       focusTarget: () => inspectorContainerRef,
+      clipTarget: () => inspectorContainerRef,
       move: (delta) => setCursorByIndex(currentItemIndex() + delta),
       top: () => {
         setCursorByIndex(0);
@@ -550,7 +617,10 @@ export function WorkspaceInspector(props: {
     >
       <Scroll
         ref={(node) => { scrollRef = node; }}
-        onScroll={({ offset }) => { scrollY = offset.y; }}
+        onScroll={({ offset }) => {
+          invalidateHintsOnScroll();
+          scrollY = offset.y;
+        }}
         class={`min-h-0 shrink overflow-hidden rounded-xl border border-[#24242c] bg-[#111115] ${props.overlay ? "shadow-2xl" : ""}`}
         style={paneBorderStyle("inspector")}
         scrollbar={false}
@@ -572,6 +642,7 @@ export function WorkspaceInspector(props: {
                   repo={repo}
                   cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
                   rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
+                  clipRef={() => inspectorContainerRef}
                   onOpenDiff={props.onOpenRepoDiff}
                   onOpenEditor={props.onOpenRepoEditor}
                   onStartReview={props.onStartRepoReview}
@@ -620,12 +691,14 @@ export function WorkspaceInspector(props: {
           content={
             <View class="gap-1 pt-1">
               <ThreadRow
+                id={props.task.mainConversationId}
                 title="Main"
                 accessibilityLabel="Inspector thread: Main Thread"
                 summary={props.mainSummary}
                 selected={props.activeConversationId === props.task.mainConversationId}
                 cursor={isRowCursor(`thread:${props.task.mainConversationId}`)}
                 rowRef={bindRowRef(`thread:${props.task.mainConversationId}`)}
+                clipRef={() => inspectorContainerRef}
                 provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)}
                 onPress={() => props.onSelectConversation(props.task.mainConversationId)}
               />
@@ -634,12 +707,14 @@ export function WorkspaceInspector(props: {
                 const title = child.title || "Child Thread";
                 return (
                   <ThreadRow
+                    id={child.conversationId}
                     title={title}
                     accessibilityLabel={`Inspector thread: ${title}`}
                     summary={child}
                     selected={props.activeConversationId === child.conversationId}
                     cursor={isRowCursor(`thread:${child.conversationId}`)}
                     rowRef={bindRowRef(`thread:${child.conversationId}`)}
+                    clipRef={() => inspectorContainerRef}
                     provider={providerBadgeLabel(child.providerInstanceId, props.instances)}
                     onPress={() => props.onSelectConversation(child.conversationId)}
                   />
@@ -653,12 +728,14 @@ export function WorkspaceInspector(props: {
                 const subtitle = pills.map(reviewPillText).join(" · ");
                 return (
                   <ThreadRow
+                    id={review.conversationId}
                     title={title}
                     accessibilityLabel={`Inspector review: ${title}`}
                     summary={review}
                     selected={props.activeConversationId === review.conversationId}
                     cursor={isRowCursor(`thread:${review.conversationId}`)}
                     rowRef={bindRowRef(`thread:${review.conversationId}`)}
+                    clipRef={() => inspectorContainerRef}
                     provider={providerBadgeLabel(review.providerInstanceId, props.instances)}
                     isReview
                     reviewSubtitle={subtitle}
@@ -710,6 +787,7 @@ export function WorkspaceInspector(props: {
                     detail={art.relation}
                     cursor={isRowCursor(`artifact:${art.artifactId}`)}
                     rowRef={bindRowRef(`artifact:${art.artifactId}`)}
+                    clipRef={() => inspectorContainerRef}
                     onOpen={() => props.onOpenArtifact(art)}
                   />
                 ))}
@@ -742,6 +820,7 @@ export function WorkspaceInspector(props: {
           headerRef={bindRowRef("section:prs")}
           activePrCursorId={isPaneFocused("inspector") && currentItem()?.id.startsWith("pr:") ? currentItem()!.id.slice(3) : ""}
           bindPrRowRef={(prId) => bindRowRef(`pr:${prId}`)}
+          clipRef={() => inspectorContainerRef}
           onToggle={() => props.onToggleSection("prs")}
           onOpenReview={props.onOpenPullRequest}
           onProjectionChanged={props.onProjectionChanged}

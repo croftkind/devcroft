@@ -11,6 +11,7 @@ import {
 import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
+import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 export type DiffModeOption = {
   id: "against_base" | "uncommitted" | "attempt_checkpoint";
@@ -99,6 +100,14 @@ function FolderBranch(props: {
             const selected = () => props.activeId === file.id;
             return (
               <Button
+                ref={hintRef({
+                  id: `task-diff-file:${file.id}`,
+                  label: file.path,
+                  paneId: "diff-files",
+                  priority: 10,
+                  onActivate: () => props.onSelect(file),
+                  getYankText: () => file.path,
+                })}
                 accessibilityLabel={`Diff file ${file.name}`}
                 selected={selected()}
                 onPress={() => props.onSelect(file)}
@@ -378,6 +387,12 @@ export function TaskDiff(props: {
           <View class="shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#0c0c10] p-0.5">
             {diffModes.map((option) => (
               <Button
+                ref={hintRef({
+                  id: `task-diff-mode:${option.id}`,
+                  label: option.label,
+                  paneId: "diff-body",
+                  onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
+                })}
                 accessibilityLabel={option.label}
                 selected={mode() === option.id}
                 onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
@@ -506,7 +521,7 @@ export function TaskDiff(props: {
                 <Text class="font-mono text-[10px] text-[#6d6d7b]">{loading() ? "…" : allFiles().length}</Text>
               </View>
 
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3">
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3" onScroll={invalidateHintsOnScroll}>
                 {() => repoEntries().map(({ repoDiff, tree, additions, deletions }) => {
                   const repoKey = `repo:${repoDiff.workspaceRepoId}`;
                   const open = () => !collapsedNodes().has(repoKey);
@@ -555,7 +570,16 @@ export function TaskDiff(props: {
             ) : activeFile() ? (
               <>
                 <View class="h-[36px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#0e0e12] px-3">
-                  <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  <View
+                    ref={hintRef({
+                      id: `task-diff-active-file:${activeFile()!.id}`,
+                      label: activeFile()!.path,
+                      paneId: "diff-body",
+                      priority: 9,
+                      getYankText: () => activeFile()!.headOid || activeFile()!.baseOid || activeFile()!.path,
+                    })}
+                    class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                  >
                     <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeFile()!.repo}</Text>
                     <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
                     <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-[#e2e2ea]">

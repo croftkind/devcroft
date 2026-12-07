@@ -1,6 +1,7 @@
 import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
+import { invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import {
   FONT_SCALE_PRESETS,
   Input,
@@ -850,7 +851,10 @@ export function SettingsView(props: {
       >
       <Scroll
         ref={(node) => { settingsScroll = node; }}
-        onScroll={({ offset }) => { settingsScrollY = offset.y; }}
+        onScroll={({ offset }) => {
+          invalidateHintsOnScroll();
+          settingsScrollY = offset.y;
+        }}
         class="min-h-0 flex-1"
         contentClass="items-center px-6 py-7"
       >

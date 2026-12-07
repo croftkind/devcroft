@@ -511,6 +511,33 @@ export function exitLeaderMode(): void {
   });
 }
 
+export function enterHintMode(pendingLabel: string): void {
+  clearWhichKeyTimer();
+  batch(() => {
+    _mode.set("hint");
+    _pendingKeys.set(pendingLabel);
+    _count.set("");
+    _whichKeyVisible.set(false);
+    _whichKeyPrefix.set("");
+    _whichKeyItems.set([]);
+  });
+}
+
+export function updateHintPending(pendingLabel: string): void {
+  if (_mode() !== "hint") return;
+  _pendingKeys.set(pendingLabel);
+}
+
+export function exitHintMode(): void {
+  batch(() => {
+    if (_mode() === "hint") {
+      _mode.set("normal");
+    }
+    _pendingKeys.set("");
+    _count.set("");
+  });
+}
+
 // --- Global Jumplist ---
 export function isRestoringJump(): boolean {
   return restoringJumpDepth > 0;

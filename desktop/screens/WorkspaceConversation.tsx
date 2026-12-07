@@ -54,6 +54,7 @@ import {
   setPaneCursor,
 } from "./navigation/paneRegistry";
 import { setActivePane, type PaneId } from "./navigation/navigationStore";
+import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 const chatColumnClass = "w-full max-w-[752px] self-center";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
@@ -159,6 +160,14 @@ function TaskDraftCard(props: {
         <Icon name="checkCircle" size={14} color="#82c9a9" />
         <Text class="min-w-0 flex-1 text-[13px] font-semibold text-[#ededf1]">{props.draft.title}</Text>
         <Button
+          ref={hintRef({
+            id: `conv-draft:${props.draft.title}`,
+            label: `${taskId() ? "Open task" : "Create task"} ${props.draft.title}`,
+            paneId: "center",
+            priority: 12,
+            onActivate: () => void activate(),
+            getYankText: () => props.draft.title,
+          })}
           accessibilityLabel={`${taskId() ? "Open task" : "Create task"}: ${props.draft.title}`}
           class={`h-6 shrink-0 items-center justify-center rounded-md px-2.5 ${taskId() ? "border border-[#383f3d] bg-[#202624] hover:bg-[#2d3531]" : "bg-[#e3ebe6] hover:bg-white"}`}
           disabled={busy()}
@@ -255,6 +264,7 @@ function TaskDescription(props: {
 function RuntimeRequestCard(props: {
   request: RuntimeRequestDto;
   busy: boolean;
+  clipRef?: () => ViewRef | undefined;
   onAnswer: (requestId: string, decision: string, answerJson: string) => void;
 }) {
   const answerText = signal("");
@@ -320,6 +330,15 @@ function RuntimeRequestCard(props: {
       ) : (
         <View class="flex-row flex-wrap items-center gap-2">
           <Button
+            ref={hintRef({
+              id: `approval-allow:${props.request.runtimeRequestId}`,
+              label: `Allow ${props.request.title}`,
+              paneId: "center",
+              priority: 20,
+              clipRef: props.clipRef,
+              isAvailable: () => !props.busy,
+              onActivate: () => { if (!props.busy) props.onAnswer(props.request.runtimeRequestId, "allow", "{}"); },
+            })}
             accessibilityLabel="Allow request"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow", "{}")}
@@ -328,6 +347,15 @@ function RuntimeRequestCard(props: {
             <Text class="text-[11.5px] font-semibold text-[#181107]">Allow</Text>
           </Button>
           <Button
+            ref={hintRef({
+              id: `approval-session:${props.request.runtimeRequestId}`,
+              label: `Allow session ${props.request.title}`,
+              paneId: "center",
+              priority: 19,
+              clipRef: props.clipRef,
+              isAvailable: () => !props.busy,
+              onActivate: () => { if (!props.busy) props.onAnswer(props.request.runtimeRequestId, "allow_session", "{}"); },
+            })}
             accessibilityLabel="Allow for session"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow_session", "{}")}
@@ -336,6 +364,15 @@ function RuntimeRequestCard(props: {
             <Text class="text-[11.5px] font-medium text-[#f6deb0]">Allow Session</Text>
           </Button>
           <Button
+            ref={hintRef({
+              id: `approval-deny:${props.request.runtimeRequestId}`,
+              label: `Deny ${props.request.title}`,
+              paneId: "center",
+              priority: 18,
+              clipRef: props.clipRef,
+              isAvailable: () => !props.busy,
+              onActivate: () => { if (!props.busy) props.onAnswer(props.request.runtimeRequestId, "deny", "{}"); },
+            })}
             accessibilityLabel="Deny request"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "deny", "{}")}
@@ -352,6 +389,14 @@ function RuntimeRequestCard(props: {
 function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOpen: () => void }) {
   return (
     <Button
+      ref={hintRef({
+        id: `conv-artifact:${props.artifact.artifactId}:${props.artifact.rev}`,
+        label: props.artifact.title,
+        paneId: "center",
+        priority: 12,
+        onActivate: props.onOpen,
+        getYankText: () => props.artifact.artifactId,
+      })}
       accessibilityLabel={`Open artifact: ${props.artifact.title}, revision ${props.artifact.rev}`}
       class="my-1.5 gap-2 rounded-xl border border-[#39304e] bg-[#191522] p-3 hover:bg-[#211a2e] focus-visible:border-[#ae93eb]"
       onPress={props.onOpen}
@@ -413,6 +458,14 @@ function CoordinationCard(props: {
             <Text class="shrink-0 text-[10.5px] text-[#7c7c8c]">{status().label}</Text>
             {card.childConversationId && props.onOpenThread && (
               <Button
+                ref={hintRef({
+                  id: `conv-delegation:${card.childConversationId}`,
+                  label: `Open thread ${card.childTitle}`,
+                  paneId: "center",
+                  priority: 12,
+                  onActivate: () => props.onOpenThread?.(card.childConversationId),
+                  getYankText: () => card.childTitle,
+                })}
                 accessibilityLabel={`Open thread: ${card.childTitle}`}
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
                 class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
@@ -480,6 +533,14 @@ function CoordinationCard(props: {
             <View class="flex-1" />
             {card.childConversationId && props.onOpenThread && (
               <Button
+                ref={hintRef({
+                  id: `conv-delegation:${card.childConversationId}`,
+                  label: `Open thread ${card.childTitle}`,
+                  paneId: "center",
+                  priority: 12,
+                  onActivate: () => props.onOpenThread?.(card.childConversationId),
+                  getYankText: () => card.childTitle,
+                })}
                 accessibilityLabel={`Open thread: ${card.childTitle}`}
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
                 class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
@@ -626,6 +687,14 @@ function CoordinationCard(props: {
             )}
             {card.reviewConversationId && props.onOpenThread && (
               <Button
+                ref={hintRef({
+                  id: `conv-review:${card.reviewConversationId}`,
+                  label: `Open review ${card.title}`,
+                  paneId: "center",
+                  priority: 12,
+                  onActivate: () => props.onOpenThread?.(card.reviewConversationId),
+                  getYankText: () => card.summary || card.title,
+                })}
                 accessibilityLabel={`Open review: ${card.title}`}
                 onPress={() => props.onOpenThread?.(card.reviewConversationId)}
                 class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
@@ -812,7 +881,16 @@ function TimelineEntry(props: {
   });
   return (
     <View
-      ref={inboxTargetRef(() => props.inboxFocus)}
+      ref={hintRef(
+        {
+          id: `conv-msg:${props.item.itemId}`,
+          label: "message",
+          paneId: "center",
+          priority: 6,
+          getYankText: () => props.item.content,
+        },
+        inboxTargetRef(() => props.inboxFocus),
+      )}
       focusable={isFocused()}
       testID={isFocused() ? "inbox-conversation-target" : undefined}
       accessibilityLabel={props.inboxFocus?.item.title}
@@ -1497,23 +1575,26 @@ export function WorkspaceConversation(props: {
     return true;
   };
 
-  const resolveFocusedApproval = (decision: "allow" | "allow_session" | "deny"): boolean => {
-    if (props.actionBusy) return false;
+  const findFocusedApproval = () => {
+    if (props.actionBusy) return undefined;
     const approvals = (props.snapshot?.pendingRequests ?? []).filter((r) => r.kind !== "question");
-    if (!approvals.length) return false;
+    if (!approvals.length) return undefined;
     const selectedInbox = inboxItem();
     if (selectedInbox) {
-      if (selectedInbox.sourceKind !== "runtime_request") return false;
-      const matched = approvals.find((r) => r.runtimeRequestId === selectedInbox.sourceId);
-      if (!matched) return false;
-      props.onAnswerRequest(matched.runtimeRequestId, decision, "{}");
-      return true;
+      if (selectedInbox.sourceKind !== "runtime_request") return undefined;
+      return approvals.find((r) => r.runtimeRequestId === selectedInbox.sourceId);
     }
-    if (approvals.length === 1) {
-      props.onAnswerRequest(approvals[0].runtimeRequestId, decision, "{}");
-      return true;
+    if (approvals.length === 1 && followingLatest) {
+      return approvals[0];
     }
-    return false;
+    return undefined;
+  };
+
+  const resolveFocusedApproval = (decision: "allow" | "allow_session" | "deny"): boolean => {
+    const target = findFocusedApproval();
+    if (!target) return false;
+    props.onAnswerRequest(target.runtimeRequestId, decision, "{}");
+    return true;
   };
 
   let paneContainerRef: ViewRef | undefined;
@@ -1527,6 +1608,7 @@ export function WorkspaceConversation(props: {
     return registerPane({
       id,
       focusTarget: () => paneContainerRef,
+      clipTarget: () => paneContainerRef,
       move: (delta) => {
         followingLatest = false;
         const nextY = Math.max(0, scrollOffset + delta * 72);
@@ -1555,6 +1637,9 @@ export function WorkspaceConversation(props: {
       },
       nextSemantic: () => jumpMessageTurn(1),
       prevSemantic: () => jumpMessageTurn(-1),
+      canItemAction: {
+        y: () => Boolean(findFocusedApproval()),
+      },
       itemActions: {
         y: () => resolveFocusedApproval("allow"),
         a: () => resolveFocusedApproval("allow_session"),
@@ -1578,6 +1663,7 @@ export function WorkspaceConversation(props: {
         >
           {props.onBackToMain && (
             <Button
+              ref={hintRef({ id: "conv-header:back-to-main", label: "Back to Main", paneId: "center", priority: 14, onActivate: props.onBackToMain })}
               accessibilityLabel="Back to Main"
               onPress={props.onBackToMain}
               class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2a2a35] bg-[#16161d] px-2 hover:bg-[#20202b]"
@@ -1764,6 +1850,7 @@ export function WorkspaceConversation(props: {
         scrollbar={false}
         contentClass={showEmptyState() ? "grow items-center justify-center p-3" : undefined}
         onScroll={({ offset, contentSize, size }) => {
+          invalidateHintsOnScroll();
           scrollOffset = offset.y;
           followingLatest = contentSize.height - offset.y - size.height <= 32;
         }}
@@ -1922,6 +2009,7 @@ export function WorkspaceConversation(props: {
             <RuntimeRequestCard
               request={req}
               busy={props.actionBusy}
+              clipRef={() => timeline}
               onAnswer={props.onAnswerRequest}
             />
           )))}

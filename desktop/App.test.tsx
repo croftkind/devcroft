@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { allocateHintLabels } from "./screens/navigation/hintRegistry";
 import type {
   ArtifactBodyDto,
   ArtifactRevisionDto,
@@ -6785,13 +6786,14 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 5. Cross-task attention jump (]a) from Workspace Chat -> task with pending approval + inline 'y' approval chord.
+  // 5. Cross-task attention jump (]a) from Workspace Chat -> task with pending approval + explicit 'yy' approval chord.
   await app.press("Architecture exploration");
   await app.waitFor("Ask anything across workspace repositories (read-only)...");
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("label:Allow request");
 
+  await app.keyboard.press("y");
   await app.keyboard.press("y");
   await app.waitUntil(() =>
     state.calls.some((c) => c.name === "ThreadHost.answerRequest" && c.args[4] === "allow"),
@@ -6963,16 +6965,18 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Finding 1: From sidebar pane, 'y' must NOT answer any approval in center conversation.
+  // Finding 1: From sidebar pane, 'yy' must NOT answer any approval in center conversation.
   await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("y");
   await app.keyboard.press("y");
   expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
 
-  // Finding 1 & 2: Repeated ]a visits BOTH approvals in the same conversation, and 'y' answers the focused one (rr-perm-1).
+  // Finding 1 & 2: Repeated ]a visits BOTH approvals in the same conversation, and 'yy' answers the focused one (rr-perm-1).
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.keyboard.press("]");
   await app.keyboard.press("a");
+  await app.keyboard.press("y");
   await app.keyboard.press("y");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.answerRequest"));
   const answeredCall = state.calls.find((c) => c.name === "ThreadHost.answerRequest")!;
@@ -7140,10 +7144,11 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Finding 1 (P1): ]a selects child_blocker -> 'y' must NOT approve the conversation's sole unrelated pending approval.
+  // Finding 1 (P1): ]a selects child_blocker -> 'yy' must NOT approve the conversation's sole unrelated pending approval.
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("Child thread blocked on schema decision");
+  await app.keyboard.press("y");
   await app.keyboard.press("y");
   expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
 
@@ -7417,4 +7422,475 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("enter");
   await app.waitUntil(() => requestedArtifacts.includes("art-md"));
   await app.waitFor("Preview of Rollout notes");
+});
+
+test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank + clipboard toast, prefix filtering, offscreen clipping, and Default preset isolation)", async () => {
+  // 1. Unit check: deterministic prefix-free home-row label allocation.
+  expect(allocateHintLabels(5)).toEqual(["a", "s", "d", "f", "j"]);
+  const labels26 = allocateHintLabels(26);
+  expect(labels26.length).toBe(26);
+  expect(new Set(labels26).size).toBe(26);
+  expect(labels26.every((t) => t.length === 1)).toBe(true);
+
+  const labels40 = allocateHintLabels(40);
+  expect(labels40.length).toBe(40);
+  expect(new Set(labels40).size).toBe(40);
+  expect(labels40.slice(0, 25).every((t) => t.length === 1)).toBe(true);
+  expect(labels40.slice(25).every((t) => t.length === 2)).toBe(true);
+  // Strictly prefix-free: no allocated tag is a prefix of another.
+  for (let i = 0; i < labels40.length; i++) {
+    for (let j = 0; j < labels40.length; j++) {
+      if (i !== j) expect(labels40[j].startsWith(labels40[i])).toBe(false);
+    }
+  }
+
+  // Helper to collect Flash hint badges from the overlay accessibility tree.
+  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
+    const out: Array<{ tag: string; label: string }> = [];
+    const walk = (node: ReturnType<typeof app.accessibility>) => {
+      if (!node) return;
+      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
+        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
+        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(tree);
+    return out;
+  };
+
+  // 2. Live Neovim preset Flash hints test.
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  // Add 30 overflow sidebar chats to verify offscreen viewport clipping AND >26 hint prefix filtering.
+  const baseChat = state.workspaces[0].workspaceChats[0];
+  const baseChatSnap = state.conversations[baseChat.conversationId];
+  for (let i = 1; i <= 30; i++) {
+    const id = `flash-chat-${i}`;
+    const summary = {
+      ...baseChat,
+      conversationId: id,
+      title: `Flash overflow chat ${i}`,
+      updatedAtMs: baseChat.updatedAtMs - i * 1000,
+    };
+    state.workspaces[0].workspaceChats.push(summary);
+    state.conversations[id] = {
+      ...baseChatSnap,
+      summary,
+      items: [{ ...baseChatSnap.items[0], itemId: `item-${id}`, conversationId: id, content: `Flash body ${i}` }],
+      workRequests: [],
+      attempts: [],
+      pendingRequests: [],
+    };
+  }
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Press 'f' -> enters FLASH mode, shows overlay badges, excludes offscreen clipped rows.
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+
+  const initialHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
+  expect(initialHints.length).toBeGreaterThan(5);
+  // Active-pane approval target should have a 1-letter home-row tag.
+  const allowHint = initialHints.find((h) => h.label.startsWith("Allow "));
+  expect(allowHint).toBeDefined();
+  expect(allowHint!.tag.length).toBe(1);
+  // Offscreen bottom sidebar chat must NOT receive a Flash hint.
+  expect(initialHints.some((h) => h.label === "Flash overflow chat 30")).toBe(false);
+
+  // If a 2-letter hint exists, verify live first-key prefix narrowing + Backspace restore.
+  const twoLetter = initialHints.find((h) => h.tag.length === 2);
+  if (twoLetter) {
+    await app.keyboard.press(twoLetter.tag[0]);
+    const narrowed = collectHintTags(app.accessibility("label:Flash hints overlay"));
+    expect(narrowed.length).toBeGreaterThan(0);
+    expect(narrowed.every((h) => h.tag.startsWith(twoLetter.tag[0]))).toBe(true);
+    await app.keyboard.press("backspace");
+    const restored = collectHintTags(app.accessibility("label:Flash hints overlay"));
+    expect(restored.length).toBe(initialHints.length);
+  }
+
+  // Escape cancels FLASH cleanly back to NORMAL.
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.shows("label:Flash hints overlay")).toBe(false);
+
+  // Use 'f' to jump to and activate "Architecture exploration" in the sidebar.
+  await app.keyboard.press("f");
+  await app.waitFor("label:Flash hints overlay");
+  const archHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Architecture exploration");
+  expect(archHint).toBeDefined();
+  for (const ch of archHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("Where should rate limiting live?");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Jump back to task-1 via jumplist (Ctrl-o), then test 'F' secondary action -> opens Task Diff.
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.keyboard.press("shift+f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const taskSecondaryHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Add rate limiting");
+  expect(taskSecondaryHint).toBeDefined();
+  for (const ch of taskSecondaryHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Against base");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Return to task conversation, focus Inspector (so 'y' enters prefix instead of approving), test 'yf' yank + clipboard + toast!
+  await app.press("label:Back to thread");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("y");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const repoYankHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label.startsWith("api ("));
+  expect(repoYankHint).toBeDefined();
+  for (const ch of repoYankHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitFor("label:Flash feedback toast");
+  expect(app.clipboard()).toBe("cccc3333");
+
+  // 3. Default preset isolation: 'f' and 'yf' must NEVER enter FLASH mode.
+  const defaultStorage = new Map<string, string>([["devcroft.nav.preset", "default"]]);
+  const defaultState = createFixtureState();
+  const defaultApp = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => defaultStorage.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { defaultStorage.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(defaultState),
+    },
+  });
+  await defaultApp.waitFor("Add rate limiting");
+  await defaultApp.keyboard.press("f");
+  await defaultApp.keyboard.press("y");
+  await defaultApp.keyboard.press("f");
+  expect(defaultApp.shows("label:Flash hints overlay")).toBe(false);
+  expect(defaultApp.shows("label:Navigation mode: FLASH")).toBe(false);
+});
+
+test("Navigation Phase 3 review regressions: yf approval disambiguation, stale snapshot invalidation on click/card removal, F ordinary focus targets, Wiki tree clipping, and RichMessage link/code hints", async () => {
+  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
+    const out: Array<{ tag: string; label: string }> = [];
+    const walk = (node: ReturnType<typeof app.accessibility>) => {
+      if (!node) return;
+      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
+        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
+        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(tree);
+    return out;
+  };
+
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  // Seed an assistant message with both a clickable external link and a fenced Rust code block.
+  const taskConv = state.conversations["conv-task-1"];
+  taskConv.items = [
+    taskConv.items[0],
+    {
+      ...taskConv.items[1],
+      content: [
+        "See [Rate Limit Docs](https://example.test/rate-limit) for details.",
+        "",
+        "```rust",
+        "fn allow() -> bool { true }",
+        "```",
+      ].join("\n"),
+    },
+  ];
+
+  const wikiSummary: WikiSummaryDto = {
+    slug: "guides/install",
+    title: "Install Guide",
+    tags: ["setup"],
+  };
+  const wikiPage: WikiEntryDto = {
+    summary: wikiSummary,
+    source: "---\ntitle: Install Guide\n---\n# Install Guide\nRun mise install.",
+    markdown: "# Install Guide\nRun mise install.",
+    contentSha256: "wiki-sha-1",
+    backlinks: [],
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "WikiHost.list": async () => [wikiSummary],
+        "WikiHost.get": async () => wikiPage,
+        "WikiHost.search": async () => [wikiSummary],
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitFor("label:Allow request");
+
+  // --- Finding 1 (P1): Typing 'yf' with center pane focused & 1 pending approval must NOT approve it ---
+  await app.keyboard.press("y");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // --- Finding 5 (P2): Individual fenced code block and link have separate Flash yank targets ---
+  const yankHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
+  const codeYankHint = yankHints.find((h) => h.label === "code (rust)");
+  const linkYankHint = yankHints.find((h) => h.label === "Rate Limit Docs");
+  expect(codeYankHint).toBeDefined();
+  expect(linkYankHint).toBeDefined();
+  for (const ch of codeYankHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.clipboard()).toBe("fn allow() -> bool { true }");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // Verify link yank copies the exact URL.
+  await app.keyboard.press("y");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Flash hints overlay");
+  const linkYank2 = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Rate Limit Docs");
+  expect(linkYank2).toBeDefined();
+  for (const ch of linkYank2!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.clipboard()).toBe("https://example.test/rate-limit");
+
+  // Verify 'f' activates the individual link directly (opens https://example.test/rate-limit).
+  await app.keyboard.press("f");
+  await app.waitFor("label:Flash hints overlay");
+  const linkActHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Rate Limit Docs");
+  expect(linkActHint).toBeDefined();
+  for (const ch of linkActHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.openedUrls()).toEqual(["https://example.test/rate-limit"]);
+
+  // --- Finding 3 (P2): 'F' preserves ordinary focus targets (Command Palette) alongside dedicated secondary targets ---
+  await app.keyboard.press("shift+f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const secondaryHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
+  expect(secondaryHints.some((h) => h.label === "Add rate limiting")).toBe(true);
+  expect(secondaryHints.some((h) => h.label === "Command Palette")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // --- Finding 2a (P1): Clicking another task while Flash is active invalidates the stale snapshot ---
+  await app.keyboard.press("f");
+  await app.waitFor("label:Flash hints overlay");
+  const staleAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label.startsWith("Allow "));
+  expect(staleAllowHint).toBeDefined();
+  await app.press("Architecture exploration");
+  await app.waitFor("Where should rate limiting live?");
+  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
+  for (const ch of staleAllowHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // --- Finding 2b (P1): Disappearing approval card while Flash is active cancels the stale snapshot ---
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("label:Allow request");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Flash hints overlay");
+  const disappearingAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label.startsWith("Allow "));
+  expect(disappearingAllowHint).toBeDefined();
+  state.conversations["conv-task-1"].pendingRequests = [];
+  await app.host.send("devcroft:event", {
+    seq: 99,
+    scope: "conversation:conv-task-1",
+    kind: "conversation_updated",
+    payloadJson: "{}",
+    resnapshotRequired: true,
+  });
+  await app.waitUntil(() => !app.shows("label:Allow request"));
+  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
+  for (const ch of disappearingAllowHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // --- Finding 4 (P2): Visible Wiki tree rows below the heading are NOT clipped by wiki-tree focusTarget ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("w");
+  await app.waitFor("guides");
+  await app.press("guides");
+  await app.waitFor("Install Guide");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const wikiRowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Install Guide");
+  expect(wikiRowHint).toBeDefined();
+  for (const ch of wikiRowHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Wiki rich editor");
+  await app.waitFor("label:Navigation mode: NORMAL");
+});
+
+test("Navigation Phase 3 follow-up regressions: slow yf does not approve, scrolling invalidates clipped approval hints, and F focuses underlying controls for Enter", async () => {
+  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
+    const out: Array<{ tag: string; label: string }> = [];
+    const walk = (node: ReturnType<typeof app.accessibility>) => {
+      if (!node) return;
+      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
+        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
+        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(tree);
+    return out;
+  };
+
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  // Seed a long task transcript so scrolling to the top clips the pending approval card at the bottom.
+  const taskConv = state.conversations["conv-task-1"];
+  const baseUser = taskConv.items[0];
+  const baseAssistant = taskConv.items[1];
+  const longItems: TimelineItemDto[] = [];
+  for (let i = 1; i <= 28; i++) {
+    longItems.push({
+      ...baseUser,
+      itemId: `long-user-${i}`,
+      itemSeq: i * 2 - 1,
+      content: `Turn ${i}: inspect rate limiter burst behavior and verify retry headers.`,
+      createdAtMs: baseUser.createdAtMs + i * 2000,
+    });
+    longItems.push({
+      ...baseAssistant,
+      itemId: `long-assistant-${i}`,
+      itemSeq: i * 2,
+      content: `Completed pass ${i}: checked token bucket refill math, verified edge cases, and logged metrics.\n\nDetails line A for turn ${i}.\nDetails line B for turn ${i}.`,
+      createdAtMs: baseUser.createdAtMs + i * 2000 + 1000,
+    });
+  }
+  taskConv.items = longItems;
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 760,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitFor("label:Allow request");
+
+  // --- Finding 1 (P1): Slow 'y' ... 350ms ... 'f' with pending approval must NOT grant permission ---
+  await app.keyboard.press("y");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // --- Finding 3 (P2): 'F' on Command Palette focuses the actual Button so pressing Enter opens it ---
+  await app.keyboard.press("shift+f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const paletteFocusHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Command Palette");
+  expect(paletteFocusHint).toBeDefined();
+  for (const ch of paletteFocusHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Search Command Palette");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  // Refocus center pane and verify Allow is visible at bottom before scroll test.
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("shift+g");
+  await app.waitUntil(() => app.layout("label:Allow request")?.clipped === false);
+
+  // --- Finding 2 (P1): Scrolling Allow out of view while Flash is open invalidates the stale hint ---
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.waitFor("label:Flash hints overlay");
+  const allowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label.startsWith("Allow "));
+  expect(allowHint).toBeDefined();
+
+  // Scroll conversation messages to the top so Allow request is clipped offscreen.
+  await app.scroll("label:Conversation messages", -4000);
+  await app.waitUntil(() => app.layout("label:Allow request")?.clipped === true);
+  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
+
+  // Typing the original Allow tag after scrolling must NOT answer the approval.
+  for (const ch of allowHint!.tag) {
+    await app.keyboard.press(ch);
+  }
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
 });

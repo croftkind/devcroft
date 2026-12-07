@@ -1,4 +1,4 @@
-import { Canvas, Path2D, Storage, View, createMotion, signal } from "nsh";
+import { Canvas, Path2D, Storage, View, createMotion, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 
@@ -145,10 +145,12 @@ export function IconButton(props: {
   size?: number;
   selected?: boolean;
   disabled?: boolean;
+  buttonRef?: (node: ViewRef) => void;
   onPress?: () => void;
 }) {
   return (
     <Button
+      ref={props.buttonRef}
       accessibilityLabel={props.label}
       onPress={props.onPress}
       selected={props.selected}

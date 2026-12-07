@@ -21,6 +21,13 @@ import {
   type WhichKeyItem,
 } from "./navigationStore";
 import {
+  HINT_ALPHABET,
+  cancelHintSession,
+  handleHintKey,
+  popHintKey,
+  startHintSession,
+} from "./hintRegistry";
+import {
   cyclePaneFocus,
   getActivePaneController,
   getPaneController,
@@ -159,6 +166,15 @@ const G_PREFIX_NODES: KeyTreeNode[] = [
 const Z_PREFIX_NODES: KeyTreeNode[] = [
   { kind: "action", key: "c", keyLabel: "c", label: "Collapse Section", actionId: "pane.collapse" },
   { kind: "action", key: "o", keyLabel: "o", label: "Expand Section", actionId: "pane.expand" },
+];
+
+const Y_PREFIX_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "f", keyLabel: "f", label: "Flash Yank", actionId: "flash.yank" },
+];
+
+const Y_APPROVAL_PREFIX_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "f", keyLabel: "f", label: "Flash Yank", actionId: "flash.yank" },
+  { kind: "action", key: "y", keyLabel: "y", label: "Allow once", actionId: "approval.allowOnce" },
 ];
 
 // Non-overFocused fallback chords bound ONLY while GhosttyTerminal has a pending Ctrl+\ prefix.
@@ -345,6 +361,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     if (navigationMode() === "leader") {
       prefixStack.set([]);
       exitLeaderMode();
+    } else if (navigationMode() === "hint") {
+      cancelHintSession();
     }
     return keymap.bind("escape", () => onCloseHeaderDialog(dialog), {
       when: "always",
@@ -461,6 +479,14 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       g: () => openPrefix("g", G_PREFIX_NODES),
       z: () => openPrefix("z", Z_PREFIX_NODES),
+      f: () => {
+        clearPendingKeys();
+        void startHintSession("activate");
+      },
+      "shift+f": () => {
+        clearPendingKeys();
+        void startHintSession("secondary");
+      },
       o: () => {
         clearPendingKeys();
         getActivePaneController()?.activate?.();
@@ -475,7 +501,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       d: () => runPaneAction("d"),
       r: () => runPaneAction("r"),
       x: () => runPaneAction("x"),
-      y: () => runPaneAction("y"),
+      y: () => {
+        clearPendingKeys();
+        const canApprove = getActivePaneController()?.canItemAction?.["y"]?.() === true;
+        openPrefix("y", canApprove ? Y_APPROVAL_PREFIX_NODES : Y_PREFIX_NODES);
+      },
       a: () => runPaneAction("a"),
       n: () => runPaneAction("n"),
       "]": () => openPrefix("]", NEXT_BRACKET_NODES),
@@ -647,6 +677,27 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       bindings[k] = cancel;
     }
 
+    // From the 'y' prefix (yf / approval disambiguation), immediately hand off to common NORMAL
+    // prefixes (<Leader>, ], [) instead of eating the user's next chord, and allow Enter to
+    // immediately confirm pending approval when available.
+    if (stack.length === 1 && top.prefixLabel === "y") {
+      const switchPrefix = (prefixLabel: string, nodes: KeyTreeNode[]) => {
+        const items = nodesToWhichKeyItems(nodes, registry);
+        prefixStack.set([{ prefixLabel, nodes }]);
+        enterLeaderMode(prefixLabel, items);
+      };
+      const leader = leaderKey();
+      bindings[leader] = () => switchPrefix(formatLeaderBadge(leader), buildLeaderTree(leader));
+      bindings["]"] = () => switchPrefix("]", NEXT_BRACKET_NODES);
+      bindings["["] = () => switchPrefix("[", PREV_BRACKET_NODES);
+      if (nodeByKey.has("y")) {
+        bindings.enter = () => {
+          cancel();
+          getActivePaneController()?.itemActions?.["y"]?.();
+        };
+      }
+    }
+
     for (const [key, node] of nodeByKey.entries()) {
       bindings[key] = () => {
         if (node.kind === "group") {
@@ -656,9 +707,38 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           updateLeaderMode(nextPrefix, nodesToWhichKeyItems(node.children, registry));
         } else {
           cancel();
-          registry.run(node.actionId);
+          if (node.actionId === "approval.allowOnce") {
+            getActivePaneController()?.itemActions?.["y"]?.();
+          } else {
+            registry.run(node.actionId);
+          }
         }
       };
+    }
+
+    return keymap.bind(bindings, { when: "always", overFocused: true });
+  });
+
+  // 5. Neovim FLASH spatial hints mode ({ when: "always", overFocused: true })
+  effect(() => {
+    const preset = navigationPreset();
+    const mode = navigationMode();
+    if (preset !== "neovim" || mode !== "hint") return;
+    if (isModalOpen() || Boolean(activeHeaderDialog())) {
+      cancelHintSession();
+      return;
+    }
+
+    const bindings: Record<string, () => void> = {
+      escape: () => cancelHintSession(),
+      backspace: () => popHintKey(),
+    };
+    for (const k of CONSUMABLE_KEYS) {
+      bindings[k] = () => cancelHintSession();
+    }
+    for (const ch of HINT_ALPHABET) {
+      bindings[ch] = () => { handleHintKey(ch); };
+      bindings[`shift+${ch}`] = () => { handleHintKey(ch); };
     }
 
     return keymap.bind(bindings, { when: "always", overFocused: true });
@@ -668,5 +748,6 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     unbindGlobal();
     prefixStack.set([]);
     exitLeaderMode();
+    cancelHintSession();
   };
 }

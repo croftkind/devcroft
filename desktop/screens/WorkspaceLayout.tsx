@@ -88,6 +88,8 @@ import {
 } from "./workspaceModels";
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./navigation/CommandPalette";
+import { HintOverlay } from "./navigation/HintOverlay";
+import { cancelHintSession, hintRef, invalidateHintsOnScroll, startHintSession } from "./navigation/hintRegistry";
 import { ModeStatusPill } from "./navigation/ModeStatusPill";
 import { WhichKeyHud } from "./navigation/WhichKeyHud";
 import { createActionRegistry } from "./navigation/actionRegistry";
@@ -97,6 +99,7 @@ import {
   jumpAlternate,
   jumpBack,
   jumpForward,
+  navigationMode,
   navigationPreset,
   pushJumpLocation,
   registerNormalFocusSink,
@@ -208,7 +211,9 @@ function SidebarConversationRow(props: {
   cursor?: boolean;
   ready?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
+  clipRef?: () => ViewRef | undefined;
   onPress: () => void;
+  onSecondary?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -226,13 +231,29 @@ function SidebarConversationRow(props: {
   const isReady = !!props.ready && !isRunning && !isDone;
   const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
 
+  let primaryButtonRef: ViewRef | undefined;
+  const bindHintRowRef = () => hintRef(
+    {
+      id: `sidebar:${props.entry.id}`,
+      label: props.entry.title,
+      paneId: "sidebar",
+      priority: 10,
+      clipRef: props.clipRef,
+      getFocusRef: () => primaryButtonRef,
+      onActivate: props.onPress,
+      onSecondary: props.onSecondary,
+      getYankText: () => props.entry.title,
+    },
+    props.rowRef,
+  );
+
   // Compact single-line row for Workspace Chats (fixed height so hover never shifts layout)
   if (props.entry.kind === "chat") {
     const chat = props.entry.chat;
     const emphasized = isRunning || isReady || props.selected;
     return (
       <View
-        ref={props.rowRef}
+        ref={bindHintRowRef()}
         class={`group relative h-[30px] min-w-0 flex-row items-center gap-1.5 rounded-[9px] border px-2 ${
           props.cursor
             ? "border-[#4f7ce0] bg-[#162034]"
@@ -242,6 +263,7 @@ function SidebarConversationRow(props: {
         }`}
       >
         <Button
+          ref={(node) => { primaryButtonRef = node; }}
           accessibilityLabel={props.entry.title}
           selected={props.selected}
           onPress={props.onPress}
@@ -317,7 +339,7 @@ function SidebarConversationRow(props: {
 
   return (
     <View
-      ref={props.rowRef}
+      ref={bindHintRowRef()}
       class={`group min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 ${
         props.cursor
           ? "border-[#4f7ce0] bg-[#162034]"
@@ -328,6 +350,7 @@ function SidebarConversationRow(props: {
     >
       <View class="relative h-5 flex-row items-center gap-1.5">
         <Button
+          ref={(node) => { primaryButtonRef = node; }}
           accessibilityLabel={props.entry.title}
           selected={props.selected}
           onPress={props.onPress}
@@ -2418,6 +2441,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   let sidebarContainerRef: ViewRef | undefined;
+  let sidebarScrollClipRef: ViewRef | undefined;
   const sidebarRowRefs = new Map<string, ViewRef>();
   const artifactRowRefs = new Map<string, ViewRef>();
   const settingsNavRowRefs = new Map<string, ViewRef>();
@@ -2429,6 +2453,33 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     map.get(key)?.reveal({ vertical: "nearest", animated: false });
   };
 
+  // Cancel any active Flash hint snapshot whenever the user navigates (e.g. by pointer click)
+  // so stale badges from a previous task/conversation/surface can never fire.
+  let lastNavContextKey = "";
+  effect(() => {
+    const key = [
+      page(),
+      activeWorkspace()?.summary.workspaceId ?? "",
+      selectedEntry()?.id ?? "",
+      activeConversationId(),
+      tool() ?? "",
+      prSurface() ? "1" : "0",
+      selectedArtifactId() ?? "",
+      settingsSection(),
+      sidebarOpen() ? "1" : "0",
+      inspectorOpen() ? "1" : "0",
+      `${windowSize().width}x${windowSize().height}`,
+    ].join("|");
+    if (lastNavContextKey && lastNavContextKey !== key) {
+      untracked(() => {
+        if (navigationMode() === "hint") {
+          cancelHintSession();
+        }
+      });
+    }
+    lastNavContextKey = key;
+  });
+
   effect(() => {
     const dest = page();
     if (!sidebarOpen() || prSurface()) return;
@@ -2437,6 +2488,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         id: "settings-nav",
         isVisible: () => sidebarOpen() && (page() === "settings" || page() === "workspace-settings"),
         focusTarget: () => sidebarContainerRef,
+        clipTarget: () => sidebarScrollClipRef,
         move: (delta) => {
           const visible = filteredSettingsSections();
           if (!visible.length) return;
@@ -2477,6 +2529,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         id: "sidebar",
         isVisible: () => sidebarOpen() && !prSurface() && (page() === "threads" || page() === "artifacts" || page() === "repositories"),
         focusTarget: () => sidebarContainerRef,
+        clipTarget: () => sidebarScrollClipRef,
         move: (delta) => {
           if (page() === "artifacts") {
             const list = filteredSidebarArtifacts();
@@ -2971,6 +3024,39 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "chevron",
         neovimShortcut: "zc",
         run: () => { getActivePaneController()?.collapse?.(); },
+      },
+      {
+        id: "flash.jump",
+        title: "Flash Jump",
+        subtitle: "Jump to and activate any visible control",
+        category: "Navigation",
+        icon: "spark",
+        keywords: ["flash", "hint", "jump", "click"],
+        neovimShortcut: "f",
+        when: () => navigationPreset() === "neovim",
+        run: () => { void startHintSession("activate"); },
+      },
+      {
+        id: "flash.secondary",
+        title: "Flash Secondary / Focus",
+        subtitle: "Focus or run secondary action on a visible target",
+        category: "Navigation",
+        icon: "spark",
+        keywords: ["flash", "hint", "focus", "secondary"],
+        neovimShortcut: "F",
+        when: () => navigationPreset() === "neovim",
+        run: () => { void startHintSession("secondary"); },
+      },
+      {
+        id: "flash.yank",
+        title: "Flash Yank",
+        subtitle: "Copy a visible SHA, file path, URL, title, or code block",
+        category: "Navigation",
+        icon: "copy",
+        keywords: ["flash", "hint", "yank", "copy", "clipboard"],
+        neovimShortcut: "yf",
+        when: () => navigationPreset() === "neovim",
+        run: () => { void startHintSession("yank"); },
       },
       {
         id: "pane.expand",
@@ -3673,11 +3759,50 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const WorkspaceSidebarFooter = () => (
     <View class="shrink-0 border-t border-[#242428] bg-[#111115] px-2 py-1.5">
       <View class="flex-row items-center justify-around">
-        <IconButton label="Threads" icon="bubble" size={14} selected={page() === "threads"} onPress={() => navigate("threads")} />
-        <IconButton label="Workspace Repositories" icon="folder" size={14} selected={page() === "repositories"} onPress={() => navigate("repositories")} />
-        {activeWorkspace() && <IconButton label="Workspace Artifacts" icon="layers" size={14} selected={page() === "artifacts"} onPress={() => navigate("artifacts")} />}
-        {activeWorkspace() && <IconButton label="Pull Requests" icon="branch" size={14} selected={page() === "pull-requests"} onPress={() => navigate("pull-requests")} />}
-        <IconButton label="Workspace Settings" icon="settings" size={14} selected={page() === "workspace-settings"} onPress={() => navigate("workspace-settings")} />
+        <IconButton
+          buttonRef={hintRef({ id: "footer:threads", label: "Threads", onActivate: () => navigate("threads") })}
+          label="Threads"
+          icon="bubble"
+          size={14}
+          selected={page() === "threads"}
+          onPress={() => navigate("threads")}
+        />
+        <IconButton
+          buttonRef={hintRef({ id: "footer:repos", label: "Repositories", onActivate: () => navigate("repositories") })}
+          label="Workspace Repositories"
+          icon="folder"
+          size={14}
+          selected={page() === "repositories"}
+          onPress={() => navigate("repositories")}
+        />
+        {activeWorkspace() && (
+          <IconButton
+            buttonRef={hintRef({ id: "footer:artifacts", label: "Artifacts", onActivate: () => navigate("artifacts") })}
+            label="Workspace Artifacts"
+            icon="layers"
+            size={14}
+            selected={page() === "artifacts"}
+            onPress={() => navigate("artifacts")}
+          />
+        )}
+        {activeWorkspace() && (
+          <IconButton
+            buttonRef={hintRef({ id: "footer:prs", label: "Pull Requests", onActivate: () => navigate("pull-requests") })}
+            label="Pull Requests"
+            icon="branch"
+            size={14}
+            selected={page() === "pull-requests"}
+            onPress={() => navigate("pull-requests")}
+          />
+        )}
+        <IconButton
+          buttonRef={hintRef({ id: "footer:ws-settings", label: "Workspace Settings", onActivate: () => navigate("workspace-settings") })}
+          label="Workspace Settings"
+          icon="settings"
+          size={14}
+          selected={page() === "workspace-settings"}
+          onPress={() => navigate("workspace-settings")}
+        />
       </View>
     </View>
   );
@@ -3693,13 +3818,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         desktop={{ windowDrag: true }}
         style={{ height: titleBar().height || 34, paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
       >
-        {usesSidebar() && <IconButton
-          label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
-          icon="panelLeft"
-          size={14}
-          class="h-6 w-6"
-          onPress={() => sidebarOverride.set(!sidebarOpen())}
-        />}
+        {usesSidebar() && (
+          <IconButton
+            buttonRef={hintRef({ id: "header:sidebar-toggle", label: "Toggle sidebar", onActivate: () => sidebarOverride.set(!sidebarOpen()) })}
+            label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
+            icon="panelLeft"
+            size={14}
+            class="h-6 w-6"
+            onPress={() => sidebarOverride.set(!sidebarOpen())}
+          />
+        )}
         {windowSize().width >= 720 && (
           <View class="pointer-events-none absolute inset-0 items-center justify-center">
             <Text class="text-[12px] font-semibold text-[#aaaab4]">Devcroft Next</Text>
@@ -3714,6 +3842,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             })}
           />
           <Button
+            ref={hintRef({ id: "header:terminal", label: "Workspace Terminal", onActivate: () => toggleHeaderDialog("terminal") })}
             accessibilityLabel="Open terminal"
             accessibilityHint={keymap.label(terminalShortcut)}
             class={`${toolbarButtonClass} w-6 px-0`}
@@ -3723,6 +3852,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Icon name="terminal" size={13} />
           </Button>
           <Button
+            ref={hintRef({ id: "header:palette", label: "Command Palette", onActivate: () => toggleHeaderDialog("switcher") })}
             accessibilityLabel="Command Palette"
             selected={headerDialog() === "switcher"}
             onPress={() => toggleHeaderDialog("switcher")}
@@ -3847,27 +3977,37 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 })()}
               </View>}
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
+              <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
                 {() => {
                   if (page() === "settings" || page() === "workspace-settings") {
                     return filteredSettingsSections().map(({ id, subtitle, icon }) => {
                       const active = () => settingsSection() === id;
                       const cursor = () => isPaneFocused("settings-nav") && active();
                       return (
-                        <View ref={bindMapRef(settingsNavRowRefs, id)}>
-                          <Button
-                            accessibilityLabel={id}
-                            class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
-                            selected={active()}
-                            onPress={() => { settingsSection.set(id); sidebarOverride.set(false); }}
-                          >
-                            <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
-                              <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
-                            </View>
-                          </Button>
-                        </View>
+                        <Button
+                          ref={hintRef(
+                            {
+                              id: `settings-nav:${id}`,
+                              label: id,
+                              paneId: "settings-nav",
+                              priority: 10,
+                              clipRef: () => sidebarScrollClipRef,
+                              onActivate: () => { settingsSection.set(id); sidebarOverride.set(false); },
+                            },
+                            bindMapRef(settingsNavRowRefs, id),
+                          )}
+                          accessibilityLabel={id}
+                          class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
+                          selected={active()}
+                          onPress={() => { settingsSection.set(id); sidebarOverride.set(false); }}
+                        >
+                          <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
+                          <View class="min-w-0 flex-1 gap-0.5">
+                            <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
+                            <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
+                          </View>
+                        </Button>
                       );
                     });
                   }
@@ -3888,20 +4028,30 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           const selected = () => selectedArtifact()?.artifactId === artifact.artifactId;
                           const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
                           return (
-                            <View ref={bindMapRef(artifactRowRefs, artifact.artifactId)}>
-                              <Button
-                                accessibilityLabel={artifact.title}
-                                class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
-                                selected={selected()}
-                                onPress={() => { openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev); sidebarOverride.set(false); }}
-                              >
-                                <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
-                                <View class="min-w-0 flex-1 gap-0.5">
-                                  <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
-                                  <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
-                                </View>
-                              </Button>
-                            </View>
+                            <Button
+                              ref={hintRef(
+                                {
+                                  id: `sidebar-artifact:${artifact.artifactId}`,
+                                  label: artifact.title,
+                                  paneId: "sidebar",
+                                  priority: 10,
+                                  clipRef: () => sidebarScrollClipRef,
+                                  onActivate: () => { openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev); sidebarOverride.set(false); },
+                                  getYankText: () => artifact.artifactId,
+                                },
+                                bindMapRef(artifactRowRefs, artifact.artifactId),
+                              )}
+                              accessibilityLabel={artifact.title}
+                              class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                              selected={selected()}
+                              onPress={() => { openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev); sidebarOverride.set(false); }}
+                            >
+                              <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
+                                <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                              </View>
+                            </Button>
                           );
                         })}
                         {!entries.length && !artifactListError() && (
@@ -3922,6 +4072,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
                         ready={readySet.has(entry.id)}
                         rowRef={bindMapRef(sidebarRowRefs, entry.id)}
+                        clipRef={() => sidebarScrollClipRef}
                         onPress={() => chooseEntry(entry)}
                       />
                     ))
@@ -3932,6 +4083,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 }}
               </Scroll>
+              </View>
               {page() !== "settings" && <WorkspaceSidebarFooter />}
             </View>
           )}
@@ -4202,27 +4354,37 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 }
                 return (
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
+              <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
                 {() => {
                   if (page() === "settings" || page() === "workspace-settings") {
                     return filteredSettingsSections().map(({ id, subtitle, icon }) => {
                       const active = () => settingsSection() === id;
                       const cursor = () => isPaneFocused("settings-nav") && active();
                       return (
-                        <View ref={bindMapRef(settingsNavRowRefs, id)}>
-                          <Button
-                            accessibilityLabel={id}
-                            class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
-                            selected={active()}
-                            onPress={() => { settingsSection.set(id); if (!sidebarDocked()) sidebarOverride.set(false); }}
-                          >
-                            <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
-                              <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
-                            </View>
-                          </Button>
-                        </View>
+                        <Button
+                          ref={hintRef(
+                            {
+                              id: `settings-nav:${id}`,
+                              label: id,
+                              paneId: "settings-nav",
+                              priority: 10,
+                              clipRef: () => sidebarScrollClipRef,
+                              onActivate: () => { settingsSection.set(id); if (!sidebarDocked()) sidebarOverride.set(false); },
+                            },
+                            bindMapRef(settingsNavRowRefs, id),
+                          )}
+                          accessibilityLabel={id}
+                          class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
+                          selected={active()}
+                          onPress={() => { settingsSection.set(id); if (!sidebarDocked()) sidebarOverride.set(false); }}
+                        >
+                          <View class="pt-0.5"><Icon name={icon} size={13} color={active() ? "#7aa2f7" : "#7c7c8a"} /></View>
+                          <View class="min-w-0 flex-1 gap-0.5">
+                            <Text class={`text-[12px] font-semibold ${active() ? "text-[#f0f0f5]" : "text-[#c8c8d2]"}`}>{id}</Text>
+                            <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
+                          </View>
+                        </Button>
                       );
                     });
                   }
@@ -4243,20 +4405,30 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           const selected = () => selectedArtifact()?.artifactId === artifact.artifactId;
                           const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
                           return (
-                            <View ref={bindMapRef(artifactRowRefs, artifact.artifactId)}>
-                              <Button
-                                accessibilityLabel={artifact.title}
-                                class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
-                                selected={selected()}
-                                onPress={() => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev)}
-                              >
-                                <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
-                                <View class="min-w-0 flex-1 gap-0.5">
-                                  <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
-                                  <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
-                                </View>
-                              </Button>
-                            </View>
+                            <Button
+                              ref={hintRef(
+                                {
+                                  id: `sidebar-artifact:${artifact.artifactId}`,
+                                  label: artifact.title,
+                                  paneId: "sidebar",
+                                  priority: 10,
+                                  clipRef: () => sidebarScrollClipRef,
+                                  onActivate: () => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev),
+                                  getYankText: () => artifact.artifactId,
+                                },
+                                bindMapRef(artifactRowRefs, artifact.artifactId),
+                              )}
+                              accessibilityLabel={artifact.title}
+                              class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                              selected={selected()}
+                              onPress={() => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev)}
+                            >
+                              <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
+                                <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                              </View>
+                            </Button>
                           );
                         })}
                         {!entries.length && !artifactListError() && (
@@ -4280,7 +4452,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
                         ready={readySet.has(entry.id)}
                         rowRef={bindMapRef(sidebarRowRefs, entry.id)}
+                        clipRef={() => sidebarScrollClipRef}
                         onPress={() => chooseEntry(entry)}
+                        onSecondary={
+                          entry.kind === "task"
+                            ? () => {
+                                if (selectedEntry()?.id !== entry.id) chooseEntry(entry);
+                                tool.set("diff");
+                                setActivePane("center");
+                              }
+                            : () => openRenameChat(entry.chat)
+                        }
                         onRename={entry.kind === "chat" ? () => openRenameChat(entry.chat) : () => openRenameTask(entry.task)}
                         onArchive={entry.kind === "task" ? () => openTaskCleanup(entry.task, "archive") : undefined}
                         onDelete={
@@ -4304,6 +4486,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   );
                 }}
               </Scroll>
+              </View>
                 );
               }}
 
@@ -4582,6 +4765,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     </Button>
                   )}
                   <Button
+                    ref={hintRef({ id: "task-toolbar:review", label: "Start Review", paneId: "center", onActivate: () => startReviewDialog.set({}) })}
                     accessibilityLabel="Start Review"
                     onPress={() => startReviewDialog.set({})}
                     class={toolbarButtonClass}
@@ -4593,6 +4777,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     const selected = id === "terminal" ? taskTerminalOpen() : tool() === id;
                     return (
                       <Button
+                        ref={hintRef({ id: `task-toolbar:${id}`, label: title, paneId: "center", onActivate: () => selectTool(id) })}
                         accessibilityLabel={title}
                         selected={selected}
                         onPress={() => selectTool(id)}
@@ -4606,6 +4791,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     );
                   })}
                   <IconButton
+                    buttonRef={hintRef({
+                      id: "task-toolbar:inspector",
+                      label: "Toggle task inspector",
+                      onActivate: () => inspectorOverride.set(!inspectorOpen()),
+                    })}
                     label="Toggle task inspector"
                     icon="panelRight"
                     class="h-7 w-7"
@@ -4968,6 +5158,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         />
       )}
       <WhichKeyHud />
+      <HintOverlay />
 
       {() => {
         const mode = codeSearchMode();

@@ -1,6 +1,7 @@
 import { Scroll, View, batch, computed, effect, platform, signal, type ScrollRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
+import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { Text } from "./fontScale";
 import { Button, Editor, MenuButton, TextView, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
@@ -166,7 +167,16 @@ export function ArtifactView(props: {
       onFocusIn={() => setActivePane("center")}
     >
       <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] bg-[#111115] px-3 py-2">
-        <View class="min-w-0 flex-1 gap-0.5">
+        <View
+          ref={hintRef({
+            id: "artifact-viewer:header",
+            label: "Artifact",
+            paneId: "center",
+            priority: 9,
+            getYankText: () => currentBody()?.content || artifactId() || undefined,
+          })}
+          class="min-w-0 flex-1 gap-0.5"
+        >
           <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
           {metadata() && (
             <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
@@ -199,10 +209,20 @@ export function ArtifactView(props: {
         </MenuButton>
         {currentBody() && canPreview() && (
           <View class="flex-row items-center gap-1">
-            <Button class={controlClass} selected={!sourceVisible()} onPress={() => changeMode("preview")}>
+            <Button
+              ref={hintRef({ id: "artifact-viewer:preview", label: "Preview artifact", paneId: "center", onActivate: () => changeMode("preview") })}
+              class={controlClass}
+              selected={!sourceVisible()}
+              onPress={() => changeMode("preview")}
+            >
               <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
             </Button>
-            <Button class={controlClass} selected={sourceVisible()} onPress={() => changeMode("source")}>
+            <Button
+              ref={hintRef({ id: "artifact-viewer:source", label: "Source artifact", paneId: "center", onActivate: () => changeMode("source") })}
+              class={controlClass}
+              selected={sourceVisible()}
+              onPress={() => changeMode("source")}
+            >
               <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
             </Button>
           </View>
@@ -290,7 +310,10 @@ export function ArtifactView(props: {
         return (
           <Scroll
             ref={(node) => { bodyScroll = node; }}
-            onScroll={({ offset }) => { bodyScrollY = offset.y; }}
+            onScroll={({ offset }) => {
+              invalidateHintsOnScroll();
+              bodyScrollY = offset.y;
+            }}
             class="min-h-0 flex-1"
             contentClass="items-center px-5 py-6"
           >

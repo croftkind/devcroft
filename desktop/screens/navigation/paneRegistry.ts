@@ -17,6 +17,8 @@ export type PaneController = {
   isVisible?: () => boolean;
   /** Optional focusable container ViewRef to receive native focus on spatial navigation */
   focusTarget?: () => ViewRef | undefined;
+  /** Optional viewport clipping ViewRef for Flash hint visibility checks (separate from focusTarget) */
+  clipTarget?: () => ViewRef | undefined;
   focus?: () => void;
   move?: (delta: number) => void;
   top?: () => void;
@@ -29,6 +31,7 @@ export type PaneController = {
   primaryInput?: () => boolean | void;
   nextSemantic?: () => boolean | void;
   prevSemantic?: () => boolean | void;
+  canItemAction?: Record<string, () => boolean>;
   itemActions?: Record<string, () => boolean | void>;
 };
 
