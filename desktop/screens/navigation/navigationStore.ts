@@ -1,4 +1,4 @@
-import { Storage, batch, computed, keymap, signal, type InputRef, type ViewRef } from "nsh";
+import { Storage, batch, computed, keymap, signal, type InputRef, type KeyEvent, type ViewRef } from "nsh";
 import type { GhosttyTerminalRef } from "devcroft-next/native";
 
 export type KeybindingPreset = "default" | "neovim";
@@ -86,26 +86,201 @@ const TERMINAL_ESCAPE_STORAGE_KEY = "devcroft.nav.terminalEscape";
 const MAX_JUMPLIST_ENTRIES = 100;
 export const WHICH_KEY_DELAY_MS = 200;
 
-const RESERVED_MAC_CHORDS = new Set([
+const RESERVED_OS_CHORDS = new Set([
   "mod+q",
-  "cmd+q",
   "mod+h",
-  "cmd+h",
   "mod+m",
-  "cmd+m",
+  "alt+mod+h",
   "ctrl+mod+f",
-  "ctrl+cmd+f",
   "ctrl+q",
   "alt+f4",
   "f11",
 ]);
 
+const MODIFIER_ALIAS: Record<string, "ctrl" | "alt" | "mod" | "shift"> = {
+  ctrl: "ctrl",
+  control: "ctrl",
+  alt: "alt",
+  opt: "alt",
+  option: "alt",
+  mod: "mod",
+  cmd: "mod",
+  command: "mod",
+  cmdorctrl: "mod",
+  meta: "mod",
+  super: "mod",
+  win: "mod",
+  shift: "shift",
+};
+
+const MODIFIER_ORDER: Record<"ctrl" | "alt" | "mod" | "shift", number> = {
+  ctrl: 0,
+  alt: 1,
+  mod: 2,
+  shift: 3,
+};
+
+function canonicalChordKey(normalized: string): string {
+  const parts = normalized.split("+").filter(Boolean);
+  if (parts.length <= 1) return normalized;
+  const base = parts[parts.length - 1];
+  const mods = new Set<"ctrl" | "alt" | "mod" | "shift">();
+  for (let i = 0; i < parts.length - 1; i++) {
+    const mapped = MODIFIER_ALIAS[parts[i]];
+    if (!mapped) return normalized;
+    mods.add(mapped);
+  }
+  const sorted = [...mods].sort((a, b) => MODIFIER_ORDER[a] - MODIFIER_ORDER[b]);
+  return `${sorted.join("+")}+${base}`;
+}
+
 const CONFLICTING_LEADER_KEYS = new Set([
-  "a", "d", "e", "f", "g", "h", "i", "j", "k", "l", "n", "o", "r", "t", "w", "x", "y", "z",
-  "shift+g", "shift+t",
+  "a", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "n", "o", "r", "t", "v", "w", "x", "y", "z",
+  "shift+f", "shift+g", "shift+t", "shift+v", "shift+/",
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
   "/", "shift+;", "[", "]", "escape", "backspace", "enter",
 ]);
+
+// Canonical global application & Neovim chords that must not be shadowed by a custom Leader key.
+const ACTIVE_APP_SHORTCUTS = new Set([
+  "mod+k",
+  "mod+shift+p",
+  "mod+/",
+  "mod+p",
+  "mod+shift+f",
+  "mod+f",
+  "mod+`",
+  "mod+shift+`",
+  "mod+[",
+  "mod+]",
+  "mod+shift+a",
+  "alt+mod+left",
+  "alt+mod+right",
+  "mod+b",
+  "alt+mod+b",
+  "mod+,",
+  "mod+n",
+  "mod+shift+n",
+  "mod+shift+d",
+  "mod+shift+e",
+  "mod+1",
+  "mod+2",
+  "mod+3",
+  "mod+4",
+  "mod+5",
+  "mod+6",
+  "mod+7",
+  "mod+8",
+  "mod+9",
+  "mod+=",
+  "mod+-",
+  "mod+0",
+  "ctrl+o",
+  "ctrl+i",
+  "ctrl+6",
+  "ctrl+h",
+  "ctrl+j",
+  "ctrl+k",
+  "ctrl+l",
+  "ctrl+d",
+  "ctrl+u",
+  "ctrl+f",
+  "ctrl+b",
+  "ctrl+r",
+  "ctrl+\\",
+]);
+
+const MODIFIER_ONLY_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "OS",
+  "Super",
+  "AltGraph",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Dead",
+  "Unidentified",
+  "",
+]);
+
+const NAMED_KEY_MAP: Record<string, string> = {
+  " ": "space",
+  Spacebar: "space",
+  Escape: "escape",
+  Enter: "enter",
+  Return: "enter",
+  Tab: "tab",
+  Backspace: "backspace",
+  Delete: "delete",
+  Insert: "insert",
+  Home: "home",
+  End: "end",
+  PageUp: "pageup",
+  PageDown: "pagedown",
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+};
+
+const SHIFTED_SYMBOL_TO_BASE: Record<string, string> = {
+  "!": "1",
+  "@": "2",
+  "#": "3",
+  "$": "4",
+  "%": "5",
+  "^": "6",
+  "&": "7",
+  "*": "8",
+  "(": "9",
+  ")": "0",
+  "_": "-",
+  "+": "=",
+  "{": "[",
+  "}": "]",
+  "|": "\\",
+  ":": ";",
+  "\"": "'",
+  "<": ",",
+  ">": ".",
+  "?": "/",
+  "~": "`",
+};
+
+/**
+ * Converts a live NSH `KeyEvent` into a canonical keystroke string (e.g. `"mod+escape"`,
+ * `"ctrl+space"`, `","`, `"f11"`), or returns `null` for modifier-only / unidentified events.
+ */
+export function keyEventToKeystroke(event: Pick<KeyEvent, "key" | "modifiers">): string | null {
+  const rawKey = event.key ?? "";
+  if (MODIFIER_ONLY_KEYS.has(rawKey)) return null;
+
+  let base = NAMED_KEY_MAP[rawKey];
+  let impliedShift = false;
+  if (!base) {
+    if (/^F(?:[1-9]|1\d|2[0-4])$/i.test(rawKey)) {
+      base = rawKey.toLowerCase();
+    } else if (SHIFTED_SYMBOL_TO_BASE[rawKey]) {
+      base = SHIFTED_SYMBOL_TO_BASE[rawKey];
+      impliedShift = true;
+    } else if (rawKey.length === 1) {
+      base = rawKey.toLowerCase();
+    } else {
+      return null;
+    }
+  }
+
+  const mods: string[] = [];
+  if (event.modifiers.platform) mods.push("mod");
+  if (event.modifiers.control) mods.push("ctrl");
+  if (event.modifiers.alt) mods.push("alt");
+  if (event.modifiers.shift || impliedShift) mods.push("shift");
+
+  return mods.length ? `${mods.join("+")}+${base}` : base;
+}
 
 export function normalizeKeystroke(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, "");
@@ -116,7 +291,7 @@ export function validateKeystroke(raw: string): { valid: true; normalized: strin
   if (!normalized) {
     return { valid: false, error: "Keystroke cannot be empty." };
   }
-  if (RESERVED_MAC_CHORDS.has(normalized)) {
+  if (RESERVED_OS_CHORDS.has(canonicalChordKey(normalized))) {
     return { valid: false, error: "This shortcut is reserved by the operating system." };
   }
   try {
@@ -127,13 +302,34 @@ export function validateKeystroke(raw: string): { valid: true; normalized: strin
   }
 }
 
+export function validateTerminalEscapeKey(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
+  const base = validateKeystroke(raw);
+  if (!base.valid) return base;
+  const hasModifier = /(?:^|\+)(?:mod|cmd|command|meta|super|win|ctrl|control|alt|opt|option)\+/.test(base.normalized);
+  const isFunctionKey = /^f(?:[1-9]|1\d|2[0-4])$/.test(base.normalized);
+  if (!hasModifier && !isFunctionKey) {
+    return {
+      valid: false,
+      error: `Terminal escape "${raw}" must include a modifier (e.g. "mod+escape", "ctrl+escape", "alt+escape") or a function key so typing and bare Esc still reach the terminal.`,
+    };
+  }
+  return base;
+}
+
 export function validateLeaderKey(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
   const base = validateKeystroke(raw);
   if (!base.valid) return base;
-  if (CONFLICTING_LEADER_KEYS.has(base.normalized)) {
+  const canonical = canonicalChordKey(base.normalized);
+  if (CONFLICTING_LEADER_KEYS.has(canonical)) {
     return {
       valid: false,
       error: `Key "${raw}" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".`,
+    };
+  }
+  if (ACTIVE_APP_SHORTCUTS.has(canonical)) {
+    return {
+      valid: false,
+      error: `Key "${raw}" conflicts with an active application shortcut. Try "space", ",", ";", "\\", or a chord like "ctrl+space".`,
     };
   }
   return base;
@@ -148,13 +344,15 @@ export function formatLeaderBadge(key: string): string {
   }
 }
 
+const NAMED_KEY_RE = /^(?:space|enter|escape|tab|backspace|delete|insert|up|down|left|right|home|end|pageup|pagedown|plus|minus|equal|f(?:[1-9]|1\d|2[0-4]))$/i;
+
 export function formatShortcutHint(shortcut: string | undefined, leader = DEFAULT_LEADER_KEY): string {
   if (!shortcut) return "";
   if (shortcut.includes("<Space>")) {
     const badge = formatLeaderBadge(leader);
     return shortcut.replaceAll("<Space>", badge);
   }
-  if (shortcut.includes(" ") || shortcut.startsWith("]") || shortcut.startsWith("[") || shortcut === ":" || shortcut === "/") {
+  if (!shortcut.includes("+") && !NAMED_KEY_RE.test(shortcut)) {
     return shortcut;
   }
   try {
@@ -179,6 +377,12 @@ const _whichKeyPrefix = signal<string>("");
 const _whichKeyItems = signal<WhichKeyItem[]>([]);
 const _jumplist = signal<JumplistState>({ entries: [], index: -1, lastLocation: null });
 const _terminalEscapePending = signal<boolean>(false);
+const _recordingShortcut = signal<boolean>(false);
+
+export const isRecordingShortcut = () => _recordingShortcut();
+export function setRecordingShortcut(recording: boolean): void {
+  _recordingShortcut.set(recording);
+}
 
 export type ActiveVimEditor = {
   kind: "code" | "rich";
@@ -478,7 +682,7 @@ export function hydrateNavigationPreferences(): Promise<void> {
         if (res.valid) _leaderKey.set(res.normalized);
       }
       if (rawEscape) {
-        const res = validateKeystroke(rawEscape);
+        const res = validateTerminalEscapeKey(rawEscape);
         if (res.valid) _terminalEscapeKey.set(res.normalized);
       }
     });
@@ -532,7 +736,7 @@ export function setLeaderKey(raw: string): { ok: true; key: string } | { ok: fal
 }
 
 export function setTerminalEscapeKey(raw: string): { ok: true; key: string } | { ok: false; error: string } {
-  const res = validateKeystroke(raw);
+  const res = validateTerminalEscapeKey(raw);
   if (!res.valid) return { ok: false, error: res.error };
   _terminalEscapeKey.set(res.normalized);
   void Storage.setItem(TERMINAL_ESCAPE_STORAGE_KEY, res.normalized).catch(() => {});

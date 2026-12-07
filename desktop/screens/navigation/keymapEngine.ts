@@ -15,6 +15,7 @@ import {
   formatLeaderBadge,
   getFocusedTerminalRef,
   getFocusedVimEditor,
+  isRecordingShortcut,
   leaderKey,
   navigationMode,
   navigationPreset,
@@ -285,88 +286,102 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   const { registry, isModalOpen, activeHeaderDialog, onCloseHeaderDialog } = options;
   const prefixStack = signal<PrefixStackEntry[]>([]);
 
-  const isGlobalBlocked = () => isModalOpen() || Boolean(activeHeaderDialog());
+  const isGlobalBlocked = () => isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
 
   const runIfUnblocked = (actionId: string) => {
     if (isGlobalBlocked()) return;
     registry.run(actionId);
   };
 
-  // 1. Always-active desktop chords (both Default and Neovim presets)
-  const unbindGlobal = keymap.bind(
-    {
-      "mod+k": () => {
-        if (isModalOpen()) return;
-        const dialog = activeHeaderDialog();
-        if (dialog === "switcher") {
-          onCloseHeaderDialog("switcher");
-          return;
-        }
-        if (dialog) return;
-        registry.run("palette.open");
-      },
-      "mod+shift+p": () => {
-        if (isModalOpen()) return;
-        const dialog = activeHeaderDialog();
-        if (dialog && dialog !== "switcher") return;
-        registry.run("palette.commands");
-      },
-      "mod+p": () => runIfUnblocked("search.quickOpen"),
-      "mod+shift+f": () => runIfUnblocked("search.code"),
-      "mod+f": () => runIfUnblocked("search.filterPane"),
-      "mod+`": () => {
-        if (isModalOpen()) return;
-        const dialog = activeHeaderDialog();
-        if (dialog === "terminal") {
-          onCloseHeaderDialog("terminal");
-          return;
-        }
-        if (dialog) return;
-        if (!registry.run("task.terminal")) {
+  // 1. Always-active desktop chords (both Default and Neovim presets), paused while recording a shortcut
+  effect(() => {
+    if (isRecordingShortcut()) return;
+    return keymap.bind(
+      {
+        "mod+k": () => {
+          if (isModalOpen()) return;
+          const dialog = activeHeaderDialog();
+          if (dialog === "switcher") {
+            onCloseHeaderDialog("switcher");
+            return;
+          }
+          if (dialog) return;
+          registry.run("palette.open");
+        },
+        "mod+shift+p": () => {
+          if (isModalOpen()) return;
+          const dialog = activeHeaderDialog();
+          if (dialog && dialog !== "switcher") return;
+          registry.run("palette.commands");
+        },
+        "mod+/": () => {
+          if (isModalOpen()) return;
+          const dialog = activeHeaderDialog();
+          if (dialog === "keybindingsHelp") {
+            onCloseHeaderDialog("keybindingsHelp");
+            return;
+          }
+          if (dialog) return;
+          registry.run("help.keybindings");
+        },
+        "mod+p": () => runIfUnblocked("search.quickOpen"),
+        "mod+shift+f": () => runIfUnblocked("search.code"),
+        "mod+f": () => runIfUnblocked("search.filterPane"),
+        "mod+`": () => {
+          if (isModalOpen()) return;
+          const dialog = activeHeaderDialog();
+          if (dialog === "terminal") {
+            onCloseHeaderDialog("terminal");
+            return;
+          }
+          if (dialog) return;
+          if (!registry.run("task.terminal")) {
+            registry.run("workspace.terminal");
+          }
+        },
+        "mod+shift+`": () => {
+          if (isModalOpen()) return;
+          const dialog = activeHeaderDialog();
+          if (dialog === "terminal") {
+            onCloseHeaderDialog("terminal");
+            return;
+          }
+          if (dialog) return;
           registry.run("workspace.terminal");
-        }
+        },
+        "mod+[": () => runIfUnblocked("nav.back"),
+        "mod+]": () => runIfUnblocked("nav.forward"),
+        "mod+shift+a": () => runIfUnblocked("attention.next"),
+        "mod+alt+left": () => { if (!isGlobalBlocked()) cyclePaneFocus(-1); },
+        "mod+alt+right": () => { if (!isGlobalBlocked()) cyclePaneFocus(1); },
+        "mod+b": () => runIfUnblocked("view.toggleSidebar"),
+        "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
+        "mod+,": () => runIfUnblocked("nav.settings"),
+        "mod+n": () => runIfUnblocked("create.task"),
+        "mod+shift+n": () => runIfUnblocked("create.chat"),
+        "mod+shift+d": () => runIfUnblocked("task.diff"),
+        "mod+shift+e": () => runIfUnblocked("task.editor"),
+        "mod+1": () => runIfUnblocked("task.thread.1"),
+        "mod+2": () => runIfUnblocked("task.thread.2"),
+        "mod+3": () => runIfUnblocked("task.thread.3"),
+        "mod+4": () => runIfUnblocked("task.thread.4"),
+        "mod+5": () => runIfUnblocked("task.thread.5"),
+        "mod+6": () => runIfUnblocked("task.thread.6"),
+        "mod+7": () => runIfUnblocked("task.thread.7"),
+        "mod+8": () => runIfUnblocked("task.thread.8"),
+        "mod+9": () => runIfUnblocked("task.thread.9"),
+        "mod+=": () => registry.run("view.fontZoomIn"),
+        "mod+-": () => registry.run("view.fontZoomOut"),
+        "mod+0": () => registry.run("view.fontZoomReset"),
       },
-      "mod+shift+`": () => {
-        if (isModalOpen()) return;
-        const dialog = activeHeaderDialog();
-        if (dialog === "terminal") {
-          onCloseHeaderDialog("terminal");
-          return;
-        }
-        if (dialog) return;
-        registry.run("workspace.terminal");
-      },
-      "mod+[": () => runIfUnblocked("nav.back"),
-      "mod+]": () => runIfUnblocked("nav.forward"),
-      "mod+shift+a": () => runIfUnblocked("attention.next"),
-      "mod+alt+left": () => { if (!isGlobalBlocked()) cyclePaneFocus(-1); },
-      "mod+alt+right": () => { if (!isGlobalBlocked()) cyclePaneFocus(1); },
-      "mod+b": () => runIfUnblocked("view.toggleSidebar"),
-      "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
-      "mod+,": () => runIfUnblocked("nav.settings"),
-      "mod+n": () => runIfUnblocked("create.task"),
-      "mod+shift+n": () => runIfUnblocked("create.chat"),
-      "mod+shift+d": () => runIfUnblocked("task.diff"),
-      "mod+shift+e": () => runIfUnblocked("task.editor"),
-      "mod+1": () => runIfUnblocked("task.thread.1"),
-      "mod+2": () => runIfUnblocked("task.thread.2"),
-      "mod+3": () => runIfUnblocked("task.thread.3"),
-      "mod+4": () => runIfUnblocked("task.thread.4"),
-      "mod+5": () => runIfUnblocked("task.thread.5"),
-      "mod+6": () => runIfUnblocked("task.thread.6"),
-      "mod+7": () => runIfUnblocked("task.thread.7"),
-      "mod+8": () => runIfUnblocked("task.thread.8"),
-      "mod+9": () => runIfUnblocked("task.thread.9"),
-      "mod+=": () => registry.run("view.fontZoomIn"),
-      "mod+-": () => registry.run("view.fontZoomOut"),
-      "mod+0": () => registry.run("view.fontZoomReset"),
-    },
-    { when: "always" },
-  );
+      { when: "always" },
+    );
+  });
 
-  // 2. Escape closes active header dialog (switcher / terminal / inbox),
+  // 2. Escape closes active header dialog (switcher / terminal / inbox / keybindingsHelp),
   //    except while TERMINAL mode is active inside WorkspaceTerminal so Esc passes raw to PTY.
   effect(() => {
+    if (isRecordingShortcut()) return;
     const dialog = activeHeaderDialog();
     if (!dialog) return;
     if (dialog === "terminal" && navigationMode() === "terminal") return;
@@ -387,7 +402,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     const leader = leaderKey();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog());
+    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
     if (preset !== "neovim" || mode !== "normal" || blocked) return;
 
     const openPrefix = (prefixLabel: string, nodes: KeyTreeNode[]) => {
@@ -416,6 +431,10 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       "shift+;": () => {
         clearPendingKeys();
         registry.run("palette.commands");
+      },
+      "shift+/": () => {
+        clearPendingKeys();
+        registry.run("help.keybindings");
       },
       "/": () => {
         clearPendingKeys();
@@ -572,7 +591,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog());
+    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
     if (preset !== "neovim" || mode !== "insert" || blocked) return;
 
     return keymap.bind(
@@ -594,7 +613,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     const leader = leaderKey();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog());
+    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
     const isEditorMode =
       mode === "editor_normal" || mode === "editor_visual" || mode === "editor_visual_line";
     if (preset !== "neovim" || !isEditorMode || blocked) return;
@@ -739,19 +758,21 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       "shift+-", "shift+=", "shift+[", "shift+]", "shift+\\", "shift+'", "shift+,", "shift+.", "shift+/", "shift+`",
     ];
     for (const k of editorKeys) {
-      if (k === leader && mode === "editor_normal") {
-        bindings[k] = () => {
-          if (vimEditor.isAwaitingChar?.()) {
-            vimEditor.handleKey?.(k);
-          } else {
-            openLeader();
-          }
-        };
-      } else {
-        bindings[k] = () => {
-          vimEditor.handleKey?.(k);
-        };
-      }
+      bindings[k] = () => {
+        vimEditor.handleKey?.(k);
+      };
+    }
+
+    // Bind the configured Leader chord independently of `editorKeys` so modifier leaders
+    // (e.g. `ctrl+space`) open LEADER mode cleanly from E-NORMAL in both <Editor> and <RichEditor>.
+    if (mode === "editor_normal" && leader) {
+      bindings[leader] = () => {
+        if (vimEditor.isAwaitingChar?.()) {
+          vimEditor.handleKey?.(leader);
+        } else {
+          openLeader();
+        }
+      };
     }
 
     return keymap.bind(bindings, { when: "always", repeat: true, overFocused: true });
@@ -818,7 +839,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     const stack = prefixStack();
-    if (preset !== "neovim" || mode !== "leader" || !stack.length) return;
+    if (preset !== "neovim" || mode !== "leader" || !stack.length || isRecordingShortcut()) return;
 
     const top = stack[stack.length - 1];
     const nodeByKey = new Map<string, KeyTreeNode>();
@@ -912,7 +933,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     if (preset !== "neovim" || mode !== "hint") return;
-    if (isModalOpen() || Boolean(activeHeaderDialog())) {
+    if (isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut()) {
       cancelHintSession();
       return;
     }
@@ -933,7 +954,6 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   });
 
   return () => {
-    unbindGlobal();
     prefixStack.set([]);
     exitLeaderMode();
     cancelHintSession();

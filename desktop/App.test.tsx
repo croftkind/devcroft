@@ -14,7 +14,13 @@ import {
 } from "./screens/navigation/vimEditor";
 import { createDiffVisualController, extractDiffSideLines } from "./screens/navigation/vimDiff";
 import { collectRichTextblocks } from "./screens/navigation/vimRichEditor";
-import { navigationMode, setNavigationPreset } from "./screens/navigation/navigationStore";
+import {
+  keyEventToKeystroke,
+  navigationMode,
+  setNavigationPreset,
+  validateLeaderKey,
+  validateTerminalEscapeKey,
+} from "./screens/navigation/navigationStore";
 import type { DiffLineRange, DiffViewRef } from "nsh/base";
 import type {
   ArtifactBodyDto,
@@ -8596,4 +8602,188 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     const after = app.layout("label:File diff src/hunks.rs");
     return Boolean(after && outerBefore && after.y < outerBefore.y);
   });
+});
+
+test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leader rendering, and Settings shortcut recorder rejecting OS-reserved chords", async () => {
+  // 1. Unit checks: keyEventToKeystroke & shortcut validators (OS-reserved + conflict checks).
+  const noMods = { control: false, alt: false, shift: false, platform: false, altGraph: false };
+  expect(keyEventToKeystroke({ key: "Shift", modifiers: { ...noMods, shift: true } })).toBeNull();
+  expect(keyEventToKeystroke({ key: "Meta", modifiers: { ...noMods, platform: true } })).toBeNull();
+  expect(keyEventToKeystroke({ key: "Escape", modifiers: { ...noMods, platform: true } })).toBe("mod+escape");
+  expect(keyEventToKeystroke({ key: " ", modifiers: { ...noMods, control: true } })).toBe("ctrl+space");
+  expect(keyEventToKeystroke({ key: ",", modifiers: noMods })).toBe(",");
+  expect(keyEventToKeystroke({ key: "?", modifiers: { ...noMods, shift: true } })).toBe("shift+/");
+  expect(keyEventToKeystroke({ key: "F11", modifiers: noMods })).toBe("f11");
+
+  for (const reserved of ["mod+q", "mod+h", "mod+m", "ctrl+mod+f", "ctrl+q", "alt+f4", "f11"]) {
+    expect(validateTerminalEscapeKey(reserved).valid).toBe(false);
+    expect(validateLeaderKey(reserved).valid).toBe(false);
+  }
+  expect(validateTerminalEscapeKey("escape").valid).toBe(false);
+  expect(validateTerminalEscapeKey("a").valid).toBe(false);
+  expect(validateTerminalEscapeKey("ctrl+escape").valid).toBe(true);
+  expect(validateTerminalEscapeKey("alt+escape").valid).toBe(true);
+  expect(validateLeaderKey("j").valid).toBe(false);
+  expect(validateLeaderKey("v").valid).toBe(false);
+  for (const appChord of ["mod+/", "cmd+/", "mod+k", "mod+shift+p", "ctrl+o", "ctrl+h"]) {
+    expect(validateLeaderKey(appChord).valid).toBe(false);
+  }
+  expect(validateLeaderKey(",").valid).toBe(true);
+  expect(validateLeaderKey("ctrl+space").valid).toBe(true);
+
+  // 2. Live integration test starting in Default preset.
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "default"]]);
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // In Default preset: '?' must NOT open help modal (zero modal interception); Cmd+/ opens it.
+  await app.keyboard.press("shift+/");
+  expect(app.shows("label:Keyboard Shortcuts Help")).toBe(false);
+
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Keyboard Shortcuts Help");
+  await app.waitFor("Default Preset");
+  expect(app.shows("NEOVIM PANE & LIST MOTIONS")).toBe(false);
+
+  // Filter shortcuts inside the cheat sheet modal.
+  await app.type("label:Filter keyboard shortcuts", "Workspace Terminal");
+  await app.waitFor("Toggle Workspace Terminal");
+  expect(app.shows("Jump Back")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Keyboard Shortcuts Help"));
+
+  // Open Settings -> Keybindings via Cmd+/ -> Customize…
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Open Keybindings Settings");
+  await app.press("label:Open Keybindings Settings");
+  await app.waitFor("label:Keybinding preset: Neovim");
+  await app.press("label:Keybinding preset: Neovim");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Record a custom Leader key (',') via the live Shortcut Recorder widget.
+  await app.press("label:Record leader key");
+  await app.waitFor("label:Recording leader key");
+  await app.keyboard.press(",");
+  await app.waitFor("Active leader: , (,)");
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
+
+  // Recording a conflicting leader key ('j') must show an alert and keep ','.
+  await app.press("label:Record leader key");
+  await app.waitFor("label:Recording leader key");
+  await app.keyboard.press("j");
+  await app.waitFor(
+    'Key "j" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".',
+  );
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
+
+  // Recording an active application shortcut ('mod+/') as Leader must be rejected and preserve ','.
+  await app.press("label:Record leader key");
+  await app.waitFor("label:Recording leader key");
+  await app.keyboard.press("mod+/");
+  await app.waitFor(
+    'Key "mod+/" conflicts with an active application shortcut. Try "space", ",", ";", "\\", or a chord like "ctrl+space".',
+  );
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
+
+  // Recording cancelled with Escape keeps previous state cleanly.
+  await app.press("label:Record leader key");
+  await app.waitFor("label:Recording leader key");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Recording leader key"));
+
+  // Record a custom Terminal Escape shortcut ('ctrl+escape') via the live Shortcut Recorder widget.
+  await app.press("label:Record terminal escape shortcut");
+  await app.waitFor("label:Recording terminal escape shortcut");
+  await app.keyboard.press("ctrl+escape");
+  await app.waitUntil(() => storageMap.get("devcroft.nav.terminalEscape") === "ctrl+escape");
+
+  // Recording an OS-reserved chord ('f11') must be rejected and preserve 'ctrl+escape'.
+  await app.press("label:Record terminal escape shortcut");
+  await app.waitFor("label:Recording terminal escape shortcut");
+  await app.keyboard.press("f11");
+  await app.waitFor("This shortcut is reserved by the operating system.");
+  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  // Recording a bare unmodified key ('a') for Terminal Escape must be rejected and preserve 'ctrl+escape'.
+  await app.press("label:Record terminal escape shortcut");
+  await app.waitFor("label:Recording terminal escape shortcut");
+  await app.keyboard.press("a");
+  await app.waitFor(
+    'Terminal escape "a" must include a modifier (e.g. "mod+escape", "ctrl+escape", "alt+escape") or a function key so typing and bare Esc still reach the terminal.',
+  );
+  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  // Use the newly recorded ',' leader to navigate back to Threads (',gt') and open cheat sheet via '?'!
+  await app.keyboard.press(",");
+  await app.keyboard.press("g");
+  await app.keyboard.press("t");
+  await app.waitFor("Add rate limiting");
+
+  await app.keyboard.press("shift+/");
+  await app.waitFor("label:Keyboard Shortcuts Help");
+  await app.waitFor("Neovim Preset");
+  await app.waitFor("NEOVIM PANE & LIST MOTIONS");
+  await app.waitFor("FLASH SPATIAL HINTS");
+  await app.waitFor("EDITOR, DIFF & WIKI VIM");
+  // Dynamic leader ',' and dynamic terminal escape '⌃⎋' are reflected live in the cheat sheet,
+  // and case-sensitive Vim shortcuts ('f' vs 'F') remain distinct.
+  await app.waitFor(",,");
+  await app.waitFor("⌃⎋");
+  await app.waitFor("f");
+  await app.waitFor("F");
+  await app.waitFor("Word & line motions (<Editor>)");
+  await app.waitFor("Wiki <RichEditor> Vim");
+  await app.waitFor("h / j / k / l · w / b · 0 / ^ / $ · gg / G · ⌃D / ⌃U");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Keyboard Shortcuts Help"));
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Confirm Cmd+/ still opens Keyboard Shortcuts Help (never shadowed by a rejected Leader).
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Keyboard Shortcuts Help");
+  await app.press("label:Open Keybindings Settings");
+  await app.waitFor("label:Record leader key");
+
+  // Record a modifier Leader ('ctrl+space') and verify it opens LEADER inside Task Editor E-NORMAL!
+  await app.press("label:Record leader key");
+  await app.waitFor("label:Recording leader key");
+  await app.keyboard.press("ctrl+space");
+  await app.waitUntil(() => storageMap.get("devcroft.nav.leaderKey") === "ctrl+space");
+
+  await app.keyboard.press("ctrl+space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("t");
+  await app.waitFor("Add rate limiting");
+
+  await app.keyboard.press("ctrl+space");
+  await app.keyboard.press("e");
+  await app.waitFor("label:Editor explorer");
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("label:Code editor: limiter.rs");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  await app.keyboard.press("ctrl+space");
+  await app.waitFor("label:Navigation mode: LEADER");
+  await app.keyboard.press("ctrl+space");
+  await app.waitFor("label:Search Command Palette");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 });

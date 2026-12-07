@@ -1,4 +1,4 @@
-import { View, effect, keymap, signal } from "nsh";
+import { View, cleanup, effect, keymap, signal, type KeyEvent, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { Input, Text } from "../fontScale";
 import {
@@ -8,10 +8,12 @@ import {
   TERMINAL_ESCAPE_PRESETS,
   formatLeaderBadge,
   formatShortcutHint,
+  keyEventToKeystroke,
   leaderKey,
   navigationPreset,
   setLeaderKey,
   setNavigationPreset,
+  setRecordingShortcut,
   setTerminalEscapeKey,
   terminalEscapeKey,
   type KeybindingPreset,
@@ -32,14 +34,14 @@ const PRESET_CARDS: {
     title: "Default",
     tagline: "Non-modal desktop shortcuts",
     description:
-      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar) with zero modal chrome.",
+      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Help) with zero modal chrome.",
   },
   {
     id: "neovim",
     title: "Neovim",
     tagline: "Modal NORMAL / LEADER navigation",
     description:
-      "NORMAL mode outside inputs, <Space> leader with delayed which-key HUD, : command mode, Ctrl-o/Ctrl-i/Ctrl-6 jumplist, and Vim editor motions.",
+      "NORMAL mode outside inputs, <Space> leader with delayed which-key HUD, : command mode, Ctrl-o/Ctrl-i/Ctrl-6 jumplist, Flash hints, and Vim editor motions.",
   },
 ];
 
@@ -50,17 +52,20 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
     return [
       { action: "Command Palette", binding: `${leaderBadge}${leaderBadge} · ${keymap.label("mod+k")}` },
       { action: "Command Mode (>)", binding: `: · ${leaderBadge}:` },
+      { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label("mod+/")}` },
       { action: "Quick Open / Search", binding: `${leaderBadge}ff · ${leaderBadge}/` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Go to Surface", binding: `${leaderBadge}g → t/r/a/p/w/g/o/,` },
       { action: "Task Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t` },
       { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}wi · ${leaderBadge}wz` },
+      { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];
   }
   return [
     { action: "Command Palette", binding: keymap.label("mod+k") },
     { action: "Command Mode (>)", binding: keymap.label("mod+shift+p") },
+    { action: "Keyboard Shortcuts Help", binding: keymap.label("mod+/") },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
@@ -70,11 +75,168 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
   ];
 }
 
+const RECORDER_BASE_KEYS = [
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "space", "escape", "enter", "tab", "backspace",
+  ",", ".", "/", ";", "'", "[", "]", "\\", "`", "-", "=",
+  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+] as const;
+
+const RECORDER_MOD_PREFIXES = [
+  "ctrl+",
+  "alt+",
+  "mod+",
+  "shift+",
+  "mod+shift+",
+  "ctrl+shift+",
+  "alt+shift+",
+  "ctrl+mod+",
+  "mod+alt+",
+] as const;
+
+const PLATFORM_UNBINDABLE_KEYS = new Set([
+  "mod+q",
+  "mod+h",
+  "mod+m",
+  "ctrl+mod+f",
+  "mod+alt+h",
+]);
+
+const RECORDER_KEYMAP_KEYS: readonly string[] = (() => {
+  const keys: string[] = [...RECORDER_BASE_KEYS];
+  for (const prefix of RECORDER_MOD_PREFIXES) {
+    for (const base of RECORDER_BASE_KEYS) {
+      const chord = `${prefix}${base}`;
+      if (!PLATFORM_UNBINDABLE_KEYS.has(chord)) {
+        keys.push(chord);
+      }
+    }
+  }
+  return keys;
+})();
+
+function bindRecorderKeys(onChord: (chord: string) => void): () => void {
+  const buildMap = (exclude: Set<string>) => {
+    const bindings: Record<string, (e: { keystroke: string }) => void> = {};
+    for (const key of RECORDER_KEYMAP_KEYS) {
+      if (exclude.has(key)) continue;
+      bindings[key] = (e) => onChord(e.keystroke);
+    }
+    return bindings;
+  };
+  try {
+    return keymap.bind(buildMap(new Set()), { when: "always", overFocused: true });
+  } catch {
+    // Non-Apple platforms also reject ctrl+q, alt+f4, f11 at the native keymap layer.
+    return keymap.bind(
+      buildMap(new Set(["ctrl+q", "alt+f4", "f11"])),
+      { when: "always", overFocused: true },
+    );
+  }
+}
+
+function ShortcutRecorder(props: {
+  label: string;
+  captureLabel: string;
+  recording: () => boolean;
+  onStart: () => void;
+  onStop: () => void;
+  onRecord: (chord: string) => void;
+}) {
+  let captureRef: ViewRef | undefined;
+
+  const commitChord = (chord: string | null) => {
+    if (!props.recording() || !chord) return;
+    props.onStop();
+    if (chord === "escape") return;
+    props.onRecord(chord);
+  };
+
+  effect(() => {
+    if (!props.recording()) return;
+    queueMicrotask(() => {
+      try {
+        captureRef?.focus();
+      } catch {
+        // Ignore if unmounted
+      }
+    });
+    return bindRecorderKeys(commitChord);
+  });
+
+  const handleKeyDown = (event: KeyEvent) => {
+    if (!props.recording() || event.repeat) return;
+    commitChord(keyEventToKeystroke(event));
+  };
+
+  return () => {
+    if (!props.recording()) {
+      return (
+        <Button
+          accessibilityLabel={props.label}
+          onPress={props.onStart}
+          class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#324670] bg-[#142038] px-3 hover:bg-[#1a2b4d]"
+        >
+          <Text class="text-[11.5px] font-medium text-[#b8d2ff]">Record</Text>
+        </Button>
+      );
+    }
+
+    return (
+      <View class="flex-row items-center gap-1.5">
+        <View
+          ref={(node) => {
+            captureRef = node;
+            if (props.recording()) {
+              try {
+                node.focus();
+              } catch {
+                // Ignore if unmounted
+              }
+            }
+          }}
+          focusable
+          captureKeys="all"
+          accessibilityLabel={props.captureLabel}
+          onKeyDown={handleKeyDown}
+          onBlur={() => {
+            if (props.recording()) props.onStop();
+          }}
+          class="h-8 flex-row items-center justify-center rounded-lg border border-[#5f8df0] bg-[#162442] px-3"
+        >
+          <Text class="font-mono text-[11px] font-semibold text-[#cde0ff]">
+            Press shortcut… (Esc to cancel)
+          </Text>
+        </View>
+        <Button
+          accessibilityLabel={`Cancel ${props.label.toLowerCase()}`}
+          onPress={props.onStop}
+          class={secondaryBtnClass}
+        >
+          <Text class="text-[11.5px] font-medium text-[#c4c4d0]">Cancel</Text>
+        </Button>
+      </View>
+    );
+  };
+}
+
 export function KeybindingsSettings() {
   const leaderDraft = signal(leaderKey());
   const leaderError = signal("");
   const escapeDraft = signal(terminalEscapeKey());
   const escapeError = signal("");
+  const recordingTarget = signal<"leader" | "escape" | null>(null);
+
+  effect(() => {
+    setRecordingShortcut(recordingTarget() !== null);
+  });
+
+  cleanup(() => {
+    recordingTarget.set(null);
+    setRecordingShortcut(false);
+  });
 
   effect(() => {
     leaderDraft.set(leaderKey());
@@ -154,14 +316,29 @@ export function KeybindingsSettings() {
               {navigationPreset() === "default" ? " Switch to the Neovim preset above to activate." : ""}
             </Text>
           </View>
-          <Button
-            accessibilityLabel="Reset leader key"
-            disabled={leaderKey() === DEFAULT_LEADER_KEY}
-            onPress={() => applyLeader(DEFAULT_LEADER_KEY)}
-            class={secondaryBtnClass}
-          >
-            <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
-          </Button>
+          <View class="flex-row items-center gap-1.5">
+            <ShortcutRecorder
+              label="Record leader key"
+              captureLabel="Recording leader key"
+              recording={() => recordingTarget() === "leader"}
+              onStart={() => {
+                leaderError.set("");
+                recordingTarget.set("leader");
+              }}
+              onStop={() => {
+                if (recordingTarget() === "leader") recordingTarget.set(null);
+              }}
+              onRecord={applyLeader}
+            />
+            <Button
+              accessibilityLabel="Reset leader key"
+              disabled={leaderKey() === DEFAULT_LEADER_KEY}
+              onPress={() => applyLeader(DEFAULT_LEADER_KEY)}
+              class={secondaryBtnClass}
+            >
+              <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
+            </Button>
+          </View>
         </View>
 
         <View class="flex-row flex-wrap gap-2">
@@ -224,14 +401,29 @@ export function KeybindingsSettings() {
               Fast single-chord escape out of TERMINAL mode back to NORMAL mode. Authentic Neovim Ctrl+\ Ctrl+n always stays enabled alongside this shortcut.
             </Text>
           </View>
-          <Button
-            accessibilityLabel="Reset terminal escape shortcut"
-            disabled={terminalEscapeKey() === DEFAULT_TERMINAL_ESCAPE_KEY}
-            onPress={() => applyTerminalEscape(DEFAULT_TERMINAL_ESCAPE_KEY)}
-            class={secondaryBtnClass}
-          >
-            <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
-          </Button>
+          <View class="flex-row items-center gap-1.5">
+            <ShortcutRecorder
+              label="Record terminal escape shortcut"
+              captureLabel="Recording terminal escape shortcut"
+              recording={() => recordingTarget() === "escape"}
+              onStart={() => {
+                escapeError.set("");
+                recordingTarget.set("escape");
+              }}
+              onStop={() => {
+                if (recordingTarget() === "escape") recordingTarget.set(null);
+              }}
+              onRecord={applyTerminalEscape}
+            />
+            <Button
+              accessibilityLabel="Reset terminal escape shortcut"
+              disabled={terminalEscapeKey() === DEFAULT_TERMINAL_ESCAPE_KEY}
+              onPress={() => applyTerminalEscape(DEFAULT_TERMINAL_ESCAPE_KEY)}
+              class={secondaryBtnClass}
+            >
+              <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
+            </Button>
+          </View>
         </View>
 
         <View class="flex-row flex-wrap gap-2">
@@ -292,7 +484,7 @@ export function KeybindingsSettings() {
             Active Preset Reference ({navigationPreset() === "neovim" ? "Neovim" : "Default"})
           </Text>
           <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-            Core navigation shortcuts currently active across workspaces.
+            Core navigation shortcuts currently active across workspaces. Press {navigationPreset() === "neovim" ? `? or ${keymap.label("mod+/")}` : keymap.label("mod+/")} anywhere for the full searchable cheat sheet.
           </Text>
         </View>
 

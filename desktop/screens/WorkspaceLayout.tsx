@@ -89,6 +89,7 @@ import {
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./navigation/CommandPalette";
 import { HintOverlay } from "./navigation/HintOverlay";
+import { KeybindingsHelpModal } from "./navigation/KeybindingsHelpModal";
 import { cancelHintSession, hintRef, invalidateHintsOnScroll, startHintSession } from "./navigation/hintRegistry";
 import { ModeStatusPill } from "./navigation/ModeStatusPill";
 import { WhichKeyHud } from "./navigation/WhichKeyHud";
@@ -151,7 +152,7 @@ const globalDestinations = [
 
 type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
 
-type HeaderDialog = "terminal" | "switcher" | "inbox";
+type HeaderDialog = "terminal" | "switcher" | "inbox" | "keybindingsHelp";
 const timelinePageSize = 100;
 
 function mergeTimeline(older: ConversationSnapshotDto, newer: ConversationSnapshotDto): ConversationSnapshotDto {
@@ -3194,6 +3195,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         }),
       },
       {
+        id: "help.keybindings",
+        title: "Keyboard Shortcuts",
+        subtitle: "Show cheat sheet for the active keybinding preset",
+        category: "App",
+        icon: "command",
+        keywords: ["help", "shortcuts", "keybindings", "cheat", "vim", "neovim"],
+        defaultShortcut: "mod+/",
+        neovimShortcut: "?",
+        run: () => toggleHeaderDialog("keybindingsHelp"),
+      },
+      {
         id: "nav.workspaceSettings",
         title: "Open Workspace Settings",
         category: "Workspace",
@@ -3524,7 +3536,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return groups;
   };
 
-  const headerDialogBlur = () => headerDialog() === "terminal" || headerDialog() === "switcher" ? "blur(3px)" : undefined;
+  const headerDialogBlur = () =>
+    headerDialog() === "terminal" || headerDialog() === "switcher" || headerDialog() === "keybindingsHelp"
+      ? "blur(3px)"
+      : undefined;
 
   const ConversationSurface = (props: {
     workspaceId: string;
@@ -5202,6 +5217,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           onOpenWiki={openWikiEntry}
           onOpenPullRequest={(wsId, prId) => { void openPullRequest(wsId, prId); }}
           onClose={() => closeHeaderDialog("switcher")}
+        />
+      )}
+      {() => headerDialog() === "keybindingsHelp" && (
+        <KeybindingsHelpModal
+          registry={actionRegistry}
+          onOpenSettings={() => {
+            closeHeaderDialog("keybindingsHelp");
+            batch(() => {
+              settingsSection.set("Keybindings");
+              navigate("settings");
+            });
+          }}
+          onClose={() => closeHeaderDialog("keybindingsHelp")}
         />
       )}
       <WhichKeyHud />
