@@ -57,10 +57,12 @@ import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, workspaceSurfaceC
 
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
 import { ProviderUsageSettings } from "./ProviderUsageSettings";
+import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 
 export const globalSettingsSectionMeta = [
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
   { id: "Appearance", subtitle: "App font size & text scaling", icon: "sliders" },
+  { id: "Keybindings", subtitle: "Default & Neovim presets, leader & escape keys", icon: "command" },
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
   { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
 ] as const;
@@ -1046,6 +1048,8 @@ export function SettingsView(props: {
               )}
             </View>
           </View>
+        ) : props.section === "Keybindings" ? (
+          <KeybindingsSettings />
         ) : props.section === "Provider Usage" ? (
           <ProviderUsageSettings profiles={props.profiles} />
         ) : props.section === "Profiles & Providers" ? (

@@ -87,7 +87,20 @@ import {
   type TurnExecutionOptions,
 } from "./workspaceModels";
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
-import { quickSwitcherShortcut, WorkspaceQuickSwitcher, type SwitcherGroup } from "./WorkspaceQuickSwitcher";
+import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./navigation/CommandPalette";
+import { ModeStatusPill } from "./navigation/ModeStatusPill";
+import { WhichKeyHud } from "./navigation/WhichKeyHud";
+import { createActionRegistry } from "./navigation/actionRegistry";
+import { mountKeymapEngine } from "./navigation/keymapEngine";
+import {
+  beginJumpRestore,
+  jumpAlternate,
+  jumpBack,
+  jumpForward,
+  navigationPreset,
+  pushJumpLocation,
+  type JumplistLocation,
+} from "./navigation/navigationStore";
 import {
   CodeSearchDialog,
   codeSearchShortcut,
@@ -414,7 +427,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   let generalChatTargetNonce = 0;
   const prTarget = signal<PullRequestTarget>();
   let prTargetNonce = 0;
+  const activePrId = signal("");
   const wikiTarget = signal<WikiTarget>();
+  const activeWikiSlug = signal("");
   const wikiPasting = signal(false);
   const wikiMounted = computed(() => page() === "wiki" || wikiPasting());
   const wikiDrafts = new Map<string, WikiPageDraft>();
@@ -512,6 +527,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const query = signal("");
   const sidebarTab = signal<"all" | "tasks" | "chats">("all");
   const headerDialog = signal<HeaderDialog | undefined>();
+  const paletteInitialQuery = signal("");
   const codeSearchMode = signal<CodeSearchMode | null>(null);
   const artifactWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId ?? "");
   const workspaceArtifacts = computed(() => {
@@ -1252,7 +1268,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     void subscribeWorkspaceEvents(ws.summary.workspaceId, 0);
   };
 
+  let activeJumpOpenWorkspace = false;
   const openWorkspace = async (workspaceId: string, loaded?: WorkspaceDto) => {
+    if (!activeJumpOpenWorkspace) jumpRestoreGen += 1;
     clearReconnectTimer();
     closeSubscription(workspaceSub);
     workspaceSub = null;
@@ -2154,7 +2172,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     || !!cleanupDialog()
     || !!renameDialog();
   const toggleHeaderDialog = (next: HeaderDialog) => {
-    if (!modalOpen()) headerDialog.set(headerDialog() === next ? undefined : next);
+    if (!modalOpen()) {
+      if (next === "switcher" && headerDialog() !== "switcher") {
+        paletteInitialQuery.set("");
+      }
+      headerDialog.set(headerDialog() === next ? undefined : next);
+    }
+  };
+  const openCommandPalette = (initial = "") => {
+    if (modalOpen()) return;
+    paletteInitialQuery.set(initial);
+    headerDialog.set("switcher");
   };
   const closeHeaderDialog = (dialog: HeaderDialog) => {
     if (headerDialog() === dialog) headerDialog.set(undefined);
@@ -2167,26 +2195,632 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     input?.focus();
   };
 
-  cleanup(keymap.bind({
-    "mod+k": () => { if (!modalOpen() && !headerDialog()) focusSearch(); },
-    "mod+n": () => { if (!modalOpen() && !headerDialog() && activeWorkspace()) createChatOpen.set(true); },
-    "mod+=": () => stepAppFontScale(0.1),
-    "mod+-": () => stepAppFontScale(-0.1),
-    "mod+0": () => resetAppFontScale(),
-    [terminalShortcut]: () => toggleHeaderDialog("terminal"),
-    [quickSwitcherShortcut]: () => toggleHeaderDialog("switcher"),
-    [quickOpenShortcut]: () => {
-      if (!modalOpen() && activeWorkspace()) codeSearchMode.set("quick-open");
-    },
-    [codeSearchShortcut]: () => {
-      if (!modalOpen() && activeWorkspace()) codeSearchMode.set("search");
-    },
-  }, { when: "always" }));
+  let zenSavedLayout: { sidebar: boolean | undefined; inspector: boolean | undefined } | null = null;
+  const toggleZenMode = () => batch(() => {
+    if (!sidebarOpen() && !inspectorOpen() && zenSavedLayout) {
+      sidebarOverride.set(zenSavedLayout.sidebar);
+      inspectorOverride.set(zenSavedLayout.inspector);
+      zenSavedLayout = null;
+    } else {
+      zenSavedLayout = { sidebar: sidebarOverride(), inspector: inspectorOverride() };
+      sidebarOverride.set(false);
+      inspectorOverride.set(false);
+    }
+  });
+
+  const orderedTaskThreadIds = (): string[] => {
+    const t = activeTask();
+    if (!isTaskSelected() || !t) return [];
+    return [
+      t.mainConversationId,
+      ...t.childConversations.map((c) => c.conversationId),
+      ...t.reviewConversations.map((r) => r.conversationId),
+    ];
+  };
+
+  const selectTaskThreadByIndex = (oneBasedIndex: number) => {
+    const ids = orderedTaskThreadIds();
+    const target = ids[oneBasedIndex - 1];
+    if (target) selectTaskConversation(target);
+  };
+
+  const stepTaskThread = (delta: number) => {
+    const ids = orderedTaskThreadIds();
+    if (ids.length < 2) return;
+    const currentId = activeTaskThreadId() || ids[0];
+    const idx = Math.max(0, ids.indexOf(currentId));
+    const next = ids[(idx + delta + ids.length) % ids.length];
+    if (next) selectTaskConversation(next);
+  };
+
+  // --- Global Jumplist tracking & restoration ---
+  const currentJumpLocation = computed<JumplistLocation | null>(() => {
+    if (connecting() || !hostReady()) return null;
+    const dest = page();
+    const ws = activeWorkspace();
+    const wsId = ws?.summary.workspaceId ?? "";
+
+    if (dest === "threads") {
+      if (!wsId) return null;
+      const entryId = selectedEntry()?.id ?? "";
+      const currentTask = activeTask();
+      const isTask = entryId.startsWith("task:");
+      const convId = isTask
+        ? (activeTaskThreadId() || (currentTask && `task:${currentTask.summary.taskId}` === entryId ? currentTask.mainConversationId : ""))
+        : "";
+      const activeTool = tool();
+      const repoId = activeTool ? toolInitialRepoId() : undefined;
+      const diffMode = activeTool === "diff" ? diffInitialMode() : undefined;
+      const diffAttemptId = activeTool === "diff" ? diffInitialAttemptId() : undefined;
+      return {
+        key: `threads:${wsId}:${entryId}:${convId}:${activeTool ?? ""}:${repoId ?? ""}:${diffMode ?? ""}:${diffAttemptId ?? ""}`,
+        label: currentTask?.summary.title || ws?.summary.name || "Threads",
+        workspaceId: wsId,
+        page: dest,
+        entryId,
+        conversationId: convId || undefined,
+        tool: activeTool,
+        toolRepoId: repoId,
+        diffMode,
+        diffAttemptId,
+      };
+    }
+
+    if (dest === "pull-requests") {
+      const prId = activePrId() || prTarget()?.pullRequestId || "";
+      return {
+        key: `pr:${wsId}:${prId}`,
+        label: prId ? `Pull Request ${prId}` : "Pull Requests",
+        workspaceId: wsId || undefined,
+        page: dest,
+        pullRequestId: prId || undefined,
+      };
+    }
+
+    if (dest === "artifacts") {
+      const art = selectedArtifact();
+      return {
+        key: `artifact:${wsId}:${art?.artifactId ?? ""}:${art?.rev ?? ""}`,
+        label: art?.artifactId ? `Artifact ${art.artifactId}` : "Artifacts",
+        workspaceId: wsId || undefined,
+        page: dest,
+        artifactId: art?.artifactId,
+        artifactRev: art?.rev,
+      };
+    }
+
+    if (dest === "wiki") {
+      const slug = activeWikiSlug() || wikiTarget()?.slug || "";
+      return {
+        key: `wiki:${slug}`,
+        label: slug ? `Wiki: ${slug}` : "Wiki",
+        page: dest,
+        wikiSlug: slug || undefined,
+      };
+    }
+
+    if (dest === "settings" || dest === "workspace-settings") {
+      const section = settingsSection();
+      return {
+        key: `${dest}:${wsId}:${section}`,
+        label: `Settings · ${section}`,
+        workspaceId: dest === "workspace-settings" ? (wsId || undefined) : undefined,
+        page: dest,
+        settingsSection: section,
+      };
+    }
+
+    return {
+      key: `${dest}:${wsId}`,
+      label: dest,
+      workspaceId: wsId || undefined,
+      page: dest,
+    };
+  });
 
   effect(() => {
-    const dialog = headerDialog();
-    if (dialog) return keymap.bind("escape", () => closeHeaderDialog(dialog), { when: "always", overFocused: true });
+    const loc = currentJumpLocation();
+    if (!loc) return;
+    pushJumpLocation(loc, {
+      replaceIfSamePrefix: (current) => (
+        current.page === "threads"
+        && loc.page === "threads"
+        && current.workspaceId === loc.workspaceId
+        && current.entryId === loc.entryId
+        && current.tool === loc.tool
+        && current.diffMode === loc.diffMode
+        && current.diffAttemptId === loc.diffAttemptId
+        && !current.conversationId
+        && Boolean(loc.conversationId)
+      ),
+    });
   });
+
+  let jumpRestoreGen = 0;
+  const restoreJumpLocation = async (loc: JumplistLocation | null) => {
+    if (!loc) return;
+    const myGen = ++jumpRestoreGen;
+    const release = beginJumpRestore();
+    try {
+      if (loc.workspaceId && loc.workspaceId !== activeWorkspaceIdRef) {
+        const targetWs = await WorkspaceHost.get(loc.workspaceId).catch(() => null);
+        if (disposed || myGen !== jumpRestoreGen) return;
+        if (targetWs) {
+          activeJumpOpenWorkspace = true;
+          try {
+            await openWorkspace(loc.workspaceId, targetWs);
+          } finally {
+            activeJumpOpenWorkspace = false;
+          }
+        }
+      }
+      if (disposed || myGen !== jumpRestoreGen) return;
+      batch(() => {
+        headerDialog.set(undefined);
+        const targetPage = loc.page as Page;
+        if (targetPage === "threads") {
+          if (loc.entryId) {
+            selectedEntryId.set(loc.entryId);
+          }
+          activeTaskThreadId.set(loc.conversationId ?? "");
+          tool.set(loc.tool);
+          toolInitialRepoId.set(loc.toolRepoId);
+          diffInitialMode.set(loc.diffMode as DiffModeOption["id"] | undefined);
+          diffInitialAttemptId.set(loc.diffAttemptId);
+          page.set("threads");
+        } else if (targetPage === "pull-requests") {
+          const prId = loc.pullRequestId ?? "";
+          prTarget.set({ pullRequestId: prId, nonce: ++prTargetNonce });
+          activePrId.set(prId);
+          page.set("pull-requests");
+        } else if (targetPage === "artifacts") {
+          if (loc.artifactId) {
+            selectedArtifact.set({ artifactId: loc.artifactId, rev: loc.artifactRev ?? 1 });
+          } else {
+            selectedArtifact.set(null);
+            artifactOrigin.set(null);
+            artifactOriginError.set(false);
+            loadedArtifactMetadata.set(null);
+          }
+          page.set("artifacts");
+        } else if (targetPage === "wiki") {
+          const slug = loc.wikiSlug ?? "";
+          wikiTarget.set({ slug });
+          activeWikiSlug.set(slug);
+          page.set("wiki");
+        } else if (targetPage === "settings" || targetPage === "workspace-settings") {
+          if (loc.settingsSection) {
+            settingsSection.set(loc.settingsSection as SettingsSectionId);
+          }
+          page.set(targetPage);
+        } else {
+          tool.set(undefined);
+          toolInitialRepoId.set(undefined);
+          diffInitialMode.set(undefined);
+          diffInitialAttemptId.set(undefined);
+          page.set(targetPage);
+        }
+      });
+      if (myGen === jumpRestoreGen && loc.page === "threads" && loc.conversationId && activeWorkspaceIdRef) {
+        const currentTask = activeTask();
+        if (currentTask && `task:${currentTask.summary.taskId}` === loc.entryId) {
+          void loadConversationSnapshot(activeWorkspaceIdRef, loc.conversationId);
+        }
+      }
+    } finally {
+      release();
+    }
+  };
+
+  // --- Central Action Registry & Keymap Engine ---
+  const actionRegistry = createActionRegistry();
+  cleanup(
+    actionRegistry.registerMany([
+      {
+        id: "palette.open",
+        title: "Open Command Palette",
+        subtitle: "Jump to workspaces, threads, PRs, wiki, or commands",
+        category: "Search",
+        icon: "command",
+        keywords: ["switcher", "finder", "jump"],
+        defaultShortcut: commandPaletteShortcut,
+        neovimShortcut: "<Space><Space>",
+        run: () => toggleHeaderDialog("switcher"),
+      },
+      {
+        id: "palette.commands",
+        title: "Open Command Mode",
+        subtitle: "Run any registered command (>)",
+        category: "Search",
+        icon: "command",
+        keywords: ["commands", "palette", "action"],
+        defaultShortcut: "mod+shift+p",
+        neovimShortcut: ":",
+        run: () => openCommandPalette("> "),
+      },
+      {
+        id: "palette.threads",
+        title: "Switch Thread or Task",
+        subtitle: "Filter tasks and threads (@)",
+        category: "Navigation",
+        icon: "bubble",
+        neovimShortcut: "<Space>fb",
+        run: () => openCommandPalette("@ "),
+      },
+      {
+        id: "palette.prs",
+        title: "Switch Pull Request",
+        subtitle: "Filter workspace pull requests (#)",
+        category: "Navigation",
+        icon: "branch",
+        neovimShortcut: "<Space>fp",
+        when: () => Boolean(activeWorkspace()),
+        run: () => openCommandPalette("# "),
+      },
+      {
+        id: "palette.wiki",
+        title: "Search Wiki Pages",
+        subtitle: "Search Wiki FTS5 index (/)",
+        category: "Search",
+        icon: "book",
+        neovimShortcut: "<Space>fw",
+        run: () => openCommandPalette("/ "),
+      },
+      {
+        id: "search.quickOpen",
+        title: "Quick Open File",
+        subtitle: "Jump to a file in the active workspace or task",
+        category: "Search",
+        icon: "file",
+        defaultShortcut: quickOpenShortcut,
+        neovimShortcut: "<Space>ff",
+        when: () => Boolean(activeWorkspace()),
+        run: () => codeSearchMode.set("quick-open"),
+      },
+      {
+        id: "search.code",
+        title: "Search in Files",
+        subtitle: "Full-text code search across workspace repos",
+        category: "Search",
+        icon: "search",
+        defaultShortcut: codeSearchShortcut,
+        neovimShortcut: "<Space>/",
+        when: () => Boolean(activeWorkspace()),
+        run: () => codeSearchMode.set("search"),
+      },
+      {
+        id: "search.filterPane",
+        title: "Filter in Active Pane",
+        subtitle: "Focus sidebar search filter",
+        category: "Search",
+        icon: "search",
+        defaultShortcut: "mod+f",
+        neovimShortcut: "/",
+        when: () => usesSidebar() && page() !== "pull-requests",
+        run: () => focusSearch(),
+      },
+      {
+        id: "nav.back",
+        title: "Jump Back",
+        subtitle: "Previous location in global jumplist",
+        category: "Navigation",
+        icon: "arrowLeft",
+        defaultShortcut: "mod+[",
+        neovimShortcut: "ctrl+o",
+        run: () => { void restoreJumpLocation(jumpBack()); },
+      },
+      {
+        id: "nav.forward",
+        title: "Jump Forward",
+        subtitle: "Next location in global jumplist",
+        category: "Navigation",
+        icon: "right",
+        defaultShortcut: "mod+]",
+        neovimShortcut: "ctrl+i",
+        run: () => { void restoreJumpLocation(jumpForward()); },
+      },
+      {
+        id: "nav.alternate",
+        title: "Jump to Alternate Location",
+        subtitle: "Toggle between current and previous location",
+        category: "Navigation",
+        icon: "refresh",
+        neovimShortcut: "ctrl+6",
+        run: () => { void restoreJumpLocation(jumpAlternate()); },
+      },
+      {
+        id: "nav.threads",
+        title: "Go to Workspaces & Threads",
+        category: "Surface",
+        icon: "grid",
+        neovimShortcut: "<Space>gt",
+        run: () => navigate("threads"),
+      },
+      {
+        id: "nav.repositories",
+        title: "Go to Workspace Repositories",
+        category: "Surface",
+        icon: "folder",
+        neovimShortcut: "<Space>gr",
+        when: () => Boolean(activeWorkspace()),
+        run: () => navigate("repositories"),
+      },
+      {
+        id: "nav.artifacts",
+        title: "Go to Workspace Artifacts",
+        category: "Surface",
+        icon: "layers",
+        neovimShortcut: "<Space>ga",
+        when: () => Boolean(activeWorkspace()),
+        run: () => navigate("artifacts"),
+      },
+      {
+        id: "nav.pullRequests",
+        title: "Go to Pull Requests",
+        category: "Surface",
+        icon: "branch",
+        neovimShortcut: "<Space>gp",
+        when: () => Boolean(activeWorkspace()),
+        run: () => navigate("pull-requests"),
+      },
+      {
+        id: "nav.wiki",
+        title: "Go to Wiki",
+        category: "Surface",
+        icon: "book",
+        neovimShortcut: "<Space>gw",
+        run: () => navigate("wiki"),
+      },
+      {
+        id: "nav.generalChats",
+        title: "Go to General Chats",
+        category: "Surface",
+        icon: "chat",
+        neovimShortcut: "<Space>gg",
+        run: () => navigate("general-chats"),
+      },
+      {
+        id: "nav.tools",
+        title: "Go to Tools",
+        category: "Surface",
+        icon: "tool",
+        neovimShortcut: "<Space>go",
+        run: () => navigate("tools"),
+      },
+      {
+        id: "nav.settings",
+        title: "Open Settings",
+        category: "App",
+        icon: "settings",
+        defaultShortcut: "mod+,",
+        neovimShortcut: "<Space>g,",
+        run: () => navigate("settings"),
+      },
+      {
+        id: "nav.settings.keybindings",
+        title: "Open Keybindings Settings",
+        subtitle: "Switch between Default and Neovim presets",
+        category: "App",
+        icon: "command",
+        keywords: ["neovim", "vim", "preset", "leader", "shortcuts"],
+        run: () => batch(() => {
+          settingsSection.set("Keybindings");
+          navigate("settings");
+        }),
+      },
+      {
+        id: "nav.workspaceSettings",
+        title: "Open Workspace Settings",
+        category: "Workspace",
+        icon: "settings",
+        neovimShortcut: "<Space>gW",
+        when: () => Boolean(activeWorkspace()),
+        run: () => navigate("workspace-settings"),
+      },
+      {
+        id: "nav.inbox",
+        title: "Toggle Inbox",
+        category: "Navigation",
+        icon: "inbox",
+        neovimShortcut: "<Space>i",
+        when: () => Boolean(connection()),
+        run: () => toggleHeaderDialog("inbox"),
+      },
+      {
+        id: "task.diff",
+        title: "Toggle Task Diff View",
+        subtitle: "Against base · Uncommitted · Checkpoints",
+        category: "Task",
+        icon: "code",
+        defaultShortcut: "mod+shift+d",
+        neovimShortcut: "<Space>d",
+        when: () => isTaskSelected() && Boolean(activeTask()),
+        run: () => selectTool("diff"),
+      },
+      {
+        id: "task.editor",
+        title: "Toggle Task Editor",
+        subtitle: "Edit task checkout files",
+        category: "Task",
+        icon: "file",
+        defaultShortcut: "mod+shift+e",
+        neovimShortcut: "<Space>e",
+        when: () => isTaskSelected() && Boolean(activeTask()),
+        run: () => selectTool("editor"),
+      },
+      {
+        id: "task.terminal",
+        title: "Toggle Task Terminal",
+        subtitle: "Scoped to task checkouts",
+        category: "Task",
+        icon: "terminal",
+        defaultShortcut: terminalShortcut,
+        neovimShortcut: "<Space>t",
+        when: () => isTaskSelected() && Boolean(activeTask()),
+        run: () => taskTerminalOpen.update((v) => !v),
+      },
+      {
+        id: "workspace.terminal",
+        title: "Toggle Workspace Terminal",
+        subtitle: "Persistent PTY at workspace/repos",
+        category: "Workspace",
+        icon: "terminal",
+        defaultShortcut: "mod+shift+`",
+        neovimShortcut: "<Space>T",
+        when: () => Boolean(activeWorkspace()),
+        run: () => toggleHeaderDialog("terminal"),
+      },
+      {
+        id: "task.thread.next",
+        title: "Next Task Thread",
+        category: "Thread",
+        icon: "bubble",
+        neovimShortcut: "]t",
+        when: () => orderedTaskThreadIds().length > 1,
+        run: () => stepTaskThread(1),
+      },
+      {
+        id: "task.thread.prev",
+        title: "Previous Task Thread",
+        category: "Thread",
+        icon: "bubble",
+        neovimShortcut: "[t",
+        when: () => orderedTaskThreadIds().length > 1,
+        run: () => stepTaskThread(-1),
+      },
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => ({
+        id: `task.thread.${idx}`,
+        title: idx === 1 ? "Switch to Main Thread (1)" : `Switch to Task Thread ${idx}`,
+        category: "Thread" as const,
+        icon: "bubble" as const,
+        defaultShortcut: `mod+${idx}`,
+        neovimShortcut: `<Space>${idx}`,
+        when: () => orderedTaskThreadIds().length >= idx,
+        run: () => selectTaskThreadByIndex(idx),
+      })),
+      {
+        id: "create.task",
+        title: "New Task",
+        subtitle: "Create a scoped task with repo checkouts",
+        category: "Create",
+        icon: "plus",
+        defaultShortcut: "mod+n",
+        neovimShortcut: "<Space>nt",
+        when: () => Boolean(activeWorkspace()),
+        run: () => createTaskOpen.set(true),
+      },
+      {
+        id: "create.chat",
+        title: "New Workspace Chat",
+        subtitle: "Start an exploratory workspace chat",
+        category: "Create",
+        icon: "chat",
+        defaultShortcut: "mod+shift+n",
+        neovimShortcut: "<Space>nc",
+        when: () => Boolean(activeWorkspace()),
+        run: () => createChatOpen.set(true),
+      },
+      {
+        id: "create.childThread",
+        title: "New Child Thread",
+        subtitle: "Spawn interactive scoped child thread",
+        category: "Create",
+        icon: "chip",
+        neovimShortcut: "<Space>nh",
+        when: () => isTaskSelected() && Boolean(activeTask()),
+        run: () => createChildDialog.set({}),
+      },
+      {
+        id: "create.review",
+        title: "Start Independent Review",
+        subtitle: "Fresh-context disposable snapshot review",
+        category: "Create",
+        icon: "shield",
+        neovimShortcut: "<Space>nr",
+        when: () => isTaskSelected() && Boolean(activeTask()),
+        run: () => startReviewDialog.set({}),
+      },
+      {
+        id: "create.pr",
+        title: "Add Pull Request",
+        category: "Create",
+        icon: "branch",
+        neovimShortcut: "<Space>np",
+        when: () => Boolean(activeWorkspace()),
+        run: () => addPrOpen.set(true),
+      },
+      {
+        id: "create.workspace",
+        title: "New Workspace",
+        category: "Create",
+        icon: "grid",
+        neovimShortcut: "<Space>nW",
+        run: () => createWorkspaceOpen.set(true),
+      },
+      {
+        id: "view.toggleSidebar",
+        title: "Toggle Sidebar",
+        category: "View",
+        icon: "panelLeft",
+        defaultShortcut: "mod+b",
+        neovimShortcut: "<Space>wb",
+        when: () => usesSidebar(),
+        run: () => sidebarOverride.set(!sidebarOpen()),
+      },
+      {
+        id: "view.toggleInspector",
+        title: "Toggle Inspector",
+        category: "View",
+        icon: "panelRight",
+        defaultShortcut: "mod+alt+b",
+        neovimShortcut: "<Space>wi",
+        when: () => isTaskSelected() && !taskSurfaceOpen(),
+        run: () => inspectorOverride.set(!inspectorOpen()),
+      },
+      {
+        id: "view.toggleZen",
+        title: "Toggle Zen Mode",
+        subtitle: "Hide or restore sidebar and inspector",
+        category: "View",
+        icon: "sliders",
+        neovimShortcut: "<Space>wz",
+        run: () => toggleZenMode(),
+      },
+      {
+        id: "view.fontZoomIn",
+        title: "Increase Font Size",
+        category: "View",
+        icon: "sliders",
+        defaultShortcut: "mod+=",
+        run: () => stepAppFontScale(0.1),
+      },
+      {
+        id: "view.fontZoomOut",
+        title: "Decrease Font Size",
+        category: "View",
+        icon: "sliders",
+        defaultShortcut: "mod+-",
+        run: () => stepAppFontScale(-0.1),
+      },
+      {
+        id: "view.fontZoomReset",
+        title: "Reset Font Size",
+        category: "View",
+        icon: "sliders",
+        defaultShortcut: "mod+0",
+        run: () => resetAppFontScale(),
+      },
+    ]),
+  );
+
+  cleanup(
+    mountKeymapEngine({
+      registry: actionRegistry,
+      isModalOpen: modalOpen,
+      activeHeaderDialog: () => headerDialog(),
+      onCloseHeaderDialog: (dialog) => closeHeaderDialog(dialog as HeaderDialog),
+    }),
+  );
 
   effect(() => {
     if (!newMenuOpen()) return;
@@ -2197,11 +2831,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const openWikiEntry = (slug: string) => batch(() => {
     wikiTarget.set({ slug });
+    activeWikiSlug.set(slug);
     navigate("wiki");
   });
 
-  const switcherGroups = (): SwitcherGroup[] => {
-    const surfaces: SwitcherGroup["entries"] = [];
+  const paletteGroups = (): PaletteGroup[] => {
+    const surfaces: PaletteGroup["entries"] = [];
     const currentTask = activeTask();
     if (isTaskSelected() && currentTask) {
       surfaces.push(
@@ -2221,15 +2856,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         { id: "pull-requests", title: "Open Pull Requests", icon: "branch", open: () => navigate("pull-requests") },
       );
     }
-    const groups: SwitcherGroup[] = [
+    const groups: PaletteGroup[] = [
       {
         title: "Global",
+        kind: "destination",
         entries: globalDestinations.map(({ id, label, icon }) => ({
           id: `global:${id}`, title: `Open ${label}`, icon, open: () => navigate(id),
         })),
       },
       {
         title: "Switch Workspace",
+        kind: "destination",
         entries: workspaces().map((workspace) => ({
           id: `workspace:${workspace.workspaceId}`,
           title: workspace.name,
@@ -2241,10 +2878,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           },
         })),
       },
-      { title: "Surfaces", entries: surfaces },
+      { title: "Surfaces", kind: "destination", entries: surfaces },
     ];
     if (isTaskSelected() && currentTask) {
-      const threadEntries: SwitcherGroup["entries"] = [
+      const threadEntries: PaletteGroup["entries"] = [
         {
           id: `thread:${currentTask.mainConversationId}`,
           title: "Main Thread",
@@ -2270,10 +2907,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           };
         }),
       ];
-      groups.push({ title: "Task Threads & Reviews", entries: threadEntries });
+      groups.push({ title: "Task Threads & Reviews", kind: "thread", entries: threadEntries });
     }
     groups.push({
       title: "Workspace Conversations",
+      kind: "thread",
       entries: sidebarEntries().map((entry) => ({
         id: entry.id,
         title: entry.title,
@@ -2284,6 +2922,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     });
     groups.push({
       title: "Workspace Artifacts",
+      kind: "destination",
       entries: activeArtifacts().map((artifact) => ({
         id: `artifact:${artifact.artifactId}`,
         title: artifact.title,
@@ -2608,6 +3247,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         )}
         <View class="flex-1" />
         <View desktop={{ windowDrag: false }} class="shrink-0 flex-row items-center gap-1.5">
+          <ModeStatusPill
+            onPress={() => batch(() => {
+              settingsSection.set("Keybindings");
+              navigate("settings");
+            })}
+          />
           <Button
             accessibilityLabel="Open terminal"
             accessibilityHint={keymap.label(terminalShortcut)}
@@ -2618,13 +3263,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Icon name="terminal" size={13} />
           </Button>
           <Button
-            accessibilityLabel="Quick Switcher"
+            accessibilityLabel="Command Palette"
             selected={headerDialog() === "switcher"}
             onPress={() => toggleHeaderDialog("switcher")}
             class={toolbarButtonClass}
           >
             <Icon name="command" size={12} />
-            <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(quickSwitcherShortcut)}</Text>
+            <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(commandPaletteShortcut)}</Text>
           </Button>
           {connection() && (
             <WorkspaceInbox
@@ -2700,7 +3345,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     {query() ? (
                       <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
                     ) : (
-                      <Text class={shortcutClass}>⌘K</Text>
+                      <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
                     )}
                   </View>
                   {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
@@ -2826,7 +3471,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     {query() ? (
                       <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
                     ) : (
-                      <Text class={shortcutClass}>⌘K</Text>
+                      <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
                     )}
                   </View>
                   {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
@@ -3468,7 +4113,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
                 {wikiMounted() && (
                   <View class={page() === "wiki" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-                    <WikiView target={wikiTarget()} drafts={wikiDrafts} onPastePending={wikiPasting.set} />
+                    <WikiView
+                      target={wikiTarget()}
+                      drafts={wikiDrafts}
+                      onPastePending={wikiPasting.set}
+                      onSelectedChange={(slug) => activeWikiSlug.set(slug)}
+                    />
                   </View>
                 )}
                 {() => {
@@ -3533,6 +4183,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           if (workspaceId) openArtifact(workspaceId, id, rev);
                         }}
                         onAddPullRequest={() => addPrOpen.set(true)}
+                        onSelectedChange={(prId) => activePrId.set(prId)}
                         onOpenWatchRules={() => batch(() => {
                           settingsSection.set("PR Watch Rules");
                           navigate("workspace-settings");
@@ -3786,8 +4437,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       />
 
       {() => headerDialog() === "switcher" && (
-        <WorkspaceQuickSwitcher groups={switcherGroups()} onOpenWiki={openWikiEntry} onClose={() => closeHeaderDialog("switcher")} />
+        <CommandPalette
+          groups={paletteGroups()}
+          registry={actionRegistry}
+          preset={navigationPreset()}
+          workspaceId={activeWorkspace()?.summary.workspaceId}
+          repoNameById={Object.fromEntries((activeWorkspace()?.repos ?? []).map((r) => [r.workspaceRepoId, r.repoName]))}
+          initialQuery={paletteInitialQuery()}
+          onOpenWiki={openWikiEntry}
+          onOpenPullRequest={(wsId, prId) => { void openPullRequest(wsId, prId); }}
+          onClose={() => closeHeaderDialog("switcher")}
+        />
       )}
+      <WhichKeyHud />
 
       {() => {
         const mode = codeSearchMode();

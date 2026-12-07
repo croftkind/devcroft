@@ -215,6 +215,7 @@ export function PullRequestView(props: {
   onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
   onAddPullRequest?: () => void;
   onOpenWatchRules?: () => void;
+  onSelectedChange?: (pullRequestId: string) => void;
 }) {
   // List & filter state
   const prs = signal<PullRequestDto[]>([]);
@@ -236,6 +237,9 @@ export function PullRequestView(props: {
 
   // Selected PR review state
   const selectedPrId = signal("");
+  effect(() => {
+    props.onSelectedChange?.(selectedPrId());
+  });
   const selectedPr = signal<PullRequestDto | null>(null);
   const diff = signal<PullRequestDiffDto | null>(null);
   const githubComments = signal<PrGitHubCommentDto[]>([]);
@@ -755,15 +759,19 @@ export function PullRequestView(props: {
     });
   });
 
-  // Handle deep-link targets (from TaskPullRequests or Global Inbox)
+  // Handle deep-link targets (from TaskPullRequests, Global Inbox, or Jumplist)
   effect(() => {
     const target = props.target;
     const wsId = workspaceId();
-    if (!target || !target.pullRequestId || !wsId || target.nonce === handledTargetNonce) return;
+    if (!target || !wsId || target.nonce === handledTargetNonce) return;
     untracked(() => {
       handledTargetNonce = target.nonce;
-      void loadList();
-      void loadPrDetail(target.pullRequestId);
+      if (target.pullRequestId) {
+        void loadList();
+        void loadPrDetail(target.pullRequestId);
+      } else {
+        resetReview("");
+      }
     });
   });
 

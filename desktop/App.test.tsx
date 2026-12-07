@@ -1702,7 +1702,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("Architecture exploration");
   await app.waitFor("label:Inbox");
   expect(app.shows("label:Agents")).toBe(false);
-  const positions = ["Open terminal", "Quick Switcher", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
+  const positions = ["Open terminal", "Command Palette", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
 
   await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
@@ -3075,8 +3075,8 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   await app.waitFor("Markdown · Revision 2");
   expect(app.shows("Original rollout")).toBe(true);
 
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Quick Switcher", "Rollout notes");
+  await app.keyboard.press("mod+k");
+  await app.type("label:Search Command Palette", "Rollout notes");
   await app.keyboard.press("enter");
   await app.waitFor("Revised rollout");
 
@@ -5217,12 +5217,12 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.waitFor("label:Sync pull requests");
   await app.press("label:General Chats");
   await app.waitFor("Host access (unsandboxed)");
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Quick Switcher", "wiki");
+  await app.keyboard.press("mod+k");
+  await app.type("label:Search Command Palette", "wiki");
   await app.keyboard.press("enter");
   await app.waitFor("Choose an entry or create a new one.");
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Quick Switcher", "Billing");
+  await app.keyboard.press("mod+k");
+  await app.type("label:Search Command Palette", "Billing");
   await app.keyboard.press("enter");
   await app.waitFor("Start exploring Billing or create a task.");
 });
@@ -5450,8 +5450,8 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
     } },
   });
 
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Quick Switcher", "quartz");
+  await app.keyboard.press("mod+k");
+  await app.type("label:Search Command Palette", "quartz");
   await app.waitFor("WIKI PAGES");
   await app.press("label:Install");
   await app.waitFor("label:Wiki rich editor");
@@ -6356,4 +6356,354 @@ test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strip
   expect(spacedFiles[0].path).toBe("notes.txt ");
   expect(spacedFiles[1].oldPath).toBe(" old.txt");
   expect(spacedFiles[1].path).toBe("new.txt ");
+});
+
+test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + which-key, CommandPalette filters, and Global Jumplist", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>();
+  const samplePr = {
+    pullRequestId: "pr-42",
+    workspaceId: "ws-1",
+    workspaceRepoId: "r-1",
+    prNumber: 42,
+    title: "Add adaptive token bucket",
+    author: "emruz",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/token-bucket",
+    baseOid: "1111111",
+    headOid: "2222222",
+    watched: true,
+    taskId: "",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/42",
+    refreshError: "",
+    body: "Implements token bucket",
+    isDraft: false,
+    reviewDecision: "",
+    linkedTaskTitle: "",
+    headBehindBase: 0,
+    mergeable: "MERGEABLE",
+    updatedAtMs: Date.now(),
+    createdAtMs: Date.now(),
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.listPullRequests": async () => [samplePr],
+        "ContentHost.getPullRequest": async () => samplePr,
+        "ContentHost.getPullRequestDiff": async () => ({ files: [], truncated: false }),
+        "WikiHost.list": async () => [
+          { slug: "architecture/nav", title: "Navigation Architecture", tags: ["keyboard"], updatedAtMs: Date.now() },
+        ],
+        "WikiHost.search": async () => [
+          { slug: "architecture/nav", title: "Navigation Architecture", tags: ["keyboard"], updatedAtMs: Date.now() },
+        ],
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // 1. Default preset: zero modal chrome, legacy Cmd+J retired, Space / ':' do not intercept.
+  expect(app.shows("label:Navigation mode: NORMAL")).toBe(false);
+  await app.keyboard.press("mod+j");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+  await app.keyboard.press("space");
+  expect(app.shows("label:Which-key shortcuts")).toBe(false);
+  await app.keyboard.press("shift+;");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+
+  // 2. Unified Command Palette prefix filters (@, #, /, >) via Cmd+K.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+
+  await app.type("label:Search Command Palette", "# token");
+  await app.waitFor("Add adaptive token bucket");
+
+  await app.clear("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "@ Add rate");
+  await app.waitFor("Add rate limiting");
+
+  await app.clear("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "/ Navigation");
+  await app.waitFor("Navigation Architecture");
+
+  await app.clear("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "> Keybindings");
+  await app.waitFor("Open Keybindings Settings");
+  await app.keyboard.press("enter");
+  await app.waitFor("Navigation Preset");
+
+  // 3. Settings -> Keybindings: switch to Neovim, customize leader & terminal escape, validate reserved chords.
+  await app.press("label:Keybinding preset: Neovim");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(storageMap.get("devcroft.nav.preset")).toBe("neovim");
+
+  await app.press("label:Terminal escape preset: ctrl+escape");
+  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  await app.clear("label:Custom terminal escape shortcut");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.type("label:Custom terminal escape shortcut", "mod+q");
+  await app.press("label:Save custom terminal escape shortcut");
+  await app.waitFor("This shortcut is reserved by the operating system.");
+  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  await app.press("label:Leader key preset: Comma");
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
+  await app.press("label:Reset leader key");
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBe("space");
+
+  // Pressing Esc blurs the active input and returns to NORMAL mode.
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // 4. Neovim NORMAL mode: <Space> enters LEADER and shows delayed WhichKeyHud after 200ms.
+  await app.keyboard.press("space");
+  await app.waitFor("label:Navigation mode: LEADER");
+  await app.waitFor("label:Which-key shortcuts");
+  await app.keyboard.press("g");
+  await app.waitFor("Threads / Workspaces");
+  await app.keyboard.press("w");
+  await app.waitFor("Choose an entry or create a new one.");
+  expect(app.shows("label:Which-key shortcuts")).toBe(false);
+
+  // 5. Neovim <Space><Space> opens Command Palette; ':' opens Command Mode ('> ').
+  await app.keyboard.press("space");
+  await app.keyboard.press("space");
+  await app.waitFor("label:Search Command Palette");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  await app.keyboard.press("shift+;");
+  await app.waitFor("label:Search Command Palette");
+  expect(String(app.value("label:Search Command Palette"))).toBe("> ");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  // 6. Global Jumplist: Wiki -> Ctrl-o back to Settings (Keybindings) -> Ctrl-o back to Threads -> Ctrl-i forward -> Ctrl-6 alternate.
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("Navigation Preset");
+
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("Add rate limiting");
+
+  await app.keyboard.press("ctrl+i");
+  await app.waitFor("Navigation Preset");
+
+  await app.keyboard.press("ctrl+6");
+  await app.waitFor("Add rate limiting");
+
+  // Default macOS Cmd+[ / Cmd+] also drive the same jumplist.
+  await app.keyboard.press("mod+]");
+  await app.waitFor("Navigation Preset");
+  await app.keyboard.press("mod+[");
+  await app.waitFor("Add rate limiting");
+});
+
+test("Navigation Phase 1 review regressions: empty restore, stale wiki query, custom leader collision, async jump ordering, and checkpoint diff history", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>();
+
+  // Add second workspace for async cross-workspace jump race test.
+  const firstWs = state.workspaces[0];
+  state.workspaces.push({
+    ...firstWs,
+    summary: { ...firstWs.summary, workspaceId: "ws-2", name: "Billing", activeTaskCount: 0 },
+    tasks: [],
+    workspaceChats: [],
+  });
+
+  // Add a child completion card to task-1 so we can open a checkpoint diff.
+  state.conversations["conv-task-1"].items.push({
+    itemId: "item-child-done",
+    conversationId: "conv-task-1",
+    itemSeq: 99,
+    role: "system",
+    kind: "child_completed",
+    content: "Child thread 'api limiter' completed.",
+    anchorsJson: "[]",
+    attemptId: "",
+    metadataJson: JSON.stringify({
+      delegation_id: "del-1",
+      child_conversation_id: "conv-child-1",
+      child_attempt_id: "att-1",
+      child_title: "api limiter",
+      summary: "Done.",
+      checkpoints: [{ repo_name: "api" }],
+      total_lines_added: 12,
+      total_lines_deleted: 2,
+    }),
+    createdAtMs: Date.now(),
+  });
+
+  // Artifact fixture for empty gallery -> selected artifact -> Back restore.
+  const artSummary: ArtifactSummaryDto = {
+    artifactId: "art-empty-test",
+    title: "Rollout Plan",
+    mimeType: "text/markdown",
+    latestRev: 1,
+    archived: false,
+    createdByConversationId: "",
+  };
+
+  // Controlled Wiki search & async workspace fetch tracking for regression tests.
+  const wikiGetCalls: string[] = [];
+  let wikiSearchCalls = 0;
+  let holdWs1Get = false;
+  let ws1GetResolved = false;
+
+  const baseMocks = buildNativeMocks(state);
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...baseMocks,
+        "ContentHost.listArtifacts": async (wsId: string) => (wsId === "ws-1" ? [{ ...artSummary }] : []),
+        "ContentHost.listArtifactRevisions": async () => [
+          { rev: 1, summary: "Initial", createdAtMs: Date.now(), authorKind: "agent" },
+        ],
+        "ContentHost.getArtifact": async () => ({
+          artifact: { ...artSummary },
+          rev: 1,
+          assetPaths: [],
+          content: "# Unique artifact body marker",
+        }),
+        "WikiHost.list": async () => [
+          { slug: "sidebar-page", title: "Sidebar Wiki Page", tags: [], updatedAtMs: Date.now() },
+        ],
+        "WikiHost.search": async (term: string) => {
+          wikiSearchCalls += 1;
+          if (term === "old") {
+            return [{ slug: "old-page", title: "Stale Wiki Match", tags: [], updatedAtMs: Date.now() }];
+          }
+          throw new Error("search failed");
+        },
+        "WikiHost.get": async (slug: string) => {
+          wikiGetCalls.push(slug);
+          return {
+            summary: { slug, title: slug === "sidebar-page" ? "Sidebar Wiki Page" : "Stale Wiki Match", tags: [], updatedAtMs: Date.now() },
+            source: "# Wiki Page\n\nBody text",
+            markdown: "# Wiki Page\n\nBody text",
+            contentSha256: "sha-old",
+            backlinks: [],
+          };
+        },
+        "WorkspaceHost.get": async (wsId: string) => {
+          if (holdWs1Get && wsId === "ws-1") {
+            await new Promise<void>((resolve) => setTimeout(resolve, 120));
+            ws1GetResolved = true;
+          }
+          return await baseMocks["WorkspaceHost.get"](wsId);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // Finding 5: Preserve checkpoint mode & attempt in diff history entries across sidebar switch + Back.
+  await app.press("label:View checkpoint diff: api limiter");
+  await app.waitFor("label:Task diff");
+  const checkpointCallsBefore = state.calls.filter(
+    (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
+  ).length;
+  expect(checkpointCallsBefore).toBeGreaterThan(0);
+
+  await app.keyboard.press("mod+b");
+  await app.waitFor("Architecture exploration");
+  await app.press("Architecture exploration");
+  await app.waitUntil(() => !app.shows("label:Task diff"));
+
+  await app.keyboard.press("mod+[");
+  await app.waitFor("label:Task diff");
+  await app.waitFor("Attempt att-1");
+  const checkpointCallsAfter = state.calls.filter(
+    (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
+  ).length;
+  expect(checkpointCallsAfter).toBeGreaterThan(checkpointCallsBefore);
+
+  // Finding 1: Restore empty Artifacts gallery by clearing selection on Back.
+  await app.press("label:Workspace Artifacts");
+  await app.waitFor("label:Rollout Plan");
+  expect(app.shows("Unique artifact body marker")).toBe(false);
+  await app.press("label:Rollout Plan");
+  await app.waitFor("Unique artifact body marker");
+  await app.keyboard.press("mod+[");
+  await app.waitUntil(() => !app.shows("Unique artifact body marker"));
+
+  // Finding 1 (Wiki): Restore empty Wiki destination by clearing selection on Back.
+  await app.press("label:Wiki");
+  await app.waitFor("Choose an entry or create a new one.");
+  await app.press("Sidebar Wiki Page");
+  await app.waitFor("label:Wiki rich editor");
+  await app.keyboard.press("mod+[");
+  await app.waitFor("Choose an entry or create a new one.");
+
+  // Finding 3: Clear stale Wiki results immediately when Command Palette query changes (and on failed search).
+  wikiGetCalls.length = 0;
+  wikiSearchCalls = 0;
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "/ old");
+  await app.waitFor("Stale Wiki Match");
+  await app.clear("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "/ oldx");
+  expect(app.shows("Stale Wiki Match")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(wikiGetCalls).toEqual([]);
+  await app.waitUntil(() => wikiSearchCalls >= 2);
+  expect(app.shows("Stale Wiki Match")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  // Finding 4: Reject conflicting custom leaders (e.g. "g") that duplicate leader-tree keys.
+  await app.press("label:Settings");
+  await app.waitFor("label:Keybindings");
+  await app.press("label:Keybindings");
+  await app.press("label:Keybinding preset: Neovim");
+  await app.clear("label:Custom leader key");
+  await app.type("label:Custom leader key", "g");
+  await app.press("label:Save custom leader key");
+  await app.waitFor('Key "g" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".');
+  expect(storageMap.get("devcroft.nav.leaderKey")).toBeUndefined();
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Finding 2: Prevent an older async cross-workspace jump from overwriting a newer jump.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "Billing");
+  await app.keyboard.press("enter");
+  await app.waitFor("Start exploring Billing or create a task.");
+
+  // Jump Back toward ws-1 while ws-1's fetch is delayed, then immediately Jump Forward back to Billing (ws-2).
+  holdWs1Get = true;
+  ws1GetResolved = false;
+  await app.keyboard.press("mod+[");
+  await app.keyboard.press("mod+]");
+  await app.waitUntil(() => ws1GetResolved);
+  holdWs1Get = false;
+  // Let microtasks flush and verify Billing (ws-2) was NOT overwritten by the stale ws-1 jump.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(app.shows("Start exploring Billing or create a task.")).toBe(true);
 });

@@ -170,12 +170,8 @@ export function TaskDiff(props: {
   });
 
   effect(() => {
-    if (props.initialMode) {
-      mode.set(props.initialMode);
-    }
-    if (props.initialAttemptId) {
-      selectedAttemptId.set(props.initialAttemptId);
-    }
+    mode.set(props.initialMode ?? "against_base");
+    selectedAttemptId.set(props.initialAttemptId ?? "");
   });
 
   effect(() => {

@@ -96,12 +96,17 @@ export function WikiView(props: {
   target?: WikiTarget;
   drafts: Map<string, WikiPageDraft>;
   onPastePending: (pending: boolean) => void;
+  onSelectedChange?: (slug: string) => void;
 }) {
   const entries = signal<WikiSummaryDto[]>([]);
   const matches = signal<WikiSummaryDto[]>([]);
   const query = signal("");
   const expanded = signal([rootFolders]);
   const selected = signal("");
+  effect(() => {
+    const id = selected();
+    props.onSelectedChange?.(id.startsWith("entry:") ? id.slice(6) : "");
+  });
   const draft = signal<WikiPageDraft>();
   const seed = signal<Seed>();
   const dirty = signal(false);
@@ -242,13 +247,32 @@ export function WikiView(props: {
     if (reconnect !== undefined) clearTimeout(reconnect);
   });
 
+  const clearSelection = () => {
+    if (locked()) return;
+    ++selectionRequest;
+    batch(() => {
+      selected.set("");
+      draft.set(undefined);
+      loading.set(false);
+      error.set("");
+      notice.set("");
+      conflict.set(undefined);
+      versions.set(undefined);
+      diff.set(undefined);
+    });
+  };
+
   let pendingTarget: WikiTarget | undefined;
   effect(() => {
     const target = props.target;
     if (!target || target === pendingTarget) return;
     if (locked()) return;
     pendingTarget = target;
-    untracked(() => { void load(target.slug); });
+    if (target.slug) {
+      untracked(() => { void load(target.slug); });
+    } else {
+      untracked(() => { clearSelection(); });
+    }
   });
 
   const materialize = async (value: WikiPageDraft, slug: string) => {

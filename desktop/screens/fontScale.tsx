@@ -1,5 +1,6 @@
-import { Storage, Text as NshText, signal, split, type StyleProp, type TextProps, type TextStyle } from "nsh";
+import { Storage, Text as NshText, cleanup, signal, split, type InputRef, type StyleProp, type TextProps, type TextStyle } from "nsh";
 import { Input as NshInput, type InputProps } from "nsh/base";
+import { registerFocusedInput, unregisterFocusedInput } from "./navigation/navigationStore";
 
 const STORAGE_KEY = "devcroft.ui.fontScale";
 const MIN_SCALE = 0.85;
@@ -137,6 +138,27 @@ export function Text(props: TextProps) {
 }
 
 export function Input(props: InputProps) {
-  const [local, rest] = split(props, ["style"]);
-  return <NshInput {...rest} style={scaledTextStyle(props.class, local.style)} />;
+  const [local, rest] = split(props, ["style", "ref", "onFocus", "onBlur"]);
+  let node: InputRef | undefined;
+  cleanup(() => {
+    if (node) unregisterFocusedInput(node);
+  });
+  return (
+    <NshInput
+      {...rest}
+      ref={(el) => {
+        node = el;
+        if (typeof local.ref === "function") local.ref(el);
+      }}
+      onFocus={() => {
+        if (node) registerFocusedInput(node);
+        local.onFocus?.();
+      }}
+      onBlur={() => {
+        if (node) unregisterFocusedInput(node);
+        local.onBlur?.();
+      }}
+      style={scaledTextStyle(props.class, local.style)}
+    />
+  );
 }

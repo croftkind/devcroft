@@ -1,0 +1,499 @@
+import { Storage, batch, computed, keymap, signal, type InputRef } from "nsh";
+
+export type KeybindingPreset = "default" | "neovim";
+
+export type NavigationMode =
+  | "normal"
+  | "insert"
+  | "terminal"
+  | "editor_normal"
+  | "editor_visual"
+  | "editor_visual_line"
+  | "hint"
+  | "leader";
+
+export type PaneId =
+  | "sidebar"
+  | "center"
+  | "inspector"
+  | "terminal"
+  | "diff-files"
+  | "diff-body"
+  | "editor-tree"
+  | "editor-code"
+  | "pr-list"
+  | "pr-diff"
+  | "pr-chat"
+  | "wiki-tree"
+  | "wiki-body"
+  | "settings-nav"
+  | "settings-body";
+
+export type WhichKeyItem = {
+  key: string;
+  keyLabel: string;
+  label: string;
+  isGroup?: boolean;
+  disabled?: boolean;
+};
+
+export type JumplistLocation = {
+  key: string;
+  label: string;
+  workspaceId?: string;
+  page: string;
+  entryId?: string;
+  conversationId?: string;
+  tool?: "diff" | "editor";
+  toolRepoId?: string;
+  diffMode?: string;
+  diffAttemptId?: string;
+  pullRequestId?: string;
+  artifactId?: string;
+  artifactRev?: number;
+  wikiSlug?: string;
+  settingsSection?: string;
+};
+
+export type JumplistState = {
+  entries: JumplistLocation[];
+  index: number;
+  lastLocation: JumplistLocation | null;
+};
+
+export const DEFAULT_PRESET: KeybindingPreset = "default";
+export const DEFAULT_LEADER_KEY = "space";
+export const DEFAULT_TERMINAL_ESCAPE_KEY = "mod+escape";
+
+export const LEADER_KEY_PRESETS = [
+  { key: "space", label: "Space", badge: "<Space>" },
+  { key: ",", label: "Comma", badge: "," },
+  { key: ";", label: "Semicolon", badge: ";" },
+  { key: "\\", label: "Backslash", badge: "\\" },
+] as const;
+
+export const TERMINAL_ESCAPE_PRESETS = [
+  { key: "mod+escape", label: "⌘Esc" },
+  { key: "ctrl+escape", label: "⌃Esc" },
+  { key: "alt+escape", label: "⌥Esc" },
+  { key: "mod+shift+escape", label: "⇧⌘Esc" },
+] as const;
+
+const PRESET_STORAGE_KEY = "devcroft.nav.preset";
+const LEADER_STORAGE_KEY = "devcroft.nav.leaderKey";
+const TERMINAL_ESCAPE_STORAGE_KEY = "devcroft.nav.terminalEscape";
+const MAX_JUMPLIST_ENTRIES = 100;
+export const WHICH_KEY_DELAY_MS = 200;
+
+const RESERVED_MAC_CHORDS = new Set([
+  "mod+q",
+  "cmd+q",
+  "mod+h",
+  "cmd+h",
+  "mod+m",
+  "cmd+m",
+  "ctrl+mod+f",
+  "ctrl+cmd+f",
+  "ctrl+q",
+  "alt+f4",
+  "f11",
+]);
+
+const CONFLICTING_LEADER_KEYS = new Set([
+  "f", "g", "w", "n", "d", "e", "t", "shift+t", "i",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "/", "shift+;", "[", "]", "escape", "backspace",
+]);
+
+export function normalizeKeystroke(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+export function validateKeystroke(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
+  const normalized = normalizeKeystroke(raw);
+  if (!normalized) {
+    return { valid: false, error: "Keystroke cannot be empty." };
+  }
+  if (RESERVED_MAC_CHORDS.has(normalized)) {
+    return { valid: false, error: "This shortcut is reserved by the operating system." };
+  }
+  try {
+    const label = keymap.label(normalized);
+    return { valid: true, normalized, label };
+  } catch {
+    return { valid: false, error: `Invalid keystroke "${raw}". Try formats like "space", ",", "mod+escape", or "ctrl+escape".` };
+  }
+}
+
+export function validateLeaderKey(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
+  const base = validateKeystroke(raw);
+  if (!base.valid) return base;
+  if (CONFLICTING_LEADER_KEYS.has(base.normalized)) {
+    return {
+      valid: false,
+      error: `Key "${raw}" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".`,
+    };
+  }
+  return base;
+}
+
+export function formatLeaderBadge(key: string): string {
+  if (key === "space") return "<Space>";
+  try {
+    return keymap.label(key);
+  } catch {
+    return key;
+  }
+}
+
+export function formatShortcutHint(shortcut: string | undefined, leader = DEFAULT_LEADER_KEY): string {
+  if (!shortcut) return "";
+  if (shortcut.includes("<Space>")) {
+    const badge = formatLeaderBadge(leader);
+    return shortcut.replaceAll("<Space>", badge);
+  }
+  if (shortcut.includes(" ") || shortcut.startsWith("]") || shortcut.startsWith("[") || shortcut === ":" || shortcut === "/") {
+    return shortcut;
+  }
+  try {
+    return keymap.label(shortcut);
+  } catch {
+    return shortcut;
+  }
+}
+
+// --- Persisted preference signals ---
+const _preset = signal<KeybindingPreset>(DEFAULT_PRESET);
+const _leaderKey = signal<string>(DEFAULT_LEADER_KEY);
+const _terminalEscapeKey = signal<string>(DEFAULT_TERMINAL_ESCAPE_KEY);
+
+// --- Live navigation state machine signals ---
+const _mode = signal<NavigationMode>("normal");
+const _activePane = signal<PaneId>("center");
+const _pendingKeys = signal<string>("");
+const _count = signal<string>("");
+const _whichKeyVisible = signal<boolean>(false);
+const _whichKeyPrefix = signal<string>("");
+const _whichKeyItems = signal<WhichKeyItem[]>([]);
+const _jumplist = signal<JumplistState>({ entries: [], index: -1, lastLocation: null });
+
+let whichKeyTimer: ReturnType<typeof setTimeout> | undefined;
+let restoringJumpDepth = 0;
+let focusedInputRef: InputRef | null = null;
+
+export function registerFocusedInput(ref: InputRef): void {
+  focusedInputRef = ref;
+  if (_preset() === "neovim" && (_mode() === "normal" || _mode() === "leader")) {
+    clearWhichKeyTimer();
+    batch(() => {
+      _mode.set("insert");
+      _pendingKeys.set("");
+      _count.set("");
+      _whichKeyVisible.set(false);
+      _whichKeyPrefix.set("");
+      _whichKeyItems.set([]);
+    });
+  }
+}
+
+export function unregisterFocusedInput(ref: InputRef): void {
+  if (focusedInputRef !== ref) return;
+  focusedInputRef = null;
+  if (_mode() === "insert") {
+    _mode.set("normal");
+  }
+}
+
+export function blurFocusedInput(): boolean {
+  const target = focusedInputRef;
+  focusedInputRef = null;
+  if (target) {
+    try {
+      target.blur();
+    } catch {
+      // Ignore if node was already unmounted
+    }
+  }
+  if (_mode() === "insert") {
+    _mode.set("normal");
+    return true;
+  }
+  return Boolean(target);
+}
+
+function clearWhichKeyTimer() {
+  if (whichKeyTimer !== undefined) {
+    clearTimeout(whichKeyTimer);
+    whichKeyTimer = undefined;
+  }
+}
+
+export function hydrateNavigationPreferences(): Promise<void> {
+  return Promise.all([
+    Storage.getItem(PRESET_STORAGE_KEY).catch(() => null),
+    Storage.getItem(LEADER_STORAGE_KEY).catch(() => null),
+    Storage.getItem(TERMINAL_ESCAPE_STORAGE_KEY).catch(() => null),
+  ]).then(([rawPreset, rawLeader, rawEscape]) => {
+    batch(() => {
+      if (rawPreset === "default" || rawPreset === "neovim") {
+        _preset.set(rawPreset);
+      }
+      if (rawLeader) {
+        const res = validateLeaderKey(rawLeader);
+        if (res.valid) _leaderKey.set(res.normalized);
+      }
+      if (rawEscape) {
+        const res = validateKeystroke(rawEscape);
+        if (res.valid) _terminalEscapeKey.set(res.normalized);
+      }
+    });
+  });
+}
+
+void hydrateNavigationPreferences();
+
+// --- Public getters ---
+export const navigationPreset = () => _preset();
+export const isNeovimPreset = computed(() => _preset() === "neovim");
+export const navigationMode = () => _mode();
+export const activePane = () => _activePane();
+export const pendingKeys = () => _pendingKeys();
+export const numericCount = () => _count();
+export const leaderKey = () => _leaderKey();
+export const terminalEscapeKey = () => _terminalEscapeKey();
+export const whichKeyVisible = () => _whichKeyVisible();
+export const whichKeyPrefix = () => _whichKeyPrefix();
+export const whichKeyItems = () => _whichKeyItems();
+export const jumplistState = () => _jumplist();
+export const canJumpBack = computed(() => _jumplist().index > 0);
+export const canJumpForward = computed(() => {
+  const jl = _jumplist();
+  return jl.index >= 0 && jl.index < jl.entries.length - 1;
+});
+
+// --- Preference setters ---
+export function setNavigationPreset(next: KeybindingPreset): void {
+  clearWhichKeyTimer();
+  batch(() => {
+    _preset.set(next);
+    _mode.set("normal");
+    _pendingKeys.set("");
+    _count.set("");
+    _whichKeyVisible.set(false);
+    _whichKeyPrefix.set("");
+    _whichKeyItems.set([]);
+  });
+  void Storage.setItem(PRESET_STORAGE_KEY, next).catch(() => {});
+}
+
+export function setLeaderKey(raw: string): { ok: true; key: string } | { ok: false; error: string } {
+  const res = validateLeaderKey(raw);
+  if (!res.valid) return { ok: false, error: res.error };
+  exitLeaderMode();
+  _leaderKey.set(res.normalized);
+  void Storage.setItem(LEADER_STORAGE_KEY, res.normalized).catch(() => {});
+  return { ok: true, key: res.normalized };
+}
+
+export function setTerminalEscapeKey(raw: string): { ok: true; key: string } | { ok: false; error: string } {
+  const res = validateKeystroke(raw);
+  if (!res.valid) return { ok: false, error: res.error };
+  _terminalEscapeKey.set(res.normalized);
+  void Storage.setItem(TERMINAL_ESCAPE_STORAGE_KEY, res.normalized).catch(() => {});
+  return { ok: true, key: res.normalized };
+}
+
+// --- Mode & pending key transitions ---
+export function setNavigationMode(next: NavigationMode): void {
+  if (next !== "leader") {
+    clearWhichKeyTimer();
+  }
+  batch(() => {
+    _mode.set(next);
+    if (next !== "leader") {
+      _whichKeyVisible.set(false);
+      _whichKeyPrefix.set("");
+      _whichKeyItems.set([]);
+    }
+    if (next === "insert" || next === "terminal") {
+      _pendingKeys.set("");
+      _count.set("");
+    }
+  });
+}
+
+export function setActivePane(pane: PaneId): void {
+  _activePane.set(pane);
+}
+
+export function appendCountDigit(digit: string): void {
+  const next = (_count() + digit).slice(0, 4);
+  batch(() => {
+    _count.set(next);
+    _pendingKeys.set(next);
+  });
+}
+
+export function consumeNumericCount(): number {
+  const raw = _count();
+  if (raw) {
+    batch(() => {
+      _count.set("");
+      if (_pendingKeys() === raw) _pendingKeys.set("");
+    });
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
+export function clearPendingKeys(): void {
+  clearWhichKeyTimer();
+  batch(() => {
+    _pendingKeys.set("");
+    _count.set("");
+    if (_mode() === "leader") {
+      _mode.set("normal");
+    }
+    _whichKeyVisible.set(false);
+    _whichKeyPrefix.set("");
+    _whichKeyItems.set([]);
+  });
+}
+
+export function enterLeaderMode(prefix: string, items: WhichKeyItem[], delayMs = WHICH_KEY_DELAY_MS): void {
+  clearWhichKeyTimer();
+  batch(() => {
+    _mode.set("leader");
+    _pendingKeys.set(prefix);
+    _whichKeyPrefix.set(prefix);
+    _whichKeyItems.set(items);
+    _whichKeyVisible.set(delayMs <= 0);
+  });
+  if (delayMs > 0) {
+    whichKeyTimer = setTimeout(() => {
+      whichKeyTimer = undefined;
+      if (_mode() === "leader") {
+        _whichKeyVisible.set(true);
+      }
+    }, delayMs);
+  }
+}
+
+export function updateLeaderMode(prefix: string, items: WhichKeyItem[]): void {
+  batch(() => {
+    _pendingKeys.set(prefix);
+    _whichKeyPrefix.set(prefix);
+    _whichKeyItems.set(items);
+  });
+}
+
+export function exitLeaderMode(): void {
+  clearWhichKeyTimer();
+  batch(() => {
+    if (_mode() === "leader") {
+      _mode.set("normal");
+    }
+    _pendingKeys.set("");
+    _count.set("");
+    _whichKeyVisible.set(false);
+    _whichKeyPrefix.set("");
+    _whichKeyItems.set([]);
+  });
+}
+
+// --- Global Jumplist ---
+export function isRestoringJump(): boolean {
+  return restoringJumpDepth > 0;
+}
+
+export function beginJumpRestore(): () => void {
+  restoringJumpDepth += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    restoringJumpDepth = Math.max(0, restoringJumpDepth - 1);
+  };
+}
+
+export function pushJumpLocation(location: JumplistLocation, options?: { replaceIfSamePrefix?: (current: JumplistLocation) => boolean }): void {
+  if (restoringJumpDepth > 0) return;
+  _jumplist.update((prev) => {
+    const current = prev.index >= 0 ? prev.entries[prev.index] : undefined;
+    if (current && current.key === location.key) {
+      return prev;
+    }
+    if (current && options?.replaceIfSamePrefix?.(current)) {
+      const entries = [...prev.entries];
+      entries[prev.index] = location;
+      return { ...prev, entries };
+    }
+    const base = prev.index >= 0 ? prev.entries.slice(0, prev.index + 1) : [];
+    const nextEntries = [...base, location];
+    const trimmed = nextEntries.length > MAX_JUMPLIST_ENTRIES
+      ? nextEntries.slice(nextEntries.length - MAX_JUMPLIST_ENTRIES)
+      : nextEntries;
+    return {
+      entries: trimmed,
+      index: trimmed.length - 1,
+      lastLocation: current ?? prev.lastLocation,
+    };
+  });
+}
+
+export function jumpBack(): JumplistLocation | null {
+  const current = _jumplist();
+  if (current.index <= 0) return null;
+  const from = current.entries[current.index] ?? null;
+  const nextIndex = current.index - 1;
+  const target = current.entries[nextIndex];
+  if (!target) return null;
+  _jumplist.set({
+    entries: current.entries,
+    index: nextIndex,
+    lastLocation: from,
+  });
+  return target;
+}
+
+export function jumpForward(): JumplistLocation | null {
+  const current = _jumplist();
+  if (current.index < 0 || current.index >= current.entries.length - 1) return null;
+  const from = current.entries[current.index] ?? null;
+  const nextIndex = current.index + 1;
+  const target = current.entries[nextIndex];
+  if (!target) return null;
+  _jumplist.set({
+    entries: current.entries,
+    index: nextIndex,
+    lastLocation: from,
+  });
+  return target;
+}
+
+export function jumpAlternate(): JumplistLocation | null {
+  const current = _jumplist();
+  const target = current.lastLocation;
+  const from = current.index >= 0 ? current.entries[current.index] : null;
+  if (!target || (from && target.key === from.key)) return null;
+  const existingIdx = current.entries.findIndex((entry) => entry.key === target.key);
+  if (existingIdx >= 0) {
+    _jumplist.set({
+      entries: current.entries,
+      index: existingIdx,
+      lastLocation: from,
+    });
+  } else {
+    const entries = [...current.entries, target].slice(-MAX_JUMPLIST_ENTRIES);
+    _jumplist.set({
+      entries,
+      index: entries.length - 1,
+      lastLocation: from,
+    });
+  }
+  return target;
+}
+
+export function resetJumplist(): void {
+  _jumplist.set({ entries: [], index: -1, lastLocation: null });
+}
