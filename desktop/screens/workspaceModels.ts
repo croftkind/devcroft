@@ -161,12 +161,30 @@ export function fallbackModelsForProviderKind(kind: string): ModelOption[] {
       return [
         {
           slug: "scripted-v1",
-          label: "Scripted v1",
+          label: "Scripted Pro",
           provider: "scripted",
-          description: "Deterministic local test provider",
+          description: "Balanced local mock model (200k context)",
           isDefault: true,
-          defaultEffort: "",
-          efforts: [FIXED_EFFORT],
+          defaultEffort: "medium",
+          efforts: FALLBACK_GENERAL_EFFORTS,
+        },
+        {
+          slug: "scripted-fast",
+          label: "Scripted Fast",
+          provider: "scripted",
+          description: "Low-latency local mock model (128k context)",
+          isDefault: false,
+          defaultEffort: "low",
+          efforts: FALLBACK_GENERAL_EFFORTS.slice(0, 3),
+        },
+        {
+          slug: "scripted-reasoning",
+          label: "Scripted Deep Think",
+          provider: "scripted",
+          description: "Large-context local mock reasoning model (1M context)",
+          isDefault: false,
+          defaultEffort: "high",
+          efforts: FALLBACK_GENERAL_EFFORTS.slice(1),
         },
       ];
     case "codex":
@@ -342,18 +360,6 @@ export function ensureModelsLoadedForInstance(
 ): Promise<ProviderModelsCacheEntry> {
   const provider = (inst.provider in providers ? inst.provider : "codex") as ProviderKindId;
   const key = instanceModelCacheKey(inst);
-  if (provider === "scripted") {
-    const existing = cacheSnapshot.get(key);
-    if (existing?.status === "ready") return Promise.resolve(existing);
-    const ready: ProviderModelsCacheEntry = {
-      status: "ready",
-      models: fallbackModelsForProviderKind("scripted"),
-      live: true,
-      note: "",
-    };
-    setCacheEntry(key, ready);
-    return Promise.resolve(ready);
-  }
   return fetchModelsIntoCache(
     key,
     provider,
@@ -377,18 +383,6 @@ export function ensureModelsLoadedForConfig(
   ) => Promise<ProviderModelsResultDto>,
 ): Promise<ProviderModelsCacheEntry> {
   const key = inlineModelCacheKey(cfg);
-  if (cfg.provider === "scripted") {
-    const existing = cacheSnapshot.get(key);
-    if (existing?.status === "ready") return Promise.resolve(existing);
-    const ready: ProviderModelsCacheEntry = {
-      status: "ready",
-      models: fallbackModelsForProviderKind("scripted"),
-      live: true,
-      note: "",
-    };
-    setCacheEntry(key, ready);
-    return Promise.resolve(ready);
-  }
   const runFetch = fetcher ?? HostBridge.listProviderModels;
   return fetchModelsIntoCache(
     key,

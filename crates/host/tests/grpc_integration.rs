@@ -6818,7 +6818,7 @@ for line in sys.stdin:
     assert!(inline.models.is_empty());
     assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
 
-    // 5. Scripted provider returns its built-in test model
+    // 5. Scripted provider returns its built-in mock model catalog with effort options
     let scripted = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
@@ -6830,8 +6830,9 @@ for line in sys.stdin:
         .unwrap()
         .into_inner();
     assert!(scripted.live);
-    assert_eq!(scripted.models.len(), 1);
+    assert_eq!(scripted.models.len(), 3);
     assert_eq!(scripted.models[0].slug, "scripted-v1");
+    assert!(!scripted.models[0].supported_efforts.is_empty());
 
     stop_async(&fixture.paths()).await.unwrap();
 }

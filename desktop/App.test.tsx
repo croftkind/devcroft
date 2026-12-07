@@ -1629,7 +1629,7 @@ test("shows the host restart message when either Inbox feed is unavailable", asy
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
   });
-  await app.waitFor("Architecture exploration");
+  await app.waitFor("Add rate limiting");
   expect(app.shows("label:Agents")).toBe(false);
   await app.press("label:Inbox");
   await app.waitFor(message);
@@ -1836,6 +1836,7 @@ test("creates a task from a chat draft card and reopens it with source and drift
       "accept-task-draft:draft-1", "ws-1", "Follow-up from chat", "conv-chat-1", "att-original-draft",
       [{ workspaceRepoId: "repo-api", baseRef: "main" }], ["art-example"], "Implement the API follow-up.",
     ]]);
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.waitFor("label:Open task: Follow-up from chat");
   await app.press("label:Open created task: Follow-up from chat");
@@ -2066,6 +2067,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Mermaid diagram");
   expect(diagramRenders).toBe(1);
 
+  await app.press("label:Workspace Chats");
   await app.press(chat.summary.title);
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("Checks passed");
@@ -2501,6 +2503,7 @@ test("cancels workspace chat deletion and then deletes the chat while keeping it
     modules: { "devcroft-next/native": mocks },
   });
 
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.press("label:Chat actions");
   await app.press("label:Delete Chat…");
@@ -2517,6 +2520,7 @@ test("cancels workspace chat deletion and then deletes the chat while keeping it
   await app.waitFor("label:Task status");
   expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").at(-1)?.args).toEqual(["conv-chat-1", true, false]);
   expect(app.shows("label:Architecture exploration")).toBe(false);
+  await app.press("label:Tasks");
   expect(app.shows("label:Add rate limiting")).toBe(true);
 });
 
@@ -2535,6 +2539,7 @@ test("can delete a workspace chat while keeping its artifacts if preview fails w
     modules: { "devcroft-next/native": mocks },
   });
 
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.press("label:Chat actions");
   await app.press("label:Delete Chat…");
@@ -2750,7 +2755,6 @@ test("saves edits before Start and reuses the command on retry", async () => {
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:New conversation");
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
   await app.type("label:Task Name", "Idempotent Task");
@@ -3173,7 +3177,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   await app.waitFor(secondBody);
   expect(app.shows("Attach selection")).toBe(false);
 
-  await app.press("label:Threads");
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.press("label:Workspace Artifacts");
   await app.press("label:Second artifact");
@@ -3244,6 +3248,7 @@ test("shows artifacts and created tasks for the selected chat in the inspector",
       }),
     } },
   });
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.waitFor("label:Workspace Chat inspector");
   expect(app.shows("Where should rate limiting live?")).toBe(true);
@@ -3492,7 +3497,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:New conversation");
+  await app.press("label:Workspace Chats");
   await app.press("label:New Chat");
   await app.waitFor("label:Start Chat");
   await app.press("label:Start Chat");
@@ -3561,7 +3566,7 @@ test("new workspace chat can send a selected live Claude model", async () => {
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:New conversation");
+  await app.press("label:Workspace Chats");
   await app.press("label:New Chat");
   await app.waitFor("label:Chat Title");
   await app.type("label:Chat Title", "Claude Investigation");
@@ -3765,7 +3770,6 @@ test("starts a task with the model and single-supported effort discovered on its
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:New conversation");
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
   await app.type("label:Task Name", "Delayed discovery task");
@@ -5288,7 +5292,7 @@ test("composer quota follows the selected provider account and hides unavailable
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:New conversation");
+  await app.press("label:Workspace Chats");
   await app.press("label:New Chat");
   await app.press("label:Start Chat");
   await app.waitFor("5h 58%");
@@ -5395,6 +5399,7 @@ test("assistant response metadata shows compact token counts with details on hov
   await app.waitFor("Ctx: ≈40k/100k");
   expect(app.shows("In: 16.2k, Out: 5k")).toBe(true);
 
+  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.waitFor("Where should rate limiting live?");
   expect(app.shows("Ctx: ≈40k/100k")).toBe(false);
@@ -6659,6 +6664,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   expect(checkpointCallsBefore).toBeGreaterThan(0);
 
   await app.keyboard.press("mod+b");
+  await app.press("label:Workspace Chats");
   await app.waitFor("Architecture exploration");
   await app.press("Architecture exploration");
   await app.waitUntil(() => !app.shows("label:Task diff"));
@@ -6781,15 +6787,8 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> j -> Enter opens Workspace Chat.
+  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Task dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
-  await app.keyboard.press("j");
-  await app.keyboard.press("enter");
-  await app.waitFor("Ask anything across workspace repositories (read-only)...");
-
-  // 2. Sidebar item actions: Ctrl-h -> k (back to task-1) -> r opens Rename Task dialog; d opens Task Diff.
-  await app.keyboard.press("ctrl+h");
-  await app.keyboard.press("k");
   await app.keyboard.press("r");
   await app.waitFor("Rename Task");
   await app.keyboard.press("escape");
@@ -6815,6 +6814,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // 5. Cross-task attention jump (]a) from Workspace Chat -> task with pending approval + explicit 'yy' approval chord.
+  await app.press("label:Workspace Chats");
   await app.press("Architecture exploration");
   await app.waitFor("Ask anything across workspace repositories (read-only)...");
   await app.keyboard.press("]");
@@ -7073,12 +7073,12 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   });
   await appDefault.waitFor("Add rate limiting");
   await appDefault.keyboard.press("mod+f");
-  await appDefault.type("label:Search conversations", "abc");
-  expect(appDefault.value("label:Search conversations")).toBe("abc");
+  await appDefault.type("label:Filter tasks", "abc");
+  expect(appDefault.value("label:Filter tasks")).toBe("abc");
   // Move spatial pane right via Cmd+Option+Right -> must move native focus out of the sidebar search input.
   await appDefault.keyboard.press("mod+alt+right");
   await appDefault.keyboard.press("z");
-  expect(appDefault.value("label:Search conversations")).toBe("abc");
+  expect(appDefault.value("label:Filter tasks")).toBe("abc");
 });
 
 test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modified terminal fallback, PR review sidebar isolation, Return on focused controls, and narrow-window sidebar", async () => {
@@ -7239,7 +7239,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await narrowApp.waitFor("Add rate limiting");
   await narrowApp.waitFor("label:Navigation mode: NORMAL");
   await narrowApp.keyboard.press("mod+b");
-  await narrowApp.waitFor("label:Search conversations");
+  await narrowApp.waitFor("label:Filter tasks");
   await narrowApp.keyboard.press("ctrl+h");
   await narrowApp.keyboard.press("/");
   await narrowApp.waitFor("label:Navigation mode: INSERT");
@@ -7420,6 +7420,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("Child body 18");
 
   // --- Finding 3 (P2): Offscreen Sidebar rows scroll into view on G and activate ---
+  await app.press("label:Workspace Chats");
   const beforeChatRect = app.layout("label:Overflow chat 35");
   expect(beforeChatRect?.clipped).toBe(true);
   // Move from Inspector -> Center -> Sidebar
@@ -7560,7 +7561,8 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(app.shows("label:Flash hints overlay")).toBe(false);
 
-  // Use 'f' to jump to and activate "Architecture exploration" in the sidebar.
+  // Use 'f' to jump to and activate "Architecture exploration" in the Workspace Chats tab.
+  await app.press("label:Workspace Chats");
   await app.keyboard.press("f");
   await app.waitFor("label:Flash hints overlay");
   const archHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
@@ -7754,14 +7756,13 @@ test("Navigation Phase 3 review regressions: yf approval disambiguation, stale s
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // --- Finding 2a (P1): Clicking another task while Flash is active invalidates the stale snapshot ---
+  // --- Finding 2a (P1): Switching tabs while Flash is active invalidates the stale snapshot ---
   await app.keyboard.press("f");
   await app.waitFor("label:Flash hints overlay");
   const staleAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
     .find((h) => h.label.startsWith("Allow "));
   expect(staleAllowHint).toBeDefined();
-  await app.press("Architecture exploration");
-  await app.waitFor("Where should rate limiting live?");
+  await app.press("label:Workspace Artifacts");
   await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
   for (const ch of staleAllowHint!.tag) {
     await app.keyboard.press(ch);
@@ -8849,4 +8850,95 @@ test("shows DEV badge, stale host update banner, and one-click host restart reco
   await app.press("label:Restart Devcroft Next host");
   await app.waitUntil(() => !app.shows("label:Restart Devcroft Next host"));
   expect(stopCount).toBe(2);
+});
+
+test("separates Tasks and Workspace Chats into dedicated tabs with status-grouped compact task cards", async () => {
+  const state = createFixtureState();
+  const baseTask = state.workspaces[0].tasks[0];
+  state.workspaces[0].tasks.push(
+    {
+      ...baseTask,
+      taskId: "task-plain",
+      title: "Add Prometheus metrics",
+      userState: "in_progress",
+      pendingApprovalCount: 0,
+      uncertainCount: 0,
+      blockerCount: 0,
+      checkoutFailedCount: 0,
+      runningThreadCount: 0,
+      updatedAtMs: baseTask.updatedAtMs - 1000,
+    },
+    {
+      ...baseTask,
+      taskId: "task-todo",
+      title: "Support keyring rotation",
+      userState: "todo",
+      pendingApprovalCount: 0,
+      uncertainCount: 0,
+      blockerCount: 0,
+      checkoutFailedCount: 0,
+      runningThreadCount: 0,
+      updatedAtMs: baseTask.updatedAtMs - 2000,
+    },
+    {
+      ...baseTask,
+      taskId: "task-done",
+      title: "Implement share links",
+      userState: "done",
+      pendingApprovalCount: 0,
+      uncertainCount: 0,
+      blockerCount: 0,
+      checkoutFailedCount: 0,
+      runningThreadCount: 0,
+      updatedAtMs: baseTask.updatedAtMs - 3000,
+    },
+  );
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  // Tasks tab is active by default: tasks are grouped by status and chats are hidden.
+  await app.waitFor("Add rate limiting");
+  expect(app.shows("label:Filter tasks")).toBe(true);
+  expect(app.shows("label:New Task")).toBe(true);
+  expect(app.shows("Architecture exploration")).toBe(false);
+  expect(app.shows("In Progress")).toBe(true);
+  expect(app.shows("To Do")).toBe(true);
+  expect(app.shows("Done")).toBe(true);
+  expect(app.shows("Add Prometheus metrics")).toBe(true);
+  expect(app.shows("Support keyring rotation")).toBe(true);
+  expect(app.shows("Implement share links")).toBe(true);
+
+  // On-demand second row: shown for task with pending approval, omitted for plain tasks.
+  expect(app.shows("1 approval")).toBe(true);
+  expect(app.shows("label:Open Add rate limiting")).toBe(true);
+  expect(app.shows("label:Open Add Prometheus metrics")).toBe(false);
+
+  // Status group headers collapse and expand cleanly.
+  await app.press("label:Collapse To Do tasks");
+  expect(app.shows("Support keyring rotation")).toBe(false);
+  await app.press("label:Expand To Do tasks");
+  expect(app.shows("Support keyring rotation")).toBe(true);
+
+  // '+' on Tasks tab opens New Task dialog directly.
+  await app.press("label:New Task");
+  await app.waitFor("label:Task Name");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Task Name"));
+
+  // Switching to Workspace Chats tab shows chats, updates filter placeholder, and '+' opens New Chat dialog directly.
+  await app.press("label:Workspace Chats");
+  await app.waitFor("Architecture exploration");
+  expect(app.shows("label:Filter chats")).toBe(true);
+  expect(app.shows("label:New Chat")).toBe(true);
+  expect(app.shows("Support keyring rotation")).toBe(false);
+
+  await app.press("label:New Chat");
+  await app.waitFor("label:Chat Title");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Chat Title"));
 });

@@ -813,7 +813,9 @@ impl ProfileManager {
                     .optional()?;
                 let (status, summary_json, updated_at_ms) = match snapshot {
                     Some((summary, observed)) => ("observed", summary, observed),
-                    None if instance.provider == ProviderKind::Scripted as i32 => {
+                    None if instance.provider == ProviderKind::Scripted as i32
+                        && !instance.config_json.contains("\"mockUsage\"") =>
+                    {
                         ("unavailable", String::new(), 0)
                     }
                     None => ("pending", String::new(), 0),
@@ -1031,14 +1033,76 @@ impl ProfileManager {
             }
             ProviderKind::Scripted => Ok(ListProviderModelsResponse {
                 provider: provider_kind as i32,
-                models: vec![ProviderModelInfo {
-                    slug: "scripted-v1".to_owned(),
-                    display_name: "Scripted v1".to_owned(),
-                    description: "Deterministic local test provider".to_owned(),
-                    is_default: true,
-                    default_effort: String::new(),
-                    supported_efforts: Vec::new(),
-                }],
+                models: vec![
+                    ProviderModelInfo {
+                        slug: "scripted-v1".to_owned(),
+                        display_name: "Scripted Pro".to_owned(),
+                        description: "Balanced local mock model (200k context)".to_owned(),
+                        is_default: true,
+                        default_effort: "medium".to_owned(),
+                        supported_efforts: vec![
+                            ProviderEffortOption {
+                                value: "low".to_owned(),
+                                description: "Fast replies with light reasoning".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "medium".to_owned(),
+                                description: "Balanced reasoning and speed".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "high".to_owned(),
+                                description: "Deeper analysis and thorough edits".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "max".to_owned(),
+                                description: "Maximum mock reasoning budget".to_owned(),
+                            },
+                        ],
+                    },
+                    ProviderModelInfo {
+                        slug: "scripted-fast".to_owned(),
+                        display_name: "Scripted Fast".to_owned(),
+                        description: "Low-latency local mock model (128k context)".to_owned(),
+                        is_default: false,
+                        default_effort: "low".to_owned(),
+                        supported_efforts: vec![
+                            ProviderEffortOption {
+                                value: "low".to_owned(),
+                                description: "Instant lightweight replies".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "medium".to_owned(),
+                                description: "Balanced speed and detail".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "high".to_owned(),
+                                description: "Extended verification pass".to_owned(),
+                            },
+                        ],
+                    },
+                    ProviderModelInfo {
+                        slug: "scripted-reasoning".to_owned(),
+                        display_name: "Scripted Deep Think".to_owned(),
+                        description: "Large-context local mock reasoning model (1M context)"
+                            .to_owned(),
+                        is_default: false,
+                        default_effort: "high".to_owned(),
+                        supported_efforts: vec![
+                            ProviderEffortOption {
+                                value: "medium".to_owned(),
+                                description: "Structured multi-step reasoning".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "high".to_owned(),
+                                description: "Deep architectural and security analysis".to_owned(),
+                            },
+                            ProviderEffortOption {
+                                value: "max".to_owned(),
+                                description: "Exhaustive reasoning budget".to_owned(),
+                            },
+                        ],
+                    },
+                ],
                 live: true,
                 note: String::new(),
                 availability: ProviderAvailability::Authenticated as i32,

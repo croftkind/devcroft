@@ -18,6 +18,10 @@ linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:0445
 description = "Build and run an isolated Devcroft Next dev sandbox alongside the installed app"
 run = "./scripts/preview.sh dev"
 
+[tasks.seed-dev]
+description = "Seed .dev-data with sample profiles, workspaces, tasks, diffs, artifacts, wiki, and chats (pass --reset to recreate)"
+run = "./scripts/preview.sh seed-dev"
+
 [tasks.package-preview]
 description = "Stage a self-contained Devcroft Next desktop preview in dist/"
 run = "./scripts/preview.sh package"

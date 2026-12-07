@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod orchestrator;
 pub mod profiles;
 pub mod pull_requests;
+pub mod seed;
 pub mod server;
 pub mod terminal;
 pub mod threads;

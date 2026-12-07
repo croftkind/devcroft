@@ -15,10 +15,15 @@ mise run dev
 ```
 
 `mise run dev` defaults to an isolated checkout-local data directory
-(`.dev-data/`) and shows a `DEV` badge in the title bar, so you can build and
-test changes to `devcroft-next` from inside your installed daily-driver
-**Devcroft Next.app** without stopping or mutating your live host. Override the
-sandbox directory with `DEVCROFT_NEXT_DATA_DIR=/abs/path`.
+(`.dev-data/`), automatically seeds it with sample profiles, workspaces,
+tasks, diffs, artifacts, wiki pages, and general chats on first launch, and
+shows a `DEV` badge in the title bar. You can build and test changes to
+`devcroft-next` from inside your installed daily-driver **Devcroft Next.app**
+without stopping or mutating your live host.
+
+- Run `mise run seed-dev -- --reset` to wipe and reseed `.dev-data/`.
+- Run `DEVCROFT_NEXT_SEED=0 mise run dev` against an empty directory to test onboarding.
+- Override the sandbox directory with `DEVCROFT_NEXT_DATA_DIR=/abs/path`.
 
 ## Install or upgrade on macOS
 

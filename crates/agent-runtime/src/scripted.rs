@@ -5,7 +5,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::{
     DispatchTurnRequest, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle,
     RuntimeRequestKind, SandboxMode,
+    usage::{ContextUsage, ProviderUsage, RateLimitWindow, TurnUsage},
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ pub struct ScriptSpec {
     pub emit_stop_unconfirmed: bool,
     pub native_conversation_id: Option<String>,
     pub native_turn_id: Option<String>,
+    pub usage: Option<ProviderUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +76,17 @@ impl ScriptSpec {
         prompt: &str,
         sandbox: &SandboxMode,
     ) -> Result<Self> {
+        Self::parse_or_default_with_config(options_json, prompt, sandbox, None, None, None)
+    }
+
+    pub fn parse_or_default_with_config(
+        options_json: &str,
+        prompt: &str,
+        sandbox: &SandboxMode,
+        model: Option<&str>,
+        effort: Option<&str>,
+        account_config: Option<&serde_json::Map<String, Value>>,
+    ) -> Result<Self> {
         let trimmed = options_json.trim();
         if !trimmed.is_empty() && trimmed != "{}" {
             let value: Value =
@@ -95,6 +108,35 @@ impl ScriptSpec {
                     ScriptChunk {
                         text: "No workspace files modified.".to_owned(),
                         delay_ms: 15,
+                    },
+                ],
+                ..Self::default()
+            });
+        }
+        let auto_reply = account_config
+            .and_then(|cfg| cfg.get("autoReply"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if auto_reply {
+            let model_label = model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or("scripted-v1");
+            let effort_label = effort.filter(|e| !e.trim().is_empty()).unwrap_or("medium");
+            return Ok(Self {
+                ack_delay_ms: 15,
+                chunks: vec![
+                    ScriptChunk {
+                        text: format!(
+                            "Processed request with **{model_label}** (`{effort_label}` effort).\n\n"
+                        ),
+                        delay_ms: 20,
+                    },
+                    ScriptChunk {
+                        text: format!(
+                            "> {prompt}\n\n\
+                             Mock response generated locally by the Scripted dev provider (with synthetic context, token breakdown, and quota telemetry)."
+                        ),
+                        delay_ms: 20,
                     },
                 ],
                 ..Self::default()
@@ -181,7 +223,15 @@ impl ProviderAdapter for ScriptedProvider {
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
         req.validate_sandbox_policy()?;
-        let spec = ScriptSpec::parse_or_default(&req.options_json, &req.prompt, &req.sandbox)?;
+        let account_config = req.account.parsed_config_object();
+        let spec = ScriptSpec::parse_or_default_with_config(
+            &req.options_json,
+            &req.prompt,
+            &req.sandbox,
+            req.model.as_deref(),
+            req.effort.as_deref(),
+            account_config.as_ref(),
+        )?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let force_killed = Arc::new(AtomicBool::new(false));
         let cancel_notify = Arc::new(Notify::new());
@@ -483,9 +533,141 @@ async fn run_scripted_turn(
         return;
     }
 
+    if let Some(usage) = resolve_scripted_usage(&req, &spec, &assembled) {
+        crate::usage::report(&events, usage);
+    }
+
     let _ = events.send(ProviderEvent::Completed {
         final_text: assembled,
     });
+}
+
+fn resolve_scripted_usage(
+    req: &DispatchTurnRequest,
+    spec: &ScriptSpec,
+    assembled_output: &str,
+) -> Option<ProviderUsage> {
+    let config = req.account.parsed_config_object();
+    let mock_enabled = config
+        .as_ref()
+        .and_then(|cfg| cfg.get("mockUsage"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut resolved = if mock_enabled {
+        synthesize_mock_usage(req, assembled_output, config.as_ref())
+    } else {
+        ProviderUsage::default()
+    };
+
+    if let Some(explicit) = spec.usage.clone() {
+        resolved.merge(explicit);
+    }
+
+    (resolved != ProviderUsage::default()).then_some(resolved)
+}
+
+fn synthesize_mock_usage(
+    req: &DispatchTurnRequest,
+    assembled_output: &str,
+    config: Option<&serde_json::Map<String, Value>>,
+) -> ProviderUsage {
+    let model = req.model.as_deref().unwrap_or("scripted-v1");
+    let effort = req.effort.as_deref().unwrap_or("medium");
+
+    let default_capacity = match model {
+        "scripted-fast" => 128_000,
+        "scripted-reasoning" => 1_000_000,
+        _ => 200_000,
+    };
+    let capacity_tokens = config
+        .and_then(|cfg| cfg.get("contextCapacityTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(default_capacity);
+    let base_context = config
+        .and_then(|cfg| cfg.get("baseContextTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(match model {
+            "scripted-fast" => 18_400,
+            "scripted-reasoning" => 96_200,
+            _ => 34_800,
+        });
+    let estimated_context = config
+        .and_then(|cfg| cfg.get("estimatedContext"))
+        .and_then(Value::as_bool)
+        .unwrap_or(model != "scripted-reasoning");
+
+    let prompt_tokens = ((req.prompt.len() as u64) / 3).max(48);
+    let output_base = ((assembled_output.len() as u64) / 3).max(96);
+    let effort_multiplier: u64 = match effort {
+        "low" => 1,
+        "high" => 3,
+        "max" | "xhigh" | "ultra" => 5,
+        _ => 2,
+    };
+    let thinking_tokens = 180 * effort_multiplier + (prompt_tokens / 2);
+    let output_tokens = output_base + thinking_tokens;
+    let cached_read_tokens = (base_context * 7) / 10;
+    let cached_write_tokens = 1_450 + prompt_tokens * 2;
+    let input_tokens = cached_read_tokens + cached_write_tokens + prompt_tokens + 620;
+    let total_tokens = input_tokens + output_tokens;
+    let used_tokens = (base_context + prompt_tokens + output_tokens).min(capacity_tokens);
+
+    let cost_usd = ((input_tokens as f64) * 0.000_001_5)
+        + ((output_tokens as f64) * 0.000_012)
+        + ((cached_read_tokens as f64) * 0.000_000_3);
+    let cost_usd = (cost_usd * 10_000.0).round() / 10_000.0;
+
+    let plan = config
+        .and_then(|cfg| cfg.get("plan"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Dev Scripted (Mock)")
+        .to_owned();
+    let five_hour_used = config
+        .and_then(|cfg| cfg.get("fiveHourUsedPercent"))
+        .and_then(Value::as_f64)
+        .unwrap_or(28.5);
+    let seven_day_used = config
+        .and_then(|cfg| cfg.get("sevenDayUsedPercent"))
+        .and_then(Value::as_f64)
+        .unwrap_or(41.0);
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    ProviderUsage {
+        plan: Some(plan),
+        windows: Some(vec![
+            RateLimitWindow {
+                duration_minutes: 300,
+                used_percent: Some(five_hour_used),
+                resets_at_ms: Some(now_ms + 3 * 60 * 60 * 1_000),
+            },
+            RateLimitWindow {
+                duration_minutes: 10_080,
+                used_percent: Some(seven_day_used),
+                resets_at_ms: Some(now_ms + 4 * 24 * 60 * 60 * 1_000),
+            },
+        ]),
+        turn: Some(TurnUsage {
+            input_tokens: Some(input_tokens),
+            output_tokens: Some(output_tokens),
+            cached_read_tokens: Some(cached_read_tokens),
+            cached_write_tokens: Some(cached_write_tokens),
+            thinking_tokens: Some(thinking_tokens),
+            total_tokens: Some(total_tokens),
+            cost_usd: Some(cost_usd),
+        }),
+        context: Some(ContextUsage {
+            used_tokens: Some(used_tokens),
+            capacity_tokens,
+            estimated: estimated_context,
+        }),
+    }
 }
 
 fn apply_script_file_write(
@@ -609,5 +791,89 @@ async fn maybe_send_late_completion(
         let _ = events.send(ProviderEvent::Completed {
             final_text: "late completion after cancel".to_owned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ApprovalPolicy, MaterializedLaunchContext, ProfileAccountConfig};
+
+    #[tokio::test]
+    async fn scripted_provider_emits_mock_usage_and_supports_auto_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Scripted);
+        account.config_json = Some(
+            serde_json::json!({
+                "autoReply": true,
+                "mockUsage": true,
+                "plan": "Dev Team (Mock)",
+                "fiveHourUsedPercent": 33.5,
+                "sevenDayUsedPercent": 49.0,
+                "contextCapacityTokens": 200000,
+                "baseContextTokens": 40000
+            })
+            .to_string(),
+        );
+        let req = DispatchTurnRequest {
+            attempt_id: "att-mock-1".to_owned(),
+            conversation_id: "conv-mock-1".to_owned(),
+            provider_instance_id: "pi-mock-1".to_owned(),
+            account,
+            cwd: dir.path().to_path_buf(),
+            temp_dir: None,
+            sandbox: SandboxMode::WorkspaceWrite {
+                writable_roots: vec![dir.path().to_path_buf()],
+                network_access: false,
+            },
+            approval_policy: ApprovalPolicy::OnRequest,
+            model: Some("scripted-v1".to_owned()),
+            effort: Some("high".to_owned()),
+            prompt: "Summarize the token bucket changes.".to_owned(),
+            attachments: Vec::new(),
+            launch_context: MaterializedLaunchContext::default(),
+            resume_session: None,
+            mcp_servers: Vec::new(),
+            options_json: String::new(),
+            ephemeral: false,
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _handle = ScriptedProvider.dispatch_turn(req, tx).unwrap();
+        let mut observed_usage = None;
+        let mut completed = false;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                ProviderEvent::UsageUpdated(usage) => observed_usage = Some(usage),
+                ProviderEvent::Completed { .. } => {
+                    completed = true;
+                    break;
+                }
+                ProviderEvent::RuntimeRequest { .. } => {
+                    panic!("autoReply scripted provider should not emit default permission prompt")
+                }
+                _ => {}
+            }
+        }
+        assert!(completed);
+        let usage = observed_usage.expect("expected UsageUpdated event");
+        assert_eq!(usage.plan.as_deref(), Some("Dev Team (Mock)"));
+        let windows = usage.windows.expect("expected rate limit windows");
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].duration_minutes, 300);
+        assert_eq!(windows[0].used_percent, Some(33.5));
+        assert_eq!(windows[1].duration_minutes, 10_080);
+        assert_eq!(windows[1].used_percent, Some(49.0));
+        let turn = usage.turn.expect("expected turn usage");
+        assert!(turn.input_tokens.unwrap() > 0);
+        assert!(turn.output_tokens.unwrap() > 0);
+        assert!(turn.cached_read_tokens.unwrap() > 0);
+        assert!(turn.cached_write_tokens.unwrap() > 0);
+        assert!(turn.thinking_tokens.unwrap() > 0);
+        assert!(turn.total_tokens.unwrap() > 0);
+        assert!(turn.cost_usd.unwrap() > 0.0);
+        let context = usage.context.expect("expected context usage");
+        assert_eq!(context.capacity_tokens, 200_000);
+        assert!(context.used_tokens.unwrap() >= 40_000);
     }
 }

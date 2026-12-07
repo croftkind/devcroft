@@ -323,26 +323,27 @@ function SidebarConversationRow(props: {
     );
   }
 
-  // Compact card for Tasks (fixed-height top row so hover never shifts layout)
+  // Compact card for Tasks (fixed-height top row so hover never shifts layout; second row shown on demand)
   const t = props.entry.task;
-  const attentionBadge = (): string | null => {
-    if (t.uncertainCount > 0) return "uncertain";
-    if (t.blockerCount > 0) return `${t.blockerCount} blocker`;
-    if (t.pendingApprovalCount > 0) return `${t.pendingApprovalCount} approval`;
-    if (t.checkoutFailedCount > 0) return "checkout failed";
+  const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
+    if (t.uncertainCount > 0) return { text: "uncertain", tone: "warn" };
+    if (t.blockerCount > 0) {
+      return { text: `${t.blockerCount} ${t.blockerCount === 1 ? "blocker" : "blockers"}`, tone: "warn" };
+    }
+    if (t.pendingApprovalCount > 0) {
+      return { text: `${t.pendingApprovalCount} ${t.pendingApprovalCount === 1 ? "approval" : "approvals"}`, tone: "warn" };
+    }
+    if (t.checkoutFailedCount > 0) return { text: "checkout failed", tone: "warn" };
+    if (t.cleanupPhase === "archived") return { text: "archived", tone: "muted" };
     return null;
   };
-
-  const state = taskStateToLabel(t.userState);
-  const archived = t.cleanupPhase === "archived" ? " · archived" : "";
-  const repoCount = `${t.checkoutTotalCount} ${t.checkoutTotalCount === 1 ? "repo" : "repos"}`;
-  const subtitle = `${repoCount} · ${state}${archived}`;
-  const attention = attentionBadge();
+  const secondary = secondaryNote();
+  const emphasized = props.selected || isRunning || isReady || hasApproval || hasWarning;
 
   return (
     <View
       ref={bindHintRowRef()}
-      class={`group min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 ${
+      class={`group min-w-0 gap-0.5 rounded-[9px] border px-2 py-1.5 ${
         props.cursor
           ? "border-[#4f7ce0] bg-[#162034]"
           : props.selected
@@ -356,29 +357,29 @@ function SidebarConversationRow(props: {
           accessibilityLabel={props.entry.title}
           selected={props.selected}
           onPress={props.onPress}
-          class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
+          class="h-full min-w-0 flex-1 flex-row items-center gap-2"
         >
           {isRunning ? (
             <Spinner size={12} color={hasApproval ? "#eab854" : "#7eaaf7"} label="Agent running" />
-          ) : isReady ? (
-            <Icon name="mail" size={12} color="#5cc494" />
           ) : hasWarning ? (
             <Icon name="alert" size={12} color="#d9a441" />
+          ) : isReady ? (
+            <Icon name="mail" size={12} color="#5cc494" />
           ) : isDone ? (
             <Icon name="checkCircle" size={12} color="#5cc494" />
           ) : (
             <Icon name="circle" size={11} color="#6f707d" />
           )}
           <Text
-            class={`text-[11px] font-medium ${
-              hasWarning
-                ? "text-[#d9a441]"
-                : isDone
-                  ? "text-[#636370]"
-                  : "text-[#7d7d8c]"
+            class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${
+              isDone
+                ? "text-[#8a8a96]"
+                : emphasized
+                  ? "font-medium text-[#f2f2f7]"
+                  : "text-[#c8c8d4]"
             }`}
           >
-            Task
+            {props.entry.title}
           </Text>
         </Button>
 
@@ -419,34 +420,18 @@ function SidebarConversationRow(props: {
         )}
       </View>
 
-      <Button
-        accessibilityLabel={`Open ${props.entry.title}`}
-        selected={props.selected}
-        onPress={props.onPress}
-        class="min-w-0 gap-1"
-      >
-        <Text
-          class={`line-clamp-1 text-[12.5px] font-medium ${
-            isDone
-              ? "text-[#8a8a96]"
-              : props.selected || isRunning || isReady
-                ? "text-[#f2f2f7]"
-                : "text-[#d4d4de]"
-          }`}
+      {secondary && (
+        <Button
+          accessibilityLabel={`Open ${props.entry.title}`}
+          selected={props.selected}
+          onPress={props.onPress}
+          class="min-w-0 pl-5"
         >
-          {props.entry.title}
-        </Text>
-        <View class="flex-row items-center gap-1.5">
-          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${isDone ? "text-[#5a5a66]" : "text-[#6e6e7c]"}`}>
-            {subtitle}
+          <Text class={`line-clamp-1 text-[11px] font-medium ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#7d7d8c]"}`}>
+            {secondary.text}
           </Text>
-          {attention && (
-            <Text class="shrink-0 rounded-md border border-[#5e4419] bg-[#261d0e] px-1.5 py-0.5 text-[10px] font-medium text-[#eab854]">
-              {attention}
-            </Text>
-          )}
-        </View>
-      </Button>
+        </Button>
+      )}
     </View>
   );
 }
@@ -579,7 +564,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Shell layout state ---
   const query = signal("");
-  const sidebarTab = signal<"all" | "tasks" | "chats">("all");
+  const sidebarTab = signal<"tasks" | "chats">("tasks");
+  const collapsedTaskGroups = signal(new Set<TaskStatusLabel>());
+  const taskStatusOrder: TaskStatusLabel[] = ["In Progress", "To Do", "Done"];
+  const toggleTaskGroup = (status: TaskStatusLabel) => {
+    collapsedTaskGroups.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(status)) next.delete(status);
+      else next.add(status);
+      return next;
+    });
+  };
   const headerDialog = signal<HeaderDialog | undefined>();
   const paletteInitialQuery = signal("");
   const codeSearchMode = signal<CodeSearchMode | null>(null);
@@ -686,7 +681,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const workspaceId = activeWorkspace()?.summary.workspaceId;
     if (workspaceId) cleanupDialog.set({ kind: "task", workspaceId, id: task.taskId, title: task.title, mode });
   };
-  const newMenuOpen = signal(false);
   const taskTerminalOpen = signal(false);
   const taskTerminalHeight = signal<number | undefined>();
   const repoTerminalOpen = signal(false);
@@ -1362,6 +1356,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const ws = loaded ?? await WorkspaceHost.get(workspaceId);
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== workspaceId) return;
       activeWorkspace.set(ws);
+      if (ws.tasks.length === 0 && ws.workspaceChats.length > 0) {
+        sidebarTab.set("chats");
+      } else {
+        sidebarTab.set("tasks");
+      }
       void subscribeWorkspaceEvents(workspaceId, 0);
     } catch (err) {
       if (!disposed && myWsGen === workspaceGen && activeWorkspaceIdRef === workspaceId) {
@@ -1490,6 +1489,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     batch(() => {
       inboxFocus.set(undefined);
       selectedEntryId.set(entry.id);
+      sidebarTab.set(entry.id.startsWith("chat:") ? "chats" : "tasks");
       activeTaskThreadId.set("");
       taskMainSummary.set(null);
       tool.set(undefined);
@@ -1793,6 +1793,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     sidebarOverride.set(true);
   });
 
+  const openSidebarTab = (tab: "tasks" | "chats") => batch(() => {
+    sidebarTab.set(tab);
+    if (page() !== "threads") {
+      navigate("threads");
+    } else {
+      inboxNavigationGen += 1;
+      inboxFocus.set(undefined);
+      query.set("");
+      sidebarOverride.set(true);
+    }
+  });
+
   const returnToArtifactConversation = (keepDisplayedThread = false) => batch(() => {
     const origin = artifactOrigin();
     if (page() !== "artifacts" || !origin) return;
@@ -1857,6 +1869,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         batch(() => {
           artifactOrigin.set(origin);
           selectedEntryId.set(origin.taskId ? `task:${origin.taskId}` : `chat:${origin.conversationId}`);
+          sidebarTab.set(origin.taskId ? "tasks" : "chats");
           activeTaskThreadId.set(origin.taskId ? origin.conversationId : "");
           if (needsTask || !origin.taskId) {
             activeTask.set(null);
@@ -1970,7 +1983,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (!fromArtifact.prompt.trim() || !fromArtifact.selection.providerInstanceId) return;
       artifactChatDraft.set({ ...fromArtifact, createStarted: true });
     }
-    newMenuOpen.set(false);
     actionBusy.set(true);
     actionError.set("");
     try {
@@ -2006,6 +2018,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         chatDrift.set(null);
         activeSnapshot.set(created);
         selectedEntryId.set(`chat:${convId}`);
+        sidebarTab.set("chats");
       });
       if (fromArtifact) {
         await enqueueMessage(wsId, created, fromArtifact.prompt.trim(), fromArtifact.selection);
@@ -2422,11 +2435,58 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // --- Sidebar & Settings-Nav PaneControllers ---
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
 
-  const filteredSidebarEntries = computed(() => {
-    const tab = sidebarTab();
-    return sidebarEntries().filter((entry) =>
-      filterText(entry.title)
-      && (tab === "all" || (tab === "tasks" ? entry.kind === "task" : entry.kind === "chat")),
+  const groupedTasks = computed(() => {
+    const byStatus = new Map<TaskStatusLabel, Extract<SidebarEntry, { kind: "task" }>[]>();
+    for (const status of taskStatusOrder) byStatus.set(status, []);
+    for (const entry of sidebarEntries()) {
+      if (entry.kind !== "task" || !filterText(entry.title)) continue;
+      const status = taskStateToLabel(entry.task.userState);
+      byStatus.get(status)?.push(entry);
+    }
+    return taskStatusOrder
+      .map((status) => ({ status, entries: byStatus.get(status) ?? [] }))
+      .filter((group) => group.entries.length > 0);
+  });
+
+  const filteredChats = computed(() =>
+    sidebarEntries().filter(
+      (entry): entry is Extract<SidebarEntry, { kind: "chat" }> =>
+        entry.kind === "chat" && filterText(entry.title),
+    ),
+  );
+
+  const filteredSidebarEntries = computed<SidebarEntry[]>(() => {
+    if (sidebarTab() === "chats") return filteredChats();
+    const collapsed = collapsedTaskGroups();
+    const visible: SidebarEntry[] = [];
+    for (const group of groupedTasks()) {
+      if (!collapsed.has(group.status)) {
+        visible.push(...group.entries);
+      }
+    }
+    return visible;
+  });
+
+  const tasksTabHasAttention = computed(() => {
+    const ws = activeWorkspace();
+    if (!ws) return false;
+    const ready = unreadReadyEntryIds();
+    return ws.tasks.some((t) =>
+      t.pendingApprovalCount > 0
+      || t.uncertainCount > 0
+      || t.blockerCount > 0
+      || t.checkoutFailedCount > 0
+      || ready.has(`task:${t.taskId}`),
+    );
+  });
+
+  const chatsTabHasAttention = computed(() => {
+    const ws = activeWorkspace();
+    if (!ws) return false;
+    const ready = unreadReadyEntryIds();
+    return ws.workspaceChats.some((c) =>
+      c.pendingRequestCount > 0
+      || ready.has(`chat:${c.conversationId}`),
     );
   });
 
@@ -2810,6 +2870,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (targetPage === "threads") {
           if (loc.entryId) {
             selectedEntryId.set(loc.entryId);
+            sidebarTab.set(loc.entryId.startsWith("chat:") ? "chats" : "tasks");
           }
           activeTaskThreadId.set(loc.conversationId ?? "");
           tool.set(loc.tool);
@@ -3134,11 +3195,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.threads",
-        title: "Go to Workspaces & Threads",
+        title: "Go to Tasks",
         category: "Surface",
-        icon: "grid",
+        icon: "checkCircle",
         neovimShortcut: "<Space>gt",
-        run: () => navigate("threads"),
+        run: () => openSidebarTab("tasks"),
+      },
+      {
+        id: "nav.chats",
+        title: "Go to Workspace Chats",
+        category: "Surface",
+        icon: "bubble",
+        when: () => Boolean(activeWorkspace()),
+        run: () => openSidebarTab("chats"),
       },
       {
         id: "nav.repositories",
@@ -3440,13 +3509,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   effect(() => {
     if (!renameDialog()) return;
     return keymap.bind("escape", () => { if (!renameBusy()) renameDialog.set(null); }, { when: "always", overFocused: true });
-  });
-
-  effect(() => {
-    if (!newMenuOpen()) return;
-    const chat = keymap.bind("c", () => { newMenuOpen.set(false); createChatOpen.set(true); });
-    const taskKey = keymap.bind("t", () => { newMenuOpen.set(false); createTaskOpen.set(true); });
-    return () => { chat(); taskKey(); };
   });
 
   const openWikiEntry = (slug: string) => batch(() => {
@@ -3787,73 +3849,120 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     />
   );
 
-  const ThreadsNewMenu = () => (
-    <Menu
-      placement="bottom"
-      align="end"
-      open={newMenuOpen()}
-      onOpenChange={({ open }) => newMenuOpen.set(open)}
-      offset={6}
-      popupClass={`${workspaceSurfaceClass} w-[256px] gap-1 rounded-xl p-1.5 shadow-xl`}
-      trigger={
-        <View
-          role="button"
-          accessibilityLabel="New conversation"
-          class="h-[29px] w-[29px] shrink-0 items-center justify-center rounded-lg border border-[#2c2c35] bg-[#16161c] hover:border-[#3c3c48] hover:bg-[#1f1f28]"
-        >
-          <Icon name="plus" size={14} color="#dcdce6" />
-        </View>
-      }
+  const ThreadsNewButton = () => (
+    <Button
+      accessibilityLabel={sidebarTab() === "chats" ? "New Chat" : "New Task"}
+      onPress={() => sidebarTab() === "chats" ? createChatOpen.set(true) : createTaskOpen.set(true)}
+      class="h-[29px] w-[29px] shrink-0 items-center justify-center rounded-lg border border-[#2c2c35] bg-[#16161c] hover:border-[#3c3c48] hover:bg-[#1f1f28] focus-visible:border-[#729ce3]"
     >
-      <MenuItem
-        accessibilityLabel="New Task"
-        class="flex-row items-center gap-2.5 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-        onSelect={() => { newMenuOpen.set(false); createTaskOpen.set(true); }}
-      >
-        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#225742] bg-[#112a20]">
-          <Icon name="checkCircle" color="#44c797" size={13} />
-        </View>
-        <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="text-xs font-semibold text-[#ededf1]">New Task</Text>
-          <Text class="text-[10.5px] leading-[14px] text-[#9696a1]">Isolated git worktrees</Text>
-        </View>
-        <Text class={shortcutClass}>T</Text>
-      </MenuItem>
-      <MenuItem
-        accessibilityLabel="New Chat"
-        class="flex-row items-center gap-2.5 rounded-lg p-2 focus:bg-[#27272e] hover:bg-[#27272e]"
-        onSelect={() => { newMenuOpen.set(false); createChatOpen.set(true); }}
-      >
-        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#264470] bg-[#121f35]">
-          <Icon name="bubble" color="#7ea9f4" size={13} />
-        </View>
-        <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="text-xs font-semibold text-[#ededf1]">New Chat</Text>
-          <Text class="text-[10.5px] leading-[14px] text-[#9696a1]">Read-only workspace Q&amp;A</Text>
-        </View>
-        <Text class={shortcutClass}>C</Text>
-      </MenuItem>
-    </Menu>
+      <Icon name="plus" size={14} color="#dcdce6" />
+    </Button>
   );
+
+  const renderSidebarRow = (entry: SidebarEntry, readySet: ReadonlySet<string>) => {
+    const wsId = activeWorkspace()?.summary.workspaceId ?? "";
+    return (
+      <SidebarConversationRow
+        entry={entry}
+        selected={selectedEntry()?.id === entry.id}
+        cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
+        ready={readySet.has(entry.id)}
+        rowRef={bindMapRef(sidebarRowRefs, entry.id)}
+        clipRef={() => sidebarScrollClipRef}
+        onPress={() => chooseEntry(entry)}
+        onSecondary={
+          entry.kind === "task"
+            ? () => {
+                if (selectedEntry()?.id !== entry.id) chooseEntry(entry);
+                tool.set("diff");
+                setActivePane("center");
+              }
+            : () => openRenameChat(entry.chat)
+        }
+        onRename={entry.kind === "chat" ? () => openRenameChat(entry.chat) : () => openRenameTask(entry.task)}
+        onArchive={entry.kind === "task" ? () => openTaskCleanup(entry.task, "archive") : undefined}
+        onDelete={
+          entry.kind === "task"
+            ? () => openTaskCleanup(entry.task, "delete")
+            : wsId
+              ? () => cleanupDialog.set({
+                  kind: "chat",
+                  workspaceId: wsId,
+                  id: entry.chat.conversationId,
+                  title: entry.title,
+                })
+              : undefined
+        }
+      />
+    );
+  };
+
+  const renderThreadsSidebarList = () => {
+    const readySet = unreadReadyEntryIds();
+    if (sidebarTab() === "chats") {
+      const chats = filteredChats();
+      return chats.length > 0 ? (
+        chats.map((entry) => renderSidebarRow(entry, readySet))
+      ) : (
+        <Text class="px-2 py-2 text-xs text-[#9696a1]">
+          {query() ? "No matching chats." : "No workspace chats yet."}
+        </Text>
+      );
+    }
+
+    const groups = groupedTasks();
+    if (groups.length === 0) {
+      return (
+        <Text class="px-2 py-2 text-xs text-[#9696a1]">
+          {query() ? "No matching tasks." : "No tasks yet."}
+        </Text>
+      );
+    }
+
+    const collapsed = collapsedTaskGroups();
+    return groups.map((group, groupIndex) => {
+      const isCollapsed = collapsed.has(group.status);
+      return (
+        <View class={groupIndex > 0 ? "mt-2 gap-1" : "gap-1"}>
+          <Button
+            accessibilityLabel={`${isCollapsed ? "Expand" : "Collapse"} ${group.status} tasks`}
+            onPress={() => toggleTaskGroup(group.status)}
+            class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#141419]"
+          >
+            <Icon name={isCollapsed ? "right" : "chevron"} size={11} color="#6d6d7a" />
+            <Text class="min-w-0 flex-1 text-[11px] font-medium text-[#7e7e8c]">
+              {group.status}
+            </Text>
+            <Text class="shrink-0 font-mono text-[10.5px] text-[#5c5c68]">
+              {group.entries.length}
+            </Text>
+          </Button>
+          {!isCollapsed && group.entries.map((entry) => renderSidebarRow(entry, readySet))}
+        </View>
+      );
+    });
+  };
 
   const WorkspaceSidebarFooter = () => (
     <View class="shrink-0 border-t border-[#242428] bg-[#111115] px-2 py-1.5">
       <View class="flex-row items-center justify-around">
         <IconButton
-          buttonRef={hintRef({ id: "footer:threads", label: "Threads", onActivate: () => navigate("threads") })}
-          label="Threads"
-          icon="bubble"
+          buttonRef={hintRef({ id: "footer:tasks", label: "Tasks", onActivate: () => openSidebarTab("tasks") })}
+          label="Tasks"
+          icon="checkCircle"
           size={14}
-          selected={page() === "threads"}
-          onPress={() => navigate("threads")}
+          selected={page() === "threads" && sidebarTab() === "tasks"}
+          badgeColor={!(page() === "threads" && sidebarTab() === "tasks") && tasksTabHasAttention() ? "#eab854" : undefined}
+          onPress={() => openSidebarTab("tasks")}
         />
         <IconButton
-          buttonRef={hintRef({ id: "footer:repos", label: "Repositories", onActivate: () => navigate("repositories") })}
-          label="Workspace Repositories"
-          icon="folder"
+          buttonRef={hintRef({ id: "footer:chats", label: "Workspace Chats", onActivate: () => openSidebarTab("chats") })}
+          label="Workspace Chats"
+          icon="bubble"
           size={14}
-          selected={page() === "repositories"}
-          onPress={() => navigate("repositories")}
+          selected={page() === "threads" && sidebarTab() === "chats"}
+          badgeColor={!(page() === "threads" && sidebarTab() === "chats") && chatsTabHasAttention() ? "#eab854" : undefined}
+          onPress={() => openSidebarTab("chats")}
         />
         {activeWorkspace() && (
           <IconButton
@@ -3875,6 +3984,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             onPress={() => navigate("pull-requests")}
           />
         )}
+        <IconButton
+          buttonRef={hintRef({ id: "footer:repos", label: "Repositories", onActivate: () => navigate("repositories") })}
+          label="Workspace Repositories"
+          icon="folder"
+          size={14}
+          selected={page() === "repositories"}
+          onPress={() => navigate("repositories")}
+        />
         <IconButton
           buttonRef={hintRef({ id: "footer:ws-settings", label: "Workspace Settings", onActivate: () => navigate("workspace-settings") })}
           label="Workspace Settings"
@@ -4058,8 +4175,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <Input
                       ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
                       class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
-                      accessibilityLabel={page() === "threads" ? "Search conversations" : page() === "repositories" ? "Filter files" : `Search ${page()}`}
-                      placeholder={page() === "repositories" ? "Filter files…" : "Search…"}
+                      accessibilityLabel={
+                        page() === "threads"
+                          ? (sidebarTab() === "chats" ? "Filter chats" : "Filter tasks")
+                          : page() === "repositories"
+                            ? "Filter files"
+                            : `Search ${page()}`
+                      }
+                      placeholder={
+                        page() === "threads"
+                          ? (sidebarTab() === "chats" ? "Filter chats…" : "Filter tasks…")
+                          : page() === "repositories"
+                            ? "Filter files…"
+                            : "Search…"
+                      }
                       autoCorrect={false}
                       value={query()}
                       onChange={({ value }) => query.set(value)}
@@ -4070,40 +4199,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
                     )}
                   </View>
-                  {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
+                  {page() === "threads" && activeWorkspace() && <ThreadsNewButton />}
                 </View>
-                {page() === "threads" && (() => {
-                  const allEntries = sidebarEntries();
-                  const taskCount = allEntries.filter((e) => e.kind === "task").length;
-                  const chatCount = allEntries.filter((e) => e.kind === "chat").length;
-                  const tabs = [
-                    { id: "all", label: "All", count: allEntries.length },
-                    { id: "tasks", label: "Tasks", count: taskCount },
-                    { id: "chats", label: "Chats", count: chatCount },
-                  ] as const;
-                  return (
-                    <View class="mt-2 flex-row items-center gap-1">
-                      {tabs.map((tab) => {
-                        const active = sidebarTab() === tab.id;
-                        return (
-                          <Button
-                            accessibilityLabel={`Filter conversations: ${tab.label}`}
-                            selected={active}
-                            onPress={() => sidebarTab.set(tab.id)}
-                            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#17171e] selected:border-[#2a2a34] selected:bg-[#191920]"
-                          >
-                            <Text class={`text-[11px] ${active ? "font-semibold text-[#f0f0f5]" : "text-[#8e8e9c]"}`}>
-                              {tab.label}
-                            </Text>
-                            <Text class={`font-mono text-[10px] ${active ? "text-[#a6a6b4]" : "text-[#636370]"}`}>
-                              {tab.count}
-                            </Text>
-                          </Button>
-                        );
-                      })}
-                    </View>
-                  );
-                })()}
               </View>}
               <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
@@ -4190,25 +4287,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       </>
                     );
                   }
-                  const items = filteredSidebarEntries();
-                  const readySet = readyEntryIds();
-                  return items.length > 0 ? (
-                    items.map((entry) => (
-                      <SidebarConversationRow
-                        entry={entry}
-                        selected={selectedEntry()?.id === entry.id}
-                        cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
-                        ready={readySet.has(entry.id)}
-                        rowRef={bindMapRef(sidebarRowRefs, entry.id)}
-                        clipRef={() => sidebarScrollClipRef}
-                        onPress={() => chooseEntry(entry)}
-                      />
-                    ))
-                  ) : (
-                    <Text class="px-2 py-2 text-xs text-[#9696a1]">
-                      {query() ? "No matching conversations." : "No tasks or chats yet."}
-                    </Text>
-                  );
+                  return renderThreadsSidebarList();
                 }}
               </Scroll>
               </View>
@@ -4255,8 +4334,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <Input
                       ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
                       class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
-                      accessibilityLabel={page() === "threads" ? "Search conversations" : page() === "repositories" ? "Filter files" : `Search ${page()}`}
-                      placeholder={page() === "repositories" ? "Filter files…" : "Search…"}
+                      accessibilityLabel={
+                        page() === "threads"
+                          ? (sidebarTab() === "chats" ? "Filter chats" : "Filter tasks")
+                          : page() === "repositories"
+                            ? "Filter files"
+                            : `Search ${page()}`
+                      }
+                      placeholder={
+                        page() === "threads"
+                          ? (sidebarTab() === "chats" ? "Filter chats…" : "Filter tasks…")
+                          : page() === "repositories"
+                            ? "Filter files…"
+                            : "Search…"
+                      }
                       autoCorrect={false}
                       value={query()}
                       onChange={({ value }) => query.set(value)}
@@ -4267,40 +4358,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
                     )}
                   </View>
-                  {page() === "threads" && activeWorkspace() && <ThreadsNewMenu />}
+                  {page() === "threads" && activeWorkspace() && <ThreadsNewButton />}
                 </View>
-                {page() === "threads" && (() => {
-                  const allEntries = sidebarEntries();
-                  const taskCount = allEntries.filter((e) => e.kind === "task").length;
-                  const chatCount = allEntries.filter((e) => e.kind === "chat").length;
-                  const tabs = [
-                    { id: "all", label: "All", count: allEntries.length },
-                    { id: "tasks", label: "Tasks", count: taskCount },
-                    { id: "chats", label: "Chats", count: chatCount },
-                  ] as const;
-                  return (
-                    <View class="mt-2 flex-row items-center gap-1">
-                      {tabs.map((tab) => {
-                        const active = sidebarTab() === tab.id;
-                        return (
-                          <Button
-                            accessibilityLabel={`Filter conversations: ${tab.label}`}
-                            selected={active}
-                            onPress={() => sidebarTab.set(tab.id)}
-                            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#17171e] selected:border-[#2a2a34] selected:bg-[#191920]"
-                          >
-                            <Text class={`text-[11px] ${active ? "font-semibold text-[#f0f0f5]" : "text-[#8e8e9c]"}`}>
-                              {tab.label}
-                            </Text>
-                            <Text class={`font-mono text-[10px] ${active ? "text-[#a6a6b4]" : "text-[#636370]"}`}>
-                              {tab.count}
-                            </Text>
-                          </Button>
-                        );
-                      })}
-                    </View>
-                  );
-                })()}
               </View>}
 
               {() => {
@@ -4569,49 +4628,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   }
 
                   if (page() === "pull-requests") return null;
-                  const wsId = activeWorkspace()?.summary.workspaceId ?? "";
-                  const items = filteredSidebarEntries();
-                  const readySet = unreadReadyEntryIds();
-                  return items.length > 0 ? (
-                    items.map((entry) => (
-                      <SidebarConversationRow
-                        entry={entry}
-                        selected={selectedEntry()?.id === entry.id}
-                        cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
-                        ready={readySet.has(entry.id)}
-                        rowRef={bindMapRef(sidebarRowRefs, entry.id)}
-                        clipRef={() => sidebarScrollClipRef}
-                        onPress={() => chooseEntry(entry)}
-                        onSecondary={
-                          entry.kind === "task"
-                            ? () => {
-                                if (selectedEntry()?.id !== entry.id) chooseEntry(entry);
-                                tool.set("diff");
-                                setActivePane("center");
-                              }
-                            : () => openRenameChat(entry.chat)
-                        }
-                        onRename={entry.kind === "chat" ? () => openRenameChat(entry.chat) : () => openRenameTask(entry.task)}
-                        onArchive={entry.kind === "task" ? () => openTaskCleanup(entry.task, "archive") : undefined}
-                        onDelete={
-                          entry.kind === "task"
-                            ? () => openTaskCleanup(entry.task, "delete")
-                            : wsId
-                              ? () => cleanupDialog.set({
-                                  kind: "chat",
-                                  workspaceId: wsId,
-                                  id: entry.chat.conversationId,
-                                  title: entry.title,
-                                })
-                              : undefined
-                        }
-                      />
-                    ))
-                  ) : (
-                    <Text class="px-2 py-2 text-xs text-[#9696a1]">
-                      {query() ? "No matching conversations." : "No tasks or chats yet."}
-                    </Text>
-                  );
+                  return renderThreadsSidebarList();
                 }}
               </Scroll>
               </View>
@@ -5452,6 +5469,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               activeTaskThreadId.set(created.mainConversationId);
               taskMainSummary.set(null);
               selectedEntryId.set(`task:${created.summary.taskId}`);
+              sidebarTab.set("tasks");
               page.set("threads");
               tool.set(undefined);
               toolInitialRepoId.set(undefined);
@@ -5503,6 +5521,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 chatDrift.set(null);
                 activeSnapshot.set(created);
                 selectedEntryId.set(`chat:${convId}`);
+                sidebarTab.set("chats");
               });
               void refreshWorkspace(wsId);
               void loadConversationSnapshot(wsId, convId);

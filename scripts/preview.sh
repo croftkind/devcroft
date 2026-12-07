@@ -81,7 +81,17 @@ case "$cmd" in
     cd desktop
     export DEVCROFT_NEXT_HOST="$helper"
     "$DEVCROFT_NEXT_HOST" restart
+    if [[ "${DEVCROFT_NEXT_SEED:-1}" != "0" ]]; then
+      "$DEVCROFT_NEXT_HOST" seed
+    fi
     exec "$nsh" run --target "$platform"
+    ;;
+  seed-dev)
+    export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$root/.dev-data}"
+    helper="$target_dir/debug/devcroft-next-host"
+    cargo build --locked -p devcroft-next-host
+    export DEVCROFT_NEXT_HOST="$helper"
+    "$DEVCROFT_NEXT_HOST" seed "$@"
     ;;
   package)
     stage_bundle
@@ -135,7 +145,7 @@ case "$cmd" in
     printf 'Uninstalled Devcroft Next from %s (data directory preserved)\n' "$prefix"
     ;;
   *)
-    echo "usage: scripts/preview.sh dev | package | install [--restart] [install-dir] | uninstall [install-dir]" >&2
+    echo "usage: scripts/preview.sh dev | seed-dev [--reset] | package | install [--restart] [install-dir] | uninstall [install-dir]" >&2
     exit 2
     ;;
 esac

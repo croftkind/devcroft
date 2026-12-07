@@ -407,3 +407,147 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
         .unwrap();
     assert!(stop_out.status.success());
 }
+
+#[test]
+fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
+    let fixture = Fixture::new();
+
+    // Must refuse to seed without explicit DEVCROFT_NEXT_DATA_DIR.
+    let refused = Command::new(HOST)
+        .arg("seed")
+        .env("HOME", &fixture.home)
+        .env_remove("DEVCROFT_NEXT_DATA_DIR")
+        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .env("DEVCROFT_NEXT_HOST", HOST)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("DEVCROFT_NEXT_DATA_DIR"),
+        "expected DEVCROFT_NEXT_DATA_DIR guard, got: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let dev_root = fixture.temporary.path().join("dev-seed");
+    let first = fixture
+        .command(&dev_root)
+        .env("DEVCROFT_NEXT_HOST", HOST)
+        .arg("seed")
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(String::from_utf8_lossy(&first.stdout).contains("Seeded dev data"));
+
+    // Second run without --reset is an idempotent no-op.
+    let second = fixture
+        .command(&dev_root)
+        .env("DEVCROFT_NEXT_HOST", HOST)
+        .arg("seed")
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    assert!(String::from_utf8_lossy(&second.stdout).contains("already seeded"));
+
+    // Verify populated data through gRPC.
+    let paths = Paths::resolve(&dev_root, &fixture.stable, None).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
+        let profiles = client
+            .profile_service()
+            .list_profiles(devcroft_next_protocol::v1::ListProfilesRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .profiles;
+        assert_eq!(profiles.len(), 2);
+
+        // Every seeded mock scripted account reports observed usage, limits, tokens, and context.
+        for profile in &profiles {
+            let usage = client
+                .profile_service()
+                .get_usage_summary(devcroft_next_protocol::v1::GetUsageSummaryRequest {
+                    profile_id: profile.profile_id.clone(),
+                })
+                .await
+                .unwrap()
+                .into_inner();
+            assert!(!usage.entries.is_empty());
+            for entry in &usage.entries {
+                assert_eq!(entry.status, "observed");
+                let parsed: serde_json::Value = serde_json::from_str(&entry.summary_json).unwrap();
+                assert!(parsed["plan"].as_str().is_some());
+                assert_eq!(parsed["windows"].as_array().unwrap().len(), 2);
+                assert!(parsed["turn"]["inputTokens"].as_u64().unwrap() > 0);
+                assert!(parsed["turn"]["outputTokens"].as_u64().unwrap() > 0);
+                assert!(parsed["turn"]["cachedReadTokens"].as_u64().unwrap() > 0);
+                assert!(parsed["context"]["capacityTokens"].as_u64().unwrap() > 0);
+            }
+        }
+
+        let workspaces = client
+            .workspace_service()
+            .list_workspaces(devcroft_next_protocol::v1::ListWorkspacesRequest::default())
+            .await
+            .unwrap()
+            .into_inner()
+            .workspaces;
+        assert_eq!(workspaces.len(), 2);
+
+        // Verify persisted per-turn usage_json on seeded conversations.
+        let work_ws_id = workspaces
+            .iter()
+            .find(|w| w.name == "cluster-platform")
+            .unwrap()
+            .workspace_id
+            .clone();
+        let convs = client
+            .thread_service()
+            .list_conversations(devcroft_next_protocol::v1::ListConversationsRequest {
+                workspace_id: work_ws_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .conversations;
+        let arch = convs
+            .iter()
+            .find(|c| c.title == "Architecture exploration")
+            .unwrap();
+        let snap = client
+            .thread_service()
+            .get_conversation(devcroft_next_protocol::v1::GetConversationRequest {
+                workspace_id: work_ws_id,
+                conversation_id: arch.conversation_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let attempt_usage: serde_json::Value =
+            serde_json::from_str(snap.attempts[0].usage_json.as_deref().unwrap()).unwrap();
+        assert_eq!(attempt_usage["turn"]["inputTokens"], 82_450);
+        assert_eq!(attempt_usage["turn"]["cachedReadTokens"], 61_200);
+        assert_eq!(attempt_usage["context"]["capacityTokens"], 1_000_000);
+
+        let wiki = client
+            .wiki_service()
+            .list_entries(devcroft_next_protocol::v1::ListWikiEntriesRequest::default())
+            .await
+            .unwrap()
+            .into_inner()
+            .entries;
+        assert_eq!(wiki.len(), 3);
+    });
+
+    fixture.stop(&dev_root);
+}

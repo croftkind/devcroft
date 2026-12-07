@@ -66,9 +66,13 @@ fn run() -> Result<()> {
             println!("Started preview host {}", info.host_id);
             Ok(())
         }
+        [command] if command == "seed" => devcroft_next_host::seed::seed_dev_data(false),
+        [command, flag] if command == "seed" && flag == "--reset" => {
+            devcroft_next_host::seed::seed_dev_data(true)
+        }
         _ => {
             bail!(
-                "usage: devcroft-next-host serve [--data-dir <path>] | status --json | stop | restart"
+                "usage: devcroft-next-host serve [--data-dir <path>] | status --json | stop | restart | seed [--reset]"
             )
         }
     }

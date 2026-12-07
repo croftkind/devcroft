@@ -145,6 +145,7 @@ export function IconButton(props: {
   size?: number;
   selected?: boolean;
   disabled?: boolean;
+  badgeColor?: string;
   buttonRef?: (node: ViewRef) => void;
   onPress?: () => void;
 }) {
@@ -155,9 +156,16 @@ export function IconButton(props: {
       onPress={props.onPress}
       selected={props.selected}
       disabled={props.disabled}
-      class={`h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#19191f] selected:border-[#373740] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
+      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#19191f] selected:border-[#373740] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
     >
       <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : undefined} />
+      {props.badgeColor && (
+        <View
+          accessibilityElementsHidden
+          class="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full"
+          style={{ backgroundColor: props.badgeColor }}
+        />
+      )}
     </Button>
   );
 }
