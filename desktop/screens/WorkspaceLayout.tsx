@@ -457,6 +457,7 @@ export interface WorkspaceLayoutProps {
   notifications?: NotificationCenter;
   pendingNotificationItemId?: () => string | null;
   clearPendingNotificationItemId?: () => void;
+  onDevModeChange?: (devMode: boolean) => void;
   onWorkspacesLoaded?: (workspaces: WorkspaceSummaryDto[]) => void;
 }
 
@@ -466,6 +467,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const hostReady = signal(false);
   const connectionError = signal("");
   const connecting = signal(true);
+  const hostUpdateDismissed = signal(false);
+  const hostRestartPending = signal(false);
   const dataDir = signal<DataDirectoryInfoDto | null>(null);
   const profiles = signal<ProfileDto[]>([]);
   const workspaces = signal<WorkspaceSummaryDto[]>([]);
@@ -1402,6 +1405,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const conn = await HostBridge.connect();
       if (disposed) return;
       connection.set(conn);
+      hostUpdateDismissed.set(false);
+      props.onDevModeChange?.(Boolean(conn.devMode));
       void inbox.refresh();
       void agentActivity.refresh();
       const dd = await HostBridge.getDataDirectory();
@@ -1413,6 +1418,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (!disposed) connectionError.set(String(err));
     } finally {
       if (!disposed) connecting.set(false);
+    }
+  };
+
+  const restartHost = async () => {
+    if (hostRestartPending()) return;
+    hostRestartPending.set(true);
+    try {
+      await HostBridge.stopHost();
+      await connectToHost();
+    } catch (err) {
+      if (!disposed) connectionError.set(String(err));
+    } finally {
+      if (!disposed) hostRestartPending.set(false);
     }
   };
 
@@ -3891,8 +3909,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           />
         )}
         {windowSize().width >= 720 && (
-          <View class="pointer-events-none absolute inset-0 items-center justify-center">
+          <View class="pointer-events-none absolute inset-0 flex-row items-center justify-center gap-2">
             <Text class="text-[12px] font-semibold text-[#aaaab4]">Devcroft Next</Text>
+            {connection()?.devMode && (
+              <View class="rounded border border-[#5f471c] bg-[#2a1f0b] px-1.5 py-0.5">
+                <Text class="text-[9px] font-semibold tracking-wider text-[#f5c86b]">DEV</Text>
+              </View>
+            )}
           </View>
         )}
         <View class="flex-1" />
@@ -3940,18 +3963,61 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       </View>
 
+      {() => connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError() ? (
+        <View class="shrink-0 flex-row items-center justify-between gap-3 border-b border-[#5f471c] bg-[#241b0d] px-3 py-1.5">
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <Icon name="alert" size={13} color="#f0b649" />
+            <Text class="truncate text-[11.5px] text-[#f5d28c]">
+              A newer Devcroft Next host is installed. Restart the host to apply backend updates (running agents and terminals will stop).
+            </Text>
+          </View>
+          <View class="shrink-0 flex-row items-center gap-1.5">
+            <Button
+              accessibilityLabel="Restart Devcroft Next host"
+              disabled={hostRestartPending()}
+              onPress={() => void restartHost()}
+              class="h-6 items-center justify-center rounded border border-[#755722] bg-[#362710] px-2.5 hover:bg-[#473416]"
+            >
+              <Text class="text-[11px] font-medium text-[#fae0a8]">
+                {hostRestartPending() ? "Restarting…" : "Restart Host"}
+              </Text>
+            </Button>
+            <IconButton
+              label="Dismiss host update notice"
+              icon="close"
+              size={11}
+              class="h-5 w-5"
+              onPress={() => hostUpdateDismissed.set(true)}
+            />
+          </View>
+        </View>
+      ) : null}
+
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
           <View class="w-full max-w-[460px] gap-3 rounded-2xl border border-[#3a2a2d] bg-[#141418] p-5">
             <Text class="text-[15px] font-semibold text-[#f3f3f7]">Unable to connect to Devcroft Next Host</Text>
             <Text role="alert" class="text-[12px] leading-[18px] text-[#f09a9e]">{connectionError()}</Text>
-            <Button
-              accessibilityLabel="Retry host connection"
-              onPress={() => void connectToHost()}
-              class="h-8 items-center justify-center self-start rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
-            >
-              <Text class="text-[12px] font-semibold text-[#141419]">Retry Connection</Text>
-            </Button>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                accessibilityLabel="Retry host connection"
+                disabled={hostRestartPending()}
+                onPress={() => void connectToHost()}
+                class="h-8 items-center justify-center self-start rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
+              >
+                <Text class="text-[12px] font-semibold text-[#141419]">Retry Connection</Text>
+              </Button>
+              <Button
+                accessibilityLabel="Restart host and retry connection"
+                disabled={hostRestartPending()}
+                onPress={() => void restartHost()}
+                class="h-8 items-center justify-center self-start rounded-lg border border-[#32323c] bg-[#1c1c22] px-3.5 hover:bg-[#25252d]"
+              >
+                <Text class="text-[12px] font-medium text-[#d4d4de]">
+                  {hostRestartPending() ? "Restarting…" : "Restart Host & Retry"}
+                </Text>
+              </Button>
+            </View>
           </View>
         </View>
       ) : connecting() ? (

@@ -1,8 +1,12 @@
 mod paths;
 
 use std::{
-    fs, io,
-    os::unix::process::CommandExt,
+    fs,
+    io::{self, Read},
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -23,6 +27,7 @@ use devcroft_next_protocol::{
     },
 };
 use hyper_util::rt::TokioIo;
+use sha2::{Digest, Sha256};
 use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
@@ -31,6 +36,7 @@ pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HOST_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct HostClient {
@@ -213,12 +219,19 @@ pub async fn connect_or_start_async(paths: &Paths) -> Result<(HostClient, HostIn
     }
 
     let helper = host_executable()?;
-    let mut child = Command::new(&helper)
-        .arg("serve")
-        .env("DEVCROFT_NEXT_DATA_DIR", &paths.root)
+    let matches_env = Paths::from_environment()
+        .map(|resolved| resolved.root == paths.root)
+        .unwrap_or(false);
+    let mut command = Command::new(&helper);
+    command.arg("serve");
+    if !matches_env {
+        command.arg("--data-dir").arg(&paths.root);
+    }
+    let (stdout, stderr) = open_host_log_stdio(paths);
+    let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .process_group(0)
         .spawn()
         .with_context(|| format!("start preview host at {}", helper.display()))?;
@@ -278,7 +291,7 @@ where
     runtime.block_on(future)
 }
 
-fn host_executable() -> Result<PathBuf> {
+pub fn host_executable() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os("DEVCROFT_NEXT_HOST") {
         let path = PathBuf::from(explicit);
         ensure!(
@@ -292,4 +305,59 @@ fn host_executable() -> Result<PathBuf> {
         .parent()
         .context("desktop executable has no parent directory")?;
     Ok(Path::join(directory, "devcroft-next-host"))
+}
+
+pub fn file_sha256_hex(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+pub fn expected_host_binary_sha256() -> Option<String> {
+    let helper = host_executable().ok()?;
+    file_sha256_hex(&helper)
+}
+
+fn open_host_log_stdio(paths: &Paths) -> (Stdio, Stdio) {
+    let Ok(file) = open_host_log_file(paths) else {
+        return (Stdio::null(), Stdio::null());
+    };
+    match file.try_clone() {
+        Ok(stderr_file) => (Stdio::from(file), Stdio::from(stderr_file)),
+        Err(_) => (Stdio::null(), Stdio::from(file)),
+    }
+}
+
+fn open_host_log_file(paths: &Paths) -> io::Result<fs::File> {
+    let log_path = paths.log_file();
+    let log_dir = log_path
+        .parent()
+        .ok_or_else(|| io::Error::other("host log path has no parent"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(log_dir)?;
+    if let Ok(meta) = fs::symlink_metadata(&log_path) {
+        if !meta.is_file() {
+            return Err(io::Error::other("host log path is not a regular file"));
+        }
+        if meta.len() >= MAX_HOST_LOG_BYTES {
+            let rotated = log_dir.join("host.log.1");
+            let _ = fs::rename(&log_path, rotated);
+        }
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(log_path)
 }

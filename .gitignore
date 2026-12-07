@@ -1,4 +1,5 @@
 /target/
 /dist/
+/.dev-data/
 .DS_Store
 __pycache__/

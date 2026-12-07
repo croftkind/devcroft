@@ -914,6 +914,11 @@ export function SettingsView(props: {
                 <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
                   Default: {props.dataDir?.defaultDir || "platform default"} · Must stay separate from stable Devcroft's data folder.
                 </Text>
+                {props.dataDir?.activeDir ? (
+                  <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
+                    Host log: {props.dataDir.activeDir}/logs/host.log
+                  </Text>
+                ) : null}
               </View>
 
               {props.dataDir?.restartRequired && !props.dataDir?.overriddenByEnv && (

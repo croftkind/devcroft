@@ -123,7 +123,14 @@ impl GitHubCli {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for name in ["HOME", "PATH"] {
+        for name in [
+            "HOME",
+            "PATH",
+            "MISE_DATA_DIR",
+            "MISE_CONFIG_DIR",
+            "MISE_CACHE_DIR",
+            "MISE_STATE_DIR",
+        ] {
             if let Some(value) = env::var_os(name) {
                 cmd.env(name, value);
             }

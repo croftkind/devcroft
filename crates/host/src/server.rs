@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_agent_runtime::{cleanup_orphaned_scratch_dirs_in_root, default_scratch_root};
-use devcroft_next_client::{Paths, save_data_dir_selection};
+use devcroft_next_client::{Paths, file_sha256_hex, save_data_dir_selection};
 use devcroft_next_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
@@ -230,6 +230,17 @@ pub fn serve(paths: &Paths) -> Result<()> {
     let overridden_by_env = std::env::var_os("DEVCROFT_NEXT_DATA_DIR")
         .filter(|value| !value.is_empty())
         .is_some();
+    let host_binary_sha256 = std::env::current_exe()
+        .ok()
+        .and_then(|exe| file_sha256_hex(&exe))
+        .unwrap_or_default();
+    eprintln!(
+        "Starting devcroft-next-host (pid={}, host_id={}, data_dir={}, sha256={})",
+        std::process::id(),
+        host_id,
+        active_data_dir.display(),
+        &host_binary_sha256[..host_binary_sha256.len().min(12)]
+    );
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -261,6 +272,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             started_at,
             active_data_dir,
             overridden_by_env,
+            host_binary_sha256,
             shutdown: Arc::clone(&shutdown),
         };
         let profile_svc = ProfileServiceImpl {
@@ -474,6 +486,7 @@ struct HostServiceImpl {
     started_at: Instant,
     active_data_dir: PathBuf,
     overridden_by_env: bool,
+    host_binary_sha256: String,
     shutdown: Arc<Notify>,
 }
 
@@ -485,6 +498,7 @@ impl HostServiceImpl {
             checkout_strategy: DEFAULT_CHECKOUT_STRATEGY_ID.to_owned(),
             data_dir: self.active_data_dir.to_string_lossy().into_owned(),
             data_dir_overridden_by_env: self.overridden_by_env,
+            host_binary_sha256: self.host_binary_sha256.clone(),
         }
     }
 }

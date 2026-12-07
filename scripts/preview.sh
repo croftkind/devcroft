@@ -20,43 +20,122 @@ case "$(uname -s)" in
   *) echo "Preview builds are supported on macOS and Linux." >&2; exit 1 ;;
 esac
 
-# Keep the host build next to this checkout even under an inherited Cargo override.
-export CARGO_TARGET_DIR="$root/target"
-case "${1:-}" in
+# Default to a checkout-local target directory while honoring an explicit CARGO_TARGET_DIR
+# (for example, a shared cache across self-hosted task checkouts).
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+export CARGO_TARGET_DIR="$target_dir"
+
+staged_out=""
+staged_bundle=""
+
+stage_bundle() {
+  cargo build --release --locked -p devcroft-next-host
+  mkdir -p "$root/dist"
+  staged_out=$(mktemp -d "$root/dist/preview.XXXXXX")
+  (cd desktop && "$nsh" package --target "$platform" --out "$staged_out")
+  local helper="$target_dir/release/devcroft-next-host"
+  if [[ "$platform" == macos ]]; then
+    staged_bundle="$staged_out/Devcroft Next.app"
+    local sign_id="${DEVCROFT_NEXT_CODESIGN_IDENTITY:--}"
+    install -m 755 "$helper" "$staged_bundle/Contents/MacOS/devcroft-next-host"
+    codesign --force --sign "$sign_id" "$staged_bundle/Contents/MacOS/devcroft-next-host"
+    codesign --force --sign "$sign_id" "$staged_bundle"
+    codesign --verify --deep --strict "$staged_bundle"
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$staged_bundle/Contents/Info.plist")" \
+      == "com.devcroft.desktop.next" ]]
+  else
+    staged_bundle="$staged_out/devcroft-next"
+    mv "$staged_out/Devcroft Next" "$staged_bundle"
+    install -m 755 "$helper" "$staged_bundle/devcroft-next-host"
+    ln -s "Devcroft Next" "$staged_bundle/devcroft-next"
+    if [[ -f "$staged_bundle/com.devcroft.desktop.next.desktop" ]]; then
+      mv "$staged_bundle/com.devcroft.desktop.next.desktop" "$staged_bundle/devcroft-next.desktop"
+    fi
+    # NSH writes its archive before we add the helper.
+    tar -czf "$staged_out/Devcroft Next.tar.gz" -C "$staged_out" devcroft-next
+  fi
+}
+
+default_install_dir() {
+  if [[ -n "${DEVCROFT_NEXT_INSTALL_DIR:-}" ]]; then
+    printf '%s\n' "$DEVCROFT_NEXT_INSTALL_DIR"
+  elif [[ "$platform" == macos ]]; then
+    printf '/Applications\n'
+  else
+    printf '%s/.local/opt\n' "$HOME"
+  fi
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
   dev)
-    helper="$root/target/debug/devcroft-next-host"
+    # Isolate dev runs from the daily-driver data directory (~/devcroft-next) so
+    # testing changes inside Devcroft Next never stops or mutates your live host.
+    export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$root/.dev-data}"
+    export DEVCROFT_NEXT_DEV="1"
+    helper="$target_dir/debug/devcroft-next-host"
     cargo build --locked -p devcroft-next-host
+    printf 'Dev data dir: %s\nHost log: %s/logs/host.log\n' "$DEVCROFT_NEXT_DATA_DIR" "$DEVCROFT_NEXT_DATA_DIR"
     cd desktop
     export DEVCROFT_NEXT_HOST="$helper"
     "$DEVCROFT_NEXT_HOST" restart
     exec "$nsh" run --target "$platform"
     ;;
   package)
-    cargo build --release --locked -p devcroft-next-host
-    mkdir -p "$root/dist"
-    out=$(mktemp -d "$root/dist/preview.XXXXXX")
-    (cd desktop && "$nsh" package --target "$platform" --out "$out")
-    helper="$root/target/release/devcroft-next-host"
-    if [[ "$platform" == macos ]]; then
-      bundle="$out/Devcroft Next.app"
-      sign_id="${DEVCROFT_NEXT_CODESIGN_IDENTITY:--}"
-      install -m 755 "$helper" "$bundle/Contents/MacOS/devcroft-next-host"
-      codesign --force --sign "$sign_id" "$bundle/Contents/MacOS/devcroft-next-host"
-      codesign --force --sign "$sign_id" "$bundle"
-      codesign --verify --deep --strict "$bundle"
-      [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")"         == "com.devcroft.desktop.next" ]]
-    else
-      bundle="$out/devcroft-next"
-      mv "$out/Devcroft Next" "$bundle"
-      install -m 755 "$helper" "$bundle/devcroft-next-host"
-      ln -s "Devcroft Next" "$bundle/devcroft-next"
-      if [[ -f "$bundle/com.devcroft.desktop.next.desktop" ]]; then
-        mv "$bundle/com.devcroft.desktop.next.desktop" "$bundle/devcroft-next.desktop"
-      fi
-      # NSH writes its archive before we add the helper.
-      tar -czf "$out/Devcroft Next.tar.gz" -C "$out" devcroft-next
-    fi
-    printf 'Preview staged at %s\n' "$bundle"
+    stage_bundle
+    printf 'Preview staged at %s\n' "$staged_bundle"
     ;;
-  *) echo "usage: scripts/preview.sh dev | package" >&2; exit 2 ;;
+  install)
+    restart=0
+    prefix=""
+    for arg in "$@"; do
+      case "$arg" in
+        --restart) restart=1 ;;
+        -*) echo "Unknown install option: $arg" >&2; exit 2 ;;
+        *)
+          if [[ -n "$prefix" ]]; then
+            echo "usage: scripts/preview.sh install [--restart] [install-dir]" >&2
+            exit 2
+          fi
+          prefix="$arg"
+          ;;
+      esac
+    done
+    prefix="${prefix:-$(default_install_dir)}"
+    trap 'if [[ -n "$staged_out" && -d "$staged_out" ]]; then rm -rf "$staged_out"; fi' EXIT
+    stage_bundle
+    python3 "$root/scripts/preview_install.py" install "$prefix" "$staged_bundle"
+    if [[ "$platform" == macos ]]; then
+      installed_app="$prefix/Devcroft Next.app"
+      installed_host="$installed_app/Contents/MacOS/devcroft-next-host"
+    else
+      installed_app="$prefix/devcroft-next"
+      installed_host="$installed_app/devcroft-next-host"
+    fi
+    printf 'Installed %s\n' "$installed_app"
+    status_json=$(env -u DEVCROFT_NEXT_DATA_DIR -u DEVCROFT_NEXT_HOST -u DEVCROFT_NEXT_DEV \
+      "$installed_host" status --json 2>/dev/null || true)
+    if [[ "$restart" -eq 1 ]]; then
+      env -u DEVCROFT_NEXT_DATA_DIR -u DEVCROFT_NEXT_HOST -u DEVCROFT_NEXT_DEV \
+        "$installed_host" stop || true
+      if [[ "$platform" == macos ]]; then
+        open -a "$installed_app"
+      fi
+    elif [[ "$status_json" == *'"connected":true'* ]]; then
+      printf 'A daily-driver host is currently running; click "Restart Host" in Devcroft Next when ready, or run with --restart from an external terminal.\n'
+    elif [[ "$platform" == macos ]]; then
+      printf 'Launch it from Applications or run: open "%s"\n' "$installed_app"
+    fi
+    ;;
+  uninstall)
+    prefix="${1:-$(default_install_dir)}"
+    python3 "$root/scripts/preview_install.py" uninstall "$prefix"
+    printf 'Uninstalled Devcroft Next from %s (data directory preserved)\n' "$prefix"
+    ;;
+  *)
+    echo "usage: scripts/preview.sh dev | package | install [--restart] [install-dir] | uninstall [install-dir]" >&2
+    exit 2
+    ;;
 esac

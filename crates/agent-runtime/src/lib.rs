@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use accounts::{
-    ProfileAccountConfig, ProviderDriver, ScrubbedEnv, expand_ssh_command_for_current_home,
-    expand_tilde_path_for_current_home,
+    DEVCROFT_HOST_ENV_VARS, ProfileAccountConfig, ProviderDriver, ScrubbedEnv,
+    expand_ssh_command_for_current_home, expand_tilde_path_for_current_home,
 };
 pub use antigravity::{AntigravityAdapter, MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX_ACP_FRAME_BYTES};
 pub use claude::{ClaudeAdapter, build_claude_settings};

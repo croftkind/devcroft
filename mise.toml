@@ -15,12 +15,20 @@ linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:011
 linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3" }
 
 [tasks.dev]
-description = "Build and restart the preview host, then run the desktop"
+description = "Build and run an isolated Devcroft Next dev sandbox alongside the installed app"
 run = "./scripts/preview.sh dev"
 
 [tasks.package-preview]
-description = "Stage a self-contained Devcroft Next desktop preview"
+description = "Stage a self-contained Devcroft Next desktop preview in dist/"
 run = "./scripts/preview.sh package"
+
+[tasks.install]
+description = "Build, package, and install Devcroft Next into /Applications (pass --restart to relaunch)"
+run = "./scripts/preview.sh install"
+
+[tasks.uninstall]
+description = "Uninstall Devcroft Next without touching its data directory or stable Devcroft"
+run = "./scripts/preview.sh uninstall"
 
 [tasks.test-coexistence]
 description = "Test preview host and installation isolation"

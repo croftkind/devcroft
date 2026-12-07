@@ -1,4 +1,4 @@
-use devcroft_next_agent_runtime::ScrubbedEnv;
+use devcroft_next_agent_runtime::{DEVCROFT_HOST_ENV_VARS, ScrubbedEnv};
 use std::{
     collections::HashMap,
     fs::File,
@@ -349,6 +349,9 @@ impl TerminalManager {
             cmd
         };
         command.cwd(&cwd);
+        for key in DEVCROFT_HOST_ENV_VARS {
+            command.env_remove(key);
+        }
         if let Some(env) = env.or(derived_env.as_ref()) {
             for key in &env.unset {
                 command.env_remove(key);

@@ -111,6 +111,16 @@ const GITHUB_CREDENTIAL_UNSET: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
+/// Host-routing environment variables scrubbed from child agent and terminal subprocesses so
+/// self-hosting commands and nested dev/test runs inside Devcroft Next never accidentally target
+/// the running daily-driver host.
+pub const DEVCROFT_HOST_ENV_VARS: &[&str] = &[
+    "DEVCROFT_NEXT_DATA_DIR",
+    "DEVCROFT_NEXT_CONFIG_DIR",
+    "DEVCROFT_NEXT_HOST",
+    "DEVCROFT_NEXT_DEV",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileAccountConfig {
     pub provider: ProviderDriver,
@@ -198,6 +208,9 @@ impl ScrubbedEnv {
                 unset.insert((*key).to_owned());
             }
         }
+        for key in DEVCROFT_HOST_ENV_VARS {
+            unset.insert((*key).to_owned());
+        }
 
         if let Some(gh_dir) = account
             .gh_config_dir
@@ -265,8 +278,9 @@ impl ScrubbedEnv {
         }
 
         if let Some(home) = &account.managed_home {
-            // Preserve the user's real OpenPGP keyring before overriding HOME to managed_home
-            // so GPG commit signing continues to work inside agent turns.
+            // Preserve the user's real OpenPGP keyring and local developer toolchains before
+            // overriding HOME and XDG_* to managed_home so GPG signing, mise shims, and cargo/
+            // rustup continue to work inside agent turns.
             if !set.contains_key("GNUPGHOME")
                 && let Some(gnupg_home) = real_user_gnupg_home()
             {
@@ -275,6 +289,9 @@ impl ScrubbedEnv {
                     "GNUPGHOME".to_owned(),
                     gnupg_home.to_string_lossy().into_owned(),
                 );
+            }
+            if let Some(real_home) = real_user_home() {
+                preserve_real_tool_dirs(&real_home, &mut unset, &mut set);
             }
             let home = home.to_string_lossy();
             for (key, value) in [
@@ -432,6 +449,37 @@ fn real_user_gnupg_home() -> Option<PathBuf> {
         .or_else(|| real_user_home().map(|home| home.join(".gnupg")))
 }
 
+fn preserve_real_tool_dirs(
+    real_home: &Path,
+    unset: &mut BTreeSet<String>,
+    set: &mut BTreeMap<String, String>,
+) {
+    const TOOL_DIRS: &[(&str, &str)] = &[
+        ("MISE_DATA_DIR", ".local/share/mise"),
+        ("MISE_CONFIG_DIR", ".config/mise"),
+        ("MISE_CACHE_DIR", ".cache/mise"),
+        ("MISE_STATE_DIR", ".local/state/mise"),
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+    ];
+    for &(env_key, rel_dir) in TOOL_DIRS {
+        if set.contains_key(env_key) {
+            continue;
+        }
+        let resolved = std::env::var_os(env_key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let candidate = real_home.join(rel_dir);
+                candidate.exists().then_some(candidate)
+            });
+        if let Some(path) = resolved {
+            unset.remove(env_key);
+            set.insert(env_key.to_owned(), path.to_string_lossy().into_owned());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,5 +584,37 @@ mod tests {
         assert!(env.unset.contains("GITHUB_TOKEN"));
         assert!(env.unset.contains("GH_ENTERPRISE_TOKEN"));
         assert!(env.unset.contains("GITHUB_ENTERPRISE_TOKEN"));
+        for host_var in DEVCROFT_HOST_ENV_VARS {
+            assert!(
+                env.unset.contains(*host_var),
+                "expected {host_var} to be scrubbed"
+            );
+        }
+    }
+
+    #[test]
+    fn preserve_real_tool_dirs_keeps_existing_toolchain_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mise_data = dir.path().join(".local/share/mise");
+        let cargo_home = dir.path().join(".cargo");
+        std::fs::create_dir_all(&mise_data).unwrap();
+        std::fs::create_dir_all(&cargo_home).unwrap();
+
+        let mut unset = BTreeSet::new();
+        let mut set = BTreeMap::new();
+        preserve_real_tool_dirs(dir.path(), &mut unset, &mut set);
+
+        if std::env::var_os("MISE_DATA_DIR").is_none() {
+            assert_eq!(
+                set.get("MISE_DATA_DIR").map(String::as_str),
+                Some(mise_data.to_string_lossy().as_ref())
+            );
+        }
+        if std::env::var_os("CARGO_HOME").is_none() {
+            assert_eq!(
+                set.get("CARGO_HOME").map(String::as_str),
+                Some(cargo_home.to_string_lossy().as_ref())
+            );
+        }
     }
 }

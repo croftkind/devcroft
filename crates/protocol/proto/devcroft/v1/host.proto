@@ -13,6 +13,7 @@ message HostInfo {
   string checkout_strategy = 3;
   string data_dir = 4;
   bool data_dir_overridden_by_env = 5;
+  string host_binary_sha256 = 6;
 }
 
 message HealthRequest {}

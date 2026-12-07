@@ -52,6 +52,7 @@ mod tests {
             checkout_strategy: "cow_clone".to_owned(),
             data_dir: "/tmp/devcroft-next-test".to_owned(),
             data_dir_overridden_by_env: true,
+            host_binary_sha256: "deadbeef".to_owned(),
         };
         let bytes = info.encode_to_vec();
         let decoded = HostInfo::decode(&bytes[..]).unwrap();

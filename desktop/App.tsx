@@ -6,6 +6,7 @@ import { WorkspaceLayout } from "./screens/WorkspaceLayout";
 
 function App() {
   const windowOpen = signal(true);
+  const devMode = signal(false);
   const workspaceNames = signal<Record<string, string>>({});
   const pendingNotificationItemId = signal<string | null>(null);
   let windowRef: WindowRef | null = null;
@@ -47,6 +48,7 @@ function App() {
       notifications={notifications}
       pendingNotificationItemId={pendingNotificationItemId}
       clearPendingNotificationItemId={() => pendingNotificationItemId.set(null)}
+      onDevModeChange={(isDev) => devMode.set(isDev)}
       onWorkspacesLoaded={(list) => {
         const next: Record<string, string> = {};
         for (const ws of list) next[ws.workspaceId] = ws.name;
@@ -60,7 +62,7 @@ function App() {
   return (
     <Window
       id="main"
-      title="Devcroft Next"
+      title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
       titleBar={{ style: "hidden", height: 34 }}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}

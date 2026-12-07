@@ -40,6 +40,15 @@ impl Paths {
         Ok(Self::resolve_from_environment()?.paths)
     }
 
+    pub fn resolve_explicit_root(root: &Path) -> Result<Self> {
+        let env_roots = EnvRoots::from_environment()?;
+        Self::resolve(
+            root,
+            &env_roots.stable_default,
+            env_roots.stable_override.as_deref(),
+        )
+    }
+
     pub fn resolve_from_environment() -> Result<DataDirResolution> {
         let env_roots = EnvRoots::from_environment()?;
         let env_override = env::var_os("DEVCROFT_NEXT_DATA_DIR")
@@ -118,6 +127,10 @@ impl Paths {
 
     pub fn wiki_dir(&self) -> PathBuf {
         self.root.join("wiki")
+    }
+
+    pub fn log_file(&self) -> PathBuf {
+        self.root.join("logs").join("host.log")
     }
 
     pub fn general_scratch_dir(&self, profile_id: &str) -> PathBuf {

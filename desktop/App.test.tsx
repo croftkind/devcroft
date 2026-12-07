@@ -573,10 +573,13 @@ function buildNativeMocks(state: MockState) {
       return {
         hostId: "host-test-1",
         channel: "next",
-        protocolMajor: 4,
+        protocolMajor: 6,
         checkoutStrategy: "cow_clone",
         dataDir: state.dataDir.activeDir,
         dataDirOverriddenByEnv: state.dataDir.overriddenByEnv,
+        hostUpdateAvailable: false,
+        devMode: state.dataDir.overriddenByEnv,
+        hostLogPath: `${state.dataDir.activeDir}/logs/host.log`,
       };
     },
     "HostBridge.getDataDirectory": async () => clone(state.dataDir),
@@ -589,7 +592,10 @@ function buildNativeMocks(state: MockState) {
       };
       return clone(state.dataDir);
     },
-    "HostBridge.stopHost": async () => true,
+    "HostBridge.stopHost": async () => {
+      record("HostBridge.stopHost", []);
+      return true;
+    },
     "HostBridge.listProfiles": async () => clone(state.profiles),
     "HostBridge.getUsageSummary": async (_profileId: string) => [],
     "HostBridge.getGitHubAccount": async (profileId: string) => {
@@ -8786,4 +8792,61 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leade
   await app.waitFor("label:Search Command Palette");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+});
+
+test("shows DEV badge, stale host update banner, and one-click host restart recovery", async () => {
+  const state = createFixtureState();
+  let hostUpdateAvailable = true;
+  let failOnce = true;
+  let stopCount = 0;
+  const mocks = {
+    ...buildNativeMocks(state),
+    "HostBridge.connect": async () => {
+      state.calls.push({ name: "HostBridge.connect", args: [] });
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("incompatible preview host; stop it before opening this build");
+      }
+      return {
+        hostId: "host-test-1",
+        channel: "next",
+        protocolMajor: 6,
+        checkoutStrategy: "cow_clone",
+        dataDir: state.dataDir.activeDir,
+        dataDirOverriddenByEnv: true,
+        hostUpdateAvailable,
+        devMode: true,
+        hostLogPath: `${state.dataDir.activeDir}/logs/host.log`,
+      };
+    },
+    "HostBridge.stopHost": async () => {
+      state.calls.push({ name: "HostBridge.stopHost", args: [] });
+      stopCount += 1;
+      if (stopCount >= 2) {
+        hostUpdateAvailable = false;
+      }
+      return true;
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  // First connect fails with protocol mismatch -> Restart Host & Retry recovers cleanly.
+  await app.waitFor("Unable to connect to Devcroft Next Host");
+  await app.waitFor("label:Restart host and retry connection");
+  await app.press("label:Restart host and retry connection");
+  await app.waitFor("Add rate limiting");
+  expect(stopCount).toBe(1);
+
+  // DEV badge and stale-host update banner are shown when signaled by the host.
+  await app.waitFor("DEV");
+  await app.waitFor("label:Restart Devcroft Next host");
+  await app.press("label:Restart Devcroft Next host");
+  await app.waitUntil(() => !app.shows("label:Restart Devcroft Next host"));
+  expect(stopCount).toBe(2);
 });

@@ -339,3 +339,71 @@ fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
     assert!(host.0.wait().unwrap().success());
     assert!(saved_root.join("host.db").is_file());
 }
+
+#[test]
+fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_override() {
+    let fixture = Fixture::new();
+    let saved_root = fixture.temporary.path().join("autostart-devcroft-next");
+    let config_file = fixture.config_dir.join("settings.json");
+
+    devcroft_next_client::save_data_dir_selection_at(
+        &config_file,
+        Some(&saved_root),
+        &fixture.stable,
+        None,
+    )
+    .unwrap();
+
+    // `restart` uses `connect_or_start_async` internally without `DEVCROFT_NEXT_DATA_DIR`.
+    let out = Command::new(HOST)
+        .arg("restart")
+        .env("HOME", &fixture.home)
+        .env_remove("DEVCROFT_NEXT_DATA_DIR")
+        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .env("DEVCROFT_NEXT_HOST", HOST)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let status_out = Command::new(HOST)
+        .args(["status", "--json"])
+        .env("HOME", &fixture.home)
+        .env_remove("DEVCROFT_NEXT_DATA_DIR")
+        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(json["connected"], true);
+    assert_eq!(json["data_dir_overridden_by_env"], false);
+    let expected_sha = devcroft_next_client::file_sha256_hex(Path::new(HOST)).unwrap();
+    assert_eq!(json["host_binary_sha256"], expected_sha);
+
+    let log_file = saved_root.join("logs").join("host.log");
+    assert!(
+        log_file.is_file(),
+        "expected host log at {}",
+        log_file.display()
+    );
+    let log_contents = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log_contents.contains("Starting devcroft-next-host"),
+        "unexpected host log contents: {log_contents}"
+    );
+
+    let stop_out = Command::new(HOST)
+        .arg("stop")
+        .env("HOME", &fixture.home)
+        .env_remove("DEVCROFT_NEXT_DATA_DIR")
+        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .output()
+        .unwrap();
+    assert!(stop_out.status.success());
+}

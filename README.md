@@ -1,11 +1,11 @@
 # Devcroft Next
 
-Devcroft Next opens the native NSH recreation of the workspace prototype. The
-demo state lives in memory and resets when the desktop relaunches.
+Native NSH desktop client and local Rust host (`devcroft-next-host`) that runs
+side-by-side with stable **Devcroft.app** without replacing it.
 
-## Run the preview
+## Run an isolated dev sandbox (safe for self-hosting)
 
-The [mise configuration](mise.toml) pins Rust 1.98.0 and
+The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0, and
 [NSH 0.7.1](https://github.com/longbridge/nsh/releases/tag/v0.7.1). On first
 launch, mise downloads the toolchain for your platform. You can run
 `mise install` separately to set it up ahead of time.
@@ -14,25 +14,37 @@ launch, mise downloads the toolchain for your platform. You can run
 mise run dev
 ```
 
-Each launch builds the preview host, stops the host for the configured preview
-data directory, and starts the rebuilt helper before opening the desktop.
-Restarting the host interrupts any agent runs and terminals it owns.
+`mise run dev` defaults to an isolated checkout-local data directory
+(`.dev-data/`) and shows a `DEV` badge in the title bar, so you can build and
+test changes to `devcroft-next` from inside your installed daily-driver
+**Devcroft Next.app** without stopping or mutating your live host. Override the
+sandbox directory with `DEVCROFT_NEXT_DATA_DIR=/abs/path`.
 
-## Stage or install
+## Install or upgrade on macOS
 
-Run `mise run package-preview` to stage the desktop and its matching host in a
-new directory under `dist/`. On macOS, open the staged **Devcroft Next.app**
-alongside **Devcroft.app**. The preview bundle ID is
-`com.devcroft.desktop.next`. On Linux, run `devcroft-next` inside the staged
-directory. The scripts also work without mise as `./scripts/preview.sh dev`
-and `./scripts/preview.sh package`. For direct script use, put `nsh` 0.7.1 on
-PATH or set `NSH_BIN` to its absolute path.
+```sh
+# Build, package, and install /Applications/Devcroft Next.app
+mise run install
 
-To install a staged preview, run
-`python3 scripts/preview_install.py install <absolute-app-directory> <staged-bundle>`.
-To remove the installed preview, run
-`python3 scripts/preview_install.py uninstall <absolute-app-directory>`.
-The data directory remains available for reinstall.
+# Same, and immediately restart the background host and reopen the app
+# (run from an external terminal if you have active runs in Devcroft Next)
+mise run install -- --restart
+
+# Uninstall /Applications/Devcroft Next.app (preserves data & stable Devcroft.app)
+mise run uninstall
+```
+
+On macOS, **Devcroft Next.app** (`com.devcroft.desktop.next`) installs alongside
+**Devcroft.app** (`com.devcroft.desktop`) and defaults its storage to
+`~/devcroft-next` with host logs at `~/devcroft-next/logs/host.log`. When you
+upgrade while a background host is already running, the app shows a **Restart
+Host** banner when you're ready to switch to the updated daemon.
+
+You can also stage a bundle in `dist/` without installing via
+`mise run package-preview`, or install to a custom absolute directory via
+`./scripts/preview.sh install /abs/path`. For stable macOS notification
+permissions across reinstalls, set `DEVCROFT_NEXT_CODESIGN_IDENTITY` to a local
+code-signing certificate.
 
 ## Verify
 

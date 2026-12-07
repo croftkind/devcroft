@@ -95,6 +95,9 @@ pub struct ConnectionDto {
     pub checkout_strategy: String,
     pub data_dir: String,
     pub data_dir_overridden_by_env: bool,
+    pub host_update_available: bool,
+    pub dev_mode: bool,
+    pub host_log_path: String,
 }
 
 #[derive(JsObject)]
@@ -1046,13 +1049,33 @@ pub struct HostBridge;
 impl HostBridge {
     /// Connects to the local host daemon, starting it if needed.
     pub async fn connect() -> Result<ConnectionDto, String> {
-        let info = background(async {
+        let (info, expected_sha) = background(async {
             let (_client, info) = connect_client_async().await?;
-            Ok::<_, String>(info)
+            let expected_sha = devcroft_next_client::expected_host_binary_sha256();
+            Ok::<_, String>((info, expected_sha))
         })
         .await
         .map_err(|error| format!("connection worker: {error}"))??;
         let version = info.version.unwrap_or_default();
+        let host_update_available = match expected_sha.as_deref() {
+            Some(expected) if !expected.is_empty() && !info.host_binary_sha256.is_empty() => {
+                expected != info.host_binary_sha256
+            }
+            _ => false,
+        };
+        let dev_mode = env::var_os("DEVCROFT_NEXT_DEV")
+            .filter(|v| !v.is_empty())
+            .is_some()
+            || info.data_dir_overridden_by_env;
+        let host_log_path = if info.data_dir.is_empty() {
+            String::new()
+        } else {
+            PathBuf::from(&info.data_dir)
+                .join("logs")
+                .join("host.log")
+                .to_string_lossy()
+                .into_owned()
+        };
         Ok(ConnectionDto {
             host_id: info.host_id,
             channel: version.channel,
@@ -1060,6 +1083,9 @@ impl HostBridge {
             checkout_strategy: info.checkout_strategy,
             data_dir: info.data_dir,
             data_dir_overridden_by_env: info.data_dir_overridden_by_env,
+            host_update_available,
+            dev_mode,
+            host_log_path,
         })
     }
 
@@ -1675,6 +1701,7 @@ fn binary_exists(name: &str, home: Option<&Path>) -> bool {
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
     if let Some(home) = home {
+        dirs.push(home.join(".local/share/mise/shims"));
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".cargo/bin"));
         dirs.push(home.join(".bun/bin"));
@@ -1682,7 +1709,12 @@ fn binary_exists(name: &str, home: Option<&Path>) -> bool {
     }
     dirs.push(PathBuf::from("/opt/homebrew/bin"));
     dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs.into_iter().any(|dir| dir.join(name).is_file())
+    dirs.into_iter().any(|dir| {
+        use std::os::unix::fs::PermissionsExt;
+        dir.join(name)
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
 }
 
 /// Conversation, execution, approval, and live event stream operations.
