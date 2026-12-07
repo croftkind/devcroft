@@ -136,6 +136,7 @@ export function WikiView(props: {
   let treeContainerRef: ViewRef | undefined;
   let treeClipRef: ViewRef | undefined;
   let bodyContainerRef: ViewRef | undefined;
+  let focusWikiRichEditor: (() => void) | undefined;
 
   effect(() => {
     if (props.visible === false) return;
@@ -182,6 +183,26 @@ export function WikiView(props: {
       isVisible: isVis,
       focusTarget: () => bodyContainerRef,
       clipTarget: () => bodyContainerRef,
+      focus: () => {
+        if (mode() === "rich" && focusWikiRichEditor) {
+          focusWikiRichEditor();
+        } else if (rawEditor) {
+          rawEditor.focus();
+        } else {
+          bodyContainerRef?.focus();
+        }
+      },
+      primaryInput: () => {
+        if (mode() === "rich" && focusWikiRichEditor) {
+          focusWikiRichEditor();
+          return true;
+        }
+        if (rawEditor) {
+          rawEditor.focus();
+          return true;
+        }
+        return false;
+      },
     });
     return () => {
       unregTree();
@@ -643,7 +664,8 @@ export function WikiView(props: {
                 );
                 return (
                   <WikiEditor markdown={snapshot.markdown} slug={draft()?.slug ?? ""} entries={entries()}
-                    editable={editing()} onChange={(markdown) => update({ markdown })} onPastePending={onPastePending} onError={error.set} />
+                    editable={editing()} onChange={(markdown) => update({ markdown })} onPastePending={onPastePending} onError={error.set}
+                    onFocusReady={(fn) => { focusWikiRichEditor = fn; }} />
                 );
               })()}
             </View>

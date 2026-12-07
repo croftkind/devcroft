@@ -1,5 +1,21 @@
 import { expect, open, test } from "nsh/test";
 import { allocateHintLabels } from "./screens/navigation/hintRegistry";
+import {
+  createVimEditorController,
+  findCharOnLine,
+  findMatchingBracket,
+  findTextObjectRange,
+  moveParagraph,
+  moveWordBackward,
+  moveWordEnd,
+  moveWordForward,
+  splitLines,
+  wordAtPosition,
+} from "./screens/navigation/vimEditor";
+import { createDiffVisualController, extractDiffSideLines } from "./screens/navigation/vimDiff";
+import { collectRichTextblocks } from "./screens/navigation/vimRichEditor";
+import { navigationMode, setNavigationPreset } from "./screens/navigation/navigationStore";
+import type { DiffLineRange, DiffViewRef } from "nsh/base";
 import type {
   ArtifactBodyDto,
   ArtifactRevisionDto,
@@ -7893,4 +7909,691 @@ test("Navigation Phase 3 follow-up regressions: slow yf does not approve, scroll
     await app.keyboard.press(ch);
   }
   expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+});
+
+test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live <Editor> Vim engine", async () => {
+  // 1. Pure unit checks for Vim motions, brackets, char-find, text objects, diff lines, and rich textblocks.
+  const lines = splitLines([
+    "fn check(val: &str) {",
+    "    let msg = \"hello world\";",
+    "    let arr = [1, 2, 3];",
+    "}",
+    "",
+    "fn next_block() {}",
+  ].join("\n"));
+
+  expect(moveWordForward(lines, { line: 0, column: 0 }, 1)).toEqual({ line: 0, column: 3 });
+  expect(moveWordBackward(lines, { line: 0, column: 9 }, 1)).toEqual({ line: 0, column: 8 });
+  expect(moveWordEnd(lines, { line: 0, column: 3 }, 1)).toEqual({ line: 0, column: 7 });
+  expect(findMatchingBracket(lines, { line: 0, column: 8 })).toEqual({ line: 0, column: 18 });
+  expect(findMatchingBracket(lines, { line: 0, column: 20 })).toEqual({ line: 3, column: 0 });
+  expect(findCharOnLine(lines, { line: 1, column: 4 }, "f", "\"")).toEqual({ line: 1, column: 14 });
+  expect(findCharOnLine(lines, { line: 1, column: 4 }, "t", "\"")).toEqual({ line: 1, column: 13 });
+  expect(moveParagraph(lines, { line: 0, column: 0 }, 1)).toEqual({ line: 4, column: 0 });
+  expect(wordAtPosition(lines, { line: 0, column: 4 })).toBe("check");
+
+  expect(findTextObjectRange(lines, { line: 1, column: 16 }, "i", "\"")).toEqual({
+    start: { line: 1, column: 15 },
+    end: { line: 1, column: 26 },
+  });
+  expect(findTextObjectRange(lines, { line: 0, column: 10 }, "i", "(")).toEqual({
+    start: { line: 0, column: 9 },
+    end: { line: 0, column: 18 },
+  });
+  expect(findTextObjectRange(lines, { line: 2, column: 16 }, "i", "[")).toEqual({
+    start: { line: 2, column: 15 },
+    end: { line: 2, column: 22 },
+  });
+  expect(findTextObjectRange(lines, { line: 1, column: 9 }, "i", "w")).toEqual({
+    start: { line: 1, column: 8 },
+    end: { line: 1, column: 11 },
+  });
+
+  const samplePatch = [
+    "diff --git a/a.rs b/a.rs",
+    "--- a/a.rs",
+    "+++ b/a.rs",
+    "@@ -1,2 +1,3 @@",
+    " line1",
+    "-old2",
+    "+new2",
+    "+new3",
+  ].join("\n");
+  expect(extractDiffSideLines(samplePatch, "new")).toEqual(["line1", "new2", "new3"]);
+  expect(extractDiffSideLines(samplePatch, "old")).toEqual(["line1", "old2"]);
+
+  const blocks = collectRichTextblocks({
+    type: "doc",
+    content: [
+      { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Title" }] },
+      { type: "paragraph", content: [{ type: "text", text: "Second line" }] },
+    ],
+  });
+  expect(blocks).toEqual([
+    { nodeStart: 0, nodeEnd: 7, start: 1, end: 6, text: "Title" },
+    { nodeStart: 7, nodeEnd: 20, start: 8, end: 19, text: "Second line" },
+  ]);
+
+  // 2. Live <Editor> Vim integration in Neovim preset (Repository editor: unlocked writable buffer)
+  const state = createFixtureState();
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: [
+      "const first = \"alpha\";",
+      "const second = \"beta\";",
+      "const third = \"gamma\";",
+    ].join("\n"),
+    sha: "sha-api-unlocked",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Open Task Editor via <Space>e, open src/limiter.rs, and focus the editor pane via Ctrl-l.
+  await app.keyboard.press("space");
+  await app.keyboard.press("e");
+  await app.waitFor("label:Editor explorer");
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  const editorSel = "label:Code editor: limiter.rs";
+  await app.waitFor(editorSel);
+  // Move from editor-tree into editor-code via Ctrl-l -> focuses <Editor> in E-NORMAL.
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Move down to line 2 (j) and delete line (dd), then undo (u) and redo (Ctrl-r) and undo (u).
+  await app.keyboard.press("j");
+  await app.keyboard.press("d");
+  await app.keyboard.press("d");
+  await app.waitUntil(() => !String(app.value(editorSel)).includes("const second"));
+
+  await app.keyboard.press("u");
+  await app.waitUntil(() => String(app.value(editorSel)).includes("const second"));
+
+  await app.keyboard.press("ctrl+r");
+  await app.waitUntil(() => !String(app.value(editorSel)).includes("const second"));
+
+  await app.keyboard.press("u");
+  await app.waitUntil(() => String(app.value(editorSel)).includes("const second"));
+
+  // Yank line (yy) and put below (p), verifying clipboard + duplicate line.
+  await app.keyboard.press("y");
+  await app.keyboard.press("y");
+  await app.keyboard.press("p");
+  await app.waitUntil(() => String(app.value(editorSel)).split("const second").length === 3);
+  expect((app.clipboard() ?? "").includes("const second")).toBe(true);
+
+  // Undo duplicate, enter VISUAL mode (v), return to E-NORMAL with Esc, then enter INSERT (i), type, Esc -> E-NORMAL.
+  await app.keyboard.press("u");
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: VISUAL");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  await app.keyboard.press("shift+v");
+  await app.waitFor("label:Navigation mode: V-LINE");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  await app.keyboard.press("shift+a");
+  await app.waitFor("label:Navigation mode: INSERT");
+  for (const k of ["space", "/", "/", "space", "o", "k"]) {
+    await app.keyboard.press(k);
+  }
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+  expect(String(app.value(editorSel)).includes("// ok")).toBe(true);
+
+  // Ex command ':w' saves the buffer via ContentHost.saveFile.
+  await app.keyboard.press("shift+;");
+  await app.waitFor("label:Vim ex command");
+  await app.type("label:Vim ex command", "w");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ContentHost.saveFile"));
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Seamless handoff back to app panes via Ctrl-h -> NORMAL on editor-tree.
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Re-focus editor via Ctrl-l -> E-NORMAL, then <Space> opens Leader HUD seamlessly.
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+  await app.keyboard.press("space");
+  await app.waitFor("label:Navigation mode: LEADER");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+});
+
+test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE yank/attach) and <RichEditor> Wiki Vim layer", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  // Seed a 2-file task diff so ]f / [f, ]c / [c, za, and v -> y / c all exercise real diff data.
+  state.diffs["against_base:"] = {
+    ...state.diffs["against_base:"],
+    repos: [
+      {
+        ...state.diffs["against_base:"].repos[0],
+        unifiedPatch: [
+          "diff --git a/src/limiter.rs b/src/limiter.rs",
+          "--- a/src/limiter.rs",
+          "+++ b/src/limiter.rs",
+          "@@ -1,2 +1,4 @@",
+          " pub fn check_limit() -> bool {",
+          "+    let budget = 10;",
+          "+    budget > 0",
+          " }",
+          "diff --git a/src/metrics.rs b/src/metrics.rs",
+          "--- a/src/metrics.rs",
+          "+++ b/src/metrics.rs",
+          "@@ -1,1 +1,2 @@",
+          " pub fn emit() {}",
+          "+pub fn count() {}",
+        ].join("\n"),
+      },
+    ],
+  };
+
+  const wikiInstall: WikiSummaryDto = { slug: "guides/install", title: "Install Guide", tags: ["setup"] };
+  const wikiAuth: WikiSummaryDto = { slug: "guides/auth", title: "Auth Guide", tags: ["security"] };
+  const wikiPage: WikiEntryDto = {
+    summary: wikiInstall,
+    source: "---\ntitle: Install Guide\ntags: [setup]\n---\nFirst paragraph\n\nSecond paragraph\n",
+    markdown: "First paragraph\n\nSecond paragraph\n",
+    contentSha256: "wiki-p4-sha",
+    backlinks: [],
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "WikiHost.list": async () => [wikiInstall, wikiAuth],
+        "WikiHost.get": async () => wikiPage,
+        "WikiHost.search": async () => [wikiInstall, wikiAuth],
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // --- Part 1: TaskDiff <DiffView> Vim navigation ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("d");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+
+  // Focus diff-body via Ctrl-l (from diff-files -> diff-body) and navigate files with ]f / [f.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("]");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Diff viewer: metrics.rs");
+  await app.keyboard.press("[");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+
+  // Hunk jump (]c / [c) and fold toggle (za) execute cleanly without error.
+  await app.keyboard.press("]");
+  await app.keyboard.press("c");
+  await app.keyboard.press("[");
+  await app.keyboard.press("c");
+  await app.keyboard.press("z");
+  await app.keyboard.press("a");
+  await app.keyboard.press("z");
+  await app.keyboard.press("a");
+
+  // Visual line selection (v -> j -> y yanks selected diff lines to clipboard & returns to NORMAL).
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: V-LINE");
+  await app.keyboard.press("j");
+  await app.waitFor("Lines 2–3 selected");
+  await app.keyboard.press("y");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitFor("label:Flash feedback toast");
+  expect((app.clipboard() ?? "").length).toBeGreaterThan(0);
+
+  // Visual line selection (v -> c) attaches selected diff lines to chat composer.
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: V-LINE");
+  await app.keyboard.press("c");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs:L"));
+
+  // --- Part 2: Wiki <RichEditor> Vim layer + [[wiki-link]] suggestion coexistence ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("w");
+  await app.waitFor("guides");
+  await app.press("guides");
+  await app.waitFor("Install Guide");
+  await app.press("Install Guide");
+  await app.waitFor("label:Wiki rich editor");
+
+  // Focus RichEditor via Ctrl-h (wiki-tree) -> Ctrl-l (wiki-body) -> enters E-NORMAL via RichEditorPlugin.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Press 'dd' in E-NORMAL -> deletes first paragraph and copies it to clipboard; 'u' restores it.
+  await app.keyboard.press("d");
+  await app.keyboard.press("d");
+  await app.waitUntil(() => app.clipboard() === "First paragraph");
+  await app.keyboard.press("u");
+
+  // Press 'i' -> enters INSERT -> typing '[[' opens wiki-link suggestion popup cleanly!
+  await app.keyboard.press("i");
+  await app.waitFor("label:Navigation mode: INSERT");
+  for (const k of ["[", "[", "shift+a", "u", "t", "h"]) {
+    await app.keyboard.press(k);
+  }
+  await app.waitFor("guides/auth");
+
+  // First Escape dismisses the [[wiki-link]] popup while staying in INSERT; second Escape returns to E-NORMAL.
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Ctrl-h seamlessly hands off from Wiki RichEditor back to wiki-tree (NORMAL).
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Navigation mode: NORMAL");
+});
+
+test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, counted G, async :w/:wq, diff line numbers, V-LINE ownership/gg/init-race, and PR hunk outer scroll", async () => {
+  // --- Follow-up Findings 1 & 2 (P2): Serialized later-hunk visual init + async yank session isolation ---
+  let resolveHunks!: (value: Array<{ index: number; oldStart: number; oldLines: number; newStart: number; newLines: number; file: number }>) => void;
+  let resolveCurrentHunk!: (value: number | null) => void;
+  let resolveSelectedText!: (value: string) => void;
+  const publishedRanges: Array<DiffLineRange | null> = [];
+  const mockDiffRef = {
+    hunks: () => new Promise((r) => { resolveHunks = r; }),
+    currentHunk: () => new Promise((r) => { resolveCurrentHunk = r; }),
+    setSelectedLines: (r?: DiffLineRange | null) => { publishedRanges.push(r ?? null); },
+    selectedText: () => new Promise<string>((r) => { resolveSelectedText = r; }),
+  } as unknown as DiffViewRef;
+
+  const prevPreset = "default" as const;
+  setNavigationPreset("neovim");
+  const delayedPatch = [
+    "diff --git a/a.rs b/a.rs",
+    "--- a/a.rs",
+    "+++ b/a.rs",
+    "@@ -1,2 +1,3 @@",
+    " one",
+    "+two",
+    "+three",
+    "@@ -20,2 +21,3 @@",
+    " four",
+    "+five",
+    "+six",
+  ].join("\n");
+  const diffCtrl = createDiffVisualController({
+    paneId: "diff-body",
+    getDiffRef: () => mockDiffRef,
+    getPatch: () => delayedPatch,
+    onSelectionChange: () => {},
+  });
+  // 1a. Fast visual movement from a LATER hunk (newStart = 3) before hunks()/currentHunk() resolve
+  //     must anchor on the later hunk (3..4), NOT provisional first-hunk offset (0..1).
+  diffCtrl.start();
+  diffCtrl.move(1);
+  resolveHunks([
+    { index: 0, oldStart: 0, oldLines: 2, newStart: 0, newLines: 3, file: 0 },
+    { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
+  ]);
+  resolveCurrentHunk(1);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(publishedRanges[publishedRanges.length - 1]).toEqual({ side: "new", start: 3, end: 4 });
+
+  // 1b. Fast commit ('c') before async init resolves must attach the later hunk's range (3..3).
+  diffCtrl.clear();
+  const committed: DiffLineRange[] = [];
+  diffCtrl.start();
+  diffCtrl.commit((range) => committed.push(range));
+  resolveHunks([
+    { index: 0, oldStart: 0, oldLines: 2, newStart: 0, newLines: 3, file: 0 },
+    { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
+  ]);
+  resolveCurrentHunk(1);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(committed).toEqual([{ side: "new", start: 3, end: 3 }]);
+
+  // 2. An earlier async selectedText() yank resolving after a NEW visual session started must NOT clear the new session.
+  diffCtrl.start();
+  resolveHunks([
+    { index: 0, oldStart: 0, oldLines: 2, newStart: 0, newLines: 3, file: 0 },
+    { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
+  ]);
+  resolveCurrentHunk(1);
+  await new Promise((r) => setTimeout(r, 20));
+  diffCtrl.yank();
+  const staleYankResolve = resolveSelectedText;
+  expect(diffCtrl.isActive()).toBe(false);
+  diffCtrl.start();
+  resolveHunks([
+    { index: 0, oldStart: 0, oldLines: 2, newStart: 0, newLines: 3, file: 0 },
+    { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
+  ]);
+  resolveCurrentHunk(0);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(diffCtrl.isActive()).toBe(true);
+  expect(navigationMode()).toBe("editor_visual_line");
+  const rangeBeforeStaleYank = publishedRanges[publishedRanges.length - 1];
+  staleYankResolve("five");
+  await new Promise((r) => setTimeout(r, 20));
+  expect(diffCtrl.isActive()).toBe(true);
+  expect(navigationMode()).toBe("editor_visual_line");
+  expect(publishedRanges[publishedRanges.length - 1]).toEqual(rangeBeforeStaleYank);
+  diffCtrl.dispose();
+  setNavigationPreset(prevPreset);
+
+  // --- Findings 1, 2, 3, 4, 10: Live <Editor> Vim regressions ---
+  const state = createFixtureState();
+  const words30 = Array.from({ length: 30 }, (_, i) => `word${i + 1}`).join(" ");
+  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+    content: [
+      "one",
+      "two",
+      "three",
+      "four",
+    ].join("\n"),
+    sha: "sha-lines-4",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  state.files["task_repo:task-1:repo-api:src/words.txt"] = {
+    content: `${words30}\nabcdef`,
+    sha: "sha-words",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  state.files["task_repo:task-1:repo-api:src/blank.txt"] = {
+    content: "\nalpha",
+    sha: "sha-blank",
+    readOnly: false,
+    lockedByAttemptId: "",
+  };
+  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+
+  // Seed a TaskDiff whose hunk starts at file line 100 (for Finding 5) and has multiple lines (for Finding 9).
+  state.diffs["against_base:"] = {
+    ...state.diffs["against_base:"],
+    repos: [
+      {
+        ...state.diffs["against_base:"].repos[0],
+        unifiedPatch: [
+          "diff --git a/src/limiter.rs b/src/limiter.rs",
+          "--- a/src/limiter.rs",
+          "+++ b/src/limiter.rs",
+          "@@ -100,2 +100,4 @@",
+          " fn context_100() {}",
+          "+let added_101 = 1;",
+          "+let added_102 = 2;",
+          " fn context_103() {}",
+        ].join("\n"),
+      },
+    ],
+  };
+
+  const prMultiHunk: PullRequestDto = {
+    pullRequestId: "pr-hunk-1",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-api",
+    prNumber: 77,
+    title: "Multi-hunk PR scroll check",
+    author: "alice",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/hunks",
+    baseOid: "aaaa1111",
+    headOid: "bbbb2222",
+    watched: false,
+    taskId: "task-1",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/77",
+    refreshError: "",
+    body: "",
+    isDraft: false,
+    reviewDecision: "",
+    participating: true,
+    repoName: "api",
+    updatedAtMs: Date.now(),
+  };
+  const prMultiHunkPatch = [
+    "diff --git a/src/hunks.rs b/src/hunks.rs",
+    "--- a/src/hunks.rs",
+    "+++ b/src/hunks.rs",
+    "@@ -1,2 +1,20 @@",
+    " fn top_hunk() {",
+    ...Array.from({ length: 18 }, (_, i) => `+    let pad_${i} = ${i};`),
+    " }",
+    "@@ -100,2 +118,20 @@",
+    " fn middle_hunk() {",
+    ...Array.from({ length: 18 }, (_, i) => `+    let mid_${i} = ${i};`),
+    " }",
+    "@@ -200,2 +236,4 @@",
+    " fn bottom_hunk() {",
+    "+    let sentinel_bottom_hunk = 999;",
+    "+    sentinel_bottom_hunk",
+    " }",
+  ].join("\n");
+
+  let failSave = true;
+  const baseMocks = buildNativeMocks(state);
+  const origSaveFile = baseMocks["ContentHost.saveFile"];
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 760,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...baseMocks,
+        "ContentHost.saveFile": async (...args: unknown[]) => {
+          if (failSave) throw new Error("disk full");
+          return (origSaveFile as (...a: unknown[]) => Promise<unknown>)(...args);
+        },
+        "ContentHost.listPullRequests": async () => [prMultiHunk],
+        "ContentHost.getPullRequest": async () => prMultiHunk,
+        "ContentHost.getPullRequestDiff": async () => ({
+          pullRequestId: prMultiHunk.pullRequestId,
+          baseOid: prMultiHunk.baseOid,
+          headOid: prMultiHunk.headOid,
+          diffText: "",
+          files: [{
+            path: "src/hunks.rs",
+            oldPath: "",
+            status: "modified",
+            additions: 38,
+            deletions: 0,
+            patch: prMultiHunkPatch,
+          }],
+        }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Open Task Editor -> src/limiter.rs ("one\ntwo\nthree\nfour")
+  await app.keyboard.press("space");
+  await app.keyboard.press("e");
+  await app.waitFor("label:Editor explorer");
+  await app.press("label:Folder src");
+  await app.waitFor("label:Open file limiter.rs");
+  await app.press("label:Open file limiter.rs");
+  const limiterSel = "label:Code editor: limiter.rs";
+  await app.waitFor(limiterSel);
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Finding 4 (P2): Counted '2G' jumps to line 2 ("two"), NOT EOF ("four") -> 'x' deletes 't' from "two"!
+  await app.keyboard.press("2");
+  await app.keyboard.press("shift+g");
+  await app.keyboard.press("x");
+  await app.waitUntil(() => String(app.value(limiterSel)) === "one\nwo\nthree\nfour");
+  await app.keyboard.press("u");
+  await app.waitUntil(() => String(app.value(limiterSel)) === "one\ntwo\nthree\nfour");
+
+  // Finding 1 (P1): Changing final line ('G' -> 'cc') preserves preceding line ("three") and enters INSERT!
+  await app.keyboard.press("shift+g");
+  await app.keyboard.press("c");
+  await app.keyboard.press("c");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.waitUntil(() => String(app.value(limiterSel)) === "one\ntwo\nthree\n");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Finding 10 (P2): ':w' and ':wq' do NOT report success or close tab when saveFile fails!
+  await app.keyboard.press("shift+;");
+  await app.waitFor("label:Vim ex command");
+  await app.type("label:Vim ex command", "w");
+  await app.keyboard.press("enter");
+  await app.waitFor("Save failed");
+  expect(app.shows("Saved buffer")).toBe(false);
+
+  await app.keyboard.press("shift+;");
+  await app.waitFor("label:Vim ex command");
+  await app.type("label:Vim ex command", "wq");
+  await app.keyboard.press("enter");
+  await app.waitFor("Save failed");
+  // Tab must stay open on save failure.
+  expect(app.shows(limiterSel)).toBe(true);
+
+  // When save succeeds, ':w' reports "Saved buffer".
+  failSave = false;
+  await app.keyboard.press("shift+;");
+  await app.waitFor("label:Vim ex command");
+  await app.type("label:Vim ex command", "w");
+  await app.keyboard.press("enter");
+  await app.waitFor("Saved buffer");
+
+  // Switch to src/words.txt for Findings 2 & 3.
+  await app.press("label:Open file words.txt");
+  const wordsSel = "label:Code editor: words.txt";
+  await app.waitFor(wordsSel);
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+
+  // Finding 3 (P1): '2d3w' multiplies counts (2 * 3 = 6 words), leaving 'word7' (NOT 'word24')!
+  await app.keyboard.press("2");
+  await app.keyboard.press("d");
+  await app.keyboard.press("3");
+  await app.keyboard.press("w");
+  await app.waitUntil(() => String(app.value(wordsSel)).startsWith("word7 "));
+
+  // Finding 2 (P1): Characterwise visual 'v' -> 'l' -> 'd' on "abcdef" deletes "ab", leaving "cdef" (NOT "def")!
+  await app.keyboard.press("j");
+  await app.keyboard.press("0");
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: VISUAL");
+  await app.keyboard.press("l");
+  await app.keyboard.press("d");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+  await app.waitUntil(() => String(app.value(wordsSel)).endsWith("\ncdef"));
+
+  // Follow-up Finding 3 (P2): Linewise '2yy' -> 'G' -> 'p' preserves selected leading blank line!
+  await app.press("label:Open file blank.txt");
+  const blankSel = "label:Code editor: blank.txt";
+  await app.waitFor(blankSel);
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Navigation mode: E-NORMAL");
+  await app.keyboard.press("2");
+  await app.keyboard.press("y");
+  await app.keyboard.press("y");
+  await app.keyboard.press("shift+g");
+  await app.keyboard.press("p");
+  await app.waitUntil(() => String(app.value(blankSel)) === "\nalpha\n\nalpha");
+
+  // Leave editor cleanly via Ctrl-h before testing TaskDiff findings.
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // --- Findings 5, 7, 9: TaskDiff file line mapping, gg in diff visual, and V-LINE pane ownership ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("d");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("ctrl+l");
+
+  // Finding 9 (P2): 'v' -> 'j' -> 'gg' extends selection up to top line (L100–L101)!
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: V-LINE");
+  await app.keyboard.press("j");
+  await app.waitFor("Lines 101–102 selected");
+  await app.keyboard.press("g");
+  await app.keyboard.press("g");
+  await app.waitFor("Lines 100–101 selected");
+
+  // Finding 5 (P2): 'c' attaches actual file line numbers (L100-L101), NOT excerpt offsets (L1-L2)!
+  await app.keyboard.press("c");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs:L100-L101"));
+
+  // Finding 7 (P2): Navigating away from TaskDiff via pointer click while V-LINE is active clears V-LINE back to NORMAL!
+  await app.keyboard.press("space");
+  await app.keyboard.press("d");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("v");
+  await app.waitFor("label:Navigation mode: V-LINE");
+  await app.press("label:Back to thread");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(navigationMode()).toBe("normal");
+
+  // Finding 6 (P2): PR hunk jump (]c) reveals offscreen later hunks inside the outer PR diff Scroll!
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("p");
+  await app.waitFor("label:Open PR #77 Multi-hunk PR scroll check");
+  await app.press("label:Open PR #77 Multi-hunk PR scroll check");
+  await app.waitFor("label:File diff src/hunks.rs");
+  await app.waitFor("fn top_hunk() {");
+  const outerBefore = app.layout("label:File diff src/hunks.rs");
+  expect(outerBefore).toBeDefined();
+  await app.keyboard.press("]");
+  await app.keyboard.press("c");
+  await app.keyboard.press("]");
+  await app.keyboard.press("c");
+  await app.waitUntil(() => {
+    const after = app.layout("label:File diff src/hunks.rs");
+    return Boolean(after && outerBefore && after.y < outerBefore.y);
+  });
 });

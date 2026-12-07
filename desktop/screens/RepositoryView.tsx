@@ -1,12 +1,14 @@
-import { Scroll, View, cleanup, computed, effect, keymap } from "nsh";
+import { Scroll, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, DiffView } from "nsh/base";
+import { Button, DiffView, type EditorRef } from "nsh/base";
 import type { WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
 import { FileEditor } from "./FileEditor";
 import { FileLanguageIcon } from "./FileIcon";
 import { shortSha } from "./hostUtils";
 import { Icon, StatusDot } from "./workspaceUI";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 
 export function RepositoriesHome(props: {
   workspace: WorkspaceDto;
@@ -163,10 +165,41 @@ export function RepositoryView(props: {
     return !!buf && buf.content !== buf.savedContent;
   });
 
-  const saveActive = () => {
+  const saveActive = async (): Promise<boolean> => {
     const key = activeBufferKey();
-    if (key && isDirty()) void props.store.saveBuffer(key);
+    if (!key) return false;
+    if (!isDirty()) return true;
+    return props.store.saveBuffer(key);
   };
+
+  const closeActiveTab = () => {
+    const path = activePath();
+    if (path) {
+      props.store.closeTab("workspace_root", props.workspaceId, "", targetRepoId(), path);
+    }
+  };
+
+  let codeContainerRef: ViewRef | undefined;
+  let activeEditorRef: EditorRef | undefined;
+
+  effect(() => registerPane({
+    id: "editor-code",
+    focusTarget: () => codeContainerRef,
+    focus: () => {
+      if (activeEditorRef) {
+        activeEditorRef.focus();
+      } else {
+        codeContainerRef?.focus();
+      }
+    },
+    primaryInput: () => {
+      if (activeEditorRef) {
+        activeEditorRef.focus();
+        return true;
+      }
+      return false;
+    },
+  }));
 
   effect(() => {
     props.onDirtyChange?.(isDirty(), saveActive);
@@ -177,7 +210,14 @@ export function RepositoryView(props: {
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
-    <View accessibilityLabel="Repository editor" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+    <View
+      ref={(node) => { codeContainerRef = node; }}
+      focusable
+      onFocusIn={() => setActivePane("editor-code")}
+      accessibilityLabel="Repository editor"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+      style={paneBorderStyle("editor-code")}
+    >
         {() => activeBuffer()?.diskChangedWhileDirty && (
           <View
             accessibilityLabel="Repository dirty draft conflict banner"
@@ -296,6 +336,9 @@ export function RepositoryView(props: {
               editorLabel="Repository code editor"
               onTogglePreview={() => props.store.togglePreview(key)}
               onChange={(value) => props.store.updateDraft(key, value)}
+              onSave={saveActive}
+              onClose={closeActiveTab}
+              onEditorRef={(ref) => { activeEditorRef = ref; }}
             />
           );
         }}

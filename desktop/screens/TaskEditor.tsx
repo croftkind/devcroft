@@ -1,6 +1,6 @@
-import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
-import { Button, DiffView, Menu, MenuItem } from "nsh/base";
+import { Button, DiffView, Menu, MenuItem, type EditorRef } from "nsh/base";
 import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
 import {
   bufferKeyFor,
@@ -13,6 +13,8 @@ import { EditorFileList } from "./EditorFileList";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
 import { Icon, StatusDot } from "./workspaceUI";
+import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 
 export function TaskEditor(props: {
   workspaceId: string;
@@ -108,10 +110,83 @@ export function TaskEditor(props: {
     return !!buf && !isLocked() && buf.content !== buf.savedContent;
   });
 
-  const saveActive = () => {
+  const saveActive = async (): Promise<boolean> => {
     const key = activeBufferKey();
-    if (key && isDirty()) void props.store.saveBuffer(key);
+    if (!key || isLocked()) return false;
+    if (!isDirty()) return true;
+    return props.store.saveBuffer(key);
   };
+
+  const closeActiveTab = () => {
+    const repo = activeRepo();
+    const path = activePath();
+    if (repo && path) {
+      props.store.closeTab("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
+    }
+  };
+
+  let treeContainerRef: ViewRef | undefined;
+  let codeContainerRef: ViewRef | undefined;
+  let activeEditorRef: EditorRef | undefined;
+  const treeFileEntries = computed(() =>
+    (fileListState()?.entries ?? []).filter((entry) => !entry.isDir),
+  );
+  const treeCursorPath = signal("");
+
+  effect(() => {
+    const unregTree = registerPane({
+      id: "editor-tree",
+      isVisible: () => showExplorer(),
+      focusTarget: () => treeContainerRef,
+      move: (delta) => {
+        const files = treeFileEntries();
+        if (!files.length) return;
+        const cur = treeCursorPath() || activePath();
+        const idx = Math.max(0, files.findIndex((f) => f.relPath === cur));
+        const next = files[Math.max(0, Math.min(files.length - 1, idx + delta))];
+        if (next) treeCursorPath.set(next.relPath);
+      },
+      top: () => {
+        const first = treeFileEntries()[0];
+        if (first) treeCursorPath.set(first.relPath);
+      },
+      bottom: () => {
+        const files = treeFileEntries();
+        const last = files[files.length - 1];
+        if (last) treeCursorPath.set(last.relPath);
+      },
+      activate: () => {
+        const repo = activeRepo();
+        const target = treeCursorPath() || activePath() || treeFileEntries()[0]?.relPath;
+        if (repo && target) {
+          void props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, target);
+          focusPane("editor-code");
+        }
+      },
+    });
+    const unregCode = registerPane({
+      id: "editor-code",
+      focusTarget: () => codeContainerRef,
+      focus: () => {
+        if (activeEditorRef) {
+          activeEditorRef.focus();
+        } else {
+          codeContainerRef?.focus();
+        }
+      },
+      primaryInput: () => {
+        if (activeEditorRef) {
+          activeEditorRef.focus();
+          return true;
+        }
+        return false;
+      },
+    });
+    return () => {
+      unregTree();
+      unregCode();
+    };
+  });
 
   cleanup(keymap.bind("mod+s", () => saveActive(), { when: "always", overFocused: true }));
 
@@ -367,7 +442,14 @@ export function TaskEditor(props: {
 
         <View class="min-h-0 flex-1 flex-row">
           {() => showExplorer() && (
-            <View accessibilityLabel="Editor explorer" class="w-[252px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
+            <View
+              ref={(node) => { treeContainerRef = node; }}
+              focusable
+              onFocusIn={() => setActivePane("editor-tree")}
+              accessibilityLabel="Editor explorer"
+              class="w-[252px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]"
+              style={paneBorderStyle("editor-tree")}
+            >
               <View class="border-b border-[#222228] p-2">
                 {activeRepo() ? (
                   <Menu
@@ -535,6 +617,7 @@ export function TaskEditor(props: {
                 }}
                 onOpen={(path) => {
                   selectedFolder.set("");
+                  setActivePane("editor-tree");
                   const repo = activeRepo();
                   if (repo) props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
                 }}
@@ -542,7 +625,13 @@ export function TaskEditor(props: {
             </View>
           )}
 
-          <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+          <View
+            ref={(node) => { codeContainerRef = node; }}
+            focusable
+            onFocusIn={() => setActivePane("editor-code")}
+            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+            style={paneBorderStyle("editor-code")}
+          >
             <Scroll horizontal scrollbar={false} class="h-[35px] shrink-0 border-b border-[#24242a] bg-[#0e0e12]" contentClass="flex-row items-stretch">
               {() => openTabPaths().map((path) => {
                 const name = fileName(path);
@@ -644,6 +733,9 @@ export function TaskEditor(props: {
                   onChange={(value) => {
                     if (!isLocked()) props.store.updateDraft(key, value);
                   }}
+                  onSave={saveActive}
+                  onClose={closeActiveTab}
+                  onEditorRef={(ref) => { activeEditorRef = ref; }}
                 />
               );
             }}

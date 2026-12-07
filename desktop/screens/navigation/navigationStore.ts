@@ -180,9 +180,26 @@ const _whichKeyItems = signal<WhichKeyItem[]>([]);
 const _jumplist = signal<JumplistState>({ entries: [], index: -1, lastLocation: null });
 const _terminalEscapePending = signal<boolean>(false);
 
+export type ActiveVimEditor = {
+  kind: "code" | "rich";
+  paneId: PaneId;
+  handleKey?: (key: string) => boolean;
+  isAwaitingChar?: () => boolean;
+  escapeFromInsert: () => void;
+  blur: () => void;
+};
+
+export type ActiveDiffVisual = {
+  paneId: PaneId;
+  clear: () => void;
+};
+
+const _activeDiffVisual = signal<ActiveDiffVisual | null>(null);
+
 let whichKeyTimer: ReturnType<typeof setTimeout> | undefined;
 let restoringJumpDepth = 0;
 let focusedInputRef: InputRef | null = null;
+let focusedVimEditor: ActiveVimEditor | null = null;
 let focusedTerminalRef: GhosttyTerminalRef | null = null;
 let focusedTerminalOnEscape: (() => void) | null = null;
 let normalFocusSink: ViewRef | null = null;
@@ -206,6 +223,7 @@ export function registerFocusedTerminal(
   returnPane?: PaneId,
   onEscape?: () => void,
 ): void {
+  clearActiveDiffVisual();
   focusedTerminalRef = ref;
   focusedTerminalOnEscape = onEscape ?? null;
   if (returnPane && returnPane !== "terminal") {
@@ -291,9 +309,116 @@ export function escapeTerminalToNormal(targetPane?: PaneId): boolean {
   return Boolean(ref);
 }
 
+export function registerActiveDiffVisual(visual: ActiveDiffVisual): void {
+  const prev = _activeDiffVisual();
+  if (prev && prev !== visual) {
+    _activeDiffVisual.set(null);
+    prev.clear();
+  }
+  _activeDiffVisual.set(visual);
+  if (_preset() === "neovim") {
+    clearWhichKeyTimer();
+    batch(() => {
+      _activePane.set(visual.paneId);
+      _mode.set("editor_visual_line");
+      _pendingKeys.set("");
+      _count.set("");
+      _whichKeyVisible.set(false);
+      _whichKeyPrefix.set("");
+      _whichKeyItems.set([]);
+    });
+  }
+}
+
+export function clearActiveDiffVisual(expected?: ActiveDiffVisual): void {
+  const cur = _activeDiffVisual();
+  if (!cur) return;
+  if (expected && cur !== expected) return;
+  _activeDiffVisual.set(null);
+  if (!expected) {
+    try {
+      cur.clear();
+    } catch {
+      // Ignore if unmounted
+    }
+  }
+  if (_mode() === "editor_visual_line" && !focusedVimEditor) {
+    batch(() => {
+      _mode.set("normal");
+      _pendingKeys.set("");
+      _count.set("");
+    });
+  }
+}
+
+export const activeDiffVisual = () => _activeDiffVisual();
+
+export function registerFocusedVimEditor(editor: ActiveVimEditor): void {
+  clearActiveDiffVisual();
+  focusedVimEditor = editor;
+  focusedInputRef = null;
+  if (_preset() === "neovim") {
+    clearWhichKeyTimer();
+    batch(() => {
+      _activePane.set(editor.paneId);
+      _mode.set("editor_normal");
+      _pendingKeys.set("");
+      _count.set("");
+      _whichKeyVisible.set(false);
+      _whichKeyPrefix.set("");
+      _whichKeyItems.set([]);
+    });
+  }
+}
+
+export function unregisterFocusedVimEditor(editor: ActiveVimEditor): void {
+  if (focusedVimEditor !== editor) return;
+  focusedVimEditor = null;
+  const cur = _mode();
+  if (cur === "editor_normal" || cur === "editor_visual" || cur === "editor_visual_line" || cur === "insert") {
+    batch(() => {
+      _mode.set("normal");
+      _pendingKeys.set("");
+      _count.set("");
+    });
+  }
+}
+
+export function getFocusedVimEditor(): ActiveVimEditor | null {
+  return focusedVimEditor;
+}
+
+export function blurFocusedVimEditor(): boolean {
+  const target = focusedVimEditor;
+  focusedVimEditor = null;
+  if (target) {
+    try {
+      target.blur();
+    } catch {
+      // Ignore if unmounted
+    }
+  }
+  const cur = _mode();
+  if (cur === "editor_normal" || cur === "editor_visual" || cur === "editor_visual_line" || cur === "insert") {
+    batch(() => {
+      _mode.set("normal");
+      _pendingKeys.set("");
+      _count.set("");
+    });
+    return true;
+  }
+  return Boolean(target);
+}
+
+export function setPendingKeys(keys: string): void {
+  _pendingKeys.set(keys);
+}
+
 export function registerFocusedInput(ref: InputRef): void {
+  clearActiveDiffVisual();
   focusedInputRef = ref;
-  if (_preset() === "neovim" && (_mode() === "normal" || _mode() === "leader")) {
+  focusedVimEditor = null;
+  if (_preset() === "neovim" && (_mode() === "normal" || _mode() === "leader" || _mode() === "editor_normal")) {
     clearWhichKeyTimer();
     batch(() => {
       _mode.set("insert");
@@ -383,6 +508,7 @@ export const canJumpForward = computed(() => {
 
 // --- Preference setters ---
 export function setNavigationPreset(next: KeybindingPreset): void {
+  clearActiveDiffVisual();
   clearWhichKeyTimer();
   batch(() => {
     _preset.set(next);
@@ -433,6 +559,10 @@ export function setNavigationMode(next: NavigationMode): void {
 }
 
 export function setActivePane(pane: PaneId): void {
+  const diffVisual = _activeDiffVisual();
+  if (diffVisual && diffVisual.paneId !== pane) {
+    clearActiveDiffVisual();
+  }
   _activePane.set(pane);
 }
 
@@ -501,7 +631,7 @@ export function exitLeaderMode(): void {
   clearWhichKeyTimer();
   batch(() => {
     if (_mode() === "leader") {
-      _mode.set("normal");
+      _mode.set(focusedVimEditor ? "editor_normal" : "normal");
     }
     _pendingKeys.set("");
     _count.set("");

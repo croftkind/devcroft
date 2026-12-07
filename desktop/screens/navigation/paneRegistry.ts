@@ -1,9 +1,13 @@
 import { signal, type ViewRef } from "nsh";
 import {
+  activeDiffVisual,
   activePane,
   blurFocusedInput,
+  blurFocusedVimEditor,
+  clearActiveDiffVisual,
   escapeTerminalToNormal,
   focusNormalSink,
+  getFocusedVimEditor,
   isNeovimPreset,
   navigationMode,
   setActivePane,
@@ -31,6 +35,11 @@ export type PaneController = {
   primaryInput?: () => boolean | void;
   nextSemantic?: () => boolean | void;
   prevSemantic?: () => boolean | void;
+  nextChange?: () => boolean | void;
+  prevChange?: () => boolean | void;
+  nextFile?: () => boolean | void;
+  prevFile?: () => boolean | void;
+  toggleFold?: () => boolean | void;
   canItemAction?: Record<string, () => boolean>;
   itemActions?: Record<string, () => boolean | void>;
 };
@@ -148,6 +157,9 @@ export function registerPane(controller: PaneController): () => void {
     if (controllers.get(controller.id) === controller) {
       controllers.delete(controller.id);
       registryVersion.update((v) => v + 1);
+      if (activeDiffVisual()?.paneId === controller.id) {
+        clearActiveDiffVisual();
+      }
       if (activePane() === controller.id) {
         ensureValidActivePane();
       }
@@ -196,6 +208,10 @@ export function focusPane(id: PaneId): boolean {
   if (!isControllerVisible(ctrl)) return false;
   if (id !== "terminal" && navigationMode() === "terminal") {
     escapeTerminalToNormal(id);
+  }
+  const activeEditor = getFocusedVimEditor();
+  if (activeEditor && activeEditor.paneId !== id) {
+    blurFocusedVimEditor();
   }
   blurFocusedInput();
   setActivePane(id);

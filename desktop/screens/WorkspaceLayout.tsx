@@ -96,6 +96,7 @@ import { createActionRegistry } from "./navigation/actionRegistry";
 import { mountKeymapEngine } from "./navigation/keymapEngine";
 import {
   beginJumpRestore,
+  clearActiveDiffVisual,
   jumpAlternate,
   jumpBack,
   jumpForward,
@@ -2472,6 +2473,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     ].join("|");
     if (lastNavContextKey && lastNavContextKey !== key) {
       untracked(() => {
+        clearActiveDiffVisual();
         if (navigationMode() === "hint") {
           cancelHintSession();
         }
@@ -3065,6 +3067,51 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "right",
         neovimShortcut: "zo",
         run: () => { getActivePaneController()?.expand?.(); },
+      },
+      {
+        id: "pane.toggleFold",
+        title: "Toggle Fold / File",
+        category: "View",
+        icon: "chevron",
+        neovimShortcut: "za",
+        when: () => Boolean(getActivePaneController()?.toggleFold),
+        run: () => { getActivePaneController()?.toggleFold?.(); },
+      },
+      {
+        id: "pane.nextChange",
+        title: "Next Hunk / Change",
+        category: "Navigation",
+        icon: "code",
+        neovimShortcut: "]c",
+        when: () => Boolean(getActivePaneController()?.nextChange),
+        run: () => { getActivePaneController()?.nextChange?.(); },
+      },
+      {
+        id: "pane.prevChange",
+        title: "Previous Hunk / Change",
+        category: "Navigation",
+        icon: "code",
+        neovimShortcut: "[c",
+        when: () => Boolean(getActivePaneController()?.prevChange),
+        run: () => { getActivePaneController()?.prevChange?.(); },
+      },
+      {
+        id: "pane.nextFile",
+        title: "Next Changed File",
+        category: "Navigation",
+        icon: "file",
+        neovimShortcut: "]f",
+        when: () => Boolean(getActivePaneController()?.nextFile),
+        run: () => { getActivePaneController()?.nextFile?.(); },
+      },
+      {
+        id: "pane.prevFile",
+        title: "Previous Changed File",
+        category: "Navigation",
+        icon: "file",
+        neovimShortcut: "[f",
+        when: () => Boolean(getActivePaneController()?.prevFile),
+        run: () => { getActivePaneController()?.prevFile?.(); },
       },
       {
         id: "nav.threads",

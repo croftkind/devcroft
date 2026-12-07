@@ -1,8 +1,12 @@
 import { effect, keymap, signal } from "nsh";
 import type { ActionRegistry } from "./actionRegistry";
 import {
+  activeDiffVisual,
+  activePane,
   appendCountDigit,
   blurFocusedInput,
+  blurFocusedVimEditor,
+  clearActiveDiffVisual,
   clearPendingKeys,
   consumeNumericCount,
   enterLeaderMode,
@@ -10,10 +14,13 @@ import {
   exitLeaderMode,
   formatLeaderBadge,
   getFocusedTerminalRef,
+  getFocusedVimEditor,
   leaderKey,
   navigationMode,
   navigationPreset,
   numericCount,
+  setNavigationMode,
+  setPendingKeys,
   setTerminalEscapePending,
   terminalEscapeKey,
   terminalEscapePending,
@@ -149,12 +156,16 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
 
 const NEXT_BRACKET_NODES: KeyTreeNode[] = [
   { kind: "action", key: "a", keyLabel: "a", label: "Next Attention Item", actionId: "attention.next" },
+  { kind: "action", key: "c", keyLabel: "c", label: "Next Hunk / Change", actionId: "pane.nextChange" },
+  { kind: "action", key: "f", keyLabel: "f", label: "Next Changed File", actionId: "pane.nextFile" },
   { kind: "action", key: "m", keyLabel: "m", label: "Next Message Turn", actionId: "pane.nextSemantic" },
   { kind: "action", key: "t", keyLabel: "t", label: "Next Task Thread", actionId: "task.thread.next" },
 ];
 
 const PREV_BRACKET_NODES: KeyTreeNode[] = [
   { kind: "action", key: "a", keyLabel: "a", label: "Previous Attention Item", actionId: "attention.prev" },
+  { kind: "action", key: "c", keyLabel: "c", label: "Previous Hunk / Change", actionId: "pane.prevChange" },
+  { kind: "action", key: "f", keyLabel: "f", label: "Previous Changed File", actionId: "pane.prevFile" },
   { kind: "action", key: "m", keyLabel: "m", label: "Previous Message Turn", actionId: "pane.prevSemantic" },
   { kind: "action", key: "t", keyLabel: "t", label: "Previous Task Thread", actionId: "task.thread.prev" },
 ];
@@ -164,6 +175,7 @@ const G_PREFIX_NODES: KeyTreeNode[] = [
 ];
 
 const Z_PREFIX_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "a", keyLabel: "a", label: "Toggle Fold / File", actionId: "pane.toggleFold" },
   { kind: "action", key: "c", keyLabel: "c", label: "Collapse Section", actionId: "pane.collapse" },
   { kind: "action", key: "o", keyLabel: "o", label: "Expand Section", actionId: "pane.expand" },
 ];
@@ -498,8 +510,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           getPaneController("center")?.primaryInput?.();
         }
       },
+      c: () => runPaneAction("c"),
       d: () => runPaneAction("d"),
       r: () => runPaneAction("r"),
+      v: () => runPaneAction("v"),
+      "shift+v": () => runPaneAction("V"),
       x: () => runPaneAction("x"),
       y: () => {
         clearPendingKeys();
@@ -553,7 +568,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     };
   });
 
-  // 3b. Neovim INSERT mode: Escape blurs focused input back to NORMAL mode
+  // 3b. Neovim INSERT mode: Escape returns to EDITOR-NORMAL inside a Vim editor, or blurs <Input> to NORMAL
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
@@ -563,10 +578,183 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     return keymap.bind(
       "escape",
       () => {
-        blurFocusedInput();
+        const vimEditor = getFocusedVimEditor();
+        if (vimEditor) {
+          vimEditor.escapeFromInsert();
+        } else {
+          blurFocusedInput();
+        }
       },
       { when: "always", overFocused: true },
     );
+  });
+
+  // 3d. Neovim EDITOR-NORMAL / EDITOR-VISUAL / EDITOR-VISUAL-LINE modes
+  effect(() => {
+    const preset = navigationPreset();
+    const mode = navigationMode();
+    const leader = leaderKey();
+    const blocked = isModalOpen() || Boolean(activeHeaderDialog());
+    const isEditorMode =
+      mode === "editor_normal" || mode === "editor_visual" || mode === "editor_visual_line";
+    if (preset !== "neovim" || !isEditorMode || blocked) return;
+
+    const vimEditor = getFocusedVimEditor();
+    const openLeader = () => {
+      const nodes = buildLeaderTree(leader);
+      const items = nodesToWhichKeyItems(nodes, registry);
+      prefixStack.set([{ prefixLabel: formatLeaderBadge(leader), nodes }]);
+      enterLeaderMode(formatLeaderBadge(leader), items);
+    };
+
+    // Case 1: DiffView V-LINE selection (no focused text editor) — strictly scoped to owning pane
+    if (!vimEditor) {
+      const diffVisual = activeDiffVisual();
+      const currentPane = activePane();
+      if (!diffVisual || diffVisual.paneId !== currentPane) {
+        clearActiveDiffVisual();
+        if (mode === "editor_visual_line") {
+          setNavigationMode("normal");
+        }
+        return;
+      }
+
+      let pendingG = false;
+      const clearG = () => {
+        if (pendingG) {
+          pendingG = false;
+          setPendingKeys("");
+        }
+      };
+
+      const exitVisual = () => {
+        clearG();
+        clearActiveDiffVisual();
+      };
+
+      const bindings: Record<string, () => void> = {
+        j: () => {
+          clearG();
+          const count = consumeNumericCount();
+          getActivePaneController()?.move?.(count);
+        },
+        k: () => {
+          clearG();
+          const count = consumeNumericCount();
+          getActivePaneController()?.move?.(-count);
+        },
+        "ctrl+d": () => {
+          clearG();
+          getActivePaneController()?.halfPage?.(1);
+        },
+        "ctrl+u": () => {
+          clearG();
+          getActivePaneController()?.halfPage?.(-1);
+        },
+        g: () => {
+          if (pendingG) {
+            clearG();
+            getActivePaneController()?.top?.();
+          } else {
+            pendingG = true;
+            setPendingKeys("g");
+          }
+        },
+        "shift+g": () => {
+          clearG();
+          getActivePaneController()?.bottom?.();
+        },
+        c: () => {
+          clearG();
+          getActivePaneController()?.itemActions?.["c"]?.();
+        },
+        y: () => {
+          clearG();
+          getActivePaneController()?.itemActions?.["y"]?.();
+        },
+        v: exitVisual,
+        "shift+v": exitVisual,
+        escape: exitVisual,
+        "ctrl+h": () => {
+          exitVisual();
+          movePaneFocus("left");
+        },
+        "ctrl+j": () => {
+          exitVisual();
+          movePaneFocus("down");
+        },
+        "ctrl+k": () => {
+          exitVisual();
+          movePaneFocus("up");
+        },
+        "ctrl+l": () => {
+          exitVisual();
+          movePaneFocus("right");
+        },
+      };
+      for (const digit of ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) {
+        bindings[digit] = () => {
+          clearG();
+          appendCountDigit(digit);
+        };
+      }
+      bindings["0"] = () => {
+        clearG();
+        if (numericCount()) appendCountDigit("0");
+      };
+      return keymap.bind(bindings, { when: "notEditing", repeat: true, overFocused: true });
+    }
+
+    // Case 2: Focused Vim editor (<Editor> in FileEditor or <RichEditor> in WikiEditor) —
+    // intercept keys overFocused in EDITOR-NORMAL/VISUAL so nothing leaks into the editor.
+    const bindings: Record<string, () => void> = {
+      "ctrl+h": () => {
+        blurFocusedVimEditor();
+        movePaneFocus("left");
+      },
+      "ctrl+j": () => {
+        blurFocusedVimEditor();
+        movePaneFocus("down");
+      },
+      "ctrl+k": () => {
+        blurFocusedVimEditor();
+        movePaneFocus("up");
+      },
+      "ctrl+l": () => {
+        blurFocusedVimEditor();
+        movePaneFocus("right");
+      },
+      "ctrl+d": () => { vimEditor.handleKey?.("ctrl+d"); },
+      "ctrl+u": () => { vimEditor.handleKey?.("ctrl+u"); },
+      "ctrl+f": () => { vimEditor.handleKey?.("ctrl+f"); },
+      "ctrl+b": () => { vimEditor.handleKey?.("ctrl+b"); },
+      "ctrl+r": () => { vimEditor.handleKey?.("ctrl+r"); },
+      escape: () => { vimEditor.handleKey?.("escape"); },
+      backspace: () => { vimEditor.handleKey?.("backspace"); },
+    };
+
+    const editorKeys = [
+      ...CONSUMABLE_KEYS,
+      "shift+1", "shift+2", "shift+3", "shift+4", "shift+5", "shift+6", "shift+7", "shift+8", "shift+9", "shift+0",
+      "shift+-", "shift+=", "shift+[", "shift+]", "shift+\\", "shift+'", "shift+,", "shift+.", "shift+/", "shift+`",
+    ];
+    for (const k of editorKeys) {
+      if (k === leader && mode === "editor_normal") {
+        bindings[k] = () => {
+          if (vimEditor.isAwaitingChar?.()) {
+            vimEditor.handleKey?.(k);
+          } else {
+            openLeader();
+          }
+        };
+      } else {
+        bindings[k] = () => {
+          vimEditor.handleKey?.(k);
+        };
+      }
+    }
+
+    return keymap.bind(bindings, { when: "always", repeat: true, overFocused: true });
   });
 
   // 3c. Neovim TERMINAL mode: 100% raw PTY passthrough.

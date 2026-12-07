@@ -320,10 +320,13 @@ export function createEditorStore() {
     });
   };
 
-  const saveBuffer = async (key: string) => {
+  const saveBuffer = async (key: string): Promise<boolean> => {
     const current = buffers()[key];
-    if (!current || current.readOnly || current.saving || current.content === current.savedContent) {
-      return;
+    if (!current || current.readOnly || current.saving) {
+      return false;
+    }
+    if (current.content === current.savedContent) {
+      return true;
     }
     buffers.update((prev) => ({
       ...prev,
@@ -358,6 +361,7 @@ export function createEditorStore() {
           },
         };
       });
+      return true;
     } catch (err) {
       const message = String(err);
       buffers.update((prev) => {
@@ -373,6 +377,7 @@ export function createEditorStore() {
         current.workspaceRepoId,
         current.relPath,
       );
+      return false;
     }
   };
 

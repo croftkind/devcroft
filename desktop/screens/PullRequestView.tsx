@@ -13,8 +13,9 @@ import {
   type ViewRef,
 } from "nsh";
 import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
-import { setActivePane } from "./navigation/navigationStore";
+import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
+import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
@@ -79,6 +80,9 @@ type FileRefs = {
   diff?: DiffViewRef;
   lineMap: () => ReturnType<typeof createPrDiffLineMap>;
   jump: (range?: PrFileLineRange) => void;
+  revealHunk?: (index: number) => Promise<void>;
+  toggleCollapse?: () => void;
+  selectLines?: (range: DiffLineRange | null) => void;
 };
 
 function groupByFile<T extends { filePath: string }>(items: readonly T[]) {
@@ -876,12 +880,114 @@ export function PullRequestView(props: {
         return true;
       },
     });
+    const getActivePrDiffRefs = () => {
+      const path = activeFile()?.path ?? filteredDiffFiles()[0]?.path;
+      return path ? { path, refs: fileRefs.get(path) } : null;
+    };
+
+    const prDiffVisual = createDiffVisualController({
+      paneId: "pr-diff",
+      getDiffRef: () => getActivePrDiffRefs()?.refs?.diff,
+      getPatch: () => activeFile()?.patch ?? filteredDiffFiles()[0]?.patch ?? "",
+      onSelectionChange: (range) => {
+        getActivePrDiffRefs()?.refs?.selectLines?.(range);
+      },
+    });
+
+    const stepPrDiffFile = (delta: number) => {
+      const files = filteredDiffFiles();
+      if (!files.length) return;
+      const cur = activeFile()?.path ?? files[0].path;
+      const idx = Math.max(0, files.findIndex((f) => f.path === cur));
+      const next = files[Math.max(0, Math.min(files.length - 1, idx + delta))];
+      if (next) {
+        prDiffVisual.clear();
+        jumpToFile(next.path);
+      }
+    };
+
     const unregDiff = registerPane({
       id: "pr-diff",
       isVisible: () => Boolean(selectedPrId()),
       focusTarget: () => prDiffContainerRef,
+      move: (delta) => {
+        if (prDiffVisual.isActive()) {
+          prDiffVisual.move(delta);
+        } else {
+          diffOffset = Math.max(0, diffOffset + delta * 66);
+          diffScroll?.scrollTo({ y: diffOffset, animated: false });
+        }
+      },
+      halfPage: (direction) => {
+        if (prDiffVisual.isActive()) {
+          prDiffVisual.move(direction * 8);
+        } else {
+          diffOffset = Math.max(0, diffOffset + direction * 280);
+          diffScroll?.scrollTo({ y: diffOffset, animated: false });
+        }
+      },
+      top: () => {
+        if (prDiffVisual.isActive()) {
+          prDiffVisual.top();
+        } else {
+          diffOffset = 0;
+          diffScroll?.scrollTo({ y: 0, animated: false });
+        }
+      },
+      bottom: () => {
+        if (prDiffVisual.isActive()) {
+          prDiffVisual.bottom();
+        } else {
+          diffScroll?.scrollToEnd({ animated: false });
+        }
+      },
+      nextChange: () => {
+        const active = getActivePrDiffRefs();
+        const diffNode = active?.refs?.diff;
+        if (!diffNode) return;
+        void diffNode.nextHunk().then((idx) => {
+          if (idx !== null) void active?.refs?.revealHunk?.(idx);
+        });
+      },
+      prevChange: () => {
+        const active = getActivePrDiffRefs();
+        const diffNode = active?.refs?.diff;
+        if (!diffNode) return;
+        void diffNode.previousHunk().then((idx) => {
+          if (idx !== null) void active?.refs?.revealHunk?.(idx);
+        });
+      },
+      nextFile: () => stepPrDiffFile(1),
+      prevFile: () => stepPrDiffFile(-1),
+      toggleFold: () => {
+        const active = getActivePrDiffRefs();
+        active?.refs?.toggleCollapse?.();
+      },
+      itemActions: {
+        v: () => prDiffVisual.start(),
+        V: () => prDiffVisual.start(),
+        c: () => {
+          if (prDiffVisual.isActive()) {
+            prDiffVisual.commit((nativeRange) => {
+              const active = getActivePrDiffRefs();
+              const fileRange = active?.refs?.lineMap().toFileRange(nativeRange);
+              if (active && fileRange) {
+                void attachDiffAnchor(active.path, fileRange);
+              }
+            });
+          } else {
+            const sel = selection();
+            if (sel) {
+              void attachDiffAnchor(sel.path, sel.range);
+            }
+          }
+        },
+        y: () => prDiffVisual.yank(),
+        escape: () => prDiffVisual.clear(),
+      },
     });
     return () => {
+      prDiffVisual.dispose();
       unregList();
       unregDiffFiles();
       unregDiff();
@@ -1019,6 +1125,7 @@ export function PullRequestView(props: {
   };
 
   const jumpToFile = (path: string, requestedRange?: PrFileLineRange) => {
+    clearActiveDiffVisual();
     const file = fileRefs.get(path);
     if (!file) return;
     const range = requestedRange && file.lineMap().toDiffRange(requestedRange) ? requestedRange : undefined;
@@ -2419,8 +2526,51 @@ export function PullRequestView(props: {
     let jumpRange: PrFileLineRange | undefined;
     let selectingWithPointer = false;
     let pointerSelection: DiffLineRange | null | undefined;
+    const selectLines = (nativeRange: DiffLineRange | null) => {
+      const range = nativeRange && lineMap().toFileRange(nativeRange);
+      if (range) {
+        const oldPath = selection()?.path;
+        if (oldPath && oldPath !== path) fileRefs.get(oldPath)?.diff?.setSelectedLines(null);
+        batch(() => {
+          activeFilePath.set(path);
+          selection.set({ path, range });
+        });
+      } else if (selection()?.path === path) {
+        selection.set(null);
+      }
+    };
+
     const refs: FileRefs = {
       lineMap,
+      selectLines,
+      async revealHunk(hunkIndex) {
+        const node = refs.diff;
+        if (!node || collapsed()) return;
+        try {
+          const [bounds, position, viewport] = await Promise.all([
+            node.hunkBounds(), node.node.measure(), diffScroll?.measure(),
+          ]);
+          if (fileRefs.get(path) !== refs) return;
+          const hunk = bounds.find((item) => item.index === hunkIndex);
+          if (hunk && position && viewport) {
+            const rowY = hunk.bounds.origin.y;
+            const innerOffset = Math.min(rowY, Math.max(0, contentHeight() - height()));
+            node.setScrollOffset({ x: 0, y: innerOffset });
+            const fileTop = diffOffset + position.pagePosition.y - viewport.pagePosition.y;
+            const nextOuterY = Math.max(0, fileTop + rowY - innerOffset - 36);
+            diffOffset = nextOuterY;
+            diffScroll?.scrollTo({ y: nextOuterY, animated: false });
+          } else {
+            refs.card?.reveal({ animated: false });
+          }
+        } catch {
+          refs.card?.reveal({ animated: false });
+        }
+      },
+      toggleCollapse() {
+        if (!collapsed()) refs.diff = undefined;
+        collapsed.update((value) => !value);
+      },
       jump(range) {
         const wasCollapsed = collapsed();
         collapsed.set(false);
@@ -2436,20 +2586,6 @@ export function PullRequestView(props: {
     cleanup(() => {
       if (fileRefs.get(path) === refs) fileRefs.delete(path);
     });
-
-    const selectLines = (nativeRange: DiffLineRange | null) => {
-      const range = nativeRange && lineMap().toFileRange(nativeRange);
-      if (range) {
-        const oldPath = selection()?.path;
-        if (oldPath && oldPath !== path) fileRefs.get(oldPath)?.diff?.setSelectedLines(null);
-        batch(() => {
-          activeFilePath.set(path);
-          selection.set({ path, range });
-        });
-      } else if (selection()?.path === path) {
-        selection.set(null);
-      }
-    };
 
     const finishPointerSelection = () => {
       selectingWithPointer = false;

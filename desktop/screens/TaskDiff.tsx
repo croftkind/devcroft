@@ -1,6 +1,6 @@
-import { Scroll, View, batch, cleanup, computed, effect, signal, windowSize } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, windowSize, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, DiffView, Menu, MenuItem, type DiffLineRange } from "nsh/base";
+import { Button, DiffView, Menu, MenuItem, type DiffLineRange, type DiffViewRef } from "nsh/base";
 import {
   HostBridge,
   WorkspaceHost,
@@ -12,6 +12,10 @@ import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } fr
 import { Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
+import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
+import { createDiffVisualController } from "./navigation/vimDiff";
+import { createPrDiffLineMap } from "./prDiffLines";
 
 export type DiffModeOption = {
   id: "against_base" | "uncommitted" | "attempt_checkpoint";
@@ -340,17 +344,171 @@ export function TaskDiff(props: {
       return next;
     });
 
-  const referenceActiveDiff = () => {
+  const activeLineMap = computed(() => createPrDiffLineMap(activeFile()?.patch ?? ""));
+  const selectedFileLines = computed(() => {
+    const range = selectedLines();
+    return range ? activeLineMap().toFileRange(range) : undefined;
+  });
+
+  const referenceDiffRange = (range: DiffLineRange | null) => {
     const file = activeFile();
     if (!file) return;
-    const range = selectedLines();
-    const lineRef = range
-      ? range.start === range.end
-        ? `:L${range.start + 1}`
-        : `:L${range.start + 1}-L${range.end + 1}`
-      : "";
+    const fileRange = range ? activeLineMap().toFileRange(range) : undefined;
+    const lineRef = fileRange
+      ? fileRange.startLine === fileRange.endLine
+        ? `:L${fileRange.startLine}`
+        : `:L${fileRange.startLine}-L${fileRange.endLine}`
+      : range
+        ? range.start === range.end
+          ? `:L${range.start + 1}`
+          : `:L${range.start + 1}-L${range.end + 1}`
+        : "";
     props.onReferenceInChat(`@${file.repo}/${file.path}${lineRef} `);
   };
+
+  const referenceActiveDiff = () => referenceDiffRange(selectedLines());
+
+  let diffFilesContainerRef: ViewRef | undefined;
+  let diffBodyContainerRef: ViewRef | undefined;
+  let diffViewRef: DiffViewRef | undefined;
+  let diffScrollY = 0;
+  let diffContextExpanded = false;
+
+  const diffVisual = createDiffVisualController({
+    paneId: "diff-body",
+    getDiffRef: () => diffViewRef,
+    getPatch: () => activeFile()?.patch ?? "",
+    onSelectionChange: (range) => selectedLines.set(range),
+  });
+
+  cleanup(() => diffVisual.dispose());
+
+  effect(() => {
+    activeFile()?.id;
+    mode();
+    untracked(() => diffVisual.clear());
+  });
+
+  const stepDiffFile = (delta: number) => {
+    const files = allFiles();
+    if (!files.length) return;
+    const curId = activeFile()?.id ?? "";
+    const idx = Math.max(0, files.findIndex((f) => f.id === curId));
+    const next = files[Math.max(0, Math.min(files.length - 1, idx + delta))];
+    if (next) {
+      diffVisual.clear();
+      diffScrollY = 0;
+      batch(() => {
+        selectedFileId.set(next.id);
+        selectedLines.set(null);
+      });
+    }
+  };
+
+  const scrollDiffBy = (dy: number) => {
+    const ref = diffViewRef;
+    if (!ref) return;
+    void ref.scrollOffset().then((off) => {
+      const nextY = Math.max(0, off.y + dy);
+      diffScrollY = nextY;
+      ref.setScrollOffset({ x: 0, y: nextY });
+    }).catch(() => {
+      const nextY = Math.max(0, diffScrollY + dy);
+      diffScrollY = nextY;
+      ref.setScrollOffset({ x: 0, y: nextY });
+    });
+  };
+
+  effect(() => {
+    const unregFiles = registerPane({
+      id: "diff-files",
+      isVisible: () => showFileTree(),
+      focusTarget: () => diffFilesContainerRef,
+      move: (delta) => stepDiffFile(delta),
+      top: () => {
+        const first = allFiles()[0];
+        if (first) batch(() => { selectedFileId.set(first.id); selectedLines.set(null); });
+      },
+      bottom: () => {
+        const files = allFiles();
+        const last = files[files.length - 1];
+        if (last) batch(() => { selectedFileId.set(last.id); selectedLines.set(null); });
+      },
+      activate: () => {
+        focusPane("diff-body");
+      },
+    });
+    const unregBody = registerPane({
+      id: "diff-body",
+      focusTarget: () => diffBodyContainerRef,
+      move: (delta) => {
+        if (diffVisual.isActive()) {
+          diffVisual.move(delta);
+        } else {
+          scrollDiffBy(delta * 66);
+        }
+      },
+      halfPage: (direction) => {
+        if (diffVisual.isActive()) {
+          diffVisual.move(direction * 8);
+        } else {
+          scrollDiffBy(direction * 280);
+        }
+      },
+      top: () => {
+        if (diffVisual.isActive()) {
+          diffVisual.top();
+        } else {
+          diffScrollY = 0;
+          diffViewRef?.setScrollOffset({ x: 0, y: 0 });
+        }
+      },
+      bottom: () => {
+        if (diffVisual.isActive()) {
+          diffVisual.bottom();
+        } else {
+          diffScrollY = 1_000_000;
+          diffViewRef?.setScrollOffset({ x: 0, y: 1_000_000 });
+        }
+      },
+      nextChange: () => { void diffViewRef?.nextHunk(); },
+      prevChange: () => { void diffViewRef?.previousHunk(); },
+      nextFile: () => stepDiffFile(1),
+      prevFile: () => stepDiffFile(-1),
+      toggleFold: () => {
+        const ref = diffViewRef;
+        if (!ref) return;
+        const file = activeFile();
+        if (file) {
+          try {
+            ref.toggleFile(file.path);
+          } catch {
+            // Single-file patch without collapsible header; toggle context expansion instead
+          }
+        }
+        diffContextExpanded = !diffContextExpanded;
+        if (diffContextExpanded) ref.expandAll();
+        else ref.collapseAll();
+      },
+      itemActions: {
+        v: () => diffVisual.start(),
+        V: () => diffVisual.start(),
+        c: () => {
+          if (diffVisual.isActive()) {
+            diffVisual.commit((range) => referenceDiffRange(range));
+          } else {
+            referenceActiveDiff();
+          }
+        },
+        y: () => diffVisual.yank(),
+        escape: () => diffVisual.clear(),
+      },
+    });
+    return () => {
+      unregFiles();
+      unregBody();
+    };
+  });
 
   const openExternal = async () => {
     const targetRel = activeTaskRepo()?.canonicalRelPath || props.task.taskRelPath;
@@ -515,7 +673,14 @@ export function TaskDiff(props: {
 
         <View class="min-h-0 flex-1 flex-row">
           {() => showFileTree() && (
-            <View accessibilityLabel="Diff changed files" class="w-[236px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]">
+            <View
+              ref={(node) => { diffFilesContainerRef = node; }}
+              focusable
+              onFocusIn={() => setActivePane("diff-files")}
+              accessibilityLabel="Diff changed files"
+              class="w-[236px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]"
+              style={paneBorderStyle("diff-files")}
+            >
               <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
                 <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files Changed</Text>
                 <Text class="font-mono text-[10px] text-[#6d6d7b]">{loading() ? "…" : allFiles().length}</Text>
@@ -562,7 +727,13 @@ export function TaskDiff(props: {
             </View>
           )}
 
-          <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+          <View
+            ref={(node) => { diffBodyContainerRef = node; }}
+            focusable
+            onFocusIn={() => setActivePane("diff-body")}
+            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+            style={paneBorderStyle("diff-body")}
+          >
             {() => loading() && allFiles().length === 0 ? (
               <View class="min-h-0 flex-1 items-center justify-center">
                 <Text class="text-xs text-[#8a8a98]">Computing task diff…</Text>
@@ -641,16 +812,21 @@ export function TaskDiff(props: {
                     {activeFile()!.hunkHeader}
                   </Text>
                   <Text class="shrink-0 text-[10.5px] text-[#6d6d7b]">
-                    {selectedLines()
-                      ? selectedLines()!.start === selectedLines()!.end
-                        ? `Line ${selectedLines()!.start + 1} selected`
-                        : `Lines ${selectedLines()!.start + 1}–${selectedLines()!.end + 1} selected`
-                      : "Click lines to reference in chat"}
+                    {selectedFileLines()
+                      ? selectedFileLines()!.startLine === selectedFileLines()!.endLine
+                        ? `Line ${selectedFileLines()!.startLine} selected`
+                        : `Lines ${selectedFileLines()!.startLine}–${selectedFileLines()!.endLine} selected`
+                      : selectedLines()
+                        ? selectedLines()!.start === selectedLines()!.end
+                          ? `Line ${selectedLines()!.start + 1} selected`
+                          : `Lines ${selectedLines()!.start + 1}–${selectedLines()!.end + 1} selected`
+                        : "Click lines to reference in chat"}
                   </Text>
                 </View>
 
                 <View accessibilityLabel={`Diff viewer: ${activeFile()!.name}`} class="min-h-0 flex-1 bg-[#0b0b0e] pt-1">
                   <DiffView
+                    ref={(node) => { diffViewRef = node; }}
                     class="min-h-0 flex-1 bg-[#0b0b0e]"
                     patch={activeFile()!.patch}
                     language={activeFile()!.name}
@@ -659,6 +835,10 @@ export function TaskDiff(props: {
                     indicators="classic"
                     fontSize={scaleFont(12)}
                     lineHeight={22}
+                    onScroll={({ offset }) => {
+                      invalidateHintsOnScroll();
+                      diffScrollY = offset.y;
+                    }}
                     renderSeparator={() => <View class="h-0" />}
                     renderHunkActions={
                       canRevertUncommitted() && !isWriteLocked()

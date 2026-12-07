@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { Text } from "./fontScale";
-import { View, cleanup, computed, signal, type ViewRef } from "nsh";
+import { View, cleanup, computed, effect, signal, type ViewRef } from "nsh";
 import {
   Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
   TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,
@@ -8,6 +8,8 @@ import {
 } from "nsh/base";
 import { WikiHost, type WikiSummaryDto } from "devcroft-next/native";
 import { toolbarButtonClass } from "./workspaceUI";
+import { createRichVimController } from "./navigation/vimRichEditor";
+import { isNeovimPreset, navigationMode } from "./navigation/navigationStore";
 
 const assetName = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/;
 const editorImageLimit = 2 * 1024 * 1024;
@@ -39,10 +41,16 @@ export function WikiEditor(props: {
   onChange: (markdown: string) => void;
   onPastePending: (pending: boolean) => void;
   onError: (error: string) => void;
+  onFocusReady?: (focusFn: (() => void) | undefined) => void;
 }) {
   const prefix = wikiAssetPrefix(props.slug);
   const images = new Map<string, string>();
   const pending = signal(false);
+  const vim = createRichVimController({
+    paneId: "wiki-body",
+    suggestionKey: "wiki",
+    isEditable: () => props.editable && !pending(),
+  });
   const editor = createRichEditor({
     content: props.markdown,
     format: "markdown",
@@ -55,7 +63,17 @@ export function WikiEditor(props: {
       RichImage.configure({ allowBase64: true }),
       Highlight, Typography,
     ],
-    plugins: [suggestion({ key: "wiki", char: "[[", anyPrefix: true, captureKeys: ["ArrowUp", "ArrowDown", "Enter"] })],
+    plugins: [
+      suggestion({ key: "wiki", char: "[[", anyPrefix: true, captureKeys: ["ArrowUp", "ArrowDown", "Enter"] }),
+      vim.plugin,
+    ],
+  });
+  vim.attachSession(editor);
+  props.onFocusReady?.(() => editor.focus());
+  effect(() => {
+    isNeovimPreset();
+    navigationMode();
+    vim.syncCapturing();
   });
   let lastMarkdown = editor.getMarkdown();
   let active = true;
@@ -185,6 +203,8 @@ export function WikiEditor(props: {
   };
   cleanup(() => {
     active = false;
+    props.onFocusReady?.(undefined);
+    vim.dispose();
     off();
     editor.dispose();
   });
@@ -211,6 +231,8 @@ export function WikiEditor(props: {
         }}
         onSelectionChange={({ selection }) => hasSelection.set(!selection.empty)}
         onChange={reportChange}
+        onFocus={() => vim.onFocus()}
+        onBlur={() => vim.onBlur()}
         onPasteFiles={({ paste }) => { void pasteImages(paste.files); }}
         bubbleMenu={hasSelection() && props.editable && !pending() ? (
           <View class="flex-row items-center gap-1 rounded-lg border border-[#363641] bg-[#17171d] p-1 shadow-xl">
