@@ -4,16 +4,28 @@ import {
   appendCountDigit,
   blurFocusedInput,
   clearPendingKeys,
+  consumeNumericCount,
   enterLeaderMode,
+  escapeTerminalToNormal,
   exitLeaderMode,
   formatLeaderBadge,
+  getFocusedTerminalRef,
   leaderKey,
   navigationMode,
   navigationPreset,
   numericCount,
+  setTerminalEscapePending,
+  terminalEscapeKey,
+  terminalEscapePending,
   updateLeaderMode,
   type WhichKeyItem,
 } from "./navigationStore";
+import {
+  cyclePaneFocus,
+  getActivePaneController,
+  getPaneController,
+  movePaneFocus,
+} from "./paneRegistry";
 
 export type KeyTreeLeaf = {
   kind: "action";
@@ -57,6 +69,7 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
     { kind: "action", key: "/", keyLabel: "/", label: "Search in Files", actionId: "search.code" },
     { kind: "action", key: "d", keyLabel: "d", label: "Task Diff", actionId: "task.diff" },
     { kind: "action", key: "e", keyLabel: "e", label: "Task Editor", actionId: "task.editor" },
+    { kind: "action", key: "c", keyLabel: "c", label: "Focus Composer", actionId: "composer.focus" },
     { kind: "action", key: "t", keyLabel: "t", label: "Task Terminal", actionId: "task.terminal" },
     { kind: "action", key: "shift+t", keyLabel: "T", label: "Workspace Terminal", actionId: "workspace.terminal" },
     { kind: "action", key: "i", keyLabel: "i", label: "Inbox", actionId: "nav.inbox" },
@@ -128,12 +141,81 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
 }
 
 const NEXT_BRACKET_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "a", keyLabel: "a", label: "Next Attention Item", actionId: "attention.next" },
+  { kind: "action", key: "m", keyLabel: "m", label: "Next Message Turn", actionId: "pane.nextSemantic" },
   { kind: "action", key: "t", keyLabel: "t", label: "Next Task Thread", actionId: "task.thread.next" },
 ];
 
 const PREV_BRACKET_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "a", keyLabel: "a", label: "Previous Attention Item", actionId: "attention.prev" },
+  { kind: "action", key: "m", keyLabel: "m", label: "Previous Message Turn", actionId: "pane.prevSemantic" },
   { kind: "action", key: "t", keyLabel: "t", label: "Previous Task Thread", actionId: "task.thread.prev" },
 ];
+
+const G_PREFIX_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "g", keyLabel: "g", label: "Jump to Top", actionId: "pane.top" },
+];
+
+const Z_PREFIX_NODES: KeyTreeNode[] = [
+  { kind: "action", key: "c", keyLabel: "c", label: "Collapse Section", actionId: "pane.collapse" },
+  { kind: "action", key: "o", keyLabel: "o", label: "Expand Section", actionId: "pane.expand" },
+];
+
+// Non-overFocused fallback chords bound ONLY while GhosttyTerminal has a pending Ctrl+\ prefix.
+// Because overFocused is false, nsh_base::Terminal's own view bindings (arrows, Ctrl+A..Z including
+// Ctrl+Q on macOS, Cmd+Left/Right/Backspace, Alt+Left/Right/Backspace, Enter, Tab, Esc, etc.) always
+// take priority and emit their exact native sequences into GhosttyTerminal::on_data. This fallback
+// only fires for chords nsh_base::Terminal does not bind (e.g., Shift+Left, Alt+x, F-keys, Cmd+chords)
+// so they clear the pending prefix and flush \x1c instead of leaving Ctrl+\ armed for a later 'n'.
+const TERMINAL_FALLBACK_KEYS: string[] = (() => {
+  const nshTerminalNative = new Set([
+    "alt+left",
+    "alt+right",
+    "alt+backspace",
+    "ctrl+\\",
+  ]);
+  const bases = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "space", "enter", "tab", "backspace", "escape",
+    "up", "down", "left", "right", "home", "end", "insert", "delete", "pageup", "pagedown",
+    ";", "/", ",", ".", "[", "]", "-", "=", "`", "'", "\\",
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f12",
+  ];
+  const modifiers = [
+    "shift+",
+    "ctrl+",
+    "alt+",
+    "mod+",
+    "ctrl+shift+",
+    "alt+shift+",
+    "mod+shift+",
+    "ctrl+alt+",
+    "mod+alt+",
+    "ctrl+alt+shift+",
+  ];
+  const out: string[] = [];
+  for (const base of ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f12"]) {
+    out.push(base);
+  }
+  for (const prefix of modifiers) {
+    for (const base of bases) {
+      // Shift+single printable character or Shift+Tab are handled by the terminal input/view natively.
+      if (prefix === "shift+" && (base.length === 1 || base === "tab" || base === "space" || base === "enter")) {
+        continue;
+      }
+      // Ctrl+a..z are handled by nsh_base::Terminal natively.
+      if (prefix === "ctrl+" && base.length === 1 && base >= "a" && base <= "z") {
+        continue;
+      }
+      const chord = `${prefix}${base}`;
+      if (nshTerminalNative.has(chord)) continue;
+      out.push(chord);
+    }
+  }
+  return out;
+})();
 
 function nodesToWhichKeyItems(nodes: KeyTreeNode[], registry: ActionRegistry): WhichKeyItem[] {
   const items: WhichKeyItem[] = [];
@@ -228,6 +310,9 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       "mod+[": () => runIfUnblocked("nav.back"),
       "mod+]": () => runIfUnblocked("nav.forward"),
+      "mod+shift+a": () => runIfUnblocked("attention.next"),
+      "mod+alt+left": () => { if (!isGlobalBlocked()) cyclePaneFocus(-1); },
+      "mod+alt+right": () => { if (!isGlobalBlocked()) cyclePaneFocus(1); },
       "mod+b": () => runIfUnblocked("view.toggleSidebar"),
       "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
       "mod+,": () => runIfUnblocked("nav.settings"),
@@ -251,10 +336,12 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     { when: "always" },
   );
 
-  // 2. Escape closes active header dialog (switcher / terminal / inbox)
+  // 2. Escape closes active header dialog (switcher / terminal / inbox),
+  //    except while TERMINAL mode is active inside WorkspaceTerminal so Esc passes raw to PTY.
   effect(() => {
     const dialog = activeHeaderDialog();
     if (!dialog) return;
+    if (dialog === "terminal" && navigationMode() === "terminal") return;
     if (navigationMode() === "leader") {
       prefixStack.set([]);
       exitLeaderMode();
@@ -279,6 +366,22 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       enterLeaderMode(prefixLabel, items);
     };
 
+    const runPaneAction = (key: string) => {
+      clearPendingKeys();
+      getActivePaneController()?.itemActions?.[key]?.();
+    };
+
+    const focusActivePaneContainer = () => {
+      const target = getActivePaneController()?.focusTarget?.();
+      if (target) {
+        try {
+          target.focus();
+        } catch {
+          // Ignore if unmounted
+        }
+      }
+    };
+
     const bindings: Record<string, () => void> = {
       "shift+;": () => {
         clearPendingKeys();
@@ -286,7 +389,10 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       "/": () => {
         clearPendingKeys();
-        registry.run("search.filterPane");
+        const ctrl = getActivePaneController();
+        if (ctrl?.focusFilter?.() !== true) {
+          registry.run("search.filterPane");
+        }
       },
       "ctrl+o": () => {
         clearPendingKeys();
@@ -300,6 +406,78 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         clearPendingKeys();
         registry.run("nav.alternate");
       },
+      "ctrl+h": () => {
+        clearPendingKeys();
+        movePaneFocus("left");
+      },
+      "ctrl+j": () => {
+        clearPendingKeys();
+        movePaneFocus("down");
+      },
+      "ctrl+k": () => {
+        clearPendingKeys();
+        movePaneFocus("up");
+      },
+      "ctrl+l": () => {
+        clearPendingKeys();
+        movePaneFocus("right");
+      },
+      j: () => {
+        const count = consumeNumericCount();
+        focusActivePaneContainer();
+        getActivePaneController()?.move?.(count);
+      },
+      k: () => {
+        const count = consumeNumericCount();
+        focusActivePaneContainer();
+        getActivePaneController()?.move?.(-count);
+      },
+      h: () => {
+        clearPendingKeys();
+        const ctrl = getActivePaneController();
+        if (ctrl?.collapse?.() !== true) {
+          movePaneFocus("left");
+        }
+      },
+      l: () => {
+        clearPendingKeys();
+        const ctrl = getActivePaneController();
+        if (ctrl?.expand?.() !== true) {
+          movePaneFocus("right");
+        }
+      },
+      "ctrl+d": () => {
+        clearPendingKeys();
+        getActivePaneController()?.halfPage?.(1);
+      },
+      "ctrl+u": () => {
+        clearPendingKeys();
+        getActivePaneController()?.halfPage?.(-1);
+      },
+      "shift+g": () => {
+        clearPendingKeys();
+        focusActivePaneContainer();
+        getActivePaneController()?.bottom?.();
+      },
+      g: () => openPrefix("g", G_PREFIX_NODES),
+      z: () => openPrefix("z", Z_PREFIX_NODES),
+      o: () => {
+        clearPendingKeys();
+        getActivePaneController()?.activate?.();
+      },
+      i: () => {
+        clearPendingKeys();
+        const ctrl = getActivePaneController();
+        if (ctrl?.primaryInput?.() !== true) {
+          getPaneController("center")?.primaryInput?.();
+        }
+      },
+      d: () => runPaneAction("d"),
+      r: () => runPaneAction("r"),
+      x: () => runPaneAction("x"),
+      y: () => runPaneAction("y"),
+      a: () => runPaneAction("a"),
+      n: () => runPaneAction("n"),
       "]": () => openPrefix("]", NEXT_BRACKET_NODES),
       "[": () => openPrefix("[", PREV_BRACKET_NODES),
       escape: () => clearPendingKeys(),
@@ -312,7 +490,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       if (numericCount()) appendCountDigit("0");
     };
 
-    const unbindNormal = keymap.bind(bindings, { when: "notEditing" });
+    const unbindNormal = keymap.bind(bindings, { when: "notEditing", repeat: true, overFocused: true });
 
     // Bind leader with forFocus + overFocused so Space enters leader mode even when a button
     // has focus, while respecting when: "notEditing" so text inputs are never intercepted.
@@ -327,9 +505,21 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       // Fallback safely if stored leader keystroke is invalid on this platform
     }
 
+    // Bind Return without forFocus so natively focused buttons/controls always keep
+    // standard Return activation, while unfocused pane containers activate their cursor item.
+    const unbindEnter = keymap.bind(
+      "enter",
+      () => {
+        clearPendingKeys();
+        getActivePaneController()?.activate?.();
+      },
+      { when: "notEditing", overFocused: true },
+    );
+
     return () => {
       unbindNormal();
       unbindLeader();
+      unbindEnter();
     };
   });
 
@@ -347,6 +537,62 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       { when: "always", overFocused: true },
     );
+  });
+
+  // 3c. Neovim TERMINAL mode: 100% raw PTY passthrough.
+  //     Ctrl+\ -> Ctrl+n / n is intercepted natively on GhosttyTerminal's byte stream so
+  //     nsh_base::Terminal's own bindings (arrows, Ctrl+Q, Cmd+Left, etc.) always run untouched.
+  //     Only the customizable fast single-chord escape (default mod+escape) is bound overFocused.
+  effect(() => {
+    const preset = navigationPreset();
+    const mode = navigationMode();
+    const escapeChord = terminalEscapeKey();
+    const pending = terminalEscapePending();
+    if (preset !== "neovim" || mode !== "terminal") return;
+
+    const unbinds: (() => void)[] = [];
+
+    try {
+      unbinds.push(
+        keymap.bind(
+          escapeChord,
+          () => {
+            escapeTerminalToNormal();
+          },
+          { when: "always", overFocused: true },
+        ),
+      );
+    } catch {
+      // Ignore invalid platform chord
+    }
+
+    if (pending) {
+      const flushPending = () => {
+        const term = getFocusedTerminalRef();
+        if (term) {
+          void term.flushEscapePrefix().catch(() => {});
+        } else {
+          setTerminalEscapePending(false);
+        }
+      };
+      for (const chord of TERMINAL_FALLBACK_KEYS) {
+        if (chord === escapeChord) continue;
+        try {
+          unbinds.push(
+            keymap.bind(chord, flushPending, {
+              when: "always",
+              passThrough: true,
+            }),
+          );
+        } catch {
+          // Skip platform-reserved chords (e.g. Cmd+Q on macOS, Alt+F4 on Windows/Linux)
+        }
+      }
+    }
+
+    return () => {
+      for (const unbind of unbinds) unbind();
+    };
   });
 
   // 4. Neovim LEADER / Prefix mode bindings ({ when: "always", overFocused: true })
@@ -378,6 +624,17 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       const prev = nextStack[nextStack.length - 1];
       prefixStack.set(nextStack);
       updateLeaderMode(prev.prefixLabel, nodesToWhichKeyItems(prev.nodes, registry));
+    };
+
+    const focusActivePaneContainer = () => {
+      const target = getActivePaneController()?.focusTarget?.();
+      if (target) {
+        try {
+          target.focus();
+        } catch {
+          // Ignore if unmounted
+        }
+      }
     };
 
     const bindings: Record<string, () => void> = {

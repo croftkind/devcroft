@@ -8,9 +8,12 @@ import {
   openUrl,
   signal,
   untracked,
+  type InputRef,
   type ScrollRef,
   type ViewRef,
 } from "nsh";
+import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
@@ -234,6 +237,14 @@ export function PullRequestView(props: {
   const search = signal("");
   const fileSearch = signal("");
   const showFilters = signal(false);
+  let prSearchInput: InputRef | undefined;
+  let fileSearchInput: InputRef | undefined;
+  let prListContainerRef: ViewRef | undefined;
+  let fileNavContainerRef: ViewRef | undefined;
+  let prDiffContainerRef: ViewRef | undefined;
+  const prRowRefs = new Map<string, ViewRef>();
+  const prCursorId = signal("");
+  const fileCursorPath = signal("");
 
   // Selected PR review state
   const selectedPrId = signal("");
@@ -423,6 +434,12 @@ export function PullRequestView(props: {
     if (files.length === 0) return null;
     const chosen = activeFilePath();
     return files.find((f) => f.path === chosen) ?? files[0] ?? null;
+  });
+  const filteredDiffFiles = computed(() => {
+    const q = fileSearch().trim().toLowerCase();
+    const files = diff()?.files ?? [];
+    if (!q) return files;
+    return files.filter((file) => file.path.toLowerCase().includes(q));
   });
 
   const activeDrafts = computed(() =>
@@ -757,6 +774,117 @@ export function PullRequestView(props: {
       }
       void loadList();
     });
+  });
+
+  const effectivePrCursorId = computed(() => {
+    const list = visiblePrs();
+    const cur = prCursorId();
+    if (cur && list.some((p) => p.pullRequestId === cur)) return cur;
+    const sel = selectedPrId();
+    if (sel && list.some((p) => p.pullRequestId === sel)) return sel;
+    return list[0]?.pullRequestId ?? "";
+  });
+
+  const effectiveFileCursorPath = computed(() => {
+    const files = filteredDiffFiles();
+    const cur = fileCursorPath();
+    if (cur && files.some((f) => f.path === cur)) return cur;
+    const active = activeFile()?.path;
+    if (active && files.some((f) => f.path === active)) return active;
+    return files[0]?.path ?? "";
+  });
+
+  // Register Pull Request list (dashboard only), review changed-files sidebar, and diff panes
+  effect(() => {
+    const unregList = registerPane({
+      id: "pr-list",
+      isVisible: () => !selectedPrId(),
+      focusTarget: () => prListContainerRef,
+      move: (delta) => {
+        const list = visiblePrs();
+        if (!list.length) return;
+        const cur = effectivePrCursorId();
+        const idx = Math.max(0, list.findIndex((p) => p.pullRequestId === cur));
+        const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
+        if (next) {
+          prCursorId.set(next.pullRequestId);
+          prRowRefs.get(next.pullRequestId)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      top: () => {
+        const first = visiblePrs()[0];
+        if (first) {
+          prCursorId.set(first.pullRequestId);
+          prRowRefs.get(first.pullRequestId)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      bottom: () => {
+        const list = visiblePrs();
+        const last = list[list.length - 1];
+        if (last) {
+          prCursorId.set(last.pullRequestId);
+          prRowRefs.get(last.pullRequestId)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      activate: () => {
+        const list = visiblePrs();
+        const target = list.find((p) => p.pullRequestId === effectivePrCursorId()) ?? list[0];
+        if (target) {
+          void loadPrDetail(target.pullRequestId);
+          focusPane("pr-diff");
+        }
+      },
+      focusFilter: () => {
+        prSearchInput?.focus();
+        return true;
+      },
+    });
+    const unregDiffFiles = registerPane({
+      id: "diff-files",
+      isVisible: () => Boolean(selectedPrId()) && props.sidebarOpen,
+      focusTarget: () => fileNavContainerRef,
+      move: (delta) => {
+        const files = filteredDiffFiles();
+        if (!files.length) return;
+        const cur = effectiveFileCursorPath();
+        const idx = Math.max(0, files.findIndex((f) => f.path === cur));
+        const next = files[Math.max(0, Math.min(files.length - 1, idx + delta))];
+        if (next) {
+          fileCursorPath.set(next.path);
+        }
+      },
+      top: () => {
+        const first = filteredDiffFiles()[0];
+        if (first) fileCursorPath.set(first.path);
+      },
+      bottom: () => {
+        const files = filteredDiffFiles();
+        const last = files[files.length - 1];
+        if (last) fileCursorPath.set(last.path);
+      },
+      activate: () => {
+        const files = filteredDiffFiles();
+        const target = files.find((f) => f.path === effectiveFileCursorPath()) ?? files[0];
+        if (target) {
+          jumpToFile(target.path);
+          focusPane("pr-diff");
+        }
+      },
+      focusFilter: () => {
+        fileSearchInput?.focus();
+        return true;
+      },
+    });
+    const unregDiff = registerPane({
+      id: "pr-diff",
+      isVisible: () => Boolean(selectedPrId()),
+      focusTarget: () => prDiffContainerRef,
+    });
+    return () => {
+      unregList();
+      unregDiffFiles();
+      unregDiff();
+    };
   });
 
   // Handle deep-link targets (from TaskPullRequests, Global Inbox, or Jumplist)
@@ -1682,6 +1810,7 @@ export function PullRequestView(props: {
           <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
             <Icon name="search" size={12} color="#797987" />
             <Input
+              ref={(node) => { prSearchInput = node; }}
               accessibilityLabel="Search pull requests"
               value={search()}
               onChange={({ value }) => search.set(value)}
@@ -1764,7 +1893,12 @@ export function PullRequestView(props: {
   const renderPrDashboard = () => {
     const ws = props.workspace;
     return (
-      <View class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+      <View
+        ref={(node) => { prListContainerRef = node; }}
+        focusable
+        onFocusIn={() => setActivePane("pr-list")}
+        class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]"
+      >
         {/* Top bar */}
         <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] bg-[#101013] px-3">
           <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
@@ -1966,14 +2100,21 @@ export function PullRequestView(props: {
                           const decision = reviewDecisionMeta(pr.reviewDecision);
                           const checks = parseChecks(pr.checksJson);
                           const rollup = checksRollup(checks);
+                          const isCursor = () => isPaneFocused("pr-list") && effectivePrCursorId() === pr.pullRequestId;
                           return (
                             <View
+                              ref={(node) => { prRowRefs.set(pr.pullRequestId, node); }}
                               class={`flex-row items-center gap-3 px-3.5 py-2.5 hover:bg-[#16161d] ${
-                                idx > 0 ? "border-t border-[#1e1e26]" : ""
+                                isCursor()
+                                  ? "border border-[#4f7ce0] bg-[#162034]"
+                                  : idx > 0
+                                    ? "border-t border-[#1e1e26]"
+                                    : ""
                               }`}
                             >
                               <Button
                                 accessibilityLabel={`Open PR #${pr.prNumber} ${pr.title}`}
+                                selected={isCursor()}
                                 onPress={() => void loadPrDetail(pr.pullRequestId)}
                                 class="min-w-0 flex-1 gap-1"
                               >
@@ -2083,22 +2224,22 @@ export function PullRequestView(props: {
     return nextViewed;
   };
 
-  const filteredDiffFiles = computed(() => {
-    const q = fileSearch().trim().toLowerCase();
-    const files = diff()?.files ?? [];
-    if (!q) return files;
-    return files.filter((file) => file.path.toLowerCase().includes(q));
-  });
   const fileTree = computed(() => buildFileTree(filteredDiffFiles(), (file) => file.path));
   const folderExpansion = createFolderExpansion(selectedPrId);
 
   const renderFileNavigator = () => (
-    <>
+    <View
+      ref={(node) => { fileNavContainerRef = node; }}
+      focusable
+      onFocusIn={() => setActivePane("diff-files")}
+      class="min-h-0 flex-1"
+    >
       {props.sidebarHeader}
       <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2">
         <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
           <Icon name="search" size={12} color="#797987" />
           <Input
+            ref={(node) => { fileSearchInput = node; }}
             accessibilityLabel="Filter changed files"
             value={fileSearch()}
             onChange={({ value }) => fileSearch.set(value)}
@@ -2158,12 +2299,17 @@ export function PullRequestView(props: {
                 const viewed = () => viewedFiles()?.has(file.path);
                 const unresolvedCount = () => unresolvedByFile().get(file.path)?.length ?? 0;
                 const draftCount = () => draftsByFile().get(file.path)?.length ?? 0;
+                const isCursor = () => isPaneFocused("diff-files") && effectiveFileCursorPath() === file.path;
                 return (
                   <Button
                     accessibilityLabel={`View diff file ${file.path}`}
-                    selected={activeFile()?.path === file.path}
+                    selected={activeFile()?.path === file.path || isCursor()}
                     onPress={() => jumpToFile(file.path)}
-                    class="h-[26px] min-w-0 flex-row items-center gap-1 rounded-md border border-transparent pl-[14px] pr-1 hover:bg-[#1b1b20] selected:border-[#303036] selected:bg-[#1b1b20]"
+                    class={`h-[26px] min-w-0 flex-row items-center gap-1 rounded-md border pl-[14px] pr-1 hover:bg-[#1b1b20] ${
+                      isCursor()
+                        ? "border-[#4f7ce0] bg-[#162034]"
+                        : "border-transparent selected:border-[#303036] selected:bg-[#1b1b20]"
+                    }`}
                   >
                     {viewed()
                       ? <Icon name="checkCircle" size={12} color="#44c797" />
@@ -2207,7 +2353,7 @@ export function PullRequestView(props: {
         )}
       </Scroll>
       {props.sidebarFooter}
-    </>
+    </View>
   );
 
   let diffScroll: ScrollRef | undefined;
@@ -2884,7 +3030,14 @@ export function PullRequestView(props: {
         <View class="relative min-h-0 flex-1 flex-row">
           <ResizablePanelGroup axis="horizontal" class="min-h-0 min-w-0 flex-1" handleAccessibilityLabel="Resize PR review chat" handleClass="bg-[#29292d] group-hover:bg-[#555568]">
             <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
-              {renderDiff()}
+              <View
+                ref={(node) => { prDiffContainerRef = node; }}
+                focusable
+                onFocusIn={() => setActivePane("pr-diff")}
+                class="min-h-0 min-w-0 flex-1"
+              >
+                {renderDiff()}
+              </View>
             </ResizablePanel>
             <ResizablePanel
               size={Math.min(420, Math.max(294, Math.round(props.width * 0.22)))}
@@ -2937,7 +3090,11 @@ export function PullRequestView(props: {
             </View>
           )}
         </ResizablePanel>
-        <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
+        <ResizablePanel
+          minSize={300}
+          class="min-h-0 min-w-0 flex-1 border border-transparent"
+          style={paneBorderStyle(selectedPrId() ? "pr-diff" : "pr-list")}
+        >
           {selectedPrId() ? renderReview() : renderPrDashboard()}
         </ResizablePanel>
       </ResizablePanelGroup>

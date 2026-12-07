@@ -6707,3 +6707,714 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   await new Promise((resolve) => setTimeout(resolve, 40));
   expect(app.shows("Start exploring Billing or create a task.")).toBe(true);
 });
+
+test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention jump + inline approval, and TERMINAL mode escape", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  const baseMocks = buildNativeMocks(state);
+
+  const approvalItem: InboxItemDto = {
+    inboxItemId: "inb-att-1",
+    workspaceId: "ws-1",
+    taskId: "task-1",
+    conversationId: "conv-task-1",
+    sourceKind: "runtime_request",
+    sourceId: "rr-perm-1",
+    title: "Approve cargo test",
+    body: "Allow running cargo test in api",
+    severity: "attention",
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...baseMocks,
+        "InboxHost.listAgentSessions": async () => ({
+          sessions: [],
+          attention: [approvalItem],
+        }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> j -> Enter opens Workspace Chat.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("j");
+  await app.keyboard.press("enter");
+  await app.waitFor("Ask anything across workspace repositories (read-only)...");
+
+  // 2. Sidebar item actions: Ctrl-h -> k (back to task-1) -> r opens Rename Task dialog; d opens Task Diff.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("k");
+  await app.keyboard.press("r");
+  await app.waitFor("Rename Task");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Rename Task"));
+
+  await app.keyboard.press("d");
+  await app.waitFor("label:Task diff");
+  await app.keyboard.press("ctrl+o");
+  await app.waitUntil(() => !app.shows("label:Task diff"));
+
+  // 3. Inspector pane: Ctrl-l -> inspector -> h collapses Modified Repositories -> l expands it.
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("h");
+  await app.waitUntil(() => !app.shows("label:Diff: api"));
+  await app.keyboard.press("l");
+  await app.waitFor("label:Diff: api");
+
+  // 4. Center conversation: Ctrl-h -> center -> i focuses composer (INSERT) -> Esc returns to NORMAL.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("i");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // 5. Cross-task attention jump (]a) from Workspace Chat -> task with pending approval + inline 'y' approval chord.
+  await app.press("Architecture exploration");
+  await app.waitFor("Ask anything across workspace repositories (read-only)...");
+  await app.keyboard.press("]");
+  await app.keyboard.press("a");
+  await app.waitFor("label:Allow request");
+
+  await app.keyboard.press("y");
+  await app.waitUntil(() =>
+    state.calls.some((c) => c.name === "ThreadHost.answerRequest" && c.args[4] === "allow"),
+  );
+
+  // 6. TERMINAL mode: <Space>t opens TaskTerminal -> Ctrl-j focuses terminal -> TERMINAL mode.
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+  await app.waitFor("label:Task terminal panel");
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+
+  // Verify zero modal collision in TERMINAL mode (space / ':' do not trigger leader or palette).
+  await app.keyboard.press("space");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+  expect(app.shows("label:Which-key shortcuts")).toBe(false);
+  await app.keyboard.press("shift+;");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+
+  // Ctrl+\ followed by non-n ('x') stays in TERMINAL mode (forwards \x1cx).
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("x");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+
+  // Ctrl+\ followed by Ctrl+n exits TERMINAL mode back to NORMAL.
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("ctrl+n");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Re-enter TERMINAL via Ctrl-j, then escape via customizable fast chord (Cmd+Esc).
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.keyboard.press("mod+escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+});
+
+test("Navigation Phase 2 review regressions: focused approval targeting, multi-item attention, terminal escape encoding, modal terminal escape, native focus transfer, and PR cursor/inspector entries", async () => {
+  // --- Part A: Neovim preset regressions (Findings 1, 2, 3, 4, 6) ---
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  const baseMocks = buildNativeMocks(state);
+
+  // Two pending approvals in the SAME conversation: rr-unrelated first, rr-perm-1 second.
+  const existingReq = state.conversations["conv-task-1"].pendingRequests[0];
+  state.conversations["conv-task-1"].pendingRequests = [
+    {
+      ...existingReq,
+      runtimeRequestId: "rr-unrelated",
+      title: "Unrelated approval",
+      detail: "Should NOT be answered when rr-perm-1 is focused",
+    },
+    existingReq,
+  ];
+
+  const inboxItem1: InboxItemDto = {
+    inboxItemId: "inb-req-unrelated",
+    workspaceId: "ws-1",
+    taskId: "task-1",
+    conversationId: "conv-task-1",
+    sourceKind: "runtime_request",
+    sourceId: "rr-unrelated",
+    title: "Unrelated approval",
+    body: "First approval",
+    severity: "attention",
+    createdAtMs: Date.now() - 2000,
+    updatedAtMs: Date.now() - 2000,
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  };
+  const inboxItem2: InboxItemDto = {
+    inboxItemId: "inb-req-perm-1",
+    workspaceId: "ws-1",
+    taskId: "task-1",
+    conversationId: "conv-task-1",
+    sourceKind: "runtime_request",
+    sourceId: existingReq.runtimeRequestId,
+    title: "Run cargo test in api",
+    body: "Second approval in same conversation",
+    severity: "attention",
+    createdAtMs: Date.now() - 1000,
+    updatedAtMs: Date.now() - 1000,
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  };
+
+  // Linked PR in task-1 + two PRs in PR dashboard for Finding 6.
+  const pr99: PullRequestDto = {
+    pullRequestId: "pr-99",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-api",
+    repoName: "api",
+    prNumber: 99,
+    title: "Rate limiter PR",
+    author: "emruz",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/limiter",
+    baseOid: "aaaa1111",
+    headOid: "cccc3333",
+    watched: true,
+    taskId: "task-1",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/99",
+    refreshError: "",
+    body: "Limiter changes",
+    isDraft: false,
+    reviewDecision: "",
+    participating: true,
+    updatedAtMs: Date.now(),
+  };
+  const pr100: PullRequestDto = {
+    ...pr99,
+    pullRequestId: "pr-100",
+    prNumber: 100,
+    title: "Second dashboard PR",
+    taskId: "",
+    updatedAtMs: pr99.updatedAtMs - 5000,
+  };
+  state.tasks["task-1"].pullRequests = [
+    {
+      pullRequestId: "pr-99",
+      workspaceRepoId: "repo-api",
+      prNumber: 99,
+      title: "Rate limiter PR",
+      author: "emruz",
+      state: "open",
+      baseRef: "main",
+      headRef: "feat/limiter",
+      baseOid: "aaaa1111",
+      headOid: "cccc3333",
+      watched: true,
+      checksJson: "[]",
+      syncedAtMs: Date.now(),
+      url: "https://github.com/acme/api/pull/99",
+      refreshError: "",
+    },
+  ];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...baseMocks,
+        "InboxHost.listAgentSessions": async () => ({
+          sessions: [],
+          attention: [inboxItem1, inboxItem2],
+        }),
+        "ContentHost.listPullRequests": async () => [pr99, pr100],
+        "ContentHost.getPullRequest": async (_ws: string, prId: string) => (prId === "pr-100" ? pr100 : pr99),
+        "ContentHost.getPullRequestDiff": async (_ws: string, prId: string) => ({
+          pullRequestId: prId,
+          baseOid: "aaaa1111",
+          headOid: "cccc3333",
+          diffText: "",
+          files: [],
+        }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Finding 1: From sidebar pane, 'y' must NOT answer any approval in center conversation.
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("y");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // Finding 1 & 2: Repeated ]a visits BOTH approvals in the same conversation, and 'y' answers the focused one (rr-perm-1).
+  await app.keyboard.press("]");
+  await app.keyboard.press("a");
+  await app.keyboard.press("]");
+  await app.keyboard.press("a");
+  await app.keyboard.press("y");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.answerRequest"));
+  const answeredCall = state.calls.find((c) => c.name === "ThreadHost.answerRequest")!;
+  expect(answeredCall.args[3]).toBe(existingReq.runtimeRequestId);
+
+  // Finding 3: In TERMINAL mode, Ctrl+\ followed by Left arrow cancels pending prefix so subsequent 'n' stays in TERMINAL.
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+  await app.waitFor("label:Task terminal panel");
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("left");
+  await app.keyboard.press("n");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+  await app.keyboard.press("mod+escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  // Close docked task terminal before modal workspace terminal test.
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+
+  // Finding 4: Escaping modal Workspace Terminal closes the dialog and restores usable NORMAL navigation immediately.
+  await app.keyboard.press("space");
+  await app.keyboard.press("shift+t");
+  await app.waitFor("label:Workspace Terminal");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.keyboard.press("mod+escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
+  // Verify NORMAL leader bindings immediately work without needing an extra Escape.
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("w");
+  await app.waitFor("Choose an entry or create a new one.");
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("Add rate limiting");
+
+  // Finding 6 (Inspector): Linked PR #99 is navigable in Inspector and Enter opens it.
+  await app.keyboard.press("ctrl+l");
+  // Inspector items: section:repositories (0), repo:api (1), section:threads (2), thread:main (3), section:prs (4), pr:pr-99 (5)
+  await app.keyboard.press("5");
+  await app.keyboard.press("j");
+  await app.keyboard.press("enter");
+  await app.waitFor("Rate limiter PR");
+  // Return to PR dashboard (empty PR selection) and verify visible PR list cursor navigation.
+  await app.press("All PRs");
+  await app.waitFor("label:Open PR #100 Second dashboard PR");
+  await app.keyboard.press("j");
+  await app.keyboard.press("enter");
+  await app.waitFor("Second dashboard PR");
+
+  // --- Part B: Finding 5 (Default preset native focus transfer out of focused input) ---
+  const state2 = createFixtureState();
+  const appDefault = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async () => null,
+        "Storage.setItem": async () => {},
+      },
+      "devcroft-next/native": buildNativeMocks(state2),
+    },
+  });
+  await appDefault.waitFor("Add rate limiting");
+  await appDefault.keyboard.press("mod+f");
+  await appDefault.type("label:Search conversations", "abc");
+  expect(appDefault.value("label:Search conversations")).toBe("abc");
+  // Move spatial pane right via Cmd+Option+Right -> must move native focus out of the sidebar search input.
+  await appDefault.keyboard.press("mod+alt+right");
+  await appDefault.keyboard.press("z");
+  expect(appDefault.value("label:Search conversations")).toBe("abc");
+});
+
+test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modified terminal fallback, PR review sidebar isolation, Return on focused controls, and narrow-window sidebar", async () => {
+  // --- Part A: Blocker attention target + Alt/modified terminal fallback + PR review sidebar isolation ---
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  const baseMocks = buildNativeMocks(state);
+
+  const blockerItem: InboxItemDto = {
+    inboxItemId: "inb-blocker-1",
+    workspaceId: "ws-1",
+    taskId: "task-1",
+    conversationId: "conv-task-1",
+    sourceKind: "child_blocker",
+    sourceId: "del-blocker-1",
+    title: "Child thread blocked on schema decision",
+    body: "Need confirmation on schema migration",
+    severity: "attention",
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  };
+
+  const pr99: PullRequestDto = {
+    pullRequestId: "pr-99",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-api",
+    repoName: "api",
+    prNumber: 99,
+    title: "Rate limiter PR",
+    author: "emruz",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/limiter",
+    baseOid: "aaaa1111",
+    headOid: "cccc3333",
+    watched: true,
+    taskId: "task-1",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/99",
+    refreshError: "",
+    body: "Limiter changes",
+    isDraft: false,
+    reviewDecision: "",
+    participating: true,
+    updatedAtMs: Date.now(),
+  };
+  const pr100: PullRequestDto = {
+    ...pr99,
+    pullRequestId: "pr-100",
+    prNumber: 100,
+    title: "Other PR should not open from review sidebar",
+    taskId: "",
+    updatedAtMs: pr99.updatedAtMs - 5000,
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...baseMocks,
+        "InboxHost.listAgentSessions": async () => ({
+          sessions: [],
+          attention: [blockerItem],
+        }),
+        "ContentHost.listPullRequests": async () => [pr99, pr100],
+        "ContentHost.getPullRequest": async (_ws: string, prId: string) => (prId === "pr-100" ? pr100 : pr99),
+        "ContentHost.getPullRequestDiff": async (_ws: string, prId: string) => ({
+          pullRequestId: prId,
+          baseOid: "aaaa1111",
+          headOid: "cccc3333",
+          diffText: "",
+          files: [
+            { path: "src/a.rs", oldPath: "src/a.rs", status: "modified", additions: 3, deletions: 1, patch: "@@ -1,1 +1,2 @@\n-old\n+new\n" },
+            { path: "src/b.rs", oldPath: "src/b.rs", status: "modified", additions: 2, deletions: 0, patch: "@@ -1,1 +1,2 @@\n+line\n" },
+          ],
+        }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Finding 1 (P1): ]a selects child_blocker -> 'y' must NOT approve the conversation's sole unrelated pending approval.
+  await app.keyboard.press("]");
+  await app.keyboard.press("a");
+  await app.waitFor("Child thread blocked on schema decision");
+  await app.keyboard.press("y");
+  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+
+  // Finding 2 (P2): Ctrl+\ followed by Alt+x, Shift+Left, or Shift+; resolves pending prefix so later 'n' stays in TERMINAL.
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+  await app.waitFor("label:Task terminal panel");
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("alt+x");
+  await app.keyboard.press("n");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("shift+left");
+  await app.keyboard.press("n");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+
+  await app.keyboard.press("ctrl+\\");
+  await app.keyboard.press("shift+;");
+  await app.keyboard.press("n");
+  expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+
+  await app.keyboard.press("mod+escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Finding 3 (P2): Inside PR #99 review with Changed files sidebar open, Ctrl-h -> j -> Enter stays on PR #99 (does NOT invoke hidden dashboard pr-list).
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("p");
+  await app.waitFor("label:Open PR #99 Rate limiter PR");
+  await app.press("label:Open PR #99 Rate limiter PR");
+  await app.waitFor("Rate limiter PR");
+  await app.waitFor("label:View diff file src/a.rs");
+
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("j");
+  await app.keyboard.press("enter");
+  expect(app.shows("Rate limiter PR")).toBe(true);
+  expect(app.shows("Other PR should not open from review sidebar")).toBe(false);
+
+  // --- Part B: Finding 5 (P2) — Narrow-window (720px) overlay sidebar supports Ctrl-h and '/' filtering ---
+  const narrowState = createFixtureState();
+  const narrowApp = await open("./App.tsx", {
+    width: 720,
+    height: 800,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(narrowState),
+    },
+  });
+
+  await narrowApp.waitFor("Add rate limiting");
+  await narrowApp.waitFor("label:Navigation mode: NORMAL");
+  await narrowApp.keyboard.press("mod+b");
+  await narrowApp.waitFor("label:Search conversations");
+  await narrowApp.keyboard.press("ctrl+h");
+  await narrowApp.keyboard.press("/");
+  await narrowApp.waitFor("label:Navigation mode: INSERT");
+
+  // --- Part C: Finding 4 (P2) — NORMAL Return does NOT override a focused Button's native activation ---
+  const btnState = createFixtureState();
+  const btnApp = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(btnState),
+    },
+  });
+  await btnApp.waitFor("Add rate limiting");
+  await btnApp.waitFor("label:Hide sidebar");
+  // Tab to the first toolbar button ("Hide sidebar") and press Enter -> must activate the focused button!
+  await btnApp.keyboard.press("tab");
+  await btnApp.keyboard.press("tab");
+  await btnApp.keyboard.press("enter");
+  await btnApp.waitFor("label:Show sidebar");
+});
+
+test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ctrl+Q/Cmd+Left after Ctrl+\\, artifact format filter parity, and offscreen sidebar/inspector reveal", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+
+  // Seed 35 overflow workspace chats so the bottom row starts well below a 700px viewport.
+  const baseChat = state.workspaces[0].workspaceChats[0];
+  const baseChatSnap = state.conversations[baseChat.conversationId];
+  for (let i = 1; i <= 35; i++) {
+    const id = `chat-overflow-${i}`;
+    const summary = {
+      ...baseChat,
+      conversationId: id,
+      title: `Overflow chat ${i}`,
+      updatedAtMs: baseChat.updatedAtMs - i * 1000,
+    };
+    state.workspaces[0].workspaceChats.push(summary);
+    state.conversations[id] = {
+      ...baseChatSnap,
+      summary,
+      items: [{
+        ...baseChatSnap.items[0],
+        itemId: `item-${id}`,
+        conversationId: id,
+        content: `Body for overflow chat ${i}`,
+        createdAtMs: summary.updatedAtMs,
+      }],
+      workRequests: [],
+      attempts: [],
+      pendingRequests: [],
+    };
+  }
+
+  // Seed 18 overflow child threads in task-1 so bottom Inspector items start offscreen.
+  const mainConv = state.conversations["conv-task-1"];
+  for (let i = 1; i <= 18; i++) {
+    const cid = `conv-child-overflow-${i}`;
+    const childSummary = {
+      ...mainConv.summary,
+      conversationId: cid,
+      kind: "task_child",
+      title: `Inspector overflow thread ${i}`,
+      pendingRequestCount: 0,
+      updatedAtMs: mainConv.summary.updatedAtMs - i * 1000,
+    };
+    state.tasks["task-1"].childConversations.push(childSummary);
+    state.conversations[cid] = {
+      ...mainConv,
+      summary: childSummary,
+      items: [{
+        ...mainConv.items[0],
+        itemId: `item-${cid}`,
+        conversationId: cid,
+        content: `Child body ${i}`,
+        createdAtMs: childSummary.updatedAtMs,
+      }],
+      workRequests: [],
+      attempts: [],
+      pendingRequests: [],
+    };
+  }
+
+  const artifacts: ArtifactSummaryDto[] = [
+    {
+      artifactId: "art-html",
+      title: "Architecture diagram",
+      mimeType: "text/html",
+      latestRev: 1,
+      archived: false,
+      createdByConversationId: "conv-task-1",
+    },
+    {
+      artifactId: "art-md",
+      title: "Rollout notes",
+      mimeType: "text/markdown",
+      latestRev: 2,
+      archived: false,
+      createdByConversationId: "conv-task-1",
+    },
+  ];
+  const requestedArtifacts: string[] = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 700,
+    platform: "macos",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.listArtifacts": async () => artifacts,
+        "ContentHost.listArtifactRevisions": async () => [],
+        "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> => {
+          requestedArtifacts.push(id);
+          const artifact = artifacts.find((item) => item.artifactId === id)!;
+          return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // --- Finding 1 (P2): Native terminal Left / Ctrl+Q / Mod+Left resolve Ctrl+\ via base_terminal().on_data ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+  await app.waitFor("label:Task terminal panel");
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+
+  for (const secondKey of ["left", "ctrl+q", "mod+left"]) {
+    await app.keyboard.press("ctrl+\\");
+    await app.waitFor("⌃\\");
+    await app.keyboard.press(secondKey);
+    await app.waitUntil(() => !app.shows("⌃\\"));
+    await app.keyboard.press("n");
+    expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
+  }
+
+  // Authentic Ctrl+\ Ctrl+n still exits TERMINAL cleanly.
+  await app.keyboard.press("ctrl+\\");
+  await app.waitFor("⌃\\");
+  await app.keyboard.press("ctrl+n");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  // Close task terminal panel.
+  await app.keyboard.press("space");
+  await app.keyboard.press("t");
+
+  // --- Finding 3 (P2): Offscreen Inspector rows scroll into view on G/k, render cursor highlight, and activate ---
+  const inspectorRect = app.layout("label:Task inspector");
+  const beforeThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
+  expect(inspectorRect).toBeDefined();
+  expect(beforeThreadRect?.clipped).toBe(true);
+
+  await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("shift+g");
+  // Last item is "Pull Requests" section header; move up 1 to "Inspector overflow thread 18".
+  await app.keyboard.press("k");
+  const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
+  expect(lastThreadRect).toBeDefined();
+  expect(lastThreadRect!.clipped).toBe(false);
+  expect(lastThreadRect!.y).toBeGreaterThanOrEqual(inspectorRect!.y);
+  expect(lastThreadRect!.y + lastThreadRect!.height).toBeLessThanOrEqual(inspectorRect!.y + inspectorRect!.height);
+  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#172136ff");
+  await app.keyboard.press("enter");
+  await app.waitFor("Child body 18");
+
+  // --- Finding 3 (P2): Offscreen Sidebar rows scroll into view on G and activate ---
+  const beforeChatRect = app.layout("label:Overflow chat 35");
+  expect(beforeChatRect?.clipped).toBe(true);
+  // Move from Inspector -> Center -> Sidebar
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("shift+g");
+  const lastChatRect = app.layout("label:Overflow chat 35");
+  expect(lastChatRect).toBeDefined();
+  expect(lastChatRect!.clipped).toBe(false);
+  expect(lastChatRect!.y).toBeLessThan(beforeChatRect!.y);
+  await app.keyboard.press("enter");
+  await app.waitFor("Body for overflow chat 35");
+
+  // --- Finding 2 (P2): Artifacts sidebar format filter ("Markdown") matches rendered list, shows cursor, & opens on Enter ---
+  await app.keyboard.press("space");
+  await app.keyboard.press("g");
+  await app.keyboard.press("a");
+  await app.waitFor("Rollout notes");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("/");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.type("label:Search artifacts", "Markdown");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.shows("Rollout notes")).toBe(true);
+  expect(app.shows("Architecture diagram")).toBe(false);
+  expect(app.viewStyle("label:Rollout notes")?.backgroundColor).toBe("#162034ff");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => requestedArtifacts.includes("art-md"));
+  await app.waitFor("Preview of Rollout notes");
+});

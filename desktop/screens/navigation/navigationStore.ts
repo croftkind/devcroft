@@ -1,4 +1,5 @@
-import { Storage, batch, computed, keymap, signal, type InputRef } from "nsh";
+import { Storage, batch, computed, keymap, signal, type InputRef, type ViewRef } from "nsh";
+import type { GhosttyTerminalRef } from "devcroft-next/native";
 
 export type KeybindingPreset = "default" | "neovim";
 
@@ -100,9 +101,10 @@ const RESERVED_MAC_CHORDS = new Set([
 ]);
 
 const CONFLICTING_LEADER_KEYS = new Set([
-  "f", "g", "w", "n", "d", "e", "t", "shift+t", "i",
+  "a", "d", "e", "f", "g", "h", "i", "j", "k", "l", "n", "o", "r", "t", "w", "x", "y", "z",
+  "shift+g", "shift+t",
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-  "/", "shift+;", "[", "]", "escape", "backspace",
+  "/", "shift+;", "[", "]", "escape", "backspace", "enter",
 ]);
 
 export function normalizeKeystroke(raw: string): string {
@@ -176,10 +178,118 @@ const _whichKeyVisible = signal<boolean>(false);
 const _whichKeyPrefix = signal<string>("");
 const _whichKeyItems = signal<WhichKeyItem[]>([]);
 const _jumplist = signal<JumplistState>({ entries: [], index: -1, lastLocation: null });
+const _terminalEscapePending = signal<boolean>(false);
 
 let whichKeyTimer: ReturnType<typeof setTimeout> | undefined;
 let restoringJumpDepth = 0;
 let focusedInputRef: InputRef | null = null;
+let focusedTerminalRef: GhosttyTerminalRef | null = null;
+let focusedTerminalOnEscape: (() => void) | null = null;
+let normalFocusSink: ViewRef | null = null;
+let terminalReturnPane: PaneId = "center";
+
+export function registerNormalFocusSink(node: ViewRef | null): void {
+  normalFocusSink = node;
+}
+
+export function focusNormalSink(): void {
+  if (!normalFocusSink) return;
+  try {
+    normalFocusSink.focus();
+  } catch {
+    // Ignore if sink node already unmounted
+  }
+}
+
+export function registerFocusedTerminal(
+  ref: GhosttyTerminalRef,
+  returnPane?: PaneId,
+  onEscape?: () => void,
+): void {
+  focusedTerminalRef = ref;
+  focusedTerminalOnEscape = onEscape ?? null;
+  if (returnPane && returnPane !== "terminal") {
+    terminalReturnPane = returnPane;
+  } else if (_activePane() !== "terminal") {
+    terminalReturnPane = _activePane();
+  }
+  _terminalEscapePending.set(false);
+  if (_preset() === "neovim") {
+    clearWhichKeyTimer();
+    batch(() => {
+      _activePane.set("terminal");
+      _mode.set("terminal");
+      _pendingKeys.set("");
+      _count.set("");
+      _whichKeyVisible.set(false);
+      _whichKeyPrefix.set("");
+      _whichKeyItems.set([]);
+    });
+  }
+}
+
+export function unregisterFocusedTerminal(ref: GhosttyTerminalRef): void {
+  if (focusedTerminalRef !== ref) return;
+  focusedTerminalRef = null;
+  focusedTerminalOnEscape = null;
+  _terminalEscapePending.set(false);
+  if (_mode() === "terminal") {
+    batch(() => {
+      _mode.set("normal");
+      _pendingKeys.set("");
+      if (_activePane() === "terminal") {
+        _activePane.set(terminalReturnPane);
+      }
+    });
+  }
+}
+
+export function getFocusedTerminalRef(): GhosttyTerminalRef | null {
+  return focusedTerminalRef;
+}
+
+export function terminalEscapePending(): boolean {
+  return _terminalEscapePending();
+}
+
+export function setTerminalEscapePending(pending: boolean): void {
+  batch(() => {
+    _terminalEscapePending.set(pending);
+    _pendingKeys.set(pending ? "⌃\\" : "");
+  });
+}
+
+export function escapeTerminalToNormal(targetPane?: PaneId): boolean {
+  const ref = focusedTerminalRef;
+  const onEscape = focusedTerminalOnEscape;
+  focusedTerminalRef = null;
+  focusedTerminalOnEscape = null;
+  _terminalEscapePending.set(false);
+  if (ref) {
+    try {
+      ref.node?.blur?.();
+    } catch {
+      // Ignore if host node already unmounted
+    }
+  }
+  const dest = targetPane ?? (terminalReturnPane !== "terminal" ? terminalReturnPane : "center");
+  batch(() => {
+    _mode.set("normal");
+    _pendingKeys.set("");
+    _count.set("");
+    _activePane.set(dest);
+  });
+  onEscape?.();
+  if (normalFocusSink) {
+    try {
+      normalFocusSink.focus();
+      normalFocusSink.blur();
+    } catch {
+      // Ignore if sink node already unmounted
+    }
+  }
+  return Boolean(ref);
+}
 
 export function registerFocusedInput(ref: InputRef): void {
   focusedInputRef = ref;

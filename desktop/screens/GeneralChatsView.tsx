@@ -1,4 +1,6 @@
-import { Scroll, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
+import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
 import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import {
@@ -82,6 +84,9 @@ export function GeneralChatsView(props: {
   const loadingList = signal(false);
   const actionBusy = signal(false);
   const actionError = signal("");
+  let filterInput: InputRef | undefined;
+  let sidebarContainerRef: ViewRef | undefined;
+  const cursorChatId = signal("");
   const draft = signal("");
   const isRenaming = signal(false);
   const renamingTitle = signal("");
@@ -591,6 +596,42 @@ export function GeneralChatsView(props: {
     );
   }
 
+  effect(() => {
+    return registerPane({
+      id: "sidebar",
+      focusTarget: () => sidebarContainerRef,
+      move: (delta) => {
+        const list = filteredChats();
+        if (!list.length) return;
+        const cur = cursorChatId() || activeConversationId() || list[0].conversationId;
+        const idx = Math.max(0, list.findIndex((c) => c.conversationId === cur));
+        const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
+        if (next) cursorChatId.set(next.conversationId);
+      },
+      top: () => {
+        const first = filteredChats()[0];
+        if (first) cursorChatId.set(first.conversationId);
+      },
+      bottom: () => {
+        const list = filteredChats();
+        const last = list[list.length - 1];
+        if (last) cursorChatId.set(last.conversationId);
+      },
+      activate: () => {
+        const list = filteredChats();
+        const target = list.find((c) => c.conversationId === (cursorChatId() || activeConversationId())) ?? list[0];
+        if (target) {
+          activeConversationId.set(target.conversationId);
+          setActivePane("center");
+        }
+      },
+      focusFilter: () => {
+        filterInput?.focus();
+        return true;
+      },
+    });
+  });
+
   return (
     <ResizablePanelGroup
       axis="horizontal"
@@ -646,6 +687,7 @@ export function GeneralChatsView(props: {
             })}
           </View>
           <Input
+            ref={(node) => { filterInput = node; }}
             accessibilityLabel="Filter general chats"
             class="h-8 rounded-md border border-[#2c2c35] bg-[#16161c] px-2 text-[12.5px] text-[#ececf4] placeholder:text-[#7a7a89]"
             placeholder="Filter chats..."
@@ -654,15 +696,27 @@ export function GeneralChatsView(props: {
           />
         </View>
 
+        <View
+          ref={(node) => { sidebarContainerRef = node; }}
+          focusable
+          class="min-h-0 flex-1 border-r border-transparent"
+          style={paneBorderStyle("sidebar")}
+          onFocusIn={() => setActivePane("sidebar")}
+        >
         <Scroll class="min-h-0 flex-1 p-2">
           <View class="gap-1">
             {() => filteredChats().map((chat) => {
               const selected = activeConversationId() === chat.conversationId;
+              const isCursor = isPaneFocused("sidebar") && (cursorChatId() || activeConversationId()) === chat.conversationId;
               const dotColor = statusDotColor(chat);
               return (
                 <View
-                  class={`flex-row items-center gap-1 rounded-md px-2 py-1.5 ${
-                    selected ? "bg-[#202430]" : "hover:bg-[#191a22]"
+                  class={`flex-row items-center gap-1 rounded-md border px-2 py-1.5 ${
+                    isCursor
+                      ? "border-[#4f7ce0] bg-[#162034]"
+                      : selected
+                        ? "border-transparent bg-[#202430]"
+                        : "border-transparent hover:bg-[#191a22]"
                   }`}
                 >
                   <Button
@@ -705,6 +759,7 @@ export function GeneralChatsView(props: {
             )}
           </View>
         </Scroll>
+        </View>
       </ResizablePanel>
 
       {/* Main conversation pane */}

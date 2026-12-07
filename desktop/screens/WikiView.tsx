@@ -1,4 +1,6 @@
-import { Scroll, View, batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
 import {
   Dialog,
@@ -95,6 +97,7 @@ export type WikiTarget = { slug: string };
 export function WikiView(props: {
   target?: WikiTarget;
   drafts: Map<string, WikiPageDraft>;
+  visible?: boolean;
   onPastePending: (pending: boolean) => void;
   onSelectedChange?: (slug: string) => void;
 }) {
@@ -128,6 +131,59 @@ export function WikiView(props: {
   let selectionRequest = 0;
   let listRequest = 0;
   let searchRequest = 0;
+  let searchInputRef: InputRef | undefined;
+  let treeContainerRef: ViewRef | undefined;
+  let bodyContainerRef: ViewRef | undefined;
+
+  effect(() => {
+    if (props.visible === false) return;
+    const isVis = () => props.visible !== false;
+    const visibleList = () => (query().trim() ? matches() : entries());
+    const unregTree = registerPane({
+      id: "wiki-tree",
+      isVisible: isVis,
+      focusTarget: () => treeContainerRef,
+      move: (delta) => {
+        const list = visibleList();
+        if (!list.length) return;
+        const curSlug = selected().startsWith("entry:") ? selected().slice(6) : "";
+        const idx = Math.max(0, list.findIndex((e) => e.slug === curSlug));
+        const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
+        if (next) {
+          selected.set(`entry:${next.slug}`);
+        }
+      },
+      top: () => {
+        const first = visibleList()[0];
+        if (first) selected.set(`entry:${first.slug}`);
+      },
+      bottom: () => {
+        const list = visibleList();
+        const last = list[list.length - 1];
+        if (last) selected.set(`entry:${last.slug}`);
+      },
+      activate: () => {
+        const curSlug = selected().startsWith("entry:") ? selected().slice(6) : visibleList()[0]?.slug;
+        if (curSlug) {
+          void load(curSlug);
+          setActivePane("wiki-body");
+        }
+      },
+      focusFilter: () => {
+        searchInputRef?.focus();
+        return true;
+      },
+    });
+    const unregBody = registerPane({
+      id: "wiki-body",
+      isVisible: isVis,
+      focusTarget: () => bodyContainerRef,
+    });
+    return () => {
+      unregTree();
+      unregBody();
+    };
+  });
   let historyRequest = 0;
   let active = true;
   let subscription: EventSubscription | undefined;
@@ -411,13 +467,19 @@ export function WikiView(props: {
         minSize={SIDEBAR_MIN_WIDTH}
         maxSize={SIDEBAR_MAX_WIDTH}
         onResize={({ size }) => setAppSidebarWidth(size)}
-        class="min-h-0 gap-2 bg-[#131317] p-3"
+        class="min-h-0 gap-2 border-r border-transparent bg-[#131317] p-3"
+        style={paneBorderStyle("wiki-tree")}
       >
-        <View class="flex-row items-center justify-between">
+        <View
+          ref={(node) => { treeContainerRef = node; }}
+          focusable
+          class="flex-row items-center justify-between"
+          onFocusIn={() => setActivePane("wiki-tree")}
+        >
           <Text class="text-[13px] font-semibold text-[#ededf5]">Wiki</Text>
           <WikiButton label="New" onPress={() => { void load(""); }} disabled={locked()} />
         </View>
-        <Input accessibilityLabel="Search Wiki" class={fieldClass.replace("flex-1", "shrink-0")}
+        <Input ref={(node) => { searchInputRef = node; }} accessibilityLabel="Search Wiki" class={fieldClass.replace("flex-1", "shrink-0")}
           placeholder="Search Wiki…" value={query()} onChange={({ value }) => query.set(value)} />
         {query().trim() ? (
           <Scroll class="min-h-0 flex-1" contentClass="gap-1">
@@ -453,7 +515,17 @@ export function WikiView(props: {
         )}
       </ResizablePanel>
 
-      <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1 gap-2 p-4">
+      <ResizablePanel
+        minSize={300}
+        class="min-h-0 min-w-0 flex-1 border border-transparent"
+        style={paneBorderStyle("wiki-body")}
+      >
+        <View
+          ref={(node) => { bodyContainerRef = node; }}
+          focusable
+          onFocusIn={() => setActivePane("wiki-body")}
+          class="min-h-0 min-w-0 flex-1 gap-2 p-4"
+        >
         {!hasDraft() && <Text class="text-[13px] text-[#a8a8b6]">{loading() ? "Opening Wiki entry…" : "Choose an entry or create a new one."}</Text>}
         {hasDraft() && (
           <>
@@ -518,6 +590,7 @@ export function WikiView(props: {
         )}
         {error() && <Text role="alert" class="shrink-0 text-[12px] text-[#f1a6ad]">{error()}</Text>}
         {notice() && <Text accessibilityLiveRegion="polite" class="shrink-0 text-[11px] text-[#aaaab9]">{notice()}</Text>}
+        </View>
       </ResizablePanel>
       </ResizablePanelGroup>
 

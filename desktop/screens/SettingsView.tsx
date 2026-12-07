@@ -1,4 +1,6 @@
-import { Scroll, View, batch, computed, effect, signal, type Signal } from "nsh";
+import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import {
   FONT_SCALE_PRESETS,
   Input,
@@ -806,6 +808,32 @@ export function SettingsView(props: {
   const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
   const hasWorkspace = computed(() => !!props.workspace);
 
+  let settingsScroll: ScrollRef | undefined;
+  let settingsContainerRef: ViewRef | undefined;
+  let settingsScrollY = 0;
+
+  effect(() => {
+    return registerPane({
+      id: "settings-body",
+      focusTarget: () => settingsContainerRef,
+      move: (delta) => {
+        settingsScrollY = Math.max(0, settingsScrollY + delta * 72);
+        settingsScroll?.scrollTo({ y: settingsScrollY, animated: false });
+      },
+      halfPage: (dir) => {
+        settingsScrollY = Math.max(0, settingsScrollY + dir * 260);
+        settingsScroll?.scrollTo({ y: settingsScrollY, animated: false });
+      },
+      top: () => {
+        settingsScrollY = 0;
+        settingsScroll?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        settingsScroll?.scrollToEnd({ animated: false });
+      },
+    });
+  });
+
   return (
     <>
       <ProviderLoginDialog
@@ -813,7 +841,19 @@ export function SettingsView(props: {
         onClose={() => providerLogin.set(null)}
         onGitHubExit={() => githubStatusVersion.update((version) => version + 1)}
       />
-      <Scroll class="min-h-0 flex-1 bg-[#0a0a0c]" contentClass="items-center px-6 py-7">
+      <View
+        ref={(node) => { settingsContainerRef = node; }}
+        focusable
+        onFocusIn={() => setActivePane("settings-body")}
+        class="min-h-0 flex-1 border border-transparent bg-[#0a0a0c]"
+        style={paneBorderStyle("settings-body")}
+      >
+      <Scroll
+        ref={(node) => { settingsScroll = node; }}
+        onScroll={({ offset }) => { settingsScrollY = offset.y; }}
+        class="min-h-0 flex-1"
+        contentClass="items-center px-6 py-7"
+      >
       <View class="w-full max-w-[780px] gap-5">
         {props.section !== "PR Watch Rules" && (
           <View class="gap-1">
@@ -2219,6 +2259,7 @@ export function SettingsView(props: {
         )}
       </View>
       </Scroll>
+      </View>
     </>
   );
 }

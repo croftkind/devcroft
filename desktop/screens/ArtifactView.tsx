@@ -1,4 +1,6 @@
-import { Scroll, View, batch, computed, effect, platform, signal } from "nsh";
+import { Scroll, View, batch, computed, effect, platform, signal, type ScrollRef, type ViewRef } from "nsh";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import { Text } from "./fontScale";
 import { Button, Editor, MenuButton, TextView, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
@@ -38,6 +40,31 @@ export function ArtifactView(props: {
   const requested = computed(() => props.selection()?.anchor?.selection);
   const artifactId = computed(() => props.selection()?.artifactId);
   const rev = computed(() => props.selection()?.rev);
+  let artifactContainerRef: ViewRef | undefined;
+  let bodyScroll: ScrollRef | undefined;
+  let bodyScrollY = 0;
+
+  effect(() => {
+    return registerPane({
+      id: "center",
+      focusTarget: () => artifactContainerRef,
+      move: (delta) => {
+        bodyScrollY = Math.max(0, bodyScrollY + delta * 72);
+        bodyScroll?.scrollTo({ y: bodyScrollY, animated: false });
+      },
+      halfPage: (dir) => {
+        bodyScrollY = Math.max(0, bodyScrollY + dir * 260);
+        bodyScroll?.scrollTo({ y: bodyScrollY, animated: false });
+      },
+      top: () => {
+        bodyScrollY = 0;
+        bodyScroll?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        bodyScroll?.scrollToEnd({ animated: false });
+      },
+    });
+  });
 
   effect(() => {
     props.workspaceId;
@@ -130,7 +157,14 @@ export function ArtifactView(props: {
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
   return (
-    <View accessibilityLabel="Artifact viewer" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+    <View
+      ref={(node) => { artifactContainerRef = node; }}
+      focusable
+      accessibilityLabel="Artifact viewer"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+      style={paneBorderStyle("center")}
+      onFocusIn={() => setActivePane("center")}
+    >
       <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] bg-[#111115] px-3 py-2">
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
@@ -254,7 +288,12 @@ export function ArtifactView(props: {
           />;
         }
         return (
-          <Scroll class="min-h-0 flex-1" contentClass="items-center px-5 py-6">
+          <Scroll
+            ref={(node) => { bodyScroll = node; }}
+            onScroll={({ offset }) => { bodyScrollY = offset.y; }}
+            class="min-h-0 flex-1"
+            contentClass="items-center px-5 py-6"
+          >
             <TextView
               markdown={value.content}
               options={{ html: false, images: false }}

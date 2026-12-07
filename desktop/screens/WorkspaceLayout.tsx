@@ -1,4 +1,4 @@
-import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
@@ -99,8 +99,20 @@ import {
   jumpForward,
   navigationPreset,
   pushJumpLocation,
+  registerNormalFocusSink,
+  setActivePane,
   type JumplistLocation,
 } from "./navigation/navigationStore";
+import {
+  focusPane,
+  getActivePaneController,
+  getPaneController,
+  getPaneCursor,
+  isPaneFocused,
+  paneBorderStyle,
+  registerPane,
+  setPaneCursor,
+} from "./navigation/paneRegistry";
 import {
   CodeSearchDialog,
   codeSearchShortcut,
@@ -165,7 +177,13 @@ type SidebarEntry =
   | { kind: "chat"; id: string; title: string; updatedAtMs: number; chat: ConversationSummaryDto };
 
 const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-[#7c7c8a]";
-const sidebarRow = "min-w-0 gap-1 rounded-[10px] border border-transparent px-2.5 py-2 hover:bg-[#141419] selected:border-[#2c2c35] selected:bg-[#17171d] focus-visible:border-[#729ce3]";
+const sidebarRowBase = "min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 focus-visible:border-[#729ce3]";
+const sidebarRowTone = (selected: boolean, cursor: boolean) =>
+  cursor
+    ? "border-[#4f7ce0] bg-[#162034]"
+    : selected
+      ? "border-[#2c2c35] bg-[#17171d]"
+      : "border-transparent hover:bg-[#141419]";
 const actionMenuClass = `${workspaceSurfaceClass} w-[166px] gap-0.5 rounded-xl p-1 shadow-2xl`;
 const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
 
@@ -187,7 +205,9 @@ function conversationTitle(conversation: ConversationSummaryDto) {
 function SidebarConversationRow(props: {
   entry: SidebarEntry;
   selected: boolean;
+  cursor?: boolean;
   ready?: boolean;
+  rowRef?: (node: ViewRef | undefined) => void;
   onPress: () => void;
   onRename?: () => void;
   onArchive?: () => void;
@@ -212,10 +232,13 @@ function SidebarConversationRow(props: {
     const emphasized = isRunning || isReady || props.selected;
     return (
       <View
+        ref={props.rowRef}
         class={`group relative h-[30px] min-w-0 flex-row items-center gap-1.5 rounded-[9px] border px-2 ${
-          props.selected
-            ? "border-[#2c2c35] bg-[#17171d]"
-            : "border-transparent hover:bg-[#141419]"
+          props.cursor
+            ? "border-[#4f7ce0] bg-[#162034]"
+            : props.selected
+              ? "border-[#2c2c35] bg-[#17171d]"
+              : "border-transparent hover:bg-[#141419]"
         }`}
       >
         <Button
@@ -294,10 +317,13 @@ function SidebarConversationRow(props: {
 
   return (
     <View
+      ref={props.rowRef}
       class={`group min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 ${
-        props.selected
-          ? "border-[#2c2c35] bg-[#17171d]"
-          : "border-transparent hover:bg-[#141419]"
+        props.cursor
+          ? "border-[#4f7ce0] bg-[#162034]"
+          : props.selected
+            ? "border-[#2c2c35] bg-[#17171d]"
+            : "border-transparent hover:bg-[#141419]"
       } ${isDone && !props.selected ? "opacity-65" : ""}`}
     >
       <View class="relative h-5 flex-row items-center gap-1.5">
@@ -2233,6 +2259,355 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (next) selectTaskConversation(next);
   };
 
+  // --- Cross-task / cross-workspace attention queue (]a / [a / Cmd+Shift+A) ---
+  type AttentionTarget =
+    | { key: string; kind: "inbox"; item: InboxItemDto }
+    | { key: string; kind: "session"; item: AgentSessionDto }
+    | { key: string; kind: "task"; workspaceId: string; taskId: string };
+
+  const activeAttentionKey = signal<string>("");
+
+  const attentionTargets = computed<AttentionTarget[]>(() => {
+    const out: AttentionTarget[] = [];
+    const seenKeys = new Set<string>();
+    const coveredConversations = new Set<string>();
+    const coveredTasks = new Set<string>();
+
+    const { attention, sessions } = agentActivity.agents();
+    for (const item of attention) {
+      if (item.resolvedAtMs) continue;
+      const key = item.inboxItemId
+        ? `inbox:${item.inboxItemId}`
+        : `req:${item.workspaceId}:${item.conversationId}:${item.sourceKind}:${item.sourceId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push({ key, kind: "inbox", item });
+      if (item.conversationId) coveredConversations.add(`${item.workspaceId}:${item.conversationId}`);
+      if (item.taskId) coveredTasks.add(`${item.workspaceId}:${item.taskId}`);
+    }
+
+    for (const session of sessions) {
+      if (session.status !== "waiting_for_input" && session.status !== "uncertain") continue;
+      const convKey = `${session.workspaceId}:${session.conversationId}`;
+      if (coveredConversations.has(convKey)) continue;
+      const key = `session:${session.workspaceId}:${session.conversationId}:${session.attemptId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push({ key, kind: "session", item: session });
+      if (session.conversationId) coveredConversations.add(convKey);
+      if (session.taskId) coveredTasks.add(`${session.workspaceId}:${session.taskId}`);
+    }
+
+    const ws = activeWorkspace();
+    if (ws) {
+      const wsId = ws.summary.workspaceId;
+      for (const task of ws.tasks) {
+        if (task.cleanupPhase === "archived") continue;
+        if (task.pendingApprovalCount > 0 || task.blockerCount > 0 || task.uncertainCount > 0) {
+          if (!coveredTasks.has(`${wsId}:${task.taskId}`)) {
+            const key = `task:${wsId}:${task.taskId}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              out.push({ key, kind: "task", workspaceId: wsId, taskId: task.taskId });
+            }
+          }
+        }
+      }
+    }
+    return out;
+  });
+
+  const jumpAttention = (delta: 1 | -1): boolean => {
+    const list = attentionTargets();
+    if (!list.length) return false;
+    const focusedInboxId = inboxFocus()?.item.inboxItemId ?? "";
+    const lastKey = activeAttentionKey();
+    const currentWsId = activeWorkspaceIdRef || activeWorkspace()?.summary.workspaceId || "";
+    const currentConvId = activeConversationId();
+    const currentTaskId = activeTask()?.summary.taskId || "";
+
+    let currentIdx = focusedInboxId
+      ? list.findIndex((t) => t.kind === "inbox" && t.item.inboxItemId === focusedInboxId)
+      : -1;
+    if (currentIdx < 0 && lastKey) {
+      currentIdx = list.findIndex((t) => t.key === lastKey);
+    }
+    if (currentIdx < 0) {
+      currentIdx = list.findIndex((target) => {
+        if (target.kind === "session") {
+          return target.item.workspaceId === currentWsId
+            && (target.item.conversationId === currentConvId
+              || (Boolean(currentTaskId) && target.item.taskId === currentTaskId && !currentConvId));
+        }
+        if (target.kind === "task") {
+          return target.workspaceId === currentWsId && target.taskId === currentTaskId;
+        }
+        return false;
+      });
+    }
+
+    const nextIdx = currentIdx < 0
+      ? (delta > 0 ? 0 : list.length - 1)
+      : (currentIdx + delta + list.length) % list.length;
+    const target = list[nextIdx];
+    if (!target) return false;
+    activeAttentionKey.set(target.key);
+
+    if (target.kind === "inbox" || target.kind === "session") {
+      const sameConv =
+        page() === "threads"
+        && !tool()
+        && target.item.workspaceId === currentWsId
+        && target.item.conversationId === currentConvId;
+      if (sameConv && target.kind === "inbox") {
+        inboxFocus.set({ item: target.item });
+        focusPane("center");
+        return true;
+      }
+      void openAgentConversation(target.item).then(() => {
+        focusPane("center");
+      }).catch((err) => {
+        if (!disposed) actionError.set(String(err));
+      });
+    } else {
+      chooseEntry({ id: `task:${target.taskId}` });
+      focusPane("center");
+    }
+    return true;
+  };
+
+  // --- Sidebar & Settings-Nav PaneControllers ---
+  const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
+
+  const filteredSidebarEntries = computed(() => {
+    const tab = sidebarTab();
+    return sidebarEntries().filter((entry) =>
+      filterText(entry.title)
+      && (tab === "all" || (tab === "tasks" ? entry.kind === "task" : entry.kind === "chat")),
+    );
+  });
+
+  const sidebarCursorId = signal<string>(getPaneCursor<string>("sidebar") ?? "");
+  const effectiveSidebarCursorId = computed(() => {
+    const items = filteredSidebarEntries();
+    const current = sidebarCursorId();
+    if (current && items.some((e) => e.id === current)) return current;
+    const sel = selectedEntry()?.id;
+    if (sel && items.some((e) => e.id === sel)) return sel;
+    return items[0]?.id ?? "";
+  });
+
+  const artifactCursorId = signal<string>("");
+  const filteredSidebarArtifacts = computed(() =>
+    activeArtifacts().filter((artifact) =>
+      filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
+    ),
+  );
+  const effectiveArtifactCursorId = computed(() => {
+    const list = filteredSidebarArtifacts();
+    const cur = artifactCursorId();
+    if (cur && list.some((a) => a.artifactId === cur)) return cur;
+    const sel = selectedArtifactId();
+    if (sel && list.some((a) => a.artifactId === sel)) return sel;
+    return list[0]?.artifactId ?? "";
+  });
+
+  const filteredSettingsSections = computed(() => {
+    const sections = page() === "settings" ? globalSettingsSectionMeta : workspaceSettingsSectionMeta;
+    return sections.filter(({ id, subtitle }) => filterText(`${id} ${subtitle}`));
+  });
+
+  let sidebarContainerRef: ViewRef | undefined;
+  const sidebarRowRefs = new Map<string, ViewRef>();
+  const artifactRowRefs = new Map<string, ViewRef>();
+  const settingsNavRowRefs = new Map<string, ViewRef>();
+  const bindMapRef = (map: Map<string, ViewRef>, key: string) => (node: ViewRef | undefined) => {
+    if (node) map.set(key, node);
+    else map.delete(key);
+  };
+  const revealSidebarRow = (map: Map<string, ViewRef>, key: string) => {
+    map.get(key)?.reveal({ vertical: "nearest", animated: false });
+  };
+
+  effect(() => {
+    const dest = page();
+    if (!sidebarOpen() || prSurface()) return;
+    if (dest === "settings" || dest === "workspace-settings") {
+      return registerPane({
+        id: "settings-nav",
+        isVisible: () => sidebarOpen() && (page() === "settings" || page() === "workspace-settings"),
+        focusTarget: () => sidebarContainerRef,
+        move: (delta) => {
+          const visible = filteredSettingsSections();
+          if (!visible.length) return;
+          const idx = Math.max(0, visible.findIndex((s) => s.id === settingsSection()));
+          const next = visible[Math.max(0, Math.min(visible.length - 1, idx + delta))];
+          if (next) {
+            settingsSection.set(next.id);
+            revealSidebarRow(settingsNavRowRefs, next.id);
+          }
+        },
+        top: () => {
+          const first = filteredSettingsSections()[0];
+          if (first) {
+            settingsSection.set(first.id);
+            revealSidebarRow(settingsNavRowRefs, first.id);
+          }
+        },
+        bottom: () => {
+          const visible = filteredSettingsSections();
+          const last = visible[visible.length - 1];
+          if (last) {
+            settingsSection.set(last.id);
+            revealSidebarRow(settingsNavRowRefs, last.id);
+          }
+        },
+        activate: () => {
+          focusPane("settings-body");
+        },
+        focusFilter: () => {
+          focusSearch();
+          return true;
+        },
+      });
+    }
+
+    if (dest === "threads" || dest === "artifacts" || dest === "repositories") {
+      return registerPane({
+        id: "sidebar",
+        isVisible: () => sidebarOpen() && !prSurface() && (page() === "threads" || page() === "artifacts" || page() === "repositories"),
+        focusTarget: () => sidebarContainerRef,
+        move: (delta) => {
+          if (page() === "artifacts") {
+            const list = filteredSidebarArtifacts();
+            if (!list.length) return;
+            const cur = effectiveArtifactCursorId();
+            const idx = Math.max(0, list.findIndex((a) => a.artifactId === cur));
+            const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
+            if (next) {
+              artifactCursorId.set(next.artifactId);
+              setPaneCursor("sidebar", `artifact:${next.artifactId}`);
+              revealSidebarRow(artifactRowRefs, next.artifactId);
+            }
+            return;
+          }
+          const items = filteredSidebarEntries();
+          if (!items.length) return;
+          const cur = effectiveSidebarCursorId();
+          const idx = Math.max(0, items.findIndex((e) => e.id === cur));
+          const next = items[Math.max(0, Math.min(items.length - 1, idx + delta))];
+          if (next) {
+            sidebarCursorId.set(next.id);
+            setPaneCursor("sidebar", next.id);
+            revealSidebarRow(sidebarRowRefs, next.id);
+          }
+        },
+        top: () => {
+          if (page() === "artifacts") {
+            const first = filteredSidebarArtifacts()[0];
+            if (first) {
+              artifactCursorId.set(first.artifactId);
+              setPaneCursor("sidebar", `artifact:${first.artifactId}`);
+              revealSidebarRow(artifactRowRefs, first.artifactId);
+            }
+            return;
+          }
+          const first = filteredSidebarEntries()[0];
+          if (first) {
+            sidebarCursorId.set(first.id);
+            setPaneCursor("sidebar", first.id);
+            revealSidebarRow(sidebarRowRefs, first.id);
+          }
+        },
+        bottom: () => {
+          if (page() === "artifacts") {
+            const list = filteredSidebarArtifacts();
+            const last = list[list.length - 1];
+            if (last) {
+              artifactCursorId.set(last.artifactId);
+              setPaneCursor("sidebar", `artifact:${last.artifactId}`);
+              revealSidebarRow(artifactRowRefs, last.artifactId);
+            }
+            return;
+          }
+          const items = filteredSidebarEntries();
+          const last = items[items.length - 1];
+          if (last) {
+            sidebarCursorId.set(last.id);
+            setPaneCursor("sidebar", last.id);
+            revealSidebarRow(sidebarRowRefs, last.id);
+          }
+        },
+        activate: () => {
+          if (page() === "artifacts") {
+            const wsId = artifactWorkspaceId();
+            const list = filteredSidebarArtifacts();
+            const target = list.find((a) => a.artifactId === effectiveArtifactCursorId()) ?? list[0];
+            if (wsId && target) {
+              openArtifact(wsId, target.artifactId, target.latestRev);
+              setActivePane("center");
+            }
+            return;
+          }
+          const items = filteredSidebarEntries();
+          const target = items.find((e) => e.id === effectiveSidebarCursorId()) ?? items[0];
+          if (target) {
+            chooseEntry(target);
+            setActivePane("center");
+          }
+        },
+        focusFilter: () => {
+          focusSearch();
+          return true;
+        },
+        itemActions: {
+          d: () => {
+            if (page() !== "threads") return false;
+            const items = filteredSidebarEntries();
+            const target = items.find((e) => e.id === effectiveSidebarCursorId());
+            if (!target || target.kind !== "task") return false;
+            if (selectedEntry()?.id !== target.id) {
+              chooseEntry(target);
+            }
+            tool.set("diff");
+            setActivePane("center");
+            return true;
+          },
+          r: () => {
+            if (page() !== "threads") return false;
+            const items = filteredSidebarEntries();
+            const target = items.find((e) => e.id === effectiveSidebarCursorId());
+            if (!target) return false;
+            if (target.kind === "chat") openRenameChat(target.chat);
+            else openRenameTask(target.task);
+            return true;
+          },
+          x: () => {
+            if (page() !== "threads") return false;
+            const wsId = activeWorkspace()?.summary.workspaceId ?? "";
+            const items = filteredSidebarEntries();
+            const target = items.find((e) => e.id === effectiveSidebarCursorId());
+            if (!target) return false;
+            if (target.kind === "task") {
+              openTaskCleanup(target.task, "archive");
+              return true;
+            }
+            if (wsId) {
+              cleanupDialog.set({
+                kind: "chat",
+                workspaceId: wsId,
+                id: target.chat.conversationId,
+                title: target.title,
+              });
+              return true;
+            }
+            return false;
+          },
+        },
+      });
+    }
+  });
+
   // --- Global Jumplist tracking & restoration ---
   const currentJumpLocation = computed<JumplistLocation | null>(() => {
     if (connecting() || !hostReady()) return null;
@@ -2529,6 +2904,83 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         run: () => { void restoreJumpLocation(jumpAlternate()); },
       },
       {
+        id: "attention.next",
+        title: "Next Attention Item",
+        subtitle: "Jump to next approval, question, blocker, or uncertain run",
+        category: "Navigation",
+        icon: "alert",
+        keywords: ["approval", "blocker", "uncertain", "attention"],
+        defaultShortcut: "mod+shift+a",
+        neovimShortcut: "]a",
+        when: () => attentionTargets().length > 0,
+        run: () => { jumpAttention(1); },
+      },
+      {
+        id: "attention.prev",
+        title: "Previous Attention Item",
+        subtitle: "Jump to previous approval, question, blocker, or uncertain run",
+        category: "Navigation",
+        icon: "alert",
+        keywords: ["approval", "blocker", "uncertain", "attention"],
+        neovimShortcut: "[a",
+        when: () => attentionTargets().length > 0,
+        run: () => { jumpAttention(-1); },
+      },
+      {
+        id: "composer.focus",
+        title: "Focus Composer",
+        subtitle: "Enter INSERT mode in the conversation composer",
+        category: "Navigation",
+        icon: "edit",
+        neovimShortcut: "<Space>c",
+        run: () => {
+          const ctrl = getActivePaneController();
+          if (ctrl?.primaryInput?.() !== true) {
+            getPaneController("center")?.primaryInput?.();
+          }
+        },
+      },
+      {
+        id: "pane.nextSemantic",
+        title: "Next Message Turn",
+        category: "Navigation",
+        icon: "bubble",
+        neovimShortcut: "]m",
+        run: () => { getActivePaneController()?.nextSemantic?.(); },
+      },
+      {
+        id: "pane.prevSemantic",
+        title: "Previous Message Turn",
+        category: "Navigation",
+        icon: "bubble",
+        neovimShortcut: "[m",
+        run: () => { getActivePaneController()?.prevSemantic?.(); },
+      },
+      {
+        id: "pane.top",
+        title: "Jump to Top",
+        category: "Navigation",
+        icon: "chevron",
+        neovimShortcut: "gg",
+        run: () => { getActivePaneController()?.top?.(); },
+      },
+      {
+        id: "pane.collapse",
+        title: "Collapse Section",
+        category: "View",
+        icon: "chevron",
+        neovimShortcut: "zc",
+        run: () => { getActivePaneController()?.collapse?.(); },
+      },
+      {
+        id: "pane.expand",
+        title: "Expand Section",
+        category: "View",
+        icon: "right",
+        neovimShortcut: "zo",
+        run: () => { getActivePaneController()?.expand?.(); },
+      },
+      {
         id: "nav.threads",
         title: "Go to Workspaces & Threads",
         category: "Surface",
@@ -2823,6 +3275,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   effect(() => {
+    if (!renameDialog()) return;
+    return keymap.bind("escape", () => { if (!renameBusy()) renameDialog.set(null); }, { when: "always", overFocused: true });
+  });
+
+  effect(() => {
     if (!newMenuOpen()) return;
     const chat = keymap.bind("c", () => { newMenuOpen.set(false); createChatOpen.set(true); });
     const taskKey = keymap.bind("t", () => { newMenuOpen.set(false); createTaskOpen.set(true); });
@@ -2934,7 +3391,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return groups;
   };
 
-  const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
   const headerDialogBlur = () => headerDialog() === "terminal" || headerDialog() === "switcher" ? "blur(3px)" : undefined;
 
   const ConversationSurface = (props: {
@@ -3227,7 +3683,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   return (
-    <View class="min-h-0 flex-1 bg-[#0b0b0d]">
+    <View
+      ref={(node) => registerNormalFocusSink(node)}
+      focusable
+      class="min-h-0 flex-1 bg-[#0b0b0d]"
+    >
       <View
         class="relative shrink-0 flex-row items-center border-b border-[#222228] bg-[#141418]"
         desktop={{ windowDrag: true }}
@@ -3319,6 +3779,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
           {() => sidebarOpen() && !prSurface() && !sidebarDocked() && (
             <View
+              ref={(node) => { sidebarContainerRef = node; }}
+              focusable
+              onFocusIn={() => setActivePane(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
               class="absolute bottom-0 left-[44px] top-10 z-10 shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] shadow-2xl"
               style={{ width: appSidebarWidth() }}
             >
@@ -3335,6 +3798,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   <View class="h-[29px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
                     <Icon name="search" size={13} />
                     <Input
+                      ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
                       class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
                       accessibilityLabel={page() === "threads" ? "Search conversations" : page() === "repositories" ? "Filter files" : `Search ${page()}`}
                       placeholder={page() === "repositories" ? "Filter files…" : "Search…"}
@@ -3386,15 +3850,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
                 {() => {
                   if (page() === "settings" || page() === "workspace-settings") {
-                    const sections = page() === "settings" ? globalSettingsSectionMeta : workspaceSettingsSectionMeta;
-                    return sections
-                      .filter(({ id, subtitle }) => filterText(`${id} ${subtitle}`))
-                      .map(({ id, subtitle, icon }) => {
-                        const active = () => settingsSection() === id;
-                        return (
+                    return filteredSettingsSections().map(({ id, subtitle, icon }) => {
+                      const active = () => settingsSection() === id;
+                      const cursor = () => isPaneFocused("settings-nav") && active();
+                      return (
+                        <View ref={bindMapRef(settingsNavRowRefs, id)}>
                           <Button
                             accessibilityLabel={id}
-                            class={`${sidebarRow} flex-row items-start gap-2`}
+                            class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
                             selected={active()}
                             onPress={() => { settingsSection.set(id); sidebarOverride.set(false); }}
                           >
@@ -3404,17 +3867,61 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
                             </View>
                           </Button>
-                        );
-                      });
+                        </View>
+                      );
+                    });
                   }
-                  const items = sidebarEntries();
+                  if (page() === "artifacts") {
+                    const list = workspaceArtifacts();
+                    const entries = filteredSidebarArtifacts();
+                    return (
+                      <>
+                        {!!artifactListError() && (
+                          <View class="gap-2 p-2.5">
+                            <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not load artifacts. {artifactListError()}</Text>
+                            <Button class={toolbarButtonClass} onPress={() => artifactVersion.update((n) => n + 1)}>
+                              <Text class="text-[11px] text-[#d6d6e0]">Retry</Text>
+                            </Button>
+                          </View>
+                        )}
+                        {entries.map((artifact) => {
+                          const selected = () => selectedArtifact()?.artifactId === artifact.artifactId;
+                          const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
+                          return (
+                            <View ref={bindMapRef(artifactRowRefs, artifact.artifactId)}>
+                              <Button
+                                accessibilityLabel={artifact.title}
+                                class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                                selected={selected()}
+                                onPress={() => { openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev); sidebarOverride.set(false); }}
+                              >
+                                <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
+                                  <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                                </View>
+                              </Button>
+                            </View>
+                          );
+                        })}
+                        {!entries.length && !artifactListError() && (
+                          <Text class="px-2.5 py-3 text-[12px] text-[#9696a3]">
+                            {!list ? "Loading artifacts…" : activeArtifacts().length ? "No matching artifacts" : "No artifacts in this workspace"}
+                          </Text>
+                        )}
+                      </>
+                    );
+                  }
+                  const items = filteredSidebarEntries();
                   const readySet = readyEntryIds();
                   return items.length > 0 ? (
                     items.map((entry) => (
                       <SidebarConversationRow
                         entry={entry}
                         selected={selectedEntry()?.id === entry.id}
+                        cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
                         ready={readySet.has(entry.id)}
+                        rowRef={bindMapRef(sidebarRowRefs, entry.id)}
                         onPress={() => chooseEntry(entry)}
                       />
                     ))
@@ -3442,10 +3949,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && !prSurface() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class="min-h-0 bg-[#0f0f12]"
+              class="min-h-0 border-r border-transparent bg-[#0f0f12]"
+              style={paneBorderStyle(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
             >
               {() => sidebarOpen() && !prSurface() && sidebarDocked() && (
-                <View class="min-h-0 flex-1">
+                <View
+                  ref={(node) => { sidebarContainerRef = node; }}
+                  focusable
+                  class="min-h-0 flex-1"
+                  onFocusIn={() => setActivePane(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
+                >
               {page() === "settings" ? (
                 <View class="flex-row items-center gap-2 px-3 py-3">
                   <Icon name="settings" size={14} color="#7aa2f7" />
@@ -3692,15 +4205,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
                 {() => {
                   if (page() === "settings" || page() === "workspace-settings") {
-                    const sections = page() === "settings" ? globalSettingsSectionMeta : workspaceSettingsSectionMeta;
-                    return sections
-                      .filter(({ id, subtitle }) => filterText(`${id} ${subtitle}`))
-                      .map(({ id, subtitle, icon }) => {
-                        const active = () => settingsSection() === id;
-                        return (
+                    return filteredSettingsSections().map(({ id, subtitle, icon }) => {
+                      const active = () => settingsSection() === id;
+                      const cursor = () => isPaneFocused("settings-nav") && active();
+                      return (
+                        <View ref={bindMapRef(settingsNavRowRefs, id)}>
                           <Button
                             accessibilityLabel={id}
-                            class={`${sidebarRow} flex-row items-start gap-2`}
+                            class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(active(), cursor())}`}
                             selected={active()}
                             onPress={() => { settingsSection.set(id); if (!sidebarDocked()) sidebarOverride.set(false); }}
                           >
@@ -3710,12 +4222,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               <Text class="line-clamp-1 text-[10.5px] text-[#757584]">{subtitle}</Text>
                             </View>
                           </Button>
-                        );
-                      });
+                        </View>
+                      );
+                    });
                   }
                   if (page() === "artifacts") {
                     const list = workspaceArtifacts();
-                    const entries = activeArtifacts().filter((artifact) => filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`));
+                    const entries = filteredSidebarArtifacts();
                     return (
                       <>
                         {!!artifactListError() && (
@@ -3726,20 +4239,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                             </Button>
                           </View>
                         )}
-                        {entries.map((artifact) => (
-                          <Button
-                            accessibilityLabel={artifact.title}
-                            class={`${sidebarRow} flex-row items-start gap-2`}
-                            selected={selectedArtifact()?.artifactId === artifact.artifactId}
-                            onPress={() => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev)}
-                          >
-                            <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
-                              <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                        {entries.map((artifact) => {
+                          const selected = () => selectedArtifact()?.artifactId === artifact.artifactId;
+                          const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
+                          return (
+                            <View ref={bindMapRef(artifactRowRefs, artifact.artifactId)}>
+                              <Button
+                                accessibilityLabel={artifact.title}
+                                class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                                selected={selected()}
+                                onPress={() => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev)}
+                              >
+                                <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
+                                  <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                                </View>
+                              </Button>
                             </View>
-                          </Button>
-                        ))}
+                          );
+                        })}
                         {!entries.length && !artifactListError() && (
                           <Text class="px-2.5 py-3 text-[12px] text-[#9696a3]">
                             {!list ? "Loading artifacts…" : activeArtifacts().length ? "No matching artifacts" : "No artifacts in this workspace"}
@@ -3750,19 +4269,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   }
 
                   if (page() === "pull-requests") return null;
-                  const tab = sidebarTab();
                   const wsId = activeWorkspace()?.summary.workspaceId ?? "";
-                  const items = sidebarEntries().filter((entry) =>
-                    filterText(entry.title)
-                    && (tab === "all" || (tab === "tasks" ? entry.kind === "task" : entry.kind === "chat")),
-                  );
+                  const items = filteredSidebarEntries();
                   const readySet = unreadReadyEntryIds();
                   return items.length > 0 ? (
                     items.map((entry) => (
                       <SidebarConversationRow
                         entry={entry}
                         selected={selectedEntry()?.id === entry.id}
+                        cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
                         ready={readySet.has(entry.id)}
+                        rowRef={bindMapRef(sidebarRowRefs, entry.id)}
                         onPress={() => chooseEntry(entry)}
                         onRename={entry.kind === "chat" ? () => openRenameChat(entry.chat) : () => openRenameTask(entry.task)}
                         onArchive={entry.kind === "task" ? () => openTaskCleanup(entry.task, "archive") : undefined}
@@ -4116,6 +4633,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <WikiView
                       target={wikiTarget()}
                       drafts={wikiDrafts}
+                      visible={page() === "wiki"}
                       onPastePending={wikiPasting.set}
                       onSelectedChange={(slug) => activeWikiSlug.set(slug)}
                     />

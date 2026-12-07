@@ -1,23 +1,43 @@
-import { Scroll, View, batch, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
 import {
   GhosttyTerminal,
   TerminalHost,
+  type GhosttyTerminalRef,
   type TaskDto,
   type TerminalInfoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import {
+  escapeTerminalToNormal,
+  formatShortcutHint,
+  isNeovimPreset,
+  registerFocusedTerminal,
+  setTerminalEscapePending,
+  terminalEscapeKey,
+  unregisterFocusedTerminal,
+} from "./navigation/navigationStore";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+
+function TerminalPaneContainer(props: {
+  accessibilityLabel: string;
+  class: string;
+  children: unknown;
+}) {
+  return (
+    <View
+      accessibilityLabel={props.accessibilityLabel}
+      class={props.class}
+      style={paneBorderStyle("terminal")}
+    >
+      {props.children as any}
+    </View>
+  );
+}
 
 export const terminalShortcut = "mod+`";
-
-type GhosttyTerminalRef = {
-  focus(): void;
-  sendText(text: string): Promise<boolean>;
-  text(): Promise<string>;
-  reset(): void;
-};
 
 const tabClass =
   "h-6 shrink-0 flex-row items-center gap-1.5 rounded-md border border-transparent px-2 hover:bg-[#1e1e23] selected:border-[#30303a] selected:bg-[#212128]";
@@ -33,6 +53,14 @@ export function WorkspaceTerminal(props: {
   const loading = signal(false);
   const error = signal("");
   let termRef: GhosttyTerminalRef | undefined;
+  cleanup(() => {
+    if (termRef) unregisterFocusedTerminal(termRef);
+  });
+  effect(() => {
+    if (!props.open && termRef) {
+      unregisterFocusedTerminal(termRef);
+    }
+  });
 
   const activeTerminal = computed(() =>
     terminals().find((t) => t.terminalId === activeId()) ?? terminals()[0],
@@ -189,13 +217,36 @@ export function WorkspaceTerminal(props: {
           </View>
         ) : null}
 
-        <View class="min-h-0 flex-1 bg-[#0b0b0e]">
+        <View
+          class="min-h-0 flex-1 bg-[#0b0b0e]"
+          onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, undefined, props.onClose); }}
+          onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+        >
           {() => props.open && activeTerminal() ? (
             <GhosttyTerminal
-              ref={(node) => { termRef = node as GhosttyTerminalRef | undefined; }}
+              ref={(node) => {
+                termRef = node;
+                if (props.open && node) {
+                  try {
+                    node.focus();
+                  } catch {
+                    // Ignore if host focus unavailable
+                  }
+                  registerFocusedTerminal(node, undefined, props.onClose);
+                }
+              }}
               terminalId={activeTerminal()!.terminalId}
               scrollback={2000}
-              onStatusChange={({ status: next }) => status.set(next)}
+              neovimEscape={isNeovimPreset()}
+              onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
+              onTerminalEscape={() => escapeTerminalToNormal()}
+              onStatusChange={({ status: next }) => {
+                status.set(next);
+                if (next === "attached" && termRef) {
+                  termRef.focus();
+                  registerFocusedTerminal(termRef, undefined, props.onClose);
+                }
+              }}
               onExit={() => status.set("exited")}
             />
           ) : (
@@ -221,7 +272,9 @@ export function WorkspaceTerminal(props: {
             {activeTerminal()?.cwd || `${props.workspace?.name ?? "workspace"}/repos`}
           </Text>
           <Text class="font-mono text-[10px] text-[#9191a0]">
-            Persistent host PTY · {keymap.label(terminalShortcut)}
+            {isNeovimPreset()
+              ? `⌃\\ ⌃n · ${formatShortcutHint(terminalEscapeKey())} exit · ${keymap.label(terminalShortcut)}`
+              : `Persistent host PTY · ${keymap.label(terminalShortcut)}`}
           </Text>
         </View>
       </View>
@@ -241,6 +294,27 @@ export function RepositoryTerminal(props: {
   const retry = signal(0);
   const pending = new Map<string, Promise<TerminalInfoDto>>();
   let termRef: GhosttyTerminalRef | undefined;
+  cleanup(() => {
+    if (termRef) unregisterFocusedTerminal(termRef);
+  });
+  effect(() => {
+    if (!props.open && termRef) {
+      unregisterFocusedTerminal(termRef);
+    }
+  });
+  effect(() => {
+    if (!props.open) return;
+    return registerPane({
+      id: "terminal",
+      isVisible: () => props.open,
+      focus: () => {
+        if (termRef) {
+          termRef.focus();
+          registerFocusedTerminal(termRef, "editor-code");
+        }
+      },
+    });
+  });
   const activeSession = computed(() => {
     const session = terminal();
     if (props.open && session?.workspaceId === props.workspaceId && session.repoName === props.repoName) {
@@ -284,7 +358,10 @@ export function RepositoryTerminal(props: {
   return (
     <>
       {props.open && (
-        <View accessibilityLabel="Repository terminal panel" class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]">
+        <TerminalPaneContainer
+          accessibilityLabel="Repository terminal panel"
+          class="min-h-0 min-w-0 flex-1 border-t border-transparent bg-[#0b0b0e]"
+        >
           <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
             <Icon name="terminal" size={12} color="#858594" />
             <Text class="shrink-0 font-mono text-[11px] font-medium text-[#ededf2]">{props.repoName || "Workspace Root"}</Text>
@@ -304,16 +381,23 @@ export function RepositoryTerminal(props: {
           {error() && (
             <Text role="alert" class="px-3 py-2 text-[11px] text-[#f2a8ac]">{error()}</Text>
           )}
-          <View class="min-h-0 flex-1">
+          <View
+            class="min-h-0 flex-1"
+            onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "editor-code"); }}
+            onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+          >
             {() => {
               const session = activeSession();
               if (!session) return null;
               return (
                 <GhosttyTerminal
-                  ref={(node) => { termRef = node as GhosttyTerminalRef | undefined; }}
+                  ref={(node) => { termRef = node; }}
                   terminalId={session.terminalId}
                   fontSize={scaleFont(13)}
                   scrollback={2000}
+                  neovimEscape={isNeovimPreset()}
+                  onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
+                  onTerminalEscape={() => escapeTerminalToNormal()}
                   onStatusChange={({ status: next }) => {
                     if (activeSession() !== session) return;
                     if (next === "host offline" || next.startsWith("error:") || next.startsWith("stream error:")) {
@@ -322,14 +406,17 @@ export function RepositoryTerminal(props: {
                       return;
                     }
                     status.set(next);
-                    if (next === "attached") termRef?.focus();
+                    if (next === "attached" && termRef) {
+                      termRef.focus();
+                      registerFocusedTerminal(termRef, "editor-code");
+                    }
                   }}
                   onExit={() => { if (activeSession() === session) status.set("exited"); }}
                 />
               );
             }}
           </View>
-        </View>
+        </TerminalPaneContainer>
       )}
     </>
   );
@@ -347,6 +434,37 @@ export function TaskTerminal(props: {
   const status = signal("detached");
   const loading = signal(false);
   const error = signal("");
+  let termRef: GhosttyTerminalRef | undefined;
+  let pendingFocus = false;
+  cleanup(() => {
+    if (termRef) unregisterFocusedTerminal(termRef);
+  });
+  effect(() => {
+    if (!props.open) {
+      pendingFocus = false;
+      if (termRef) unregisterFocusedTerminal(termRef);
+    }
+  });
+  effect(() => {
+    if (!props.open || !props.task) return;
+    return registerPane({
+      id: "terminal",
+      isVisible: () => props.open && Boolean(props.task),
+      focus: () => {
+        if (termRef) {
+          pendingFocus = false;
+          try {
+            termRef.focus();
+          } catch {
+            // Ignore if native terminal focus fails
+          }
+          registerFocusedTerminal(termRef, "center");
+        } else {
+          pendingFocus = true;
+        }
+      },
+    });
+  });
 
   const taskId = computed(() => props.task?.summary.taskId ?? "");
   const taskKey = computed(() => `${props.workspaceId}:${taskId()}`);
@@ -464,8 +582,11 @@ export function TaskTerminal(props: {
 
   return (
     <>
-      {() => visible() && (
-        <View accessibilityLabel="Task terminal panel" class="min-h-0 min-w-0 flex-1 bg-[#0e0e11]">
+      {visible() && (
+        <TerminalPaneContainer
+          accessibilityLabel="Task terminal panel"
+          class="min-h-0 min-w-0 flex-1 border-t border-transparent bg-[#0e0e11]"
+        >
           <View class="h-[38px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#121215] px-2.5">
             <Menu
               align="start"
@@ -573,13 +694,34 @@ export function TaskTerminal(props: {
             </View>
           ) : null}
 
-          <View class="min-h-0 flex-1 bg-[#0b0b0e]">
+          <View
+            class="min-h-0 flex-1 bg-[#0b0b0e]"
+            onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "center"); }}
+            onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+          >
             {() => activeTab() ? (
               <GhosttyTerminal
+                ref={(node) => {
+                  termRef = node;
+                  if (pendingFocus && node) {
+                    pendingFocus = false;
+                    node.focus();
+                    registerFocusedTerminal(node, "center");
+                  }
+                }}
                 terminalId={activeTab()!.terminalId}
                 fontSize={scaleFont(13)}
                 scrollback={2000}
-                onStatusChange={({ status: next }) => status.set(next)}
+                neovimEscape={isNeovimPreset()}
+                onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
+                onTerminalEscape={() => escapeTerminalToNormal()}
+                onStatusChange={({ status: next }) => {
+                  status.set(next);
+                  if (next === "attached" && termRef) {
+                    termRef.focus();
+                    registerFocusedTerminal(termRef, "center");
+                  }
+                }}
                 onExit={() => status.set("exited")}
               />
             ) : (
@@ -595,7 +737,7 @@ export function TaskTerminal(props: {
               </View>
             )}
           </View>
-        </View>
+        </TerminalPaneContainer>
       )}
     </>
   );

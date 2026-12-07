@@ -302,6 +302,57 @@ impl Utf8CarryBuffer {
     }
 }
 
+/// Tracks Neovim-style `Ctrl+\` (`0x1c`) → `Ctrl+n` (`0x0e`) / `n` escape sequences
+/// directly on the terminal's native byte stream so no global keymap bindings ever
+/// interfere with `nsh_base::Terminal` key handling (arrows, `Alt`, `Cmd`, `Ctrl+Q`, IME).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TerminalEscapeState {
+    pending: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TerminalEscapeAction {
+    /// Forward raw bytes to the attached PTY.
+    Send(Vec<u8>),
+    /// Withhold `Ctrl+\` (`0x1c`) while waiting for the next keystroke.
+    WaitSecondKey,
+    /// Complete `Ctrl+\ Ctrl+n` or `Ctrl+\ n` to exit TERMINAL mode.
+    EscapeToNormal,
+}
+
+impl TerminalEscapeState {
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn clear(&mut self) -> bool {
+        std::mem::replace(&mut self.pending, false)
+    }
+
+    pub fn process(&mut self, enabled: bool, bytes: &[u8]) -> TerminalEscapeAction {
+        if !enabled {
+            self.pending = false;
+            return TerminalEscapeAction::Send(bytes.to_vec());
+        }
+        if !self.pending {
+            if bytes == b"\x1c" {
+                self.pending = true;
+                return TerminalEscapeAction::WaitSecondKey;
+            }
+            return TerminalEscapeAction::Send(bytes.to_vec());
+        }
+
+        self.pending = false;
+        if bytes == b"\x0e" || bytes == b"n" {
+            return TerminalEscapeAction::EscapeToNormal;
+        }
+        let mut out = Vec::with_capacity(1 + bytes.len());
+        out.push(0x1c);
+        out.extend_from_slice(bytes);
+        TerminalEscapeAction::Send(out)
+    }
+}
+
 /// Props of `GhosttyTerminal`.
 #[derive(Clone, Copy, PartialEq, Props)]
 pub struct GhosttyTerminalProps {
@@ -316,6 +367,9 @@ pub struct GhosttyTerminalProps {
     /// Line height in points.
     #[prop(default = Points(18.0))]
     pub line_height: Prop<Points>,
+    /// When true, intercept `Ctrl+\` followed by `Ctrl+n` / `n` on the native byte stream.
+    #[prop(default = false)]
+    pub neovim_escape: Prop<bool>,
 }
 
 /// Events emitted by `GhosttyTerminal`.
@@ -327,12 +381,19 @@ pub enum GhosttyTerminalEvent {
     /// Host PTY exited with an exit status code.
     #[args(code)]
     Exit(i32),
+    /// Emitted when `Ctrl+\` escape prefix state toggles while `neovim_escape` is enabled.
+    #[args(pending)]
+    EscapePendingChange(bool),
+    /// Emitted when `Ctrl+\ Ctrl+n` or `Ctrl+\ n` completes.
+    TerminalEscape,
 }
 
 /// Ref methods exposed on `<GhosttyTerminal ref={...} />`.
 pub struct GhosttyTerminalApi {
     inner_ref: ComponentRef<nsh_base::Terminal>,
     input_tx: Rc<RefCell<Option<mpsc::UnboundedSender<TerminalInput>>>>,
+    escape_state: Rc<RefCell<TerminalEscapeState>>,
+    cx: Scope<GhosttyTerminalEvent>,
 }
 
 #[methods]
@@ -354,6 +415,21 @@ impl GhosttyTerminalApi {
                 .is_ok();
         }
         false
+    }
+
+    /// Flushes any pending withheld `Ctrl+\` (`0x1c`) prefix to the PTY and clears pending state.
+    pub fn flush_escape_prefix(&self) -> bool {
+        if !self.escape_state.borrow_mut().clear() {
+            return false;
+        }
+        self.cx
+            .emit(GhosttyTerminalEvent::EscapePendingChange(false));
+        if let Some(tx) = self.input_tx.borrow().as_ref() {
+            let _ = tx.send(TerminalInput {
+                payload: Some(InputPayload::Data(vec![0x1c])),
+            });
+        }
+        true
     }
 
     /// Returns the rendered plain text (scrollback + active screen).
@@ -390,8 +466,25 @@ pub fn GhosttyTerminal(
     let surface = element_ref();
     let focused = signal(false);
     let input_revision = signal(0u64);
+    let escape_state: Rc<RefCell<TerminalEscapeState>> = Rc::default();
     surface.on_focus_in(move || focused.set(true));
-    surface.on_focus_out(move || focused.set(false));
+    {
+        let escape_state = Rc::clone(&escape_state);
+        surface.on_focus_out(move || {
+            focused.set(false);
+            if escape_state.borrow_mut().clear() {
+                cx.emit(GhosttyTerminalEvent::EscapePendingChange(false));
+            }
+        });
+    }
+    {
+        let escape_state = Rc::clone(&escape_state);
+        effect(move || {
+            if !props.neovim_escape.get() && escape_state.borrow_mut().clear() {
+                cx.emit(GhosttyTerminalEvent::EscapePendingChange(false));
+            }
+        });
+    }
     effect(move || {
         input_revision.get();
         cursor_shown.set(true);
@@ -415,7 +508,62 @@ pub fn GhosttyTerminal(
     cx.methods(GhosttyTerminalApi {
         inner_ref,
         input_tx: Rc::clone(&input_tx),
+        escape_state: Rc::clone(&escape_state),
+        cx,
     });
+
+    let dispatch_input = {
+        let input_tx = Rc::clone(&input_tx);
+        let escape_state = Rc::clone(&escape_state);
+        Rc::new(move |bytes: &[u8]| {
+            input_revision.update(|revision| *revision += 1);
+            let enabled = props.neovim_escape.get();
+            let was_pending = escape_state.borrow().is_pending();
+            let action = escape_state.borrow_mut().process(enabled, bytes);
+            let now_pending = escape_state.borrow().is_pending();
+            if was_pending != now_pending {
+                cx.emit(GhosttyTerminalEvent::EscapePendingChange(now_pending));
+            }
+            match action {
+                TerminalEscapeAction::WaitSecondKey => {}
+                TerminalEscapeAction::EscapeToNormal => {
+                    cx.emit(GhosttyTerminalEvent::TerminalEscape);
+                }
+                TerminalEscapeAction::Send(out) => {
+                    if let Some(tx) = input_tx.borrow().as_ref() {
+                        let _ = tx.send(TerminalInput {
+                            payload: Some(InputPayload::Data(out)),
+                        });
+                    }
+                }
+            }
+        })
+    };
+
+    // nsh_base::Terminal binds Ctrl+A..Ctrl+Z but does not bind Ctrl+\ (0x1c).
+    // Bind only Ctrl+\ as a focus-scoped view key so all native terminal bindings
+    // (arrows, Ctrl+Q, Cmd+Left, Alt+Left, etc.) stay untouched on base_terminal().
+    {
+        let dispatch_input = Rc::clone(&dispatch_input);
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            let dispatch_input = Rc::clone(&dispatch_input);
+            on_key_with(
+                "ctrl+\\",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    repeat: false,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    dispatch_input(b"\x1c");
+                },
+            );
+        });
+    }
 
     {
         let input_tx = Rc::clone(&input_tx);
@@ -529,7 +677,7 @@ pub fn GhosttyTerminal(
         });
     }
 
-    let data_input_tx = Rc::clone(&input_tx);
+    let on_data_dispatch = Rc::clone(&dispatch_input);
     let resize_input_tx = Rc::clone(&input_tx);
     let event_size = Rc::clone(&last_size);
     view()
@@ -547,12 +695,7 @@ pub fn GhosttyTerminal(
                 .line_height(move || props.line_height.get())
                 .cursor_style(|style| style.w(px(2.0)).bg(Color::rgba(219, 228, 240, 255)))
                 .on_data(move |data: &SharedString| {
-                    input_revision.update(|revision| *revision += 1);
-                    if let Some(tx) = data_input_tx.borrow().as_ref() {
-                        let _ = tx.send(TerminalInput {
-                            payload: Some(InputPayload::Data(data.as_bytes().to_vec())),
-                        });
-                    }
+                    on_data_dispatch(data.as_bytes());
                 })
                 .on_resize(move |evt: &TerminalEvent| {
                     if let TerminalEvent::Resize(cols, rows) = evt {
@@ -630,5 +773,73 @@ mod tests {
         assert_eq!(p1, "ok ");
         let p2 = buf.push(b"\x9A\x80!");
         assert_eq!(p2, "🚀!");
+    }
+
+    #[test]
+    fn terminal_escape_state_handles_neovim_chord_and_preserves_native_sequences() {
+        let mut state = TerminalEscapeState::default();
+
+        // Disabled passes Ctrl+\ straight through.
+        assert_eq!(
+            state.process(false, b"\x1c"),
+            TerminalEscapeAction::Send(b"\x1c".to_vec())
+        );
+        assert!(!state.is_pending());
+
+        // Normal native sequences (arrows, Ctrl+Q, Cmd+Left/Ctrl+A, Alt+x) pass untouched.
+        assert_eq!(
+            state.process(true, b"\x1b[D"),
+            TerminalEscapeAction::Send(b"\x1b[D".to_vec())
+        );
+
+        // Ctrl+\ followed by Ctrl+n or n exits TERMINAL mode.
+        assert_eq!(
+            state.process(true, b"\x1c"),
+            TerminalEscapeAction::WaitSecondKey
+        );
+        assert!(state.is_pending());
+        assert_eq!(
+            state.process(true, b"\x0e"),
+            TerminalEscapeAction::EscapeToNormal
+        );
+        assert!(!state.is_pending());
+
+        assert_eq!(
+            state.process(true, b"\x1c"),
+            TerminalEscapeAction::WaitSecondKey
+        );
+        assert_eq!(
+            state.process(true, b"n"),
+            TerminalEscapeAction::EscapeToNormal
+        );
+        assert!(!state.is_pending());
+
+        // Ctrl+\ followed by non-matching key flushes \x1c + exact native bytes and clears pending.
+        for second in [
+            b"\x1b[D".as_slice(),    // Left arrow
+            b"\x1b[1;2D".as_slice(), // Shift+Left
+            b"\x11".as_slice(),      // Ctrl+Q
+            b"\x01".as_slice(),      // Cmd+Left -> Ctrl+A
+            b"\x1bx".as_slice(),     // Alt+x
+            b":".as_slice(),         // Shift+;
+            b"\x1c".as_slice(),      // Ctrl+\ Ctrl+\
+        ] {
+            assert_eq!(
+                state.process(true, b"\x1c"),
+                TerminalEscapeAction::WaitSecondKey
+            );
+            let mut expected = vec![0x1c];
+            expected.extend_from_slice(second);
+            assert_eq!(
+                state.process(true, second),
+                TerminalEscapeAction::Send(expected)
+            );
+            assert!(!state.is_pending());
+            // Subsequent 'n' goes to PTY normally and does not escape.
+            assert_eq!(
+                state.process(true, b"n"),
+                TerminalEscapeAction::Send(b"n".to_vec())
+            );
+        }
     }
 }

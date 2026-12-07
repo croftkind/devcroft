@@ -1,6 +1,8 @@
 import { Buffer } from "buffer";
 import { Text, scaleFont } from "./fontScale";
-import { Clipboard, Picker, View, batch, computed, signal } from "nsh";
+import { Clipboard, Picker, View, batch, computed, effect, signal, type ViewRef } from "nsh";
+import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
 import { Button, DiffView, Editor, Tree, type EditorDiagnostic, type EditorRef, type TreeItem } from "nsh/base";
 import { toolbarButtonClass } from "./workspaceUI";
 
@@ -350,8 +352,40 @@ const tools = ["JSON Formatter", "Diff Checker", "Base64"] as const;
 
 export function ToolsView() {
   const selected = signal<(typeof tools)[number]>("JSON Formatter");
+  let containerRef: ViewRef | undefined;
+
+  const stepTool = (delta: number) => {
+    const idx = tools.indexOf(selected());
+    const next = tools[(idx + delta + tools.length) % tools.length];
+    if (next) selected.set(next);
+  };
+
+  effect(() => {
+    return registerPane({
+      id: "center",
+      focusTarget: () => containerRef,
+      move: (delta) => stepTool(delta),
+      top: () => selected.set(tools[0]),
+      bottom: () => selected.set(tools[tools.length - 1]),
+      collapse: () => {
+        stepTool(-1);
+        return true;
+      },
+      expand: () => {
+        stepTool(1);
+        return true;
+      },
+    });
+  });
+
   return (
-    <View class="min-h-0 min-w-0 flex-1 gap-3 bg-[#0a0a0c] p-4">
+    <View
+      ref={(node) => { containerRef = node; }}
+      focusable
+      class="min-h-0 min-w-0 flex-1 gap-3 border border-transparent bg-[#0a0a0c] p-4"
+      style={paneBorderStyle("center")}
+      onFocusIn={() => setActivePane("center")}
+    >
       <View class="shrink-0 flex-row flex-wrap gap-1.5 border-b border-[#24242a] pb-3">
         {tools.map((tool) => (
           <ToolButton label={tool} selected={selected() === tool} onPress={() => selected.set(tool)} />

@@ -1,4 +1,4 @@
-import { View, cleanup, computed, effect, openUrl, signal, untracked } from "nsh";
+import { View, cleanup, computed, effect, openUrl, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Collapsible, Select } from "nsh/base";
 import { ContentHost, type TaskDto, type TaskPullRequestSummaryDto, type WorkspaceRepoDto } from "devcroft-next/native";
@@ -30,6 +30,8 @@ function PullRequestCard(props: {
   pr: TaskPullRequestSummaryDto;
   repoName: string;
   busy: boolean;
+  cursor?: boolean;
+  rowRef?: (node: ViewRef | undefined) => void;
   onOpenReview?: () => void;
   onUnlink: () => void;
   onError: (message: string) => void;
@@ -47,7 +49,12 @@ function PullRequestCard(props: {
   };
 
   return (
-    <View class="gap-1 rounded-lg px-2 py-1.5 hover:bg-[#16161d]">
+    <View
+      ref={props.rowRef}
+      class={`gap-1 rounded-lg border px-2 py-1.5 hover:bg-[#16161d] ${
+        props.cursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+      }`}
+    >
       <View class="flex-row items-center gap-1.5">
         <Icon name="branch" size={11} color="#58b78f" />
         <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">
@@ -114,6 +121,10 @@ export function TaskPullRequests(props: {
   task: TaskDto;
   activeRepos: readonly WorkspaceRepoDto[];
   open: boolean;
+  headerCursor?: boolean;
+  headerRef?: (node: ViewRef | undefined) => void;
+  activePrCursorId?: string;
+  bindPrRowRef?: (prId: string) => (node: ViewRef | undefined) => void;
   onToggle: () => void;
   onOpenReview?: (pullRequestId: string) => void;
   onProjectionChanged: (taskId: string) => Promise<void>;
@@ -391,6 +402,8 @@ export function TaskPullRequests(props: {
                 pr={pr()}
                 repoName={props.task.repos.find((repo) => repo.workspaceRepoId === pr().workspaceRepoId)?.repoName ?? "Repository"}
                 busy={!!busy()}
+                cursor={props.activePrCursorId === pr().pullRequestId}
+                rowRef={props.bindPrRowRef?.(pr().pullRequestId)}
                 onOpenReview={props.onOpenReview ? () => props.onOpenReview?.(pr().pullRequestId) : undefined}
                 onUnlink={() => unlink(pr())}
                 onError={(message) => error.set(message)}
@@ -401,10 +414,13 @@ export function TaskPullRequests(props: {
       }
     >
       <View
+        ref={props.headerRef}
         role="button"
         accessibilityLabel="Pull Requests"
         accessibilityState={{ expanded: props.open }}
-        class="h-6 flex-row items-center gap-1.5 rounded-md border border-transparent px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3]"
+        class={`h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
+          props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+        }`}
         onPress={props.onToggle}
       >
         <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />

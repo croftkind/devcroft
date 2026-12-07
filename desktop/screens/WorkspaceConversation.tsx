@@ -46,6 +46,14 @@ import {
   type TurnExecutionOptions,
 } from "./workspaceModels";
 import { Icon, StatusDot, workspaceSurfaceClass } from "./workspaceUI";
+import {
+  getPaneCursor,
+  isPaneFocused,
+  paneBorderStyle,
+  registerPane,
+  setPaneCursor,
+} from "./navigation/paneRegistry";
+import { setActivePane, type PaneId } from "./navigation/navigationStore";
 
 const chatColumnClass = "w-full max-w-[752px] self-center";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
@@ -942,6 +950,8 @@ export function WorkspaceConversation(props: {
   let scrollOffset = 0;
   let transcriptHeight = 0;
   let historyPosition: { firstSeq: number; height: number } | undefined;
+  const turnRefs = new Map<string, ViewRef>();
+  const turnCursor = signal<number>(-1);
   const loadingHistory = signal(false);
   const historyError = signal("");
   const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
@@ -952,6 +962,7 @@ export function WorkspaceConversation(props: {
     conversationId();
     followingLatest = true;
     historyPosition = undefined;
+    turnCursor.set(-1);
     loadingHistory.set(false);
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
@@ -1460,8 +1471,106 @@ export function WorkspaceConversation(props: {
     return "Ask anything. @ files, $ artifacts, / commands";
   };
 
+  const paneId = computed<PaneId>(() => {
+    if (isPrReview()) return "pr-chat";
+    if (props.sidePane) return "inspector";
+    return "center";
+  });
+
+  const messageTurnIds = computed(() =>
+    (props.snapshot?.items ?? [])
+      .filter((item) => item.kind === "message" || item.role === "user" || item.role === "assistant")
+      .map((item) => item.itemId),
+  );
+
+  const jumpMessageTurn = (delta: 1 | -1): boolean => {
+    const ids = messageTurnIds();
+    if (!ids.length) return false;
+    const current = turnCursor();
+    const next = current < 0
+      ? (delta > 0 ? 0 : ids.length - 1)
+      : Math.max(0, Math.min(ids.length - 1, current + delta));
+    turnCursor.set(next);
+    setPaneCursor(paneId(), next);
+    followingLatest = false;
+    turnRefs.get(ids[next])?.reveal({ vertical: "center", animated: false });
+    return true;
+  };
+
+  const resolveFocusedApproval = (decision: "allow" | "allow_session" | "deny"): boolean => {
+    if (props.actionBusy) return false;
+    const approvals = (props.snapshot?.pendingRequests ?? []).filter((r) => r.kind !== "question");
+    if (!approvals.length) return false;
+    const selectedInbox = inboxItem();
+    if (selectedInbox) {
+      if (selectedInbox.sourceKind !== "runtime_request") return false;
+      const matched = approvals.find((r) => r.runtimeRequestId === selectedInbox.sourceId);
+      if (!matched) return false;
+      props.onAnswerRequest(matched.runtimeRequestId, decision, "{}");
+      return true;
+    }
+    if (approvals.length === 1) {
+      props.onAnswerRequest(approvals[0].runtimeRequestId, decision, "{}");
+      return true;
+    }
+    return false;
+  };
+
+  let paneContainerRef: ViewRef | undefined;
+
+  effect(() => {
+    const id = paneId();
+    const saved = getPaneCursor<number>(id);
+    if (typeof saved === "number" && turnCursor() < 0) {
+      turnCursor.set(saved);
+    }
+    return registerPane({
+      id,
+      focusTarget: () => paneContainerRef,
+      move: (delta) => {
+        followingLatest = false;
+        const nextY = Math.max(0, scrollOffset + delta * 72);
+        scrollOffset = nextY;
+        timeline?.scrollTo({ y: nextY, animated: false });
+      },
+      halfPage: (direction) => {
+        followingLatest = false;
+        const nextY = Math.max(0, scrollOffset + direction * 260);
+        scrollOffset = nextY;
+        timeline?.scrollTo({ y: nextY, animated: false });
+      },
+      top: () => {
+        followingLatest = false;
+        scrollOffset = 0;
+        timeline?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        followingLatest = true;
+        timeline?.scrollToEnd({ animated: false });
+      },
+      primaryInput: () => {
+        if (!input) return false;
+        input.focus();
+        return true;
+      },
+      nextSemantic: () => jumpMessageTurn(1),
+      prevSemantic: () => jumpMessageTurn(-1),
+      itemActions: {
+        y: () => resolveFocusedApproval("allow"),
+        a: () => resolveFocusedApproval("allow_session"),
+        n: () => resolveFocusedApproval("deny"),
+      },
+    });
+  });
+
   return (
-    <View class="min-h-0 min-w-0 flex-1">
+    <View
+      ref={(node) => { paneContainerRef = node; }}
+      focusable
+      class={`min-h-0 min-w-0 flex-1 border ${isPaneFocused(paneId()) ? "border-[#4f7ce0]" : "border-transparent"}`}
+      style={paneBorderStyle(paneId())}
+      onFocusIn={() => setActivePane(paneId())}
+    >
       {isTaskChild() && (
         <View
           accessibilityLabel="Pinned child thread header"
@@ -1716,26 +1825,28 @@ export function WorkspaceConversation(props: {
               const request = () => requestById().get(attempt()?.requestId ?? "");
               const focus = computed(() => item.itemId === focusedTimelineId() ? props.inboxFocus : undefined);
               return (
-                <TimelineEntry
-                  item={timelineItem()}
-                  inboxFocus={focus()}
-                  workspaceId={props.workspaceId}
-                  compact={props.compact}
-                  attempt={attempt()}
-                  request={request()}
-                  providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot.summary.providerInstanceId)}
-                  instances={props.instances}
-                  childConversations={props.childConversations ?? []}
-                  reviewConversations={props.reviewConversations ?? []}
-                  taskRepos={props.taskRepos ?? []}
-                  onRetry={props.onRetryRequest}
-                  onOpenArtifactAnchor={props.onOpenArtifactAnchor}
-                  onOpenWiki={props.onOpenWiki}
-                  onOpenArtifactRevision={props.onOpenArtifactRevision}
-                  onOpenThread={props.onOpenThread}
-                  onOpenCheckpointDiff={props.onOpenCheckpointDiff}
-                  onAddressReviewInMain={props.onAddressReviewInMain}
-                />
+                <View ref={(node) => { turnRefs.set(item.itemId, node); }}>
+                  <TimelineEntry
+                    item={timelineItem()}
+                    inboxFocus={focus()}
+                    workspaceId={props.workspaceId}
+                    compact={props.compact}
+                    attempt={attempt()}
+                    request={request()}
+                    providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot.summary.providerInstanceId)}
+                    instances={props.instances}
+                    childConversations={props.childConversations ?? []}
+                    reviewConversations={props.reviewConversations ?? []}
+                    taskRepos={props.taskRepos ?? []}
+                    onRetry={props.onRetryRequest}
+                    onOpenArtifactAnchor={props.onOpenArtifactAnchor}
+                    onOpenWiki={props.onOpenWiki}
+                    onOpenArtifactRevision={props.onOpenArtifactRevision}
+                    onOpenThread={props.onOpenThread}
+                    onOpenCheckpointDiff={props.onOpenCheckpointDiff}
+                    onAddressReviewInMain={props.onAddressReviewInMain}
+                  />
+                </View>
               );
             }}
           </Each>
