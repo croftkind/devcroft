@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { Text } from "./fontScale";
+import { Text, scaleFont, scaleLineHeight } from "./fontScale";
 import { View, cleanup, computed, effect, signal, type ViewRef } from "nsh";
 import {
   Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
@@ -226,8 +226,20 @@ export function WikiEditor(props: {
         accessibilityLabel="Wiki rich editor" placeholder="Write your notes…"
         classes={{
           content: "px-5 py-3", placeholder: "text-[#838392]",
-          nodes: { paragraph: "text-[14px] text-[#dfdfe8]", heading: "text-[#eef0f9]" },
+          nodes: { paragraph: "text-[#dfdfe8]", heading: "text-[#eef0f9]" },
           marks: { link: "text-[#91b7ff]" },
+        }}
+        styles={{
+          content: { fontSize: scaleFont(14), lineHeight: scaleLineHeight(22, 14) },
+          placeholder: { fontSize: scaleFont(14) },
+          nodes: {
+            paragraph: { fontSize: scaleFont(14), lineHeight: scaleLineHeight(22, 14) },
+            "heading[level=1]": { fontSize: scaleFont(24), lineHeight: scaleLineHeight(32, 24) },
+            "heading[level=2]": { fontSize: scaleFont(20), lineHeight: scaleLineHeight(27, 20) },
+            "heading[level=3]": { fontSize: scaleFont(17), lineHeight: scaleLineHeight(23, 17) },
+            codeBlock: { fontSize: scaleFont(13), lineHeight: scaleLineHeight(20, 13) },
+          },
+          marks: { code: { fontSize: scaleFont(13) } },
         }}
         onSelectionChange={({ selection }) => hasSelection.set(!selection.empty)}
         onChange={reportChange}

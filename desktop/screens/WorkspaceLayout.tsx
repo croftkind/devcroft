@@ -3477,7 +3477,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "sliders",
         defaultShortcut: "mod+=",
-        run: () => stepAppFontScale(0.1),
+        run: () => stepAppFontScale(1),
       },
       {
         id: "view.fontZoomOut",
@@ -3485,7 +3485,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "sliders",
         defaultShortcut: "mod+-",
-        run: () => stepAppFontScale(-0.1),
+        run: () => stepAppFontScale(-1),
       },
       {
         id: "view.fontZoomReset",

@@ -1,6 +1,6 @@
 import { Scroll, View, signal, type ScrollEvent, type ViewRef } from "nsh";
-import { Button, TextView, type TextViewDocument } from "nsh/base";
-import { Text } from "./fontScale";
+import { Button, type TextViewDocument } from "nsh/base";
+import { Text, TextView } from "./fontScale";
 import { invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 type Heading = { title: string; level: number };

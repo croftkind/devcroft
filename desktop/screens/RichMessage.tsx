@@ -1,9 +1,8 @@
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
-import { Text } from "./fontScale";
+import { Text, TextView } from "./fontScale";
 import { Clipboard, Image, Scroll, View, computed, effect, openUrl, signal } from "nsh";
 import {
   Button,
-  TextView,
   type MarkdownExtension,
   type TextViewBlock,
   type TextViewCodeBlock,
@@ -23,7 +22,7 @@ const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mer
 
 export const messageMarkdownClasses = {
   root: "gap-2",
-  paragraph: "m-0 text-[13.5px] leading-[22px] text-[#d8d8e0]",
+  paragraph: "m-0 text-[14px] leading-[22px] text-[#d8d8e0]",
   orderedList: "gap-1.5",
   listMarker: "text-[13px] text-[#a4a4b2]",
   code: "font-mono text-[12px] text-[#d6d6e0] rounded border border-[#2d2d36] bg-[#1a1a20]",
@@ -32,7 +31,7 @@ export const messageMarkdownClasses = {
 
 export const userMessageMarkdownClasses = {
   root: "gap-1.5",
-  paragraph: "m-0 text-[13.5px] leading-[21px] text-[#eef3ff]",
+  paragraph: "m-0 text-[14px] leading-[21px] text-[#eef3ff]",
   orderedList: "gap-1",
   listMarker: "text-[13px] text-[#c7dafc]",
   code: "font-mono text-[12px] text-[#e2ecff] rounded border border-[#3d63a6] bg-[#1b3461]",
@@ -353,7 +352,7 @@ export function RichMessage(props: {
   return (
     <TextView
       selectable
-      class={props.class ?? (props.variant === "user" ? "text-[13.5px] text-[#eef3ff]" : "text-[13.5px] text-[#d8d8e0]")}
+      class={props.class ?? (props.variant === "user" ? "text-[14px] text-[#eef3ff]" : "text-[14px] text-[#d8d8e0]")}
       classes={props.variant === "user" ? userMessageMarkdownClasses : messageMarkdownClasses}
       document={parsedDoc()}
       options={{ html: false, math: false, streaming: props.streaming }}

@@ -2,8 +2,8 @@ import { Scroll, View, batch, computed, effect, platform, signal, type ScrollRef
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
-import { Text } from "./fontScale";
-import { Button, Editor, MenuButton, TextView, type EditorRef } from "nsh/base";
+import { Text, TextView, scaleFont } from "./fontScale";
+import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
@@ -282,6 +282,7 @@ export function ArtifactView(props: {
                 class="min-h-0 flex-1 bg-[#0b0b0e]"
                 value={value.content}
                 language={markdown() ? "artifact.md" : "artifact.html"}
+                fontSize={scaleFont(12)}
                 readOnly
                 folding={false}
                 activeLine={false}

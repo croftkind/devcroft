@@ -237,7 +237,7 @@ function DiffChecker() {
       <View accessibilityLabel="Text differences" class="min-h-0 flex-1 gap-1.5">
         <Text class={labelClass}>Changes</Text>
         <DiffView class={editorClass} oldValue={before.value()} newValue={after.value()}
-          layout={layout()} inline="wordAlt" softWrap />
+          layout={layout()} inline="wordAlt" softWrap fontSize={scaleFont(12)} />
       </View>
     </View>
   );

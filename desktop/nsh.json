@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "appearance": "dark",
+  "theme": "theme.json",
   "window": {
     "titleBar": { "style": "hidden", "height": 34 },
     "defaultSize": { "width": 1440, "height": 900 },

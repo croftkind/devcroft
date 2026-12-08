@@ -236,6 +236,7 @@ export function WorkspaceTerminal(props: {
                 }
               }}
               terminalId={activeTerminal()!.terminalId}
+              fontSize={scaleFont(13)}
               scrollback={2000}
               neovimEscape={isNeovimPreset()}
               onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}

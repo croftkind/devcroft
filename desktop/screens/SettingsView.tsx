@@ -6,9 +6,12 @@ import {
   FONT_SCALE_PRESETS,
   Input,
   Text,
-  appFontScale,
+  appFontPreset,
+  appFontSize,
+  canDecreaseFontScale,
+  canIncreaseFontScale,
   resetAppFontScale,
-  setAppFontScale,
+  setAppFontPreset,
   stepAppFontScale,
 } from "./fontScale";
 import {
@@ -990,51 +993,51 @@ export function SettingsView(props: {
                 <View class="flex-row items-center gap-1.5">
                   <Button
                     accessibilityLabel="Decrease font size"
-                    disabled={appFontScale() <= 0.85}
-                    onPress={() => stepAppFontScale(-0.05)}
+                    disabled={!canDecreaseFontScale()}
+                    onPress={() => stepAppFontScale(-1)}
                     class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
                   >
                     <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">−</Text>
                   </Button>
                   <View class="h-8 min-w-[58px] items-center justify-center rounded-lg border border-[#262630] bg-[#0d0d11] px-2">
                     <Text class="font-mono text-[12px] font-semibold text-[#ededf2]">
-                      {Math.round(appFontScale() * 100)}%
+                      {appFontSize()}px
                     </Text>
                   </View>
                   <Button
                     accessibilityLabel="Increase font size"
-                    disabled={appFontScale() >= 1.5}
-                    onPress={() => stepAppFontScale(0.05)}
+                    disabled={!canIncreaseFontScale()}
+                    onPress={() => stepAppFontScale(1)}
                     class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
                   >
                     <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">+</Text>
                   </Button>
                   <Button
                     accessibilityLabel="Reset font size"
-                    disabled={appFontScale() === 1}
+                    disabled={appFontPreset().id === "default"}
                     onPress={() => resetAppFontScale()}
                     class={secondaryBtnClass}
                   >
-                    <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
+                    <Text class="text-[12px] font-medium text-[#d4d4de]">Reset</Text>
                   </Button>
                 </View>
               </View>
 
               <View class="flex-row flex-wrap gap-2">
                 {FONT_SCALE_PRESETS.map((preset) => {
-                  const active = () => Math.abs(appFontScale() - preset.factor) < 0.01;
+                  const active = () => appFontPreset().id === preset.id;
                   return (
                     <Button
                       accessibilityLabel={`Font size preset: ${preset.label}`}
                       selected={active()}
-                      onPress={() => setAppFontScale(preset.factor)}
-                      class="min-w-[110px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
+                      onPress={() => setAppFontPreset(preset.id)}
+                      class="min-w-[100px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
                     >
                       <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
                         {preset.label}
                       </Text>
-                      <Text class={`font-mono text-[10.5px] ${active() ? "text-[#8cb4ff]" : "text-[#7c7c8a]"}`}>
-                        {Math.round(preset.factor * 100)}%
+                      <Text class={`font-mono text-[11px] ${active() ? "text-[#8cb4ff]" : "text-[#7c7c8a]"}`}>
+                        {preset.baseSize}px
                       </Text>
                     </Button>
                   );

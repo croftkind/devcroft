@@ -2,7 +2,7 @@ import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
-import { Text, Input } from "./fontScale";
+import { Text, Input, scaleFont } from "./fontScale";
 import {
   Dialog,
   DiffView,
@@ -657,6 +657,7 @@ export function WikiView(props: {
                 if (snapshot.mode === "raw") return (
                   <Editor ref={(node) => { rawEditor = node; }} value={snapshot.raw}
                     class="min-h-0 flex-1" language="markdown" accessibilityLabel="Wiki raw Markdown"
+                    fontSize={scaleFont(13)}
                     readOnly={!editing()} softWrap lineNumbers
                     onChange={({ value }) => {
                       if (value !== draft()?.raw) update({ raw: value });
@@ -708,7 +709,7 @@ export function WikiView(props: {
               </Scroll>
               {diff() && (
                 <View class="min-h-0 min-w-0 flex-1 gap-2">
-                  <DiffView class="min-h-0 flex-1" language="markdown" softWrap
+                  <DiffView class="min-h-0 flex-1" language="markdown" softWrap fontSize={scaleFont(12)}
                     oldValue={diff()!.change.oldSource} newValue={diff()!.change.newSource} />
                   <View class="shrink-0 flex-row gap-1.5">
                     <WikiButton label="Restore Version" onPress={() => {
@@ -755,7 +756,7 @@ export function WikiView(props: {
             <Text class="text-[15px] font-semibold text-[#f1f1f7]">Wiki entry changed on disk</Text>
             <Text class="text-[12px] text-[#b9b9c6]">{conflict()!.current ? "Compare the disk version with your proposed change." : "The entry was removed on disk."}</Text>
             {compare() && (
-              <DiffView class="min-h-0 flex-1" language="markdown" softWrap
+              <DiffView class="min-h-0 flex-1" language="markdown" softWrap fontSize={scaleFont(12)}
                 oldValue={conflict()!.current?.source ?? ""}
                 newValue={conflict()!.mutation.kind === "delete" ? "" : (conflict()!.mutation as Exclude<Mutation, { kind: "delete" }>).source} />
             )}

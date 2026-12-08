@@ -1,5 +1,5 @@
 import { View, effect, signal, windowSize } from "nsh";
-import { Text } from "./fontScale";
+import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft-next/native";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";
@@ -86,6 +86,7 @@ export function ProviderLoginDialog(props: {
             <GhosttyTerminal
               ref={(node) => { terminalRef = node as { focus(): void } | undefined; }}
               terminalId={terminalId()}
+              fontSize={scaleFont(13)}
               scrollback={400}
               onStatusChange={({ status }) => { if (status === "attached") terminalRef?.focus(); }}
               onExit={refreshAccount}

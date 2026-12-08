@@ -8953,3 +8953,50 @@ test("separates Tasks and Workspace Chats into dedicated tabs with status-groupe
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Chat Title"));
 });
+
+test("Global UI font size uses crisp integer presets and updates settings readout", async () => {
+  const {
+    FONT_SCALE_PRESETS,
+    resetAppFontScale,
+    scaleFont,
+    scaleLineHeight,
+    setAppFontPreset,
+  } = await import("./screens/fontScale");
+
+  for (const preset of FONT_SCALE_PRESETS) {
+    setAppFontPreset(preset.id);
+    for (const base of [10, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 20, 24]) {
+      const scaled = scaleFont(base);
+      expect(Number.isInteger(scaled)).toBe(true);
+      expect(scaled).toBeGreaterThanOrEqual(8);
+    }
+    const line = scaleLineHeight(22, 14);
+    expect(Number.isInteger(line)).toBe(true);
+    expect(line).toBeGreaterThanOrEqual(scaleFont(14) + 2);
+  }
+  resetAppFontScale();
+
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("Appearance");
+  await app.press("Appearance");
+  await app.waitFor("App Font Size");
+  expect(app.shows("14px")).toBe(true);
+
+  await app.press("label:Font size preset: Large");
+  await app.waitUntil(() => app.shows("16px"));
+
+  await app.press("label:Increase font size");
+  await app.waitUntil(() => app.shows("18px"));
+
+  await app.press("label:Reset font size");
+  await app.waitUntil(() => app.shows("14px"));
+});

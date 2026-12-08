@@ -1,6 +1,6 @@
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
-import { Text, Input } from "./fontScale";
-import { Button, Popover, TextView } from "nsh/base";
+import { Text, Input, TextView } from "./fontScale";
+import { Button, Popover } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   HostBridge,

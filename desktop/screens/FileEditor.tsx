@@ -108,7 +108,7 @@ export function FileEditor(props: {
           value={props.buffer.content}
           language={name()}
           readOnly={props.readOnly || previewOpen()}
-          fontSize={scaleFont(12.5)}
+          fontSize={scaleFont(13)}
           lineHeight={21}
           folding
           indentGuides={false}

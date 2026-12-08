@@ -2733,7 +2733,7 @@ export function PullRequestView(props: {
               patch={props.file.patch}
               language={path}
               layout={diffLayout()}
-              fontSize={scaleFont(11.5)}
+              fontSize={scaleFont(12)}
               lineHeight={Math.round(diffLineHeight * appFontScale())}
               indicators="classic"
               inline="wordAlt"

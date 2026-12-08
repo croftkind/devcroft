@@ -64,8 +64,19 @@ static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
         ..Default::default()
     };
     let fonts = options.fontdb_mut();
+    for face in [
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Italic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBoldItalic.ttf")
+            .as_slice(),
+        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-BoldItalic.ttf").as_slice(),
+    ] {
+        fonts.load_font_data(face.to_vec());
+    }
     fonts.load_system_fonts();
-    fonts.set_sans_serif_family("Arial");
+    fonts.set_sans_serif_family("Google Sans Flex");
     options
 });
 

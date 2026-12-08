@@ -1,3 +1,4 @@
+import "./screens/fonts";
 import { cleanup, mount, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
 import { createInboxStore } from "./screens/inboxStore";
