@@ -101,11 +101,13 @@ import {
   jumpAlternate,
   jumpBack,
   jumpForward,
+  keybindingsHelpShortcut,
   navigationMode,
   navigationPreset,
   pushJumpLocation,
   registerNormalFocusSink,
   setActivePane,
+  taskTerminalShortcut,
   type JumplistLocation,
 } from "./navigation/navigationStore";
 import {
@@ -3289,7 +3291,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "App",
         icon: "command",
         keywords: ["help", "shortcuts", "keybindings", "cheat", "vim", "neovim"],
-        defaultShortcut: "mod+/",
+        defaultShortcut: keybindingsHelpShortcut,
         neovimShortcut: "?",
         run: () => toggleHeaderDialog("keybindingsHelp"),
       },
@@ -3339,7 +3341,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Scoped to task checkouts",
         category: "Task",
         icon: "terminal",
-        defaultShortcut: terminalShortcut,
+        defaultShortcut: taskTerminalShortcut,
         neovimShortcut: "<Space>t",
         when: () => isTaskSelected() && Boolean(activeTask()),
         run: () => taskTerminalOpen.update((v) => !v),
@@ -4928,6 +4930,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <Button
                         ref={hintRef({ id: `task-toolbar:${id}`, label: title, paneId: "center", onActivate: () => selectTool(id) })}
                         accessibilityLabel={title}
+                        accessibilityHint={id === "terminal" ? keymap.label(taskTerminalShortcut) : undefined}
                         selected={selected}
                         onPress={() => selectTool(id)}
                         class={toolbarButtonClass}

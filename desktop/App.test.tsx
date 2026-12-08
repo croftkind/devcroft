@@ -2166,7 +2166,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   await app.waitFor("Writable");
 });
 
-test("opens dual-scope TaskTerminal and WorkspaceTerminal backed by TerminalHost", async () => {
+test("toggles the task terminal and switches between task checkout shells", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -2176,14 +2176,68 @@ test("opens dual-scope TaskTerminal and WorkspaceTerminal backed by TerminalHost
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Terminal");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Task terminal tab task #1");
   await app.waitFor("label:Task terminal agent lock badge");
-  expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "task_scoped")).toBe(true);
+  await app.press("label:Task terminal repository");
+  await app.press("label:Terminal repository: web");
+  await app.waitFor("label:Task terminal tab web #2");
+  expect(state.terminals[1].cwd).toBe("/tmp/ws/tasks/task-1/repos/web");
+  expect(app.shows("label:Task terminal agent lock badge")).toBe(false);
+
+  await app.press("label:Task terminal repository");
+  await app.press("label:Terminal repository: api");
+  await app.waitFor("label:Task terminal tab api #3");
+  expect(state.terminals[2].cwd).toBe("/tmp/ws/tasks/task-1/repos/api");
+  await app.waitFor("label:Task terminal agent lock badge");
+
+  await app.press("label:Task terminal repository");
+  await app.press("label:Terminal repository: web");
+  await app.waitUntil(() => !app.shows("label:Task terminal agent lock badge"));
+  expect(state.terminals.length).toBe(3);
+  await app.press("label:Task terminal tab api #3");
+  await app.waitFor("label:Task terminal agent lock badge");
+
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Task terminal panel"));
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Task terminal agent lock badge");
+  expect(state.terminals.length).toBe(3);
 
   await app.press("label:Open terminal");
   await app.waitFor("label:Workspace Terminal");
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
+});
+
+test("Backspace edits the composer and palette while using Neovim navigation", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("label:Message");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("f");
+  await app.waitFor("label:Navigation mode: FLASH");
+  await app.type("label:Message", "Draftx");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Message")).toBe("Draft");
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Task terminal panel");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Task terminal panel"));
+  await app.keyboard.press("mod+k");
+  await app.type("label:Search Command Palette", "Terminalx");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Search Command Palette")).toBe("Terminal");
 });
 
 test("docks a resizable terminal below the selected repository editor and reuses its shell", async () => {
@@ -8631,7 +8685,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   });
 });
 
-test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leader rendering, and Settings shortcut recorder rejecting OS-reserved chords", async () => {
+test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset/leader rendering, and Settings shortcut recorder rejecting OS-reserved chords", async () => {
   // 1. Unit checks: keyEventToKeystroke & shortcut validators (OS-reserved + conflict checks).
   const noMods = { control: false, alt: false, shift: false, platform: false, altGraph: false };
   expect(keyEventToKeystroke({ key: "Shift", modifiers: { ...noMods, shift: true } })).toBeNull();
@@ -8652,7 +8706,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leade
   expect(validateTerminalEscapeKey("alt+escape").valid).toBe(true);
   expect(validateLeaderKey("j").valid).toBe(false);
   expect(validateLeaderKey("v").valid).toBe(false);
-  for (const appChord of ["mod+/", "cmd+/", "mod+k", "mod+shift+p", "ctrl+o", "ctrl+h"]) {
+  for (const appChord of ["mod+/", "cmd+/", "mod+shift+/", "mod+k", "mod+shift+p", "ctrl+o", "ctrl+h"]) {
     expect(validateLeaderKey(appChord).valid).toBe(false);
   }
   expect(validateLeaderKey(",").valid).toBe(true);
@@ -8678,11 +8732,11 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leade
 
   await app.waitFor("Add rate limiting");
 
-  // In Default preset: '?' must NOT open help modal (zero modal interception); Cmd+/ opens it.
+  // In the Default preset, use the modified help chord so plain '?' stays available for typing.
   await app.keyboard.press("shift+/");
   expect(app.shows("label:Keyboard Shortcuts Help")).toBe(false);
 
-  await app.keyboard.press("mod+/");
+  await app.keyboard.press("mod+shift+/");
   await app.waitFor("label:Keyboard Shortcuts Help");
   await app.waitFor("Default Preset");
   expect(app.shows("NEOVIM PANE & LIST MOTIONS")).toBe(false);
@@ -8694,8 +8748,8 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leade
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Keyboard Shortcuts Help"));
 
-  // Open Settings -> Keybindings via Cmd+/ -> Customize…
-  await app.keyboard.press("mod+/");
+  // Open Settings -> Keybindings from the help dialog.
+  await app.keyboard.press("mod+shift+/");
   await app.waitFor("label:Open Keybindings Settings");
   await app.press("label:Open Keybindings Settings");
   await app.waitFor("label:Keybinding preset: Neovim");
@@ -8780,8 +8834,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+/), dynamic preset/leade
   await app.waitUntil(() => !app.shows("label:Keyboard Shortcuts Help"));
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Confirm Cmd+/ still opens Keyboard Shortcuts Help (never shadowed by a rejected Leader).
-  await app.keyboard.press("mod+/");
+  await app.keyboard.press("mod+shift+/");
   await app.waitFor("label:Keyboard Shortcuts Help");
   await app.press("label:Open Keybindings Settings");
   await app.waitFor("label:Record leader key");

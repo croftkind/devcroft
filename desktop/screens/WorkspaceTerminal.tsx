@@ -1,4 +1,4 @@
-import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, untracked, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
 import {
@@ -431,9 +431,8 @@ export function TaskTerminal(props: {
 }) {
   const terminalsByTask = signal<Record<string, TerminalInfoDto[]>>({});
   const activeTabByTask = signal<Record<string, string>>({});
-  const selectedRepoByTask = signal<Record<string, string>>({});
+  const pendingTasks = signal(new Set<string>());
   const status = signal("detached");
-  const loading = signal(false);
   const error = signal("");
   let termRef: GhosttyTerminalRef | undefined;
   let pendingFocus = false;
@@ -469,12 +468,14 @@ export function TaskTerminal(props: {
 
   const taskId = computed(() => props.task?.summary.taskId ?? "");
   const taskKey = computed(() => `${props.workspaceId}:${taskId()}`);
+  const loading = computed(() => pendingTasks().has(taskKey()));
   const tabs = computed(() => terminalsByTask()[taskKey()] ?? []);
   const activeTab = computed(() => {
     const chosen = activeTabByTask()[taskKey()];
     return tabs().find((t) => t.terminalId === chosen) ?? tabs()[0];
   });
-  const selectedRepoName = computed(() => selectedRepoByTask()[taskKey()] ?? "");
+  const activeTerminalId = computed(() => activeTab()?.terminalId);
+  const selectedRepoName = computed(() => activeTab()?.repoName ?? "");
   const activeRepoLock = computed(() => {
     const tab = activeTab();
     const task = props.task;
@@ -485,98 +486,80 @@ export function TaskTerminal(props: {
     return task.repos.find((r) => !!r.writeLockAttemptId);
   });
 
-  const openTaskTab = async (repoName: string) => {
-    const tid = taskId();
-    if (!props.workspaceId || !tid || loading()) return;
-    loading.set(true);
-    error.set("");
-    try {
-      const idx = tabs().length + 1;
-      const label = repoName ? `${repoName} #${idx}` : `task #${idx}`;
-      const created = await TerminalHost.open(
-        "task_scoped",
-        props.workspaceId,
-        tid,
-        repoName,
-        "",
-        100,
-        24,
-        label,
-      );
-      batch(() => {
-        terminalsByTask.update((prev) => ({
-          ...prev,
-          [taskKey()]: [...(prev[taskKey()] ?? []).filter((t) => t.terminalId !== created.terminalId), created],
-        }));
-        activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: created.terminalId }));
-      });
-    } catch (err) {
-      error.set(String(err));
-    } finally {
-      loading.set(false);
-    }
-  };
-
-  const syncTaskTabs = async (wsId: string, tid: string) => {
-    const key = `${wsId}:${tid}`;
-    loading.set(true);
-    error.set("");
-    try {
-      const list = await TerminalHost.list(wsId, tid);
-      const live = list.filter((t) => t.scope === "task_scoped" && t.alive);
-      if (live.length > 0) {
-        batch(() => {
-          terminalsByTask.update((prev) => ({ ...prev, [key]: live }));
-          const existingActive = activeTabByTask()[key];
-          if (!existingActive || !live.some((t) => t.terminalId === existingActive)) {
-            activeTabByTask.update((prev) => ({ ...prev, [key]: live[0].terminalId }));
-          }
-        });
-      } else {
-        const repoName = selectedRepoByTask()[key] ?? "";
-        const created = await TerminalHost.open(
-          "task_scoped",
-          wsId,
-          tid,
-          repoName,
-          "",
-          100,
-          24,
-          repoName ? `${repoName} #1` : "task #1",
-        );
-        batch(() => {
-          terminalsByTask.update((prev) => ({ ...prev, [key]: [created] }));
-          activeTabByTask.update((prev) => ({ ...prev, [key]: created.terminalId }));
-        });
-      }
-    } catch (err) {
-      error.set(String(err));
-    } finally {
-      loading.set(false);
-    }
-  };
-
-  const closeTaskTab = async (terminalId: string) => {
-    try {
-      await TerminalHost.close(terminalId);
-      batch(() => {
-        const next = tabs().filter((t) => t.terminalId !== terminalId);
-        terminalsByTask.update((prev) => ({ ...prev, [taskKey()]: next }));
-        if (activeTabByTask()[taskKey()] === terminalId) {
-          activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: next[0]?.terminalId ?? "" }));
-        }
-      });
-    } catch (err) {
-      error.set(String(err));
-    }
-  };
-
-  effect(() => {
+  const withTaskTabs = async (operation: (wsId: string, tid: string, key: string) => Promise<void>) => {
     const wsId = props.workspaceId;
     const tid = taskId();
-    if (props.open && wsId && tid) {
-      void syncTaskTabs(wsId, tid);
+    const key = taskKey();
+    if (!wsId || !tid || loading()) return;
+    pendingTasks.update((prev) => new Set(prev).add(key));
+    error.set("");
+    try {
+      await operation(wsId, tid, key);
+    } catch (err) {
+      if (taskKey() === key) error.set(String(err));
+    } finally {
+      pendingTasks.update((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
+  };
+
+  const activateTab = (key: string, tab: TerminalInfoDto) => {
+    activeTabByTask.update((prev) => ({ ...prev, [key]: tab.terminalId }));
+  };
+
+  const createTaskTab = (wsId: string, tid: string, repoName: string, index: number) =>
+    TerminalHost.open("task_scoped", wsId, tid, repoName, "", 100, 24, `${repoName || "task"} #${index}`);
+
+  const openTaskTab = (repoName: string) =>
+    withTaskTabs(async (wsId, tid, key) => {
+      const currentTabs = terminalsByTask()[key] ?? [];
+      const labelPrefix = `${repoName || "task"} #`;
+      let index = currentTabs.length + 1;
+      while (currentTabs.some((tab) => tab.label === `${labelPrefix}${index}`)) index++;
+      const created = await createTaskTab(wsId, tid, repoName, index);
+      batch(() => {
+        terminalsByTask.update((prev) => ({ ...prev, [key]: [...(prev[key] ?? []), created] }));
+        activateTab(key, created);
+      });
+    });
+
+  const selectRepo = (repoName: string) => {
+    const current = activeTab();
+    if (current?.alive && current.repoName === repoName) return;
+    const existing = tabs().find((tab) => tab.alive && tab.repoName === repoName);
+    if (existing) {
+      error.set("");
+      activateTab(taskKey(), existing);
+    } else {
+      void openTaskTab(repoName);
+    }
+  };
+
+  const closeTaskTab = (terminalId: string) =>
+    withTaskTabs(async (_wsId, _tid, key) => {
+      await TerminalHost.close(terminalId);
+      terminalsByTask.update((prev) => ({
+        ...prev,
+        [key]: (prev[key] ?? []).filter((tab) => tab.terminalId !== terminalId),
+      }));
+    });
+
+  effect(() => {
+    if (!props.open || !props.workspaceId || !taskId()) return;
+    void untracked(() => withTaskTabs(async (wsId, tid, key) => {
+      const list = await TerminalHost.list(wsId, tid);
+      const live = list.filter((tab) => tab.scope === "task_scoped" && tab.alive);
+      const previous = (terminalsByTask()[key] ?? []).find((tab) => tab.terminalId === activeTabByTask()[key]);
+      const available = live.length ? live : [await createTaskTab(wsId, tid, previous?.repoName ?? "", 1)];
+      const selected = available.find((tab) => tab.terminalId === previous?.terminalId) ?? available[0];
+      batch(() => {
+        terminalsByTask.update((prev) => ({ ...prev, [key]: available }));
+        activateTab(key, selected);
+      });
+    }));
   });
 
   const visible = computed(() => props.open && !!props.task);
@@ -615,7 +598,8 @@ export function TaskTerminal(props: {
                 class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
                 indicatorClass="absolute right-2"
                 indicator={<View>{!selectedRepoName() && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                onSelect={() => selectedRepoByTask.update((prev) => ({ ...prev, [taskKey()]: "" }))}
+                disabled={loading()}
+                onSelect={() => selectRepo("")}
               >
                 <Icon name="folder" size={11} />
                 <Text class="font-mono text-[11px] text-[#dedee6]">Task root (repos/)</Text>
@@ -628,7 +612,8 @@ export function TaskTerminal(props: {
                   class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
                   indicatorClass="absolute right-2"
                   indicator={<View>{selectedRepoName() === repo.repoName && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                  onSelect={() => selectedRepoByTask.update((prev) => ({ ...prev, [taskKey()]: repo.repoName }))}
+                  disabled={loading()}
+                  onSelect={() => selectRepo(repo.repoName)}
                 >
                   <Icon name={repo.writeLockAttemptId ? "lock" : "folder"} size={11} color={repo.writeLockAttemptId ? "#eaa735" : undefined} />
                   <Text class="font-mono text-[11px] text-[#dedee6]">{repo.repoName}</Text>
@@ -644,7 +629,7 @@ export function TaskTerminal(props: {
                     <Button
                       accessibilityLabel={`Task terminal tab ${tab.label || tab.terminalId}`}
                       selected={selected()}
-                      onPress={() => activeTabByTask.update((prev) => ({ ...prev, [taskKey()]: tab.terminalId }))}
+                      onPress={() => activateTab(taskKey(), tab)}
                       class={tabClass}
                     >
                       <Text class={`font-mono text-[11px] ${selected() ? "text-[#f1f1f4]" : "text-[#9595a3]"}`}>
@@ -653,6 +638,7 @@ export function TaskTerminal(props: {
                     </Button>
                     <Button
                       accessibilityLabel={`Close task terminal tab ${tab.label || tab.terminalId}`}
+                      disabled={loading()}
                       onPress={() => void closeTaskTab(tab.terminalId)}
                       class="ml-0.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d]"
                     >
@@ -700,43 +686,58 @@ export function TaskTerminal(props: {
             onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "center"); }}
             onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
           >
-            {() => activeTab() ? (
-              <GhosttyTerminal
-                ref={(node) => {
-                  termRef = node;
-                  if (pendingFocus && node) {
-                    pendingFocus = false;
-                    node.focus();
-                    registerFocusedTerminal(node, "center");
-                  }
-                }}
-                terminalId={activeTab()!.terminalId}
-                fontSize={scaleFont(13)}
-                scrollback={2000}
-                neovimEscape={isNeovimPreset()}
-                onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
-                onTerminalEscape={() => escapeTerminalToNormal()}
-                onStatusChange={({ status: next }) => {
-                  status.set(next);
-                  if (next === "attached" && termRef) {
-                    termRef.focus();
-                    registerFocusedTerminal(termRef, "center");
-                  }
-                }}
-                onExit={() => status.set("exited")}
-              />
-            ) : (
-              <View class="min-h-0 flex-1 items-center justify-center gap-2 p-3">
-                <Text class="text-xs text-[#8a8a98]">No active task terminal tab.</Text>
-                <Button
-                  accessibilityLabel="Open task terminal"
-                  onPress={() => void openTaskTab(selectedRepoName())}
-                  class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
-                >
-                  <Text class="text-[11.5px] text-[#ededf2]">Open Task Shell</Text>
-                </Button>
-              </View>
-            )}
+            {() => {
+              const terminalId = activeTerminalId();
+              const key = taskKey();
+              return terminalId ? (
+                <GhosttyTerminal
+                  ref={(node) => {
+                    if (termRef && termRef !== node) unregisterFocusedTerminal(termRef);
+                    termRef = node;
+                    if (pendingFocus && node) {
+                      pendingFocus = false;
+                      node.focus();
+                      registerFocusedTerminal(node, "center");
+                    }
+                  }}
+                  terminalId={terminalId}
+                  fontSize={scaleFont(13)}
+                  scrollback={2000}
+                  neovimEscape={isNeovimPreset()}
+                  onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
+                  onTerminalEscape={() => escapeTerminalToNormal()}
+                  onStatusChange={({ status: next }) => {
+                    if (activeTerminalId() !== terminalId) return;
+                    status.set(next);
+                    if (next === "attached" && termRef) {
+                      termRef.focus();
+                      registerFocusedTerminal(termRef, "center");
+                    }
+                  }}
+                  onExit={() => {
+                    terminalsByTask.update((prev) => ({
+                      ...prev,
+                      [key]: (prev[key] ?? []).map((item) =>
+                        item.terminalId === terminalId ? { ...item, alive: false } : item,
+                      ),
+                    }));
+                    if (activeTerminalId() === terminalId) status.set("exited");
+                  }}
+                />
+              ) : (
+                <View class="min-h-0 flex-1 items-center justify-center gap-2 p-3">
+                  <Text class="text-xs text-[#8a8a98]">No active task terminal tab.</Text>
+                  <Button
+                    accessibilityLabel="Open task terminal"
+                    disabled={loading()}
+                    onPress={() => void openTaskTab(selectedRepoName())}
+                    class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
+                  >
+                    <Text class="text-[11.5px] text-[#ededf2]">Open Task Shell</Text>
+                  </Button>
+                </View>
+              );
+            }}
           </View>
         </TerminalPaneContainer>
       )}

@@ -7,7 +7,8 @@ import {
   type TextViewProps,
   type TextViewStyles,
 } from "nsh/base";
-import { registerFocusedInput, unregisterFocusedInput } from "./navigation/navigationStore";
+import { navigationMode, registerFocusedInput, unregisterFocusedInput } from "./navigation/navigationStore";
+import { cancelHintSession } from "./navigation/hintRegistry";
 
 const STORAGE_KEY = "devcroft.ui.fontScale";
 export const DEFAULT_BASE_FONT_SIZE = 14;
@@ -144,7 +145,7 @@ const TAILWIND_FONT_SIZES: Record<string, number> = {
   "text-3xl": 30,
 };
 
-function parseClassMetrics(className?: string): { fontSize?: number; lineHeight?: number } {
+function parseClassMetrics(className?: string | null): { fontSize?: number; lineHeight?: number } {
   if (!className) return {};
   let fontSize: number | undefined;
   let lineHeight: number | undefined;
@@ -244,6 +245,7 @@ export function Input(props: InputProps) {
         if (typeof local.ref === "function") local.ref(el);
       }}
       onFocus={() => {
+        if (navigationMode() === "hint") cancelHintSession();
         if (node) registerFocusedInput(node);
         local.onFocus?.();
       }}

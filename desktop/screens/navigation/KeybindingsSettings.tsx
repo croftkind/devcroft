@@ -9,12 +9,14 @@ import {
   formatLeaderBadge,
   formatShortcutHint,
   keyEventToKeystroke,
+  keybindingsHelpShortcut,
   leaderKey,
   navigationPreset,
   setLeaderKey,
   setNavigationPreset,
   setRecordingShortcut,
   setTerminalEscapeKey,
+  taskTerminalShortcut,
   terminalEscapeKey,
   type KeybindingPreset,
 } from "./navigationStore";
@@ -34,7 +36,7 @@ const PRESET_CARDS: {
     title: "Default",
     tagline: "Non-modal desktop shortcuts",
     description:
-      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Help) with zero modal chrome.",
+      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Task Terminal) with zero modal chrome.",
   },
   {
     id: "neovim",
@@ -52,11 +54,11 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
     return [
       { action: "Command Palette", binding: `${leaderBadge}${leaderBadge} · ${keymap.label("mod+k")}` },
       { action: "Command Mode (>)", binding: `: · ${leaderBadge}:` },
-      { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label("mod+/")}` },
+      { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Search", binding: `${leaderBadge}ff · ${leaderBadge}/` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Go to Surface", binding: `${leaderBadge}g → t/r/a/p/w/g/o/,` },
-      { action: "Task Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t` },
+      { action: "Task Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(taskTerminalShortcut)}` },
       { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}wi · ${leaderBadge}wz` },
       { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
@@ -65,11 +67,11 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
   return [
     { action: "Command Palette", binding: keymap.label("mod+k") },
     { action: "Command Mode (>)", binding: keymap.label("mod+shift+p") },
-    { action: "Keyboard Shortcuts Help", binding: keymap.label("mod+/") },
+    { action: "Keyboard Shortcuts Help", binding: keymap.label(keybindingsHelpShortcut) },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Task / Workspace Terminal", binding: `${keymap.label("mod+`")} · ${keymap.label("mod+shift+`")}` },
+    { action: "Task / Workspace Terminal", binding: `${keymap.label(taskTerminalShortcut)} · ${keymap.label("mod+shift+`")}` },
     { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
     { action: "New Task / Chat", binding: `${keymap.label("mod+n")} · ${keymap.label("mod+shift+n")}` },
   ];
@@ -484,7 +486,7 @@ export function KeybindingsSettings() {
             Active Preset Reference ({navigationPreset() === "neovim" ? "Neovim" : "Default"})
           </Text>
           <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-            Core navigation shortcuts currently active across workspaces. Press {navigationPreset() === "neovim" ? `? or ${keymap.label("mod+/")}` : keymap.label("mod+/")} anywhere for the full searchable cheat sheet.
+            Press {navigationPreset() === "neovim" ? `? or ${keymap.label(keybindingsHelpShortcut)}` : keymap.label(keybindingsHelpShortcut)} for the full searchable cheat sheet.
           </Text>
         </View>
 

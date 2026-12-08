@@ -16,6 +16,7 @@ import {
   getFocusedTerminalRef,
   getFocusedVimEditor,
   isRecordingShortcut,
+  keybindingsHelpShortcut,
   leaderKey,
   navigationMode,
   navigationPreset,
@@ -23,6 +24,7 @@ import {
   setNavigationMode,
   setPendingKeys,
   setTerminalEscapePending,
+  taskTerminalShortcut,
   terminalEscapeKey,
   terminalEscapePending,
   updateLeaderMode,
@@ -314,7 +316,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           if (dialog && dialog !== "switcher") return;
           registry.run("palette.commands");
         },
-        "mod+/": () => {
+        [taskTerminalShortcut]: () => runIfUnblocked("task.terminal"),
+        [keybindingsHelpShortcut]: () => {
           if (isModalOpen()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "keybindingsHelp") {
@@ -815,7 +818,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         }
       };
       for (const chord of TERMINAL_FALLBACK_KEYS) {
-        if (chord === escapeChord) continue;
+        if (chord === escapeChord || chord === taskTerminalShortcut) continue;
         try {
           unbinds.push(
             keymap.bind(chord, flushPending, {
@@ -834,7 +837,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     };
   });
 
-  // 4. Neovim LEADER / Prefix mode bindings ({ when: "always", overFocused: true })
+  // 4. Neovim LEADER / Prefix mode bindings, including while a Vim editor owns focus.
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
@@ -925,10 +928,10 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       };
     }
 
-    return keymap.bind(bindings, { when: "always", overFocused: true });
+    return keymap.bind(bindings, { when: getFocusedVimEditor() ? "always" : "notEditing", overFocused: true });
   });
 
-  // 5. Neovim FLASH spatial hints mode ({ when: "always", overFocused: true })
+  // 5. Neovim FLASH spatial hints mode outside text editing.
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
@@ -950,7 +953,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       bindings[`shift+${ch}`] = () => { handleHintKey(ch); };
     }
 
-    return keymap.bind(bindings, { when: "always", overFocused: true });
+    return keymap.bind(bindings, { when: "notEditing", overFocused: true });
   });
 
   return () => {

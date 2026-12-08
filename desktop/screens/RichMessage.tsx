@@ -21,20 +21,20 @@ const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$/
 const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
 
 export const messageMarkdownClasses = {
-  root: "gap-2",
-  paragraph: "m-0 text-[14px] leading-[22px] text-[#d8d8e0]",
+  root: "gap-2 text-[16px]",
+  paragraph: "m-0 text-[16px] leading-[25px] text-[#d8d8e0]",
   orderedList: "gap-1.5",
-  listMarker: "text-[13px] text-[#a4a4b2]",
-  code: "font-mono text-[12px] text-[#d6d6e0] rounded border border-[#2d2d36] bg-[#1a1a20]",
+  listMarker: "text-[15px] text-[#a4a4b2]",
+  code: "font-mono text-[14px] text-[#d6d6e0] rounded border border-[#2d2d36] bg-[#1a1a20]",
   blockquote: "border-l-2 border-[#363640] pl-3",
 };
 
 export const userMessageMarkdownClasses = {
-  root: "gap-1.5",
-  paragraph: "m-0 text-[14px] leading-[21px] text-[#eef3ff]",
+  root: "gap-1.5 text-[16px]",
+  paragraph: "m-0 text-[16px] leading-[25px] text-[#eef3ff]",
   orderedList: "gap-1",
-  listMarker: "text-[13px] text-[#c7dafc]",
-  code: "font-mono text-[12px] text-[#e2ecff] rounded border border-[#3d63a6] bg-[#1b3461]",
+  listMarker: "text-[15px] text-[#c7dafc]",
+  code: "font-mono text-[14px] text-[#e2ecff] rounded border border-[#3d63a6] bg-[#1b3461]",
   blockquote: "border-l-2 border-[#4d74ba] pl-3",
 };
 
@@ -340,7 +340,7 @@ export function RichMessage(props: {
         </View>
         <Scroll horizontal scrollbar={false} class="px-3 py-2">
           <View selectable>
-            <Text class="font-mono text-[12px] leading-[18px] text-[#d8dce8]">
+            <Text class="font-mono text-[14px] leading-[21px] text-[#d8dce8]">
               {block.code}
             </Text>
           </View>
@@ -352,7 +352,7 @@ export function RichMessage(props: {
   return (
     <TextView
       selectable
-      class={props.class ?? (props.variant === "user" ? "text-[14px] text-[#eef3ff]" : "text-[14px] text-[#d8d8e0]")}
+      class={props.class ?? (props.variant === "user" ? "text-[#eef3ff]" : "text-[#d8d8e0]")}
       classes={props.variant === "user" ? userMessageMarkdownClasses : messageMarkdownClasses}
       document={parsedDoc()}
       options={{ html: false, math: false, streaming: props.streaming }}

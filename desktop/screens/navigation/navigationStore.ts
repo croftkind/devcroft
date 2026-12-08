@@ -3,6 +3,9 @@ import type { GhosttyTerminalRef } from "devcroft-next/native";
 
 export type KeybindingPreset = "default" | "neovim";
 
+export const taskTerminalShortcut = "mod+/";
+export const keybindingsHelpShortcut = "mod+shift+/";
+
 export type NavigationMode =
   | "normal"
   | "insert"
@@ -145,7 +148,8 @@ const CONFLICTING_LEADER_KEYS = new Set([
 const ACTIVE_APP_SHORTCUTS = new Set([
   "mod+k",
   "mod+shift+p",
-  "mod+/",
+  taskTerminalShortcut,
+  keybindingsHelpShortcut,
   "mod+p",
   "mod+shift+f",
   "mod+f",
@@ -622,17 +626,7 @@ export function registerFocusedInput(ref: InputRef): void {
   clearActiveDiffVisual();
   focusedInputRef = ref;
   focusedVimEditor = null;
-  if (_preset() === "neovim" && (_mode() === "normal" || _mode() === "leader" || _mode() === "editor_normal")) {
-    clearWhichKeyTimer();
-    batch(() => {
-      _mode.set("insert");
-      _pendingKeys.set("");
-      _count.set("");
-      _whichKeyVisible.set(false);
-      _whichKeyPrefix.set("");
-      _whichKeyItems.set([]);
-    });
-  }
+  if (_preset() === "neovim") setNavigationMode("insert");
 }
 
 export function unregisterFocusedInput(ref: InputRef): void {

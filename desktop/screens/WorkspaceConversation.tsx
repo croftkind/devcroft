@@ -240,7 +240,7 @@ function TaskDescription(props: {
             markdown={props.description || "No description provided."}
             options={{ html: false, math: false }}
             selectable
-            class="text-[13px] text-[#d5d5dd]"
+            class="text-[#d5d5dd]"
             classes={messageMarkdownClasses}
           />
         </Scroll>
@@ -856,7 +856,7 @@ function TimelineEntry(props: {
             workspaceId={props.workspaceId}
             onOpenWiki={props.onOpenWiki}
             onOpenArtifact={props.onOpenArtifactRevision}
-            class="text-[12.5px] text-[#a6a6b4]"
+            class="text-[#a6a6b4]"
           />
         </If>
       </View>
@@ -2216,7 +2216,7 @@ export function WorkspaceConversation(props: {
           )}
           <Input
             ref={(node) => { input = node; }}
-            class="h-10 text-[13.5px] text-[#ededf1] placeholder:text-[#6f6f7d]"
+            class="h-11 text-[16px] leading-[23px] text-[#ededf1] placeholder:text-[#6f6f7d]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}
