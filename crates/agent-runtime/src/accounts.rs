@@ -62,12 +62,15 @@ impl ProviderDriver {
             "ANTHROPIC_IDENTITY_TOKEN_FILE",
             "CLAUDE_CONFIG_DIR",
             "ANTHROPIC_CONFIG_DIR",
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR",
         ];
         const ANTIGRAVITY_UNSET: &[&str] = &[
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
             "GOOGLE_APPLICATION_CREDENTIALS",
             "ANTIGRAVITY_API_KEY",
+            "GEMINI_HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
         ];
         match self {
             Self::Codex => CODEX_UNSET,
@@ -82,7 +85,8 @@ impl ProviderDriver {
         match self {
             Self::Codex => vec![("CODEX_HOME".to_owned(), home_str)],
             Self::Claude => vec![
-                ("CLAUDE_CONFIG_DIR".to_owned(), home_str),
+                ("CLAUDE_CONFIG_DIR".to_owned(), home_str.clone()),
+                ("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_owned(), home_str),
                 (
                     "ANTHROPIC_CONFIG_DIR".to_owned(),
                     profile_home
@@ -91,7 +95,14 @@ impl ProviderDriver {
                         .into_owned(),
                 ),
             ],
-            Self::Antigravity => vec![("HOME".to_owned(), home_str)],
+            Self::Antigravity => vec![
+                ("HOME".to_owned(), home_str),
+                // Antigravity's default Keychain item is shared across profile homes.
+                (
+                    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+                    "1".to_owned(),
+                ),
+            ],
             Self::Scripted => Vec::new(),
         }
     }
@@ -275,12 +286,16 @@ impl ScrubbedEnv {
                 unset.remove(&k);
                 set.insert(k, v);
             }
+            if account.provider == ProviderDriver::Antigravity {
+                // Let Antigravity resolve .gemini from the isolated HOME.
+                set.remove("GEMINI_HOME");
+                unset.insert("GEMINI_HOME".to_owned());
+            }
         }
 
         if let Some(home) = &account.managed_home {
             // Preserve the user's real OpenPGP keyring and local developer toolchains before
-            // overriding HOME and XDG_* to managed_home so GPG signing, mise shims, and cargo/
-            // rustup continue to work inside agent turns.
+            // isolating home directories so GPG signing, mise shims, and cargo/rustup keep working.
             if !set.contains_key("GNUPGHOME")
                 && let Some(gnupg_home) = real_user_gnupg_home()
             {
@@ -290,16 +305,31 @@ impl ScrubbedEnv {
                     gnupg_home.to_string_lossy().into_owned(),
                 );
             }
-            if let Some(real_home) = real_user_home() {
-                preserve_real_tool_dirs(&real_home, &mut unset, &mut set);
+            let real_home = real_user_home();
+            if let Some(real_home) = &real_home {
+                preserve_real_tool_dirs(real_home, &mut unset, &mut set);
             }
-            let home = home.to_string_lossy();
+            #[cfg(target_os = "macos")]
+            let login_home = if account.provider == ProviderDriver::Claude {
+                // Claude keys credentials by its config directory, but the macOS
+                // Keychain helper needs the login home even if Devcroft was
+                // itself launched from another managed provider home.
+                set.remove("CFFIXED_USER_HOME");
+                unset.insert("CFFIXED_USER_HOME".to_owned());
+                macos_login_home().or(real_home)
+            } else {
+                None
+            };
+            #[cfg(not(target_os = "macos"))]
+            let login_home: Option<PathBuf> = None;
+            let process_home = login_home.as_deref().unwrap_or(home);
+            let managed = home.to_string_lossy();
             for (key, value) in [
-                ("HOME", home.to_string()),
-                ("XDG_CONFIG_HOME", format!("{home}/.config")),
-                ("XDG_CACHE_HOME", format!("{home}/.cache")),
-                ("XDG_DATA_HOME", format!("{home}/.local/share")),
-                ("XDG_STATE_HOME", format!("{home}/.local/state")),
+                ("HOME", process_home.to_string_lossy().into_owned()),
+                ("XDG_CONFIG_HOME", format!("{managed}/.config")),
+                ("XDG_CACHE_HOME", format!("{managed}/.cache")),
+                ("XDG_DATA_HOME", format!("{managed}/.local/share")),
+                ("XDG_STATE_HOME", format!("{managed}/.local/state")),
             ] {
                 unset.remove(key);
                 set.insert(key.to_owned(), value);
@@ -442,6 +472,30 @@ fn real_user_home() -> Option<PathBuf> {
         .or_else(std::env::home_dir)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_login_home() -> Option<PathBuf> {
+    use std::{ffi::CStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
+
+    let mut entry = MaybeUninit::<libc::passwd>::uninit();
+    let mut result = ptr::null_mut();
+    let mut buffer = [0; 16 * 1024];
+    // On success, pw_dir points to a NUL-terminated string in buffer.
+    unsafe {
+        let status = libc::getpwuid_r(
+            libc::geteuid(),
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        );
+        if status != 0 || result.is_null() || (*result).pw_dir.is_null() {
+            return None;
+        }
+        let path = std::ffi::OsStr::from_bytes(CStr::from_ptr((*result).pw_dir).to_bytes());
+        Path::new(path).is_absolute().then(|| PathBuf::from(path))
+    }
+}
+
 fn real_user_gnupg_home() -> Option<PathBuf> {
     std::env::var_os("GNUPGHOME")
         .filter(|v| !v.is_empty())
@@ -548,6 +602,69 @@ mod tests {
             !gnupg_home.starts_with("/tmp/managed-home"),
             "GNUPGHOME must point to real user keyring, not managed_home: {gnupg_home}"
         );
+    }
+
+    #[test]
+    fn claude_credentials_follow_the_profile_config_directory() {
+        let extra_env = BTreeMap::from([
+            ("HOME".to_owned(), "/tmp/unrelated-home".to_owned()),
+            (
+                "CFFIXED_USER_HOME".to_owned(),
+                "/tmp/unrelated-home".to_owned(),
+            ),
+            ("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_owned(), String::new()),
+        ]);
+
+        for profile in ["work", "personal"] {
+            let home = PathBuf::from(format!("/tmp/{profile}/claude"));
+            let config = home.join(".claude");
+            let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Claude);
+            account.managed_home = Some(home.clone());
+            account.home_dir = Some(config.clone());
+
+            let env = ScrubbedEnv::build(&account, None, &extra_env);
+            assert_eq!(env.set["CLAUDE_CONFIG_DIR"], config.to_str().unwrap());
+            assert_eq!(
+                env.set["CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+                env.set["CLAUDE_CONFIG_DIR"]
+            );
+            assert_eq!(
+                env.set["XDG_CONFIG_HOME"],
+                home.join(".config").to_str().unwrap()
+            );
+            #[cfg(target_os = "macos")]
+            let expected_home = {
+                assert!(env.unset.contains("CFFIXED_USER_HOME"));
+                assert!(!env.set.contains_key("CFFIXED_USER_HOME"));
+                macos_login_home().or_else(real_user_home).unwrap_or(home)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let expected_home = home;
+            assert_eq!(env.set["HOME"], expected_home.to_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn antigravity_forces_file_credentials_under_the_profile_home() {
+        let extra_env = BTreeMap::from([
+            ("GEMINI_HOME".to_owned(), "/tmp/shared-gemini".to_owned()),
+            (
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+                "0".to_owned(),
+            ),
+        ]);
+        for profile in ["work", "personal"] {
+            let home = PathBuf::from(format!("/tmp/{profile}/antigravity"));
+            let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Antigravity);
+            account.managed_home = Some(home.clone());
+            account.home_dir = Some(home.clone());
+
+            let env = ScrubbedEnv::build(&account, None, &extra_env);
+            assert_eq!(env.set["HOME"], home.to_str().unwrap());
+            assert_eq!(env.set["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1");
+            assert!(env.unset.contains("GEMINI_HOME"));
+            assert!(!env.set.contains_key("GEMINI_HOME"));
+        }
     }
 
     #[test]

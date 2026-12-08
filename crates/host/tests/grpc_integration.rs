@@ -48,6 +48,10 @@ async fn provider_sign_in_and_model_discovery_use_the_same_managed_home() {
     fs::write(
         &codex,
         r#"#!/bin/sh
+case " $* " in
+    *' -c cli_auth_credentials_store="file" '*) ;;
+    *) exit 6 ;;
+esac
 if [ "$3" = login ]; then
     [ "$HOME/.codex" = "$CODEX_HOME" ] || exit 1
     [ "$PWD" = "$HOME" ] || exit 2
