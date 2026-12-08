@@ -5171,6 +5171,63 @@ test("switches workspaces on a single click and does not leave a stray empty Cre
   expect(app.shows("label:Task Name")).toBe(false);
 });
 
+test("switching model in CreateTaskDialog preserves title and initial prompt", async () => {
+  resetModelCatalogCache();
+  const state = createFixtureState();
+  const native = buildNativeMocks(state);
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...native,
+        "ContentHost.listArtifacts": async () => [],
+        "ContentHost.listPullRequests": async () => [],
+        "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
+        "ContentHost.syncPullRequests": async () => [],
+        "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
+        "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
+        "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
+        "ContentHost.listPrWatchRules": async () => [],
+        "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
+        "ContentHost.deletePrWatchRule": async () => false,
+        "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
+        "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
+        "ContentHost.listPullRequestComments": async () => [],
+        "ContentHost.listPrDraftComments": async () => [],
+        "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
+        "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
+        "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
+        "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Task");
+  await app.waitFor("label:Task Name");
+
+  await app.type("label:Task Name", "Preserve draft on model switch");
+  await app.type("label:Task Description", "Keep this initial prompt intact.");
+
+  // Opening the model selector triggers lazy model catalog loads (e.g. scripted),
+  // which must not remount CreateTaskDialog or discard form inputs.
+  await app.press("label:Select model");
+  await app.waitFor("label:GPT-6.2-Astra");
+  await app.press("label:GPT-6.2-Astra");
+
+  await app.press("label:Create Task");
+  await app.waitFor("Preserve draft on model switch");
+
+  const createCall = state.calls.find((call) => call.name === "WorkspaceHost.createTask");
+  expect(createCall).toBeTruthy();
+  expect(createCall?.args[2]).toBe("Preserve draft on model switch");
+  expect(createCall?.args[7]).toBe("Keep this initial prompt intact.");
+});
+
 test("configures profile agent roles and routing rules in Settings and applies role presets in CreateChildThreadDialog", async () => {
   const state = createFixtureState();
   state.profiles[0].providerInstances[0].roleBindings = [
