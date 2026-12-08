@@ -609,16 +609,8 @@ export const approvalPolicyOptions: { value: ApprovalPolicyId; title: string; sh
 ];
 
 export function approvalPolicyOptionsForProvider(
-  provider?: string,
+  _provider?: string,
 ): { value: ApprovalPolicyId; title: string; shortLabel: string }[] {
-  const normalized = (provider ?? "").trim().toLowerCase();
-  if (normalized === "antigravity") {
-    return [
-      { value: "on-request", title: "On request", shortLabel: "On request" },
-      { value: "untrusted", title: "Untrusted only", shortLabel: "Untrusted" },
-      { value: "never", title: "Never (auto-deny)", shortLabel: "Deny" },
-    ];
-  }
   return approvalPolicyOptions;
 }
 

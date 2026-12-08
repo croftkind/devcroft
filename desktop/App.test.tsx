@@ -9062,3 +9062,54 @@ test("Global UI font size uses crisp integer presets and updates settings readou
   await app.press("label:Reset font size");
   await app.waitUntil(() => app.shows("14px"));
 });
+
+test("Antigravity composer and settings expose Auto-approve instead of Auto-deny", async () => {
+  const { approvalPolicyOptionsForProvider } = await import("./screens/workspaceModels");
+  const agyOptions = approvalPolicyOptionsForProvider("antigravity");
+  expect(agyOptions.find((o) => o.value === "never")).toEqual({
+    value: "never",
+    title: "Never (auto-approve)",
+    shortLabel: "Auto",
+  });
+
+  const state = createFixtureState();
+  state.profiles[0].providerInstances[0] = {
+    ...state.profiles[0].providerInstances[0],
+    providerInstanceId: "pi-antigravity-1",
+    provider: "antigravity",
+    displayName: "Antigravity Personal",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "medium",
+    configJson: JSON.stringify({ approval_policy: "on-request", network_access: true }),
+  };
+  state.workspaces[0].routingDefaultsJson = JSON.stringify({
+    defaultProviderInstanceId: "pi-antigravity-1",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "Medium",
+  });
+  const mocks = buildNativeMocks(state);
+  const app = await open("./App.tsx", {
+    width: 1180,
+    height: 780,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Turn approval policy");
+  await app.press("label:Turn approval policy");
+  await app.waitFor("label:Auto-approve");
+  expect(app.shows("Auto-deny")).toBe(false);
+  await app.press("label:Auto-approve");
+
+  await app.type("label:Message", "Run checks without prompting");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.enqueueWork"));
+  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork")!;
+  const optionsObj = JSON.parse(enqueueCall.args[7] as string);
+  expect(optionsObj).toMatchObject({
+    approval_policy: "never",
+    network_access: true,
+  });
+});

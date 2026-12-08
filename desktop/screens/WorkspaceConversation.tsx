@@ -1236,7 +1236,6 @@ export function WorkspaceConversation(props: {
     isGeneralChat() ? "Host" : isWorkspaceChat() ? "Read-only" : "Worktree",
   );
   const activeApprovalOptions = computed(() => {
-    const isAgy = (composerProvider()?.provider ?? "").trim().toLowerCase() === "antigravity";
     const hostMode = isGeneralChat();
     return approvalPolicyOptionsForProvider(composerProvider()?.provider).map((opt) => {
       if (opt.value === "on-request") {
@@ -1261,14 +1260,12 @@ export function WorkspaceConversation(props: {
       }
       return {
         value: opt.value,
-        label: isAgy ? "Auto-deny" : "Auto-approve",
-        icon: (isAgy ? "alert" : "spark") as IconName,
-        iconColor: isAgy ? "#e56b73" : "#eab854",
-        description: isAgy
-          ? "Auto-deny tool requests without prompting"
-          : hostMode
-            ? "Auto-approve edits & commands on host"
-            : "Auto-approve edits & commands in worktree",
+        label: "Auto-approve",
+        icon: "spark" as IconName,
+        iconColor: "#eab854",
+        description: hostMode
+          ? "Auto-approve edits & commands on host"
+          : "Auto-approve edits & commands in worktree",
       };
     });
   });

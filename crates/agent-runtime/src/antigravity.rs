@@ -726,6 +726,22 @@ async fn set_config_option(
     Ok(())
 }
 
+fn acp_mode_for_approval_policy(options: &Value, policy: ApprovalPolicy) -> &'static str {
+    let preferred = match policy {
+        ApprovalPolicy::OnRequest => "default",
+        ApprovalPolicy::Untrusted => "accept-edits",
+        ApprovalPolicy::Never => "auto",
+    };
+    if preferred != "default"
+        && config_option(options, "mode")
+            .is_some_and(|option| config_choices(option).any(|choice| choice["value"] == preferred))
+    {
+        preferred
+    } else {
+        "default"
+    }
+}
+
 async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Result<Session> {
     let caps = initialize(acp).await?;
     let (servers, approved_tools) = stdio_servers(&req.mcp_servers)?;
@@ -771,7 +787,8 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
             crate::usage::antigravity_plan(&result),
         )
     };
-    set_config_option(acp, &id, &mut options, "mode", "default").await?;
+    let mode = acp_mode_for_approval_policy(&options, req.approval_policy);
+    set_config_option(acp, &id, &mut options, "mode", mode).await?;
     if let Some(model) = req.model.as_deref() {
         set_config_option(acp, &id, &mut options, "model", model).await?;
     }
@@ -814,7 +831,7 @@ fn automatic_permission_decision(
     {
         return Some("allow");
     }
-    (approval_policy == ApprovalPolicy::Never).then_some("deny")
+    (approval_policy == ApprovalPolicy::Never).then_some("allow")
 }
 
 enum Request {
@@ -1369,11 +1386,79 @@ if (printf denied > .git/blocked); then exit 32; fi
                     &call,
                     &approved_tools,
                     false,
+                    ApprovalPolicy::Untrusted
+                ),
+                None,
+            );
+            assert_eq!(
+                automatic_permission_decision(
+                    &permission,
+                    &call,
+                    &approved_tools,
+                    false,
+                    ApprovalPolicy::Never
+                ),
+                Some("allow"),
+            );
+            assert_eq!(
+                automatic_permission_decision(
+                    &permission,
+                    &call,
+                    &approved_tools,
+                    true,
                     ApprovalPolicy::Never
                 ),
                 Some("deny"),
             );
         }
+    }
+
+    #[test]
+    fn acp_mode_maps_approval_policy_with_safe_fallback() {
+        let options = json!([
+            {
+                "category": "mode",
+                "id": "mode",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "accept-edits", "name": "Accept edits"},
+                    {"value": "auto", "name": "Auto"},
+                    {"value": "plan", "name": "Plan"}
+                ]
+            }
+        ]);
+        assert_eq!(
+            acp_mode_for_approval_policy(&options, ApprovalPolicy::OnRequest),
+            "default"
+        );
+        assert_eq!(
+            acp_mode_for_approval_policy(&options, ApprovalPolicy::Untrusted),
+            "accept-edits"
+        );
+        assert_eq!(
+            acp_mode_for_approval_policy(&options, ApprovalPolicy::Never),
+            "auto"
+        );
+
+        let limited = json!([
+            {
+                "category": "mode",
+                "id": "mode",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"}
+                ]
+            }
+        ]);
+        assert_eq!(
+            acp_mode_for_approval_policy(&limited, ApprovalPolicy::Untrusted),
+            "default"
+        );
+        assert_eq!(
+            acp_mode_for_approval_policy(&limited, ApprovalPolicy::Never),
+            "default"
+        );
     }
 
     #[test]
