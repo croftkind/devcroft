@@ -3742,8 +3742,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         actionBusy={actionBusy()}
         actionError={actionError()}
         taskRepos={props.task?.repos}
-        taskDescription={mainTask()?.description}
-        onSaveTaskDescription={editableTask() ? (value) => saveTaskDescription(props.workspaceId, editableTask()!.summary.taskId, value) : undefined}
+        taskDescription={props.snapshot.workRequests.length === 0 ? mainTask()?.description : undefined}
+        onSaveTaskDescription={editableTask() && props.snapshot.workRequests.length === 0
+          ? (value) => saveTaskDescription(props.workspaceId, editableTask()!.summary.taskId, value)
+          : undefined}
         onStartTask={editableTask() && editableTask()?.summary.userState !== "done" && props.snapshot.workRequests.length === 0
           ? () => void startTask(props.workspaceId, editableTask()!.summary.taskId, props.snapshot)
           : undefined}
@@ -4812,57 +4814,46 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       </Text>
                     )}
                     {isTaskSelected() && currentTask && (
-                      <>
-                        <Menu
-                          offset={3}
-                          popupClass={actionMenuClass}
-                          trigger={
-                            <View role="button" accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#2a2a33] bg-[#141418] px-2 hover:bg-[#1c1c22]">
-                              <StatusDot color={taskStatusColors[taskStateToLabel(currentTask.summary.userState)]} />
-                              {windowSize().width >= 675 && (
-                                <Text class="text-[10.5px] font-medium text-[#d2d2dc]">{taskStateToLabel(currentTask.summary.userState)}</Text>
-                              )}
-                              <Icon name="chevron" size={10} />
-                            </View>
-                          }
-                        >
-                          <Text class="px-2 py-1 text-[10px] font-medium uppercase text-[#8e8e9c]">Status</Text>
-                          {(["To Do", "In Progress", "Done"] as const).map((status) => {
-                            const selected = status === taskStateToLabel(currentTask.summary.userState);
-                            return (
-                              <MenuItem
-                                accessibilityLabel={status}
-                                checked={selected}
-                                role="menuitemradio"
-                                class={`${actionMenuItemClass} ${selected ? "bg-[#1d1d23]" : ""}`}
-                                onSelect={() => void updateTaskStatus(status)}
-                              >
-                                <StatusDot color={taskStatusColors[status]} />
-                                <Text class={`flex-1 text-[12px] ${selected ? "text-[#f1f1f5]" : "text-[#aaaab8]"}`}>{status}</Text>
-                                {selected && <Icon name="check" size={12} color="#69c7a0" />}
-                              </MenuItem>
-                            );
-                          })}
-                          <View class="my-1 h-px bg-[#2a2a31]" />
-                          <MenuItem accessibilityLabel="Archive Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "archive")}>
-                            <Icon name="archive" size={13} color="#a2a2af" />
-                            <Text class="text-[12px] text-[#aaaab8]">Archive Task…</Text>
-                          </MenuItem>
-                          <MenuItem accessibilityLabel="Delete Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "delete")}>
-                            <Icon name="trash" size={13} color="#ef536b" />
-                            <Text class="text-[12px] text-[#ef536b]">Delete Task…</Text>
-                          </MenuItem>
-                        </Menu>
-                        {windowSize().width >= 900 && currentTask.repos.filter((repo) => !!repo.writeLockAttemptId).map((repo) => (
-                          <View
-                            accessibilityLabel={`Active repo write lock: ${repo.repoName}`}
-                            class="h-5 shrink-0 flex-row items-center gap-1 rounded-full border border-[#5e461d] bg-[#241b0d] px-2"
-                          >
-                            <Icon name="lock" size={9} color="#eba736" />
-                            <Text class="font-mono text-[10px] text-[#f3ca78]">{repo.repoName}</Text>
+                      <Menu
+                        offset={3}
+                        popupClass={actionMenuClass}
+                        trigger={
+                          <View role="button" accessibilityLabel="Task status" class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#2a2a33] bg-[#141418] px-2 hover:bg-[#1c1c22]">
+                            <StatusDot color={taskStatusColors[taskStateToLabel(currentTask.summary.userState)]} />
+                            {windowSize().width >= 675 && (
+                              <Text class="text-[10.5px] font-medium text-[#d2d2dc]">{taskStateToLabel(currentTask.summary.userState)}</Text>
+                            )}
+                            <Icon name="chevron" size={10} />
                           </View>
-                        ))}
-                      </>
+                        }
+                      >
+                        <Text class="px-2 py-1 text-[10px] font-medium uppercase text-[#8e8e9c]">Status</Text>
+                        {(["To Do", "In Progress", "Done"] as const).map((status) => {
+                          const selected = status === taskStateToLabel(currentTask.summary.userState);
+                          return (
+                            <MenuItem
+                              accessibilityLabel={status}
+                              checked={selected}
+                              role="menuitemradio"
+                              class={`${actionMenuItemClass} ${selected ? "bg-[#1d1d23]" : ""}`}
+                              onSelect={() => void updateTaskStatus(status)}
+                            >
+                              <StatusDot color={taskStatusColors[status]} />
+                              <Text class={`flex-1 text-[12px] ${selected ? "text-[#f1f1f5]" : "text-[#aaaab8]"}`}>{status}</Text>
+                              {selected && <Icon name="check" size={12} color="#69c7a0" />}
+                            </MenuItem>
+                          );
+                        })}
+                        <View class="my-1 h-px bg-[#2a2a31]" />
+                        <MenuItem accessibilityLabel="Archive Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "archive")}>
+                          <Icon name="archive" size={13} color="#a2a2af" />
+                          <Text class="text-[12px] text-[#aaaab8]">Archive Task…</Text>
+                        </MenuItem>
+                        <MenuItem accessibilityLabel="Delete Task…" class={actionMenuItemClass} onSelect={() => openTaskCleanup(currentTask.summary, "delete")}>
+                          <Icon name="trash" size={13} color="#ef536b" />
+                          <Text class="text-[12px] text-[#ef536b]">Delete Task…</Text>
+                        </MenuItem>
+                      </Menu>
                     )}
                   </View>
                 );

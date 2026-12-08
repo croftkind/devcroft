@@ -425,15 +425,7 @@ export function WorkspaceInspector(props: {
   onStartRepoReview: (repo: TaskRepoDto) => void;
   onClose: () => void;
 }) {
-  const showAllRepos = signal(false);
-  const modifiedRepos = () =>
-    props.task.repos.filter((r) => r.modified || !!r.writeLockAttemptId || r.checkoutPhase === "failed");
-  const visibleRepos = () => {
-    const mod = modifiedRepos();
-    if (showAllRepos() || mod.length === 0) return props.task.repos;
-    return mod;
-  };
-  const hiddenUntouchedCount = () => Math.max(0, props.task.repos.length - modifiedRepos().length);
+  const modifiedRepos = () => props.task.repos.filter((r) => r.modified);
 
   const reposOpen = () => !props.collapsed.has("repositories");
   const threadsOpen = () => !props.collapsed.has("threads");
@@ -459,7 +451,7 @@ export function WorkspaceInspector(props: {
       activate: () => props.onToggleSection("repositories"),
     });
     if (reposOpen()) {
-      for (const repo of visibleRepos()) {
+      for (const repo of modifiedRepos()) {
         list.push({
           id: `repo:${repo.workspaceRepoId}`,
           section: "repositories",
@@ -636,7 +628,7 @@ export function WorkspaceInspector(props: {
           class="border-b border-[#1e1e24] px-2.5 py-2"
           content={
             <View class="gap-1 pt-1">
-              {visibleRepos().map((repo) => (
+              {modifiedRepos().map((repo) => (
                 <RepoRow
                   workspaceId={props.workspaceId}
                   repo={repo}
@@ -648,21 +640,8 @@ export function WorkspaceInspector(props: {
                   onStartReview={props.onStartRepoReview}
                 />
               ))}
-              {visibleRepos().length === 0 && (
-                <Text class="px-1.5 py-1.5 text-[11px] text-[#6d6d7c]">No repositories in this task.</Text>
-              )}
-              {modifiedRepos().length > 0 && hiddenUntouchedCount() > 0 && (
-                <Button
-                  accessibilityLabel={showAllRepos() ? "Hide untouched repositories" : "Show untouched repositories"}
-                  onPress={() => showAllRepos.update((v) => !v)}
-                  class="mt-0.5 h-6 items-center justify-center rounded-md border border-[#22222a] bg-[#121216] hover:bg-[#191920]"
-                >
-                  <Text class="text-[10.5px] text-[#7c7c8c]">
-                    {showAllRepos()
-                      ? "Hide untouched repos"
-                      : `Show ${hiddenUntouchedCount()} untouched ${hiddenUntouchedCount() === 1 ? "repo" : "repos"}`}
-                  </Text>
-                </Button>
+              {modifiedRepos().length === 0 && (
+                <Text class="px-1.5 py-1.5 text-[11px] text-[#6d6d7c]">No modified repositories.</Text>
               )}
             </View>
           }
@@ -680,7 +659,7 @@ export function WorkspaceInspector(props: {
               Modified Repositories
             </Text>
             <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-              {modifiedRepos().length || props.task.repos.length}
+              {modifiedRepos().length}
             </Text>
           </View>
         </Collapsible>

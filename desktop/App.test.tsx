@@ -2755,12 +2755,20 @@ test("saves edits before Start and reuses the command on retry", async () => {
   });
 
   await app.waitFor("Add rate limiting");
+  expect(app.layout("label:Active repo write lock: api")).toBeNull();
+  expect(app.layout("label:Task brief")).toBeNull();
+  expect(app.shows("label:Diff: api")).toBe(true);
+  expect(app.shows("label:Diff: web")).toBe(false);
+  expect(app.shows("label:Show untouched repositories")).toBe(false);
   await app.press("label:New Task");
   await app.waitFor("label:Task Name");
   await app.type("label:Task Name", "Idempotent Task");
   await app.type("label:Task Description", "**Implement feature safely**");
   await app.press("label:New Task >> label:Create Task");
   await app.waitFor("label:Task brief >> text:Implement feature safely");
+  expect(app.shows("No modified repositories.")).toBe(true);
+  expect(app.shows("label:Diff: api")).toBe(false);
+  expect(app.shows("label:Diff: web")).toBe(false);
   expect(app.spanStyle("label:Task brief >> text:Implement feature safely").fontWeight).toBeGreaterThan(400);
   const brief = app.layout("label:Task brief")!;
   const composer = app.layout("id:conversation-composer")!;
@@ -2778,7 +2786,8 @@ test("saves edits before Start and reuses the command on retry", async () => {
   await app.press("label:Start task");
   await app.waitFor("Error: transient host timeout");
   await app.press("label:Start task");
-  await app.waitFor("label:Task brief >> text:Implement feature safely and verify behavior");
+  await app.waitFor("label:Conversation messages >> text:Implement feature safely and verify behavior");
+  expect(app.layout("label:Task brief")).toBeNull();
 
   const createCalls = state.calls.filter((c) => c.name === "WorkspaceHost.createTask");
   const startCalls = state.calls.filter((c) => c.name === "ThreadHost.startTask");
