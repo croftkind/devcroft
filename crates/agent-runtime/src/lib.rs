@@ -3,9 +3,7 @@ mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod context;
-pub mod layout;
 pub mod process;
-pub mod scratch;
 pub mod scripted;
 pub mod usage;
 
@@ -21,20 +19,15 @@ pub use accounts::{
     expand_ssh_command_for_current_home, expand_tilde_path_for_current_home,
 };
 pub use antigravity::{AntigravityAdapter, MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX_ACP_FRAME_BYTES};
-pub use claude::{ClaudeAdapter, build_claude_settings};
-pub use codex::{CodexAdapter, build_codex_sandbox_policy};
+pub use claude::ClaudeAdapter;
+pub use codex::CodexAdapter;
 pub use context::{
     AgentRoleBindingSpec, AgentRoleSpec, ConversationKindContext, DEFAULT_ROUTING_RULES_MD,
     DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer, MaterializedLaunchContext,
     ProviderRoutingSummary, RoutingDefaults, RoutingOverride,
 };
-pub use layout::{TaskExecutionLayout, match_native_session};
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,
-};
-pub use scratch::{
-    ScratchTempDir, cleanup_orphaned_scratch_dirs, cleanup_orphaned_scratch_dirs_in_root,
-    default_scratch_root, remove_scratch_dir,
 };
 pub use scripted::{ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider};
 
@@ -84,22 +77,6 @@ impl RuntimeRequestKind {
             Self::Question => "question",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SandboxMode {
-    ReadOnly {
-        #[serde(default)]
-        network_access: bool,
-    },
-    WorkspaceWrite {
-        writable_roots: Vec<PathBuf>,
-        #[serde(default)]
-        network_access: bool,
-    },
-    /// Unsandboxed host access, strictly gated to `ConversationKind::General`.
-    FullHostAccess,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,8 +332,6 @@ pub struct DispatchTurnRequest {
     pub provider_instance_id: String,
     pub account: ProfileAccountConfig,
     pub cwd: PathBuf,
-    pub temp_dir: Option<PathBuf>,
-    pub sandbox: SandboxMode,
     pub approval_policy: ApprovalPolicy,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -369,16 +344,20 @@ pub struct DispatchTurnRequest {
     pub ephemeral: bool,
 }
 
-impl DispatchTurnRequest {
-    /// Rejects `SandboxMode::FullHostAccess` for any conversation kind other than `General`.
-    pub fn validate_sandbox_policy(&self) -> Result<()> {
-        if matches!(self.sandbox, SandboxMode::FullHostAccess)
-            && self.launch_context.conversation_kind != Some(ConversationKindContext::General)
-        {
-            anyhow::bail!("SandboxMode::FullHostAccess is restricted to ConversationKind::General");
-        }
-        Ok(())
-    }
+/// Selects the latest matching `native_sessions` record for `(conversation_id, provider_instance_id, cwd)`.
+pub fn match_native_session<'a>(
+    candidates: &'a [NativeSessionRecord],
+    conversation_id: &str,
+    provider_instance_id: &str,
+    target_cwd: &Path,
+) -> Option<&'a NativeSessionRecord> {
+    let target_canonical = canonical_or_normalized(target_cwd);
+    candidates.iter().rev().find(|session| {
+        session.conversation_id == conversation_id
+            && session.provider_instance_id == provider_instance_id
+            && !session.native_ref.trim().is_empty()
+            && canonical_or_normalized(&session.cwd) == target_canonical
+    })
 }
 
 pub trait ProviderTurnHandle: Send + Sync {
@@ -415,144 +394,8 @@ pub(crate) fn canonical_or_normalized(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod sandbox_policy_tests {
+mod tests {
     use super::*;
-
-    fn sample_request(
-        sandbox: SandboxMode,
-        kind: Option<ConversationKindContext>,
-        cwd: PathBuf,
-        options_json: String,
-    ) -> DispatchTurnRequest {
-        DispatchTurnRequest {
-            attempt_id: "att-1".to_owned(),
-            conversation_id: "conv-1".to_owned(),
-            provider_instance_id: "pi-1".to_owned(),
-            account: ProfileAccountConfig {
-                provider: ProviderDriver::Scripted,
-                managed_home: None,
-                home_dir: None,
-                gh_config_dir: None,
-                github_host: None,
-                git_author_name: None,
-                git_author_email: None,
-                ssh_command: None,
-                login_generation: None,
-                config_json: Some("{}".to_owned()),
-            },
-            cwd,
-            temp_dir: None,
-            sandbox,
-            approval_policy: ApprovalPolicy::OnRequest,
-            model: Some("default".to_owned()),
-            effort: None,
-            prompt: "hello".to_owned(),
-            attachments: Vec::new(),
-            launch_context: MaterializedLaunchContext {
-                conversation_kind: kind,
-                ..Default::default()
-            },
-            resume_session: None,
-            mcp_servers: Vec::new(),
-            options_json,
-            ephemeral: false,
-        }
-    }
-
-    #[test]
-    fn full_host_access_is_restricted_to_general_conversations() {
-        let dir = tempfile::tempdir().unwrap();
-        let allowed = sample_request(
-            SandboxMode::FullHostAccess,
-            Some(ConversationKindContext::General),
-            dir.path().to_path_buf(),
-            "{}".to_owned(),
-        );
-        assert!(allowed.validate_sandbox_policy().is_ok());
-
-        for forbidden in [
-            None,
-            Some(ConversationKindContext::WorkspaceChat),
-            Some(ConversationKindContext::TaskMain),
-            Some(ConversationKindContext::TaskChild),
-            Some(ConversationKindContext::TaskReview),
-        ] {
-            let req = sample_request(
-                SandboxMode::FullHostAccess,
-                forbidden,
-                dir.path().to_path_buf(),
-                "{}".to_owned(),
-            );
-            assert!(
-                req.validate_sandbox_policy().is_err(),
-                "expected FullHostAccess to be rejected for {forbidden:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn scripted_provider_allows_outside_cwd_write_only_in_full_host_access() {
-        let scratch = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("host_fix.txt");
-        let options = serde_json::json!({
-            "script_spec": {
-                "chunks": [{ "text": "Done", "delay_ms": 0 }],
-                "write_files": [{
-                    "rel_path": outside_file.to_string_lossy(),
-                    "content": "fixed on host\n"
-                }]
-            }
-        })
-        .to_string();
-
-        // WorkspaceWrite rejects escaping writable_roots.
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let ws_req = sample_request(
-            SandboxMode::WorkspaceWrite {
-                writable_roots: vec![scratch.path().to_path_buf()],
-                network_access: true,
-            },
-            Some(ConversationKindContext::TaskMain),
-            scratch.path().to_path_buf(),
-            options.clone(),
-        );
-        let _handle = ScriptedProvider.dispatch_turn(ws_req, tx).unwrap();
-        let mut saw_failure = false;
-        while let Some(ev) = rx.recv().await {
-            if matches!(ev, ProviderEvent::Failed { .. }) {
-                saw_failure = true;
-                break;
-            }
-        }
-        assert!(saw_failure, "WorkspaceWrite must reject external writes");
-        assert!(!outside_file.exists());
-
-        // FullHostAccess on General succeeds writing outside scratch cwd.
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let gen_req = sample_request(
-            SandboxMode::FullHostAccess,
-            Some(ConversationKindContext::General),
-            scratch.path().to_path_buf(),
-            options,
-        );
-        let _handle = ScriptedProvider.dispatch_turn(gen_req, tx).unwrap();
-        let mut saw_completed = false;
-        while let Some(ev) = rx.recv().await {
-            if matches!(ev, ProviderEvent::Completed { .. }) {
-                saw_completed = true;
-                break;
-            }
-        }
-        assert!(
-            saw_completed,
-            "FullHostAccess must allow external host writes"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&outside_file).unwrap(),
-            "fixed on host\n"
-        );
-    }
 
     #[test]
     fn read_utf8_text_preserves_valid_prefix_when_multibyte_char_crosses_limit() {

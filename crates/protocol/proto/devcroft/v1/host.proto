@@ -226,7 +226,7 @@ message ListProviderModelsResponse {
 message InboxItem {
   string inbox_item_id = 1;
   string workspace_id = 2;
-  string task_id = 3;
+  string session_id = 3;
   string conversation_id = 4;
   string source_kind = 5;
   string source_id = 6;
@@ -275,7 +275,7 @@ message ListAgentSessionsRequest {}
 
 message AgentSession {
   string workspace_id = 1;
-  string task_id = 2;
+  string session_id = 2;
   string conversation_id = 3;
   string title = 4;
   string attempt_id = 5;

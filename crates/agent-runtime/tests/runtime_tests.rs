@@ -11,174 +11,11 @@ use devcroft_next_agent_runtime::{
     ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
     LaunchContextMaterializer, MaterializedLaunchContext, McpServerSpec, NativeSessionRecord,
     ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, RoutingDefaults,
-    RuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptChunk, ScriptFileWrite, ScriptRequest,
-    ScriptSpec, ScriptedProvider, ScrubbedEnv, TaskExecutionLayout, build_codex_sandbox_policy,
-    cleanup_orphaned_scratch_dirs_in_root, default_scratch_root, match_native_session,
+    RuntimeRequestKind, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider,
+    ScrubbedEnv,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-
-// ---------------------------------------------------------------------------
-// 1. Short External Scratch Temp Dirs: UDS bind + `cargo test` + orphan cleanup
-// ---------------------------------------------------------------------------
-
-#[test]
-fn scratch_temp_dir_supports_unix_socket_bind_and_cargo_test() {
-    let scratch =
-        ScratchTempDir::create(Some("test-host"), Some("att-scratch-1")).expect("create scratch");
-    let scratch_path = scratch.path().to_path_buf();
-
-    let expected_root = default_scratch_root();
-    assert!(
-        scratch_path.starts_with(&expected_root),
-        "expected {} under {}",
-        scratch_path.display(),
-        expected_root.display()
-    );
-    assert_eq!(scratch.id().len(), 8);
-    assert!(
-        scratch_path.to_string_lossy().len() < 70,
-        "scratch dir path too long for Unix sockets: {}",
-        scratch_path.display()
-    );
-
-    let meta = fs::symlink_metadata(&scratch_path).expect("stat scratch dir");
-    assert!(meta.is_dir());
-    assert_eq!(meta.uid(), unsafe { libc::geteuid() });
-    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
-
-    // 1. Direct Unix domain socket bind + round-trip inside the scratch directory.
-    let sock_path = scratch_path.join("probe.sock");
-    let listener = UnixListener::bind(&sock_path).expect("bind UDS inside scratch dir");
-    let mut client_stream = UnixStream::connect(&sock_path).expect("connect to scratch UDS");
-    let (mut server_stream, _) = listener.accept().expect("accept scratch UDS");
-    client_stream.write_all(b"ping").expect("write ping");
-    let mut req = [0u8; 4];
-    server_stream.read_exact(&mut req).expect("read ping");
-    assert_eq!(&req, b"ping");
-    server_stream.write_all(b"pong").expect("write pong");
-    let mut resp = [0u8; 4];
-    client_stream.read_exact(&mut resp).expect("read pong");
-    assert_eq!(&resp, b"pong");
-    drop(client_stream);
-    drop(server_stream);
-    drop(listener);
-
-    // 2. Real `cargo test --offline` with `TMPDIR`/`TMP`/`TEMP` + `CARGO_TARGET_DIR` inside scratch.
-    let crate_tmp = tempfile::tempdir().expect("temp crate root");
-    let crate_dir = crate_tmp.path().join("uds_probe_crate");
-    fs::create_dir_all(crate_dir.join("src")).expect("create src dir");
-    fs::write(
-        crate_dir.join("Cargo.toml"),
-        r#"[package]
-name = "uds_probe_crate"
-version = "0.1.0"
-edition = "2024"
-"#,
-    )
-    .expect("write Cargo.toml");
-    fs::write(
-        crate_dir.join("src/lib.rs"),
-        r#"#[cfg(test)]
-mod tests {
-    use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
-
-    #[test]
-    fn binds_uds_inside_tmpdir() {
-        let tmp = std::env::temp_dir();
-        let sock = tmp.join("cargo_test_probe.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).expect("bind uds in TMPDIR");
-        let mut client = UnixStream::connect(&sock).expect("connect");
-        let (mut srv, _) = listener.accept().expect("accept");
-        client.write_all(b"ok").unwrap();
-        let mut buf = [0u8; 2];
-        srv.read_exact(&mut buf).unwrap();
-        assert_eq!(&buf, b"ok");
-        let _ = std::fs::remove_file(&sock);
-    }
-}
-"#,
-    )
-    .expect("write src/lib.rs");
-
-    let target_dir = scratch_path.join("target");
-    let output = Command::new("cargo")
-        .args(["test", "--offline"])
-        .current_dir(&crate_dir)
-        .env("TMPDIR", &scratch_path)
-        .env("TMP", &scratch_path)
-        .env("TEMP", &scratch_path)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
-        .expect("run cargo test in scratch dir");
-    assert!(
-        output.status.success(),
-        "cargo test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    scratch.cleanup().expect("cleanup scratch");
-    assert!(!scratch_path.exists());
-}
-
-#[test]
-fn scratch_orphan_cleanup_removes_only_same_host_orphans_and_preserves_other_hosts() {
-    let root_tmp = tempfile::tempdir().expect("temp scratch root");
-    let root = root_tmp.path().join("devcroft-next-tmp-test");
-
-    let active = ScratchTempDir::create_in_root(&root, Some("host-a"), Some("att-active"))
-        .expect("active scratch");
-    let active_path = active.keep();
-
-    let orphan_same_host =
-        ScratchTempDir::create_in_root(&root, Some("host-a"), Some("att-orphan"))
-            .expect("orphan scratch");
-    let orphan_same_host_path = orphan_same_host.keep();
-
-    // Another host whose daemon PID is dead (e.g., crashed host B whose provider may still run)
-    // MUST NOT be swept by host-a because host-a cannot inspect host-b's databases.
-    let dead_other_host =
-        ScratchTempDir::create_in_root(&root, Some("host-other"), Some("att-other"))
-            .expect("other host scratch");
-    let other_id = dead_other_host.id().to_owned();
-    let dead_other_path = dead_other_host.keep();
-    fs::write(
-        root.join(format!(".owner-{other_id}.json")),
-        serde_json::to_vec(&json!({
-            "host_id": "host-other",
-            "host_pid": 999_999_991u32,
-            "host_start_ms": 1,
-            "attempt_id": "att-other",
-            "created_at_ms": 1
-        }))
-        .unwrap(),
-    )
-    .expect("rewrite dead other host owner");
-
-    // Unmarked directory (unresolved ownership) must also be preserved.
-    let unmarked_path = root.join("deadbeef");
-    fs::create_dir(&unmarked_path).expect("create unmarked dir");
-
-    let mut active_set = HashSet::new();
-    active_set.insert(active_path.clone());
-
-    let removed = cleanup_orphaned_scratch_dirs_in_root(&root, "host-a", &active_set)
-        .expect("cleanup orphans");
-    assert_eq!(removed, 1);
-    assert!(active_path.exists(), "active scratch dir must survive");
-    assert!(
-        dead_other_path.exists(),
-        "other host scratch dir with dead daemon PID must survive"
-    );
-    assert!(
-        unmarked_path.exists(),
-        "unmarked scratch dir with unresolved ownership must survive"
-    );
-    assert!(!orphan_same_host_path.exists());
-}
 
 // ---------------------------------------------------------------------------
 // 2. Credential Scrubbing & Profile Env Isolation
@@ -195,11 +32,10 @@ fn credential_scrubbing_isolates_profile_and_scrubs_ambient_secrets() {
 
     let mut extra = BTreeMap::new();
     extra.insert(
-        "DEVCROFT_TASK_ROOT".to_owned(),
-        "/tmp/ws/tasks/t1/repos".to_owned(),
+        "DEVCROFT_SESSION_ROOT".to_owned(),
+        "/tmp/ws/sessions/s1/repos".to_owned(),
     );
-    let scratch = Path::new("/private/tmp/devcroft-next-tmp-501/1234abcd");
-    let env = ScrubbedEnv::build(&account, Some(scratch), &extra);
+    let env = ScrubbedEnv::build(&account, &extra);
 
     assert!(env.unset.contains("OPENAI_API_KEY"));
     assert!(env.unset.contains("CODEX_API_KEY"));
@@ -236,19 +72,15 @@ fn credential_scrubbing_isolates_profile_and_scrubs_ambient_secrets() {
         Some("0")
     );
     assert_eq!(
-        env.set.get("TMPDIR").map(String::as_str),
-        Some("/private/tmp/devcroft-next-tmp-501/1234abcd")
-    );
-    assert_eq!(
-        env.set.get("DEVCROFT_TASK_ROOT").map(String::as_str),
-        Some("/tmp/ws/tasks/t1/repos")
+        env.set.get("DEVCROFT_SESSION_ROOT").map(String::as_str),
+        Some("/tmp/ws/sessions/s1/repos")
     );
     assert!(account.uses_isolated_codex_home());
 
     // A managed account keeps provider and XDG homes inside its own directory.
     let mut managed = account.clone();
     managed.managed_home = Some("/tmp/profile-work".into());
-    let managed_env = ScrubbedEnv::build(&managed, None, &BTreeMap::new());
+    let managed_env = ScrubbedEnv::build(&managed, &BTreeMap::new());
     assert_eq!(managed_env.set["HOME"], "/tmp/profile-work");
     assert_eq!(
         managed_env.set["XDG_CONFIG_HOME"],
@@ -270,7 +102,6 @@ fn credential_scrubbing_isolates_profile_and_scrubs_ambient_secrets() {
     assert!(!stdout.contains("GH_TOKEN="));
     assert!(stdout.contains("CODEX_HOME=/tmp/profile-work/codex"));
     assert!(stdout.contains("GH_CONFIG_DIR=/tmp/profile-work/gh"));
-    assert!(stdout.contains("TMPDIR=/private/tmp/devcroft-next-tmp-501/1234abcd"));
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +163,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         "default_model": "gpt-6.2-sol",
         "default_effort": "medium",
         "by_kind": {
-            "task_review": { "effort": "high" }
+            "session_review": { "effort": "high" }
         },
         "by_repo": {
             "web": { "provider": "claude", "model": "claude-sonnet" }
@@ -341,15 +172,18 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     .to_string();
 
     let materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
-        conversation_kind: Some(ConversationKindContext::TaskChild),
+        conversation_kind: Some(ConversationKindContext::SessionChild),
         profile_instructions_md: "Prefer concise diffs.".to_owned(),
         profile_skills_dir: Some(profile_skills.clone()),
         workspace_dir: Some(ws_dir.clone()),
         workspace_routing_rules_json: routing_json,
         repo_index_md: "### api\nRust backend".to_owned(),
-        task_repos_root: Some(ws_dir.join("tasks/t1/repos")),
+        workspace_repos_root: Some(ws_dir.join("repos")),
+        session_repos_root: Some(ws_dir.join("sessions/s1/repos")),
+        checked_out_repos: vec!["api".to_owned()],
         locked_repos: vec!["api".to_owned()],
-        read_only_sibling_repos: vec!["web".to_owned(), "shared".to_owned()],
+        read_only_sibling_repos: vec!["web".to_owned()],
+        linked_tasks_md: Some("## Linked Tasks\n- #7 Fix auth handler".to_owned()),
         conversation_handoff: Some("User: earlier goal\nAssistant: earlier plan".to_owned()),
         extra_instructions_md: Some("Focus only on auth handler.".to_owned()),
         ..LaunchContextInput::default()
@@ -371,7 +205,16 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         .expect("resumed instructions");
     assert!(resumed_inst.contains("Prefer concise diffs."));
     assert!(resumed_inst.contains("Always run cargo test before finishing."));
-    assert!(resumed_inst.contains("DEVCROFT_TASK_ROOT"));
+    assert!(resumed_inst.contains("DEVCROFT_SESSION_ROOT"));
+    assert!(resumed_inst.contains("DEVCROFT_WORKSPACE_REPOS"));
+    assert!(resumed_inst.contains("#7 Fix auth handler"));
+    assert_eq!(
+        materialized
+            .env_vars
+            .get("DEVCROFT_SESSION_ROOT")
+            .map(String::as_str),
+        Some(ws_dir.join("sessions/s1/repos").to_str().unwrap())
+    );
     assert!(resumed_inst.contains("`api`"));
     assert!(resumed_inst.contains("`web`"));
     assert!(resumed_inst.contains("Workspace override"));
@@ -385,9 +228,9 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     assert!(fresh_inst.contains("earlier plan"));
     assert!(!fresh_inst.contains("## Delegation & Routing Rules"));
 
-    // TaskMain receives the available providers/roles catalog and delegation routing rules.
+    // SessionMain receives the available providers/roles catalog and delegation routing rules.
     let main_materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
-        conversation_kind: Some(ConversationKindContext::TaskMain),
+        conversation_kind: Some(ConversationKindContext::SessionMain),
         current_provider_instance_id: Some("pi-claude".to_owned()),
         current_model: Some("claude-opus-4-6".to_owned()),
         current_effort: Some("high".to_owned()),
@@ -425,10 +268,10 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         ],
         ..LaunchContextInput::default()
     })
-    .expect("materialize task_main launch context");
+    .expect("materialize session_main launch context");
     let main_inst = main_materialized
         .instructions_for_session(false)
-        .expect("task_main instructions");
+        .expect("session_main instructions");
     assert!(main_inst.contains("## Available Providers & Agent Roles"));
     assert!(main_inst.contains("Claude [current]"));
     assert!(main_inst.contains("worker=`claude-sonnet-4-6` (medium)"));
@@ -440,7 +283,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
 
     // Custom profile_routing_rules_md overrides the built-in default text.
     let custom_main = LaunchContextMaterializer::materialize(&LaunchContextInput {
-        conversation_kind: Some(ConversationKindContext::TaskMain),
+        conversation_kind: Some(ConversationKindContext::SessionMain),
         profile_routing_rules_md: "Always use `expert-worker` for crypto code.".to_owned(),
         ..LaunchContextInput::default()
     })
@@ -453,14 +296,14 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
 
     let resolved_web = materialized
         .routing_defaults
-        .resolve_for(Some(ConversationKindContext::TaskChild), Some("web"));
+        .resolve_for(Some(ConversationKindContext::SessionChild), Some("web"));
     assert_eq!(resolved_web.provider.as_deref(), Some("claude"));
     assert_eq!(resolved_web.model.as_deref(), Some("claude-sonnet"));
     assert_eq!(resolved_web.effort.as_deref(), Some("medium"));
 
     let resolved_review = materialized
         .routing_defaults
-        .resolve_for(Some(ConversationKindContext::TaskReview), None);
+        .resolve_for(Some(ConversationKindContext::SessionReview), None);
     assert_eq!(resolved_review.provider.as_deref(), Some("codex"));
     assert_eq!(resolved_review.effort.as_deref(), Some("high"));
 
@@ -481,151 +324,6 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
 }
 
 // ---------------------------------------------------------------------------
-// 4. Task Execution Layout & `cwd`-Matched Native Sessions
-// ---------------------------------------------------------------------------
-
-#[test]
-fn task_execution_layout_and_cwd_matched_native_sessions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let task_repos = tmp.path().join("tasks/t1/repos");
-    for repo in ["api", "web", "shared"] {
-        fs::create_dir_all(task_repos.join(repo)).unwrap();
-    }
-    let scratch = tmp.path().join("scratch");
-    fs::create_dir_all(&scratch).unwrap();
-    let all = vec!["api".to_owned(), "web".to_owned(), "shared".to_owned()];
-
-    // Read-only (no write locks)
-    let ro = TaskExecutionLayout::resolve(
-        ProviderDriver::Codex,
-        &task_repos,
-        &all,
-        &[],
-        Some(&scratch),
-        false,
-    )
-    .unwrap();
-    assert_eq!(ro.cwd, fs::canonicalize(&task_repos).unwrap());
-    assert!(matches!(ro.sandbox, SandboxMode::ReadOnly { .. }));
-    assert!(!ro.is_subset_lock);
-    assert_eq!(ro.read_only_sibling_repos, all);
-
-    // Codex strict subset lock (2 of 3 repos): cwd = first locked repo, writableRoots = both + scratch
-    let subset = TaskExecutionLayout::resolve(
-        ProviderDriver::Codex,
-        &task_repos,
-        &all,
-        &["api".to_owned(), "shared".to_owned()],
-        Some(&scratch),
-        false,
-    )
-    .unwrap();
-    assert_eq!(
-        subset.cwd,
-        fs::canonicalize(task_repos.join("api")).unwrap()
-    );
-    assert!(subset.is_subset_lock);
-    assert_eq!(subset.read_only_sibling_repos, vec!["web".to_owned()]);
-    match &subset.sandbox {
-        SandboxMode::WorkspaceWrite { writable_roots, .. } => {
-            assert!(writable_roots.contains(&fs::canonicalize(task_repos.join("api")).unwrap()));
-            assert!(writable_roots.contains(&fs::canonicalize(task_repos.join("shared")).unwrap()));
-            assert!(writable_roots.contains(&fs::canonicalize(&scratch).unwrap()));
-            assert!(!writable_roots.contains(&fs::canonicalize(task_repos.join("web")).unwrap()));
-            assert!(!writable_roots.contains(&fs::canonicalize(&task_repos).unwrap()));
-        }
-        other => panic!("expected WorkspaceWrite, got {other:?}"),
-    }
-
-    // Verify sandboxPolicy ALWAYS sets excludeTmpdirEnvVar=true & excludeSlashTmp=true
-    let policy = build_codex_sandbox_policy(&subset.sandbox, &subset.cwd, Some(&scratch));
-    assert_eq!(policy["type"], "workspaceWrite");
-    assert_eq!(policy["excludeTmpdirEnvVar"], true);
-    assert_eq!(policy["excludeSlashTmp"], true);
-
-    // Codex full-task lock (all 3 repos): cwd = task repos root
-    let full = TaskExecutionLayout::resolve(
-        ProviderDriver::Codex,
-        &task_repos,
-        &all,
-        &all,
-        Some(&scratch),
-        false,
-    )
-    .unwrap();
-    assert_eq!(full.cwd, fs::canonicalize(&task_repos).unwrap());
-    assert!(!full.is_subset_lock);
-
-    // Claude subset keeps cwd at task repos root (enforces per-repo write rules via callbacks)
-    let claude_subset = TaskExecutionLayout::resolve(
-        ProviderDriver::Claude,
-        &task_repos,
-        &all,
-        &["api".to_owned()],
-        Some(&scratch),
-        false,
-    )
-    .unwrap();
-    assert_eq!(claude_subset.cwd, fs::canonicalize(&task_repos).unwrap());
-    assert!(claude_subset.is_subset_lock);
-
-    // `native_sessions` cwd matching
-    let sessions = vec![
-        NativeSessionRecord {
-            native_session_id: "ns-root".to_owned(),
-            conversation_id: "conv-1".to_owned(),
-            provider_instance_id: "pi-codex".to_owned(),
-            cwd: task_repos.clone(),
-            native_ref: "thread-root".to_owned(),
-            coverage_item_seq: 4,
-        },
-        NativeSessionRecord {
-            native_session_id: "ns-api".to_owned(),
-            conversation_id: "conv-1".to_owned(),
-            provider_instance_id: "pi-codex".to_owned(),
-            cwd: task_repos.join("api"),
-            native_ref: "thread-api".to_owned(),
-            coverage_item_seq: 7,
-        },
-    ];
-    let matched_root = match_native_session(&sessions, "conv-1", "pi-codex", &task_repos).unwrap();
-    assert_eq!(matched_root.native_ref, "thread-root");
-
-    let matched_api =
-        match_native_session(&sessions, "conv-1", "pi-codex", &task_repos.join("api")).unwrap();
-    assert_eq!(matched_api.native_ref, "thread-api");
-
-    assert!(
-        match_native_session(&sessions, "conv-1", "pi-codex", &task_repos.join("web")).is_none(),
-        "mismatched cwd must not reuse native session"
-    );
-
-    // P2 regression: a repo entry that is a symlink aliasing an unlocked sibling (or outside dir)
-    // must be rejected before deriving cwd / writable_roots.
-    let symlink_task_repos = tmp.path().join("tasks/t2/repos");
-    fs::create_dir_all(symlink_task_repos.join("web")).unwrap();
-    fs::create_dir_all(symlink_task_repos.join("shared")).unwrap();
-    std::os::unix::fs::symlink(
-        symlink_task_repos.join("web"),
-        symlink_task_repos.join("api"),
-    )
-    .unwrap();
-    let err = TaskExecutionLayout::resolve(
-        ProviderDriver::Codex,
-        &symlink_task_repos,
-        &all,
-        &["api".to_owned()],
-        Some(&scratch),
-        false,
-    )
-    .expect_err("symlinked repo checkout must not be granted write authority");
-    assert!(
-        err.to_string().contains("symlink"),
-        "unexpected error: {err:#}"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // 5. CodexAdapter Wire Contract Tests (Deterministic Mock `codex app-server`)
 // ---------------------------------------------------------------------------
 
@@ -638,12 +336,10 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
 
     let repo_api = tmp.path().join("repos/api");
     let repo_shared = tmp.path().join("repos/shared");
-    let scratch_dir = tmp.path().join("scratch");
     let codex_home = tmp.path().join("codex-home");
     let skills_dir = tmp.path().join("skills");
     fs::create_dir_all(&repo_api).unwrap();
     fs::create_dir_all(&repo_shared).unwrap();
-    fs::create_dir_all(&scratch_dir).unwrap();
     fs::create_dir_all(&codex_home).unwrap();
     fs::create_dir_all(&skills_dir).unwrap();
 
@@ -665,7 +361,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .env_vars
         .insert("MOCK_SCENARIO".into(), "approvals_and_question".into());
     launch_ctx.env_vars.insert(
-        "DEVCROFT_TASK_ROOT".into(),
+        "DEVCROFT_SESSION_ROOT".into(),
         tmp.path().join("repos").to_string_lossy().into_owned(),
     );
 
@@ -679,11 +375,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 provider_instance_id: "pi-1".into(),
                 account: account.clone(),
                 cwd: repo_api.clone(),
-                temp_dir: Some(scratch_dir.clone()),
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![repo_api.clone(), repo_shared.clone()],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: Some("gpt-6.2-sol".into()),
                 effort: Some("high".into()),
@@ -774,15 +465,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         rec1["env"]["CODEX_HOME"].as_str(),
         Some(codex_home.to_string_lossy().as_ref())
     );
-    assert_eq!(
-        rec1["env"]["TMPDIR"].as_str(),
-        Some(
-            fs::canonicalize(&scratch_dir)
-                .unwrap()
-                .to_string_lossy()
-                .as_ref()
-        )
-    );
 
     let methods: Vec<&str> = rec1["messages"]
         .as_array()
@@ -819,45 +501,12 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .iter()
         .find(|m| m["method"] == "turn/start")
         .unwrap();
+    // Devcroft does not enforce OS sandboxing; approval policy alone gates interactive prompts.
     assert_eq!(
         turn_start["params"]["sandboxPolicy"]["type"],
-        "workspaceWrite"
+        "dangerFullAccess"
     );
-    assert_eq!(
-        turn_start["params"]["sandboxPolicy"]["excludeTmpdirEnvVar"],
-        true
-    );
-    assert_eq!(
-        turn_start["params"]["sandboxPolicy"]["excludeSlashTmp"],
-        true
-    );
-    let writable_roots: Vec<String> =
-        serde_json::from_value(turn_start["params"]["sandboxPolicy"]["writableRoots"].clone())
-            .unwrap();
-    assert!(
-        writable_roots.contains(
-            &fs::canonicalize(&repo_api)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        )
-    );
-    assert!(
-        writable_roots.contains(
-            &fs::canonicalize(&repo_shared)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        )
-    );
-    assert!(
-        writable_roots.contains(
-            &fs::canonicalize(&scratch_dir)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        )
-    );
+    assert_eq!(turn_start["params"]["approvalPolicy"], "on-request");
     assert_eq!(turn_start["params"]["model"], "gpt-6.2-sol");
     assert_eq!(turn_start["params"]["effort"], "high");
 
@@ -897,11 +546,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 provider_instance_id: "pi-1".into(),
                 account: account.clone(),
                 cwd: repo_api.clone(),
-                temp_dir: Some(scratch_dir.clone()),
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![repo_api.clone(), repo_shared.clone()],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,
@@ -986,11 +630,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                     provider_instance_id: "pi-1".into(),
                     account: account.clone(),
                     cwd: cwd.clone(),
-                    temp_dir: Some(scratch_dir.clone()),
-                    sandbox: SandboxMode::WorkspaceWrite {
-                        writable_roots: vec![repo_api.clone(), repo_shared.clone()],
-                        network_access: false,
-                    },
                     approval_policy,
                     model: None,
                     effort: None,
@@ -1054,11 +693,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 provider_instance_id: "pi-1".into(),
                 account: account.clone(),
                 cwd: repo_api.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![repo_api.clone(), repo_shared.clone()],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,
@@ -1127,10 +761,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 provider_instance_id: "pi-1".into(),
                 account: account.clone(),
                 cwd: repo_api.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::ReadOnly {
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1185,10 +815,6 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                 provider_instance_id: "pi-1".into(),
                 account,
                 cwd: repo_api,
-                temp_dir: None,
-                sandbox: SandboxMode::ReadOnly {
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1265,10 +891,6 @@ async fn codex_adapter_reaps_surviving_descendant_holding_stderr_before_settling
                 provider_instance_id: "pi-1".into(),
                 account,
                 cwd: repo_api,
-                temp_dir: None,
-                sandbox: SandboxMode::ReadOnly {
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1373,11 +995,6 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
                 provider_instance_id: "pi-scripted".into(),
                 account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
                 cwd: repo_dir.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![repo_dir.clone()],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,
@@ -1434,11 +1051,6 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
                 provider_instance_id: "pi-scripted".into(),
                 account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
                 cwd: repo_dir,
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![tmp.path().join("api")],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1486,11 +1098,6 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
                 provider_instance_id: "pi-scripted".into(),
                 account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
                 cwd: tmp.path().join("api"),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![tmp.path().join("api")],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1544,11 +1151,6 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
                 provider_instance_id: "pi-scripted".into(),
                 account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
                 cwd: tmp.path().join("api"),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![tmp.path().join("api")],
-                    network_access: false,
-                },
                 approval_policy: ApprovalPolicy::Never,
                 model: None,
                 effort: None,
@@ -1610,7 +1212,7 @@ recorded = {
         "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY"),
         "CODEX_HOME": os.environ.get("CODEX_HOME"),
         "TMPDIR": os.environ.get("TMPDIR"),
-        "DEVCROFT_TASK_ROOT": os.environ.get("DEVCROFT_TASK_ROOT"),
+        "DEVCROFT_SESSION_ROOT": os.environ.get("DEVCROFT_SESSION_ROOT"),
     },
     "messages": [],
 }
@@ -2027,11 +1629,6 @@ async fn claude_adapter_supports_models_containment_approvals_questions_resume_a
                 provider_instance_id: "pi-claude".into(),
                 account: account.clone(),
                 cwd: api_dir.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![api_dir.clone()],
-                    network_access: true,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: Some("sonnet".into()),
                 effort: Some("high".into()),
@@ -2126,11 +1723,6 @@ async fn claude_adapter_supports_models_containment_approvals_questions_resume_a
                 provider_instance_id: "pi-claude".into(),
                 account: account.clone(),
                 cwd: api_dir.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![api_dir.clone()],
-                    network_access: true,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: Some("sonnet".into()),
                 effort: Some("high".into()),
@@ -2180,11 +1772,6 @@ async fn claude_adapter_supports_models_containment_approvals_questions_resume_a
                 provider_instance_id: "pi-claude".into(),
                 account,
                 cwd: api_dir.clone(),
-                temp_dir: None,
-                sandbox: SandboxMode::WorkspaceWrite {
-                    writable_roots: vec![api_dir],
-                    network_access: true,
-                },
                 approval_policy: ApprovalPolicy::OnRequest,
                 model: None,
                 effort: None,

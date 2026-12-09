@@ -1,6 +1,6 @@
 # Devcroft Next Backend Architecture
 
-This document defines the backend architecture for **Devcroft Next**. It complements the UX specification ([devcroft-ux.md](devcroft-ux.md)), the workspace threading and execution model ([threading-model.md](threading-model.md)), the desktop UI spec ([threading-ui.md](threading-ui.md)), the Milestone 1 empirical findings ([milestone-1-findings.md](milestone-1-findings.md)), and the [Devcroft delivery plan](devcroft:artifact/art-tjvvrxgr).
+This document covers the host, persistence, and execution invariants. The [Session and Task redesign](session-and-task-redesign.md) specifies their domain model, checkouts, and RPCs. See the [UX specification](devcroft-ux.md) for product behavior.
 
 ---
 
@@ -20,11 +20,11 @@ flowchart TB
     end
 
     subgraph LocalHost["Local Host Daemon: devcroft-next-host serve (1 process · 1 private UDS)"]
-        GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Thread, Terminal, Content, Wiki)"]
-        Core["Internal Modules: profiles · workspaces · checkouts · orchestrator · mcp · terminals · artifacts · prs · wiki · inbox"]
+        GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Task, Thread, Terminal, Content, Wiki)"]
+        Core["Internal Modules: profiles · workspaces · tasks · checkouts · orchestrator · mcp · terminals · artifacts · prs · wiki · inbox"]
         Runtime["crates/agent-runtime (Codex · Claude · Antigravity · Scripted)"]
         HostDB["host.db\n(Profiles, General Chats, Inbox, Settings)"]
-        WsDB["<ws>/workspace.db per workspace\n(Tasks, Threads, Locks, Checkpoints, Artifacts, PRs)"]
+        WsDB["<ws>/workspace.db per workspace\n(Sessions, Tasks, Threads, Locks, Checkpoints, Artifacts, PRs)"]
         WikiStore["wiki/ (.git + entries/*.md)\n+ derived .devcroft-wiki.db (FTS5)"]
 
         GRPC --> Core
@@ -53,13 +53,13 @@ Remote workspaces and remote Wiki are future capabilities, not Milestone 2 requi
 
 ### 2.2 Per-Workspace SQLite (`<ws>/workspace.db`)
 Keeping one isolated `workspace.db` per workspace directory delivers real local benefits today *and* clean portability tomorrow:
-- Zero cross-workspace SQLite write-lock contention when running parallel tasks across workspaces.
+- Zero cross-workspace SQLite write-lock contention when running sessions across workspaces.
 - Clean deletion (`DeleteWorkspace` closes active handles and its DB connection, then removes `<data-root>/workspaces/<workspace-id>/` via a resumable cleanup marker with no shared-table scrubbing).
-- A workspace directory is completely self-contained and relocatable (repos, tasks, artifacts, instructions, skills, and DB storing workspace-relative paths).
+- A workspace directory is completely self-contained and relocatable (repos, sessions, artifacts, instructions, skills, and a database storing workspace-relative paths).
 
 ### 2.3 Git-Backed Plain Markdown Wiki + Derived FTS5 Index
 - Wiki entries live as plain Markdown files and assets under `<data-root>/wiki/entries/` inside a local Git repository (`<data-root>/wiki/.git`).
-- All Wiki mutations (`UpsertEntry`, `DeleteEntry`, `RevertEntry`) serialize under a host-level `wiki_write_lock` and create a **target-only Git commit** using a temporary `GIT_INDEX_FILE` initialized from `HEAD` (or `git commit --only -- entries/<path>`) so any already-staged external files in the user's Git index are never swept into a Devcroft commit. Each commit carries author attribution (human vs. external vs. agent/provider/task/conversation) plus a `Devcroft-Command-Id: <command_id>` trailer so crash retries deduplicate cleanly against Git history before catching up the derived `.devcroft-wiki.db` index.
+- All Wiki mutations (`UpsertEntry`, `DeleteEntry`, `RevertEntry`) serialize under a host-level `wiki_write_lock` and create a **target-only Git commit** using a temporary `GIT_INDEX_FILE` initialized from `HEAD` (or `git commit --only -- entries/<path>`) so any already-staged external files in the user's Git index are never swept into a Devcroft commit. Each commit carries author attribution for human, external, and agent edits plus a `Devcroft-Command-Id: <command_id>` trailer so crash retries deduplicate cleanly against Git history before catching up the derived `.devcroft-wiki.db` index.
 - Human UI saves compare the entry's **on-disk content hash (`expected_content_sha256`)** so neither a concurrent agent edit nor an uncommitted external editor save can be silently overwritten. When an agent targets a file that has uncommitted external edits on disk, the host first snapshots the external edit as an attributed `author: external` commit before applying the agent's update.
 - A derived local SQLite FTS5 database (`<data-root>/wiki/.devcroft-wiki.db`, gitignored) indexes titles, content, tags, and backlinks for fast full-text search and can be rebuilt from `entries/` at any time.
 - External editors (Zed, Obsidian) work seamlessly on the same Markdown files, and future remote machines can either Git-sync the Wiki repository (instant offline-first reads/writes everywhere) or call a reachable `WikiService` gRPC endpoint.
@@ -68,10 +68,9 @@ Keeping one isolated `workspace.db` per workspace directory delivers real local 
 - The host owns OS PTY processes plus a host-side `libghostty-vt` emulator so reconnecting clients immediately receive an accurate screen + scrollback snapshot.
 - Raw PTY bytes stream over bidirectional gRPC (`AttachTerminal`), and `desktop/src/` runs `libghostty-vt` locally into an NSH `gpu_surface`—keeping scrollback, selection, cursor blink, and IME latency zero-hop locally and smooth over future remote SSH connections.
 
-### 2.5 Clean-Materialized Isolated Task Workspaces (`cow_clone`)
-- Each Task materializes an isolated workspace view at `<task-root>/repos/` containing all workspace repositories at their exact relative paths (`api/`, `web/`, etc.).
-- Task threads share full read access across `<task-root>/repos/` while writes are confined to each attempt's locked repo(s) (using `cwd = <task-root>/repos/<first-locked-repo>` + `DEVCROFT_TASK_ROOT=<task-root>/repos` on Codex when writing a strict subset so Seatbelt enforces exact write boundaries; see [threading-model.md](threading-model.md#41-per-conversation-serialization-write-locking-and-provider-enforcement)). Parallel tasks never collide, and Workspace Chat branch switches in `<workspace>/repos/` never disturb active tasks.
-- Self-contained `.git` directories inside each task repo satisfy macOS Seatbelt and Antigravity's canonical CWD constraints ([milestone-1-findings.md](milestone-1-findings.md)). While the Milestone 1 APFS baseline (288 ms across 3 small repos) copied the full discovery tree and cleaned it, the Milestone 2 target clones `.git` (APFS `clonefile` / Linux reflink / local object hardlinks) and checks out `base_oid` cleanly to avoid walking large ignored directories (`node_modules/`, `target/`); target latency on large-ignored-dir repos and Linux ext4 fallback remains a pending Milestone 2 benchmark.
+### 2.5 Session checkouts
+
+The workspace keeps a clean mirror of each repository. A session materializes its own checkout on demand and keeps a stable working directory for native session reuse. The host coordinates writes between sibling threads in the same session and captures Git checkpoints for turn diffs. Provider approval policies and profile credential isolation govern agent launches. Host-coordinated write locks are advisory for agent processes and external editors.
 
 ---
 
@@ -88,7 +87,7 @@ devcroft-next/
     host/                 # Unified `devcroft-next-host` daemon & CLI:
                           #   serve | status --json | stop (future: --listen for remote)
                           #   Internal modules:
-                          #     profiles, workspaces, checkouts, orchestrator, mcp,
+                          #     profiles, workspaces, tasks, checkouts, orchestrator, mcp,
                           #     terminals, artifacts, pull_requests, wiki, inbox, general_chats
   desktop/                # NSH desktop client (excluded from root Cargo workspace)
     screens/              # TSX screens (Workspaces, Tasks, Threads, Diff, Editor, Artifacts, PRs, Wiki, Tools, Inbox)
@@ -108,67 +107,18 @@ Keep wire types in `crates/protocol` free of NSH, GPUI, SQLite, and provider SDK
 
 ---
 
-## 5. On-Disk Layout & Data Ownership (Milestone 2–4 Target)
+## 5. Storage and recovery
 
-*(Note: The Milestone 1 preview currently opens a single `<data-root>/state.db` in `crates/host/src/store.rs`. Milestone 2 replaces it cleanly with `host.db` and per-workspace `<ws>/workspace.db` below.)*
+- `host.db` owns profiles, provider accounts, general chats, settings, and Inbox entries. It stores references to credential directories. The provider stores own the credentials.
+- Each workspace directory owns its `workspace.db`, repositories, session checkouts, artifacts, agent instructions, and skills. The host discovers workspaces by scanning directories for that database. The [workspace SQL schema](../crates/host/migrations/workspace_0001.sql) defines the database and the [session storage layout](session-and-task-redesign.md#on-disk-layout) defines the checkout paths. The redesign starts with fresh workspace databases. The host rejects databases from the previous workspace schema.
+- Inbox sources live in workspace databases. On startup the host reconciles pending agent questions and approvals, blocked delegations, and uncertain attempts into `host.db`, keyed by workspace and source so retrying reconciliation cannot create duplicate Inbox items.
+- The Wiki owns its Git repository, Markdown entries, and a rebuildable FTS5 index under `<data-root>/wiki/`.
 
-```text
-<data-root>/
-  host-id                                    # persistent random host identity
-  host.lock                                  # singleton daemon lock
-  host.db                                    # profiles, provider_instances, general chat tables,
-                                             #   inbox_items, app_settings, command_receipts, stream_events
-  general-scratch/<profile-id>/              # profile-isolated working directory for General Chats
-  workspaces/
-    <workspace-id>/
-      workspace.db                           # per-workspace SQLite truth (see threading-model.md §6)
-      AGENTS.md                              # workspace-level agent instructions
-      skills/                                # workspace-level skills
-      artifacts/                             # versioned Markdown / HTML artifact files & assets
-      repos/
-        <repo>/                              # workspace exploration clones (CWD for workspace_chat & workspace terminals)
-      tasks/
-        <task-id>/
-          repos/
-            <repo>/                          # isolated self-contained task checkouts (CWD = tasks/<task-id>/repos)
-          review-snapshots/
-            <conversation-id>/<repo>/        # disposable CoW snapshots preserving full task repo layout
-      pr-checkouts/
-        <repo>/<pr-number>/                  # lazily materialized read-only PR head checkouts (pruned on close/merge)
-  wiki/
-    .git/                                    # local Git repo versioning every human, external & agent wiki edit
-    entries/                                 # plain Markdown files & assets
-    .devcroft-wiki.db                        # derived SQLite FTS5 search & backlink index (gitignored)
+## 6. Client contracts and durable events
 
-/tmp/devcroft-next-<uid>/                    # mode 0o700, private per-user UDS socket(s)
-<short-tmp-root>/devcroft-next-tmp-<uid>/<hex8>  # mode 0o700, short per-attempt scratch TMPDIRs
-                                                 #   (/private/tmp on macOS, /tmp on Linux)
-```
+The [protobuf files](../crates/protocol/proto/devcroft/v1) define the gRPC boundary. The host owns storage, Git operations, and PTYs. The desktop uses the shared Rust client through its bridge. WorkspaceService manages workspaces and session checkouts. TaskService manages the issue tracker and its links. ThreadService manages conversations and attempts, including profile-scoped General Chats in `host.db`. Content, Terminal, and Wiki each have their own service.
 
-### Database Breakdown & Cross-DB Recovery
-- **`host.db`:** `profiles`, `provider_instances`, `general_conversations`, `general_timeline_items`, `general_work_requests`, `general_attempts`, `general_native_sessions`, `general_runtime_requests`, `inbox_items`, `app_settings`, `command_receipts`, `stream_events`. Never stores raw secrets or OAuth tokens (stores account home references like `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GH_CONFIG_DIR`).
-- **`<workspace-id>/workspace.db`:** Fresh relational schema defined in [threading-model.md](threading-model.md#62-fresh-schema-workspacedb) — `workspace_meta`, `workspace_repos`, `workspace_chat_repo_refs`, `tasks`, `task_repos`, `conversations`, `delegations`, `timeline_items`, `work_requests`, `attempts`, `attempt_checkpoints`, `native_sessions`, `runtime_requests`, `artifacts`, `artifact_revisions`, `task_artifacts`, `pull_requests`, `pr_draft_comments`, `command_receipts`, `stream_events`. `ListWorkspaces` discovers workspaces directly by scanning `<data-root>/workspaces/*/workspace.db` (caching open handles in memory, avoiding registry drift with `host.db`).
-- **Startup Inbox reconciliation:** Because `inbox_items` lives in `host.db` while approvals/blockers/uncertain attempts live in `<ws>/workspace.db`, host startup scans active workspaces for pending `runtime_requests`, unresolved `delegations(status = 'blocked')`, and `attempts(status = 'uncertain')`, idempotently upserting them into `host.db.inbox_items` keyed by `(workspace_id, source_kind, source_id)` so a crash between the two databases never drops a signal. Agent activity and global notifications use separate snapshots and stream scopes.
-- **`wiki/.devcroft-wiki.db`:** Derived `wiki_entries`, `wiki_fts` (FTS5 virtual table), and `wiki_links` rebuilt/caught up incrementally from `wiki/.git` `HEAD` and `wiki/entries/`.
-
----
-
-## 6. gRPC Service Contracts (`crates/protocol` — Milestone 2–4 Target)
-
-Target wire contracts live in `crates/protocol/proto/devcroft/v1/` (replacing the Milestone 1 preview `GetThread`/`StartRun` contract in `thread.proto` starting in Milestone 2):
-
-| Proto file | Service(s) | Core RPCs & Semantics |
-| --- | --- | --- |
-| `host.proto` | `HostService`, `ProfileService`, `InboxService` | `Hello(ProtocolVersion) -> HostInfo` (`host_id`, protocol major/channel, checkout strategy), `Health`, `Stop`; Profile & provider-instance CRUD (`ListProfiles`, `UpsertProfile`, `DeleteProfile` — verifies no workspace or general chat still references the profile, rejecting with `FailedPrecondition` otherwise, `GetUsageSummary`); `ListInboxFeed`, `MarkInboxRead`, `SubscribeInboxFeed`, `ListAgentSessions`. |
-| `workspace.proto` | `WorkspaceService` | Workspace CRUD (`ListWorkspaces`, `GetWorkspace`, `CreateWorkspace`, `DeleteWorkspace`, `AddWorkspaceRepo`, `RemoveWorkspaceRepo`), `RefreshRepoIndex`, `CreateTask`, `GetTask`, `RetryTaskCheckouts`, `UpdateTaskState`, `ArchiveTask`, `DeleteTask`, `GetTaskDiff` (modes: `against_base` \| `uncommitted` \| `attempt_checkpoint`). |
-| `thread.proto` | `ThreadService` | Serves both workspace conversations (`workspace_id` set → `workspace.db`) and `general` chats (`workspace_id` empty + `profile_id` set → `host.db`): `ListConversations`, `GetConversation` (paginated items with anchors, queues/attempts, pending `runtime_requests`, `high_water_seq`), `CreateConversation`, `RenameConversation`, `DeleteGeneralChat`, `EnqueueWork` (`provider_instance_id`, `model`, `effort`, `options_json`, `prompt`, `target_repos`, `anchors`), `CancelAttempt`, `RetryAttempt`, `ResolveUncertainAttempt` (inspect & release retained repo write locks), `StartReview`, `AnswerRequest`, `SubscribeEvents(scope, after_seq) -> stream EventEnvelope` (resnapshot on gap). |
-| `terminal.proto` | `TerminalService` | `OpenTerminal` (explicit `scope`: `task_scoped` \| `workspace_root` at `<workspace>/repos`, `workspace_id`, optional `task_id`, optional `repo_name`), `ListTerminals(workspace_id, optional task_id)`, `CloseTerminal`, bidirectional `AttachTerminal(stream TerminalInput) -> stream TerminalOutput` (initial host `libghostty-vt` snapshot + raw PTY bytes + resize/input). |
-| `content.proto` | `WorkspaceContentService` | Typed workspace/task file refs: `ReadFile`, `SaveFile` (optimistic revision check; for task-scoped files, serialized under per-repo `checkout_io_lock`, checking `tasks.cleanup_phase == 'active'` and rejecting with `FailedPrecondition` if write-locked by an active attempt); Artifacts CRUD, revisions, links & chunked asset read/write; GitHub PR discovery, comments, pending reviews, agent-drafted comments (using durable `'submitting'` state + GitHub reconciliation before retry), CI checks, and approvals. |
-| `wiki.proto` | `WikiService` | `ListEntries`, `GetEntry`, `UpsertEntry` (serialized under `wiki_write_lock` with target-only Git commit via temp index / `--only`, `Devcroft-Command-Id` trailer, and `expected_content_sha256` conflict check for UI edits), `DeleteEntry`, `SearchWiki` (FTS5), `ListEntryHistory`, `DiffEntryVersion`, `RevertEntry`, `SubscribeWikiEvents`. |
-
-Every durable local mutation carries a client-generated `command_id` stored in the owning database's `command_receipts` table inside the same SQLite transaction as the state change and its `stream_events` entry. Mutations with external side effects (GitHub PR submissions, Wiki Git commits) persist recoverable in-flight state or commit trailers and reconcile against external state before retrying. Transient streaming text deltas and raw PTY output never hit SQLite.
-
----
+Durable commands with a `command_id` record a receipt and emit a stream event in the same transaction as the state change. GitHub review submission and Wiki mutations reconcile external side effects before retry. The desktop reconnects with a stream cursor and fetches a fresh snapshot if replay has a gap. Transient text deltas and PTY bytes stream separately from durable events.
 
 ## 7. Cross-Cutting Execution Patterns
 
@@ -178,22 +128,24 @@ Every durable local mutation carries a client-generated `command_id` stored in t
 - **Sign in** in Profiles & Providers and `/login` in the thread composer open the provider’s native login command in a dedicated PTY. The workspace command selects the thread’s provider and keeps auth interaction out of the conversation.
 - Before launching any attempt, the **Launch Context Materializer** in `crates/agent-runtime` scrubs ambient provider credentials and composes Profile + Workspace instructions (`AGENTS.md`), workspace provider-routing defaults, and skills into the active provider's native format without dirtying any Git checkout.
 
-### 7.2 Embedded Local MCP Server (`crates/host/src/mcp.rs`)
-The host embeds a local MCP server enforcing attempt-bound fencing (detailed in [threading-model.md](threading-model.md#61-attempt-bound-mcp-fencing)): adapters supporting per-attempt MCP config bind requests directly to `attempt_id` (`caller_attempt_id == active_attempt_id`); for reused long-lived provider sessions, the host drains all in-flight MCP handlers after clean turn settlement before starting the next turn and tears down/recreates the provider process/session on any non-clean termination so a delayed call from Attempt A can never execute during Attempt B.
-- **`workspace_chat`:** `query_repo_index`, `refresh_repo_index`, `sync_repo`, `checkout_ref`, `git_status`, `create_artifact`, `update_artifact`, `create_task`, plus Wiki tools.
-- **`task_main`:** `query_repo_index`, `acquire_repo_write_lock`, `delegate_child`, `start_review`, `list_child_threads`, `read_child_result`, `create_artifact`, `update_artifact`, plus Wiki tools.
-- **`task_child`:** `query_repo_index`, `acquire_repo_write_lock`, `report_progress`, `report_blocker`, `create_artifact`, `update_artifact`, plus Wiki tools.
-- **`task_review`:** `read_task_diff`, `create_artifact`, plus Wiki tools.
-- **`pr_review`:** `read_pr_diff`, `read_pr_comments`, `draft_pr_comment` (saved locally for user review—never posts to GitHub autonomously), `materialize_pr_checkout`, `create_artifact`, plus Wiki tools.
-- **Wiki tools (available to all agents, including `general` chats):** `search_wiki`, `read_wiki_entry`, `upsert_wiki_entry`, `delete_wiki_entry` — writes execute directly without approval prompts and record an attributed target-only Git commit for instant history/undo.
+### 7.2 Attempt-bound MCP calls
 
-### 7.3 Execution Safety, Sandboxing & Recovery
-All workspace execution semantics follow [threading-model.md](threading-model.md) and [milestone-1-findings.md](milestone-1-findings.md):
-- **Task-root read access + per-repo write locks + per-conversation serialization:** Task threads read freely across `<task-root>/repos/`, while at most one active attempt runs per conversation and writes are serialized transactionally via `task_repos.write_lock_attempt_id` (enforced by provider `cwd`/`writableRoots` and tool-permission guards, plus `checkout_io_lock` for built-in Editor saves).
-- **Unsandboxed General Chats (`SandboxMode::FullHostAccess`):** Exclusively gated to `ConversationKind::General` (workspace, task, review, and `pr_review` threads can never request it) so standalone General Chats can inspect and fix machine-wide issues while keeping profile credential isolation, `ScrubbedEnv`, interactive approvals (`on-request`), attempt-fenced Wiki MCP tools, and `host.db` crash recovery.
-- **Confirmed stop & pre-dispatch `before` checkpoints:** Durable `cancelling` with `(process_pid, process_start_ms)`; baseline `refs/devcroft/checkpoints/<attempt-id>/before` + `attempt_checkpoints` row persisted **before** dispatch (or dynamic lock grant) and finalized with `after` (or deleted if no-op) only after confirmed stop; uncertain attempts retain their write lock(s) on restart instead of replaying writes.
-- **Short external scratch temp dirs:** Platform-appropriate short private temp directory (`/private/tmp/devcroft-next-tmp-<uid>/<8-hex-id>` on macOS, `/tmp/devcroft-next-tmp-<uid>/<8-hex-id>` on Linux; mode `0o700`) exported via `TMPDIR`/`TMP`/`TEMP` and whitelisted in provider sandbox writable roots (keeping Codex's `excludeTmpdirEnvVar: true` and `excludeSlashTmp: true`).
-- **Provider adapters (`crates/agent-runtime`):** Codex (`codex app-server` v2), Claude (direct Rust CLI `stream-json` + `--permission-prompt-tool stdio`, no Node.js sidecar), Antigravity (`agy acp --stdio` with nested permission `outcome`), and `ScriptedProvider` for deterministic integration tests.
+The host validates both the conversation scope and the calling attempt before executing a tool. For providers that reuse a process and MCP configuration across turns, the host drains in-flight handlers before advancing to the next attempt and recreates the provider process after an uncertain or unclean stop. This prevents delayed calls from a previous turn from running under a new attempt. The [redesign lists tools by thread kind](session-and-task-redesign.md#embedded-mcp-tools-crateshostsrcmcprs).
+
+### 7.3 Execution and recovery
+
+#### Repository writes and checkpoints
+
+- Each conversation runs at most one turn at a time. Within a session, attempts for different repositories can run concurrently. An attempt targeting a busy repository queues, and a mid-turn MCP request to acquire a busy repo lock returns immediately with the holder. A running attempt retains its locks until settlement.
+- Repo write admission and built-in Editor saves share the per-checkout mutex. The Editor rejects a save while the repo is write-locked or the session is being cleaned up. The mutex also protects capture of the pre-turn baseline.
+- The host records a `before` Git checkpoint and matching database row before dispatch or before granting a mid-turn write lock. It captures staged, unstaged, and untracked changes using a temporary Git index. Once the attempt stops, it records the `after` checkpoint or prunes the baseline if both the tree and HEAD are unchanged. The host settles the attempt and releases its locks in the same database transaction as the checkpoint update.
+- Cancellation persists the cancelling state and process identity before sending the native interrupt. Startup reconciles interrupted attempts whose processes are proven stopped. When stop or checkpoint reconciliation cannot be confirmed, the attempt becomes uncertain and retains its locks until explicitly resolved. A retry uses a fresh attempt ID.
+
+#### Child threads and reviews
+
+- A delegation is tied to its exact child work request. User follow-up turns in a child are independent of the delegation. Completion and blockers surface in the parent, and an automatic parent continuation only runs for a successful batch with wake-up enabled and an active session. The wake depth is capped at three.
+- A session review uses the full layout of the session's checked-out repositories in a disposable snapshot. For a locked repository it uses the latest completed checkpoint or the base. For an idle repository it pins the current working tree, including manual commits and dirty changes. Follow-up review turns reconstruct the same manifest. Pin refs survive snapshot cleanup until the session is archived or deleted.
+- A PR review belongs to the PR and can materialize a separate checkout pinned to the PR head. Agent comments remain local drafts until submission. The host reconciles a draft left in the submitting state against GitHub before retrying and flags drafts pinned to an outdated head.
 
 ### 7.4 Future Remote Workspaces & Remote Wiki (Milestone 5)
 When remote execution is prioritized later, the existing architecture extends without core rewrites:

@@ -200,16 +200,12 @@ pub struct ScrubbedEnv {
 }
 
 impl ScrubbedEnv {
-    pub fn build(
-        account: &ProfileAccountConfig,
-        temp_dir: Option<&Path>,
-        extra_env: &BTreeMap<String, String>,
-    ) -> Self {
+    pub fn build(account: &ProfileAccountConfig, extra_env: &BTreeMap<String, String>) -> Self {
         let mut unset = BTreeSet::new();
         let mut set = BTreeMap::new();
 
         // Always scrub ambient credentials for all providers so cross-provider keys
-        // in the user's shell never leak into a sandboxed agent subprocess.
+        // in the user's shell never leak into an agent subprocess.
         for driver in [
             ProviderDriver::Codex,
             ProviderDriver::Claude,
@@ -264,13 +260,6 @@ impl ScrubbedEnv {
 
         // Never hang waiting for interactive git credential prompts inside agent turns.
         set.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
-
-        if let Some(dir) = temp_dir.filter(|p| !p.as_os_str().is_empty()) {
-            let value = dir.to_string_lossy().into_owned();
-            set.insert("TMPDIR".to_owned(), value.clone());
-            set.insert("TMP".to_owned(), value.clone());
-            set.insert("TEMP".to_owned(), value);
-        }
 
         for (k, v) in extra_env {
             unset.remove(k);
@@ -589,7 +578,7 @@ mod tests {
         account.managed_home = Some(PathBuf::from("/tmp/managed-home"));
         account.gh_config_dir = Some(PathBuf::from("/tmp/managed-gh"));
 
-        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        let env = ScrubbedEnv::build(&account, &BTreeMap::new());
         assert_eq!(
             env.set.get("GH_HOST").map(String::as_str),
             Some("github.com")
@@ -675,7 +664,7 @@ mod tests {
         account.gh_config_dir = Some(PathBuf::from("/tmp/managed-gh"));
         account.github_host = Some("github.corp.example".to_owned());
 
-        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        let env = ScrubbedEnv::build(&account, &BTreeMap::new());
         assert_eq!(
             env.set.get("HOME").map(String::as_str),
             Some("/tmp/managed-home")

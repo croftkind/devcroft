@@ -19,7 +19,7 @@ use devcroft_next_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         host_service_client::HostServiceClient, inbox_service_client::InboxServiceClient,
-        profile_service_client::ProfileServiceClient,
+        profile_service_client::ProfileServiceClient, task_service_client::TaskServiceClient,
         terminal_service_client::TerminalServiceClient, thread_service_client::ThreadServiceClient,
         wiki_service_client::WikiServiceClient,
         workspace_content_service_client::WorkspaceContentServiceClient,
@@ -62,6 +62,10 @@ impl HostClient {
 
     pub fn workspace_service(&self) -> WorkspaceServiceClient<Channel> {
         WorkspaceServiceClient::new(self.channel.clone())
+    }
+
+    pub fn task_service(&self) -> TaskServiceClient<Channel> {
+        TaskServiceClient::new(self.channel.clone())
     }
 
     pub fn thread_service(&self) -> ThreadServiceClient<Channel> {

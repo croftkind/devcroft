@@ -6,6 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proto_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("proto");
     let protos = [
         proto_root.join("devcroft/v1/host.proto"),
+        proto_root.join("devcroft/v1/task.proto"),
         proto_root.join("devcroft/v1/thread.proto"),
         proto_root.join("devcroft/v1/workspace.proto"),
         proto_root.join("devcroft/v1/terminal.proto"),

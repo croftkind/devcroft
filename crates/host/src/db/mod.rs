@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use crate::error::{HostError, event_ring_size, now_ms};
 
 pub use host_db::HostDb;
-pub use workspace_db::{AttemptCheckpointRow, TaskRepoRow, WorkspaceDb};
+pub use workspace_db::{AttemptCheckpointRow, SessionRepoRow, WorkspaceDb};
 
 pub const WORKSPACE_CREATION_MARKER: &str = ".devcroft-workspace-creation";
 pub const WORKSPACE_DB_FILE: &str = "workspace.db";
@@ -240,7 +240,7 @@ impl EventBus {
                 | "attempt_settled"
                 | "runtime_request_created"
                 | "runtime_request_answered"
-                | "task_repo_locks_changed"
+                | "session_repo_locks_changed"
         ) {
             self.publish_host(EventEnvelope {
                 seq: 0,

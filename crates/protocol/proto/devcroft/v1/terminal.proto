@@ -4,14 +4,14 @@ package devcroft.v1;
 
 enum TerminalScope {
   TERMINAL_SCOPE_UNSPECIFIED = 0;
-  TERMINAL_SCOPE_TASK_SCOPED = 1;
+  TERMINAL_SCOPE_SESSION_SCOPED = 1;
   TERMINAL_SCOPE_WORKSPACE_ROOT = 2;
 }
 
 message OpenTerminalRequest {
   TerminalScope scope = 1;
   string workspace_id = 2;
-  string task_id = 3;
+  string session_id = 3;
   string repo_name = 4;
   string cwd = 5;
   uint32 cols = 6;
@@ -33,7 +33,7 @@ message TerminalInfo {
   string terminal_id = 1;
   TerminalScope scope = 2;
   string workspace_id = 3;
-  string task_id = 4;
+  string session_id = 4;
   string repo_name = 5;
   string cwd = 6;
   uint32 cols = 7;
@@ -44,7 +44,7 @@ message TerminalInfo {
 
 message ListTerminalsRequest {
   string workspace_id = 1;
-  string task_id = 2;
+  string session_id = 2;
 }
 
 message ListTerminalsResponse {

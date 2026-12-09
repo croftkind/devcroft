@@ -694,7 +694,7 @@ fn validate_checkout_git_state(
     Ok(ancestor.is_ok_and(|s| s.success()))
 }
 
-/// Strict explicit `base_ref` resolver (docs/threading-model.md §3.4):
+/// Resolve an explicit `base_ref` without falling back to the default branch:
 /// Resolves strictly in order:
 /// 1. Exact OID / detached `HEAD`
 /// 2. Local branch `refs/heads/<ref>` (or full `refs/...`)
@@ -1290,7 +1290,7 @@ pub struct ReviewSnapshotRepoSpec {
 const REVIEW_SNAPSHOT_STAGING_MARKER: &str = ".devcroft-review-snapshot-staging";
 
 /// Pins an IDLE task repository (`write_lock_attempt_id IS NULL`) for an independent `task_review`
-/// without mutating `.git/index` or the canonical working tree (docs/threading-model.md §5.2):
+/// without mutating `.git/index` or the canonical working tree:
 /// - Dirty working tree (staged, unstaged, or untracked edits): captures a synthetic commit under
 ///   `refs/devcroft/reviews/<conversation_id>/<repo_name>` parented on `HEAD` and pins that OID.
 /// - Clean working tree: pins `HEAD` directly (covering both agent checkpoints and clean manual

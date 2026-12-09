@@ -3,7 +3,7 @@ use std::{
     sync::Mutex,
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use devcroft_next_protocol::v1::EventEnvelope;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -15,15 +15,6 @@ use crate::{
 };
 
 const WORKSPACE_SCHEMA_V1: &str = include_str!("../../migrations/workspace_0001.sql");
-const WORKSPACE_SCHEMA_V2: &str = include_str!("../../migrations/workspace_0002.sql");
-const WORKSPACE_SCHEMA_V3: &str = include_str!("../../migrations/workspace_0003.sql");
-const WORKSPACE_SCHEMA_V4: &str = include_str!("../../migrations/workspace_0004.sql");
-const WORKSPACE_SCHEMA_V5: &str = include_str!("../../migrations/workspace_0005.sql");
-const WORKSPACE_SCHEMA_V6: &str = include_str!("../../migrations/workspace_0006.sql");
-const WORKSPACE_SCHEMA_V7: &str = include_str!("../../migrations/workspace_0007.sql");
-const WORKSPACE_SCHEMA_V8: &str = include_str!("../../migrations/workspace_0008.sql");
-const WORKSPACE_SCHEMA_V9: &str = include_str!("../../migrations/workspace_0009.sql");
-const WORKSPACE_SCHEMA_V10: &str = include_str!("../../migrations/workspace_0010.sql");
 
 #[derive(Debug, Clone)]
 pub struct AttemptCheckpointRow {
@@ -40,8 +31,8 @@ pub struct AttemptCheckpointRow {
 }
 
 #[derive(Debug, Clone)]
-pub struct TaskRepoRow {
-    pub task_id: String,
+pub struct SessionRepoRow {
+    pub session_id: String,
     pub workspace_repo_id: String,
     pub repo_name: String,
     pub discovery_rel_path: String,
@@ -69,15 +60,16 @@ impl WorkspaceDb {
         let mut conn = open_sqlite(&db_path)?;
         let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
-        apply_migration(&migration, 2, WORKSPACE_SCHEMA_V2)?;
-        apply_migration(&migration, 3, WORKSPACE_SCHEMA_V3)?;
-        apply_migration(&migration, 4, WORKSPACE_SCHEMA_V4)?;
-        apply_migration(&migration, 5, WORKSPACE_SCHEMA_V5)?;
-        apply_migration(&migration, 6, WORKSPACE_SCHEMA_V6)?;
-        apply_migration(&migration, 7, WORKSPACE_SCHEMA_V7)?;
-        apply_migration(&migration, 8, WORKSPACE_SCHEMA_V8)?;
-        apply_migration(&migration, 9, WORKSPACE_SCHEMA_V9)?;
-        apply_migration(&migration, 10, WORKSPACE_SCHEMA_V10)?;
+        let has_session_schema = migration.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        ensure!(
+            has_session_schema,
+            "workspace at {} predates the Session/Task schema and requires a fresh workspace database",
+            db_path.display()
+        );
         migration.commit()?;
         Ok(Self {
             workspace_id: workspace_id.into(),
@@ -167,15 +159,8 @@ impl WorkspaceDb {
         })
     }
 
-    pub fn has_active_attempts_for_task(&self, task_id: &str) -> Result<bool, HostError> {
-        self.with_conn(|conn| has_active_attempts_for_task_conn(conn, task_id))
-    }
-
-    pub fn has_root_writable_attempt_for_task(&self, task_id: &str) -> Result<bool, HostError> {
-        let task_repos_dir = self.workspace_dir.join("tasks").join(task_id).join("repos");
-        self.with_conn(|conn| {
-            has_root_writable_attempt_for_task_conn(conn, task_id, &task_repos_dir)
-        })
+    pub fn has_active_attempts_for_session(&self, session_id: &str) -> Result<bool, HostError> {
+        self.with_conn(|conn| has_active_attempts_for_session_conn(conn, session_id))
     }
 
     pub fn has_active_attempts_for_repo(
@@ -186,7 +171,7 @@ impl WorkspaceDb {
         self.with_conn(|conn| {
             let locked: Option<i64> = conn
                 .query_row(
-                    "SELECT 1 FROM task_repos
+                    "SELECT 1 FROM session_repos
                      WHERE workspace_repo_id = ?1 AND write_lock_attempt_id IS NOT NULL
                      LIMIT 1",
                     params![workspace_repo_id],
@@ -198,19 +183,13 @@ impl WorkspaceDb {
             }
 
             let mut stmt = conn.prepare(
-                "SELECT a.locked_repos_json, c.kind
+                "SELECT a.locked_repos_json
                  FROM attempts a
-                 JOIN work_requests wr ON wr.request_id = a.request_id
-                 JOIN conversations c ON c.conversation_id = wr.conversation_id
                  WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let locked_json: String = row.get(0)?;
-                let kind: String = row.get(1)?;
-                if kind == "workspace_chat" {
-                    return Ok(true);
-                }
                 if let Ok(locked_repos) = serde_json::from_str::<Vec<String>>(&locked_json) {
                     if locked_repos
                         .iter()
@@ -224,23 +203,23 @@ impl WorkspaceDb {
         })
     }
 
-    pub fn list_task_repos(&self, task_id: &str) -> Result<Vec<TaskRepoRow>, HostError> {
+    pub fn list_session_repos(&self, session_id: &str) -> Result<Vec<SessionRepoRow>, HostError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT tr.task_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
-                        wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
-                        tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
-                        tr.write_lock_attempt_id, tr.updated_at_ms
-                 FROM task_repos tr
-                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                 WHERE tr.task_id = ?1
+                "SELECT sr.session_id, sr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
+                        wr.default_branch, sr.strategy, sr.canonical_rel_path, sr.branch_name,
+                        sr.base_ref, sr.base_oid, sr.checkout_phase, sr.checkout_error,
+                        sr.write_lock_attempt_id, sr.updated_at_ms
+                 FROM session_repos sr
+                 JOIN workspace_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
+                 WHERE sr.session_id = ?1
                  ORDER BY wr.repo_name ASC",
             )?;
-            let mut rows = stmt.query(params![task_id])?;
+            let mut rows = stmt.query(params![session_id])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
-                out.push(TaskRepoRow {
-                    task_id: row.get(0)?,
+                out.push(SessionRepoRow {
+                    session_id: row.get(0)?,
                     workspace_repo_id: row.get(1)?,
                     repo_name: row.get(2)?,
                     discovery_rel_path: row.get(3)?,
@@ -261,9 +240,9 @@ impl WorkspaceDb {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn upsert_task_repo(
+    pub fn upsert_session_repo(
         &self,
-        task_id: &str,
+        session_id: &str,
         workspace_repo_id: &str,
         strategy: &str,
         canonical_rel_path: &str,
@@ -276,11 +255,11 @@ impl WorkspaceDb {
         let now = now_ms();
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO task_repos (
-                     task_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
+                "INSERT INTO session_repos (
+                     session_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
                      base_ref, base_oid, checkout_phase, checkout_error, updated_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(task_id, workspace_repo_id) DO UPDATE SET
+                 ON CONFLICT(session_id, workspace_repo_id) DO UPDATE SET
                      strategy = excluded.strategy,
                      canonical_rel_path = excluded.canonical_rel_path,
                      branch_name = excluded.branch_name,
@@ -290,7 +269,7 @@ impl WorkspaceDb {
                      checkout_error = excluded.checkout_error,
                      updated_at_ms = excluded.updated_at_ms",
                 params![
-                    task_id,
+                    session_id,
                     workspace_repo_id,
                     strategy,
                     canonical_rel_path,
@@ -303,8 +282,8 @@ impl WorkspaceDb {
                 ],
             )?;
             tx.execute(
-                "UPDATE tasks SET updated_at_ms = ?1 WHERE task_id = ?2",
-                params![now, task_id],
+                "UPDATE sessions SET updated_at_ms = ?1 WHERE session_id = ?2",
+                params![now, session_id],
             )?;
             Ok(())
         })
@@ -414,9 +393,9 @@ impl WorkspaceDb {
     }
 }
 
-pub fn has_active_attempts_for_task_conn(
+pub fn has_active_attempts_for_session_conn(
     conn: &Connection,
-    task_id: &str,
+    session_id: &str,
 ) -> Result<bool, HostError> {
     let exists: Option<i64> = conn
         .query_row(
@@ -424,44 +403,12 @@ pub fn has_active_attempts_for_task_conn(
              FROM attempts a
              JOIN work_requests wr ON wr.request_id = a.request_id
              JOIN conversations c ON c.conversation_id = wr.conversation_id
-             WHERE c.task_id = ?1
+             WHERE c.session_id = ?1
                AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
-            params![task_id],
+            params![session_id],
             |row| row.get(0),
         )
         .optional()?;
     Ok(exists.is_some())
-}
-
-pub fn has_root_writable_attempt_for_task_conn(
-    conn: &Connection,
-    task_id: &str,
-    task_repos_dir: &Path,
-) -> Result<bool, HostError> {
-    let expected_canonical =
-        std::fs::canonicalize(task_repos_dir).unwrap_or_else(|_| task_repos_dir.to_path_buf());
-    let mut stmt = conn.prepare(
-        "SELECT a.cwd, a.locked_repos_json
-         FROM attempts a
-         JOIN work_requests wr ON wr.request_id = a.request_id
-         JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE c.task_id = ?1
-           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
-    )?;
-    let mut rows = stmt.query(params![task_id])?;
-    while let Some(row) = rows.next()? {
-        let cwd: String = row.get(0)?;
-        let locked_json: String = row.get(1)?;
-        let locked_repos: Vec<String> = serde_json::from_str(&locked_json).unwrap_or_default();
-        if locked_repos.is_empty() {
-            continue;
-        }
-        let cwd_path = PathBuf::from(&cwd);
-        let cwd_canonical = std::fs::canonicalize(&cwd_path).unwrap_or(cwd_path);
-        if cwd_canonical == expected_canonical || cwd == task_repos_dir.to_string_lossy() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

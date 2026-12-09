@@ -6,12 +6,11 @@ import "devcroft/v1/host.proto";
 
 enum ConversationKind {
   CONVERSATION_KIND_UNSPECIFIED = 0;
-  CONVERSATION_KIND_WORKSPACE_CHAT = 1;
-  CONVERSATION_KIND_TASK_MAIN = 2;
-  CONVERSATION_KIND_TASK_CHILD = 3;
-  CONVERSATION_KIND_TASK_REVIEW = 4;
-  CONVERSATION_KIND_PR_REVIEW = 5;
-  CONVERSATION_KIND_GENERAL = 6;
+  CONVERSATION_KIND_SESSION_MAIN = 1;
+  CONVERSATION_KIND_SESSION_CHILD = 2;
+  CONVERSATION_KIND_SESSION_REVIEW = 3;
+  CONVERSATION_KIND_PR_REVIEW = 4;
+  CONVERSATION_KIND_GENERAL = 5;
 }
 
 enum WorkRequestSource {
@@ -72,7 +71,7 @@ message ConversationSummary {
   string conversation_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
-  string task_id = 4;
+  string session_id = 4;
   string parent_conversation_id = 5;
   string pull_request_id = 6;
   ConversationKind kind = 7;
@@ -125,7 +124,7 @@ message AttemptRecord {
   int32 attempt_no = 3;
   AttemptStatus status = 4;
   string cwd = 5;
-  string temp_dir = 6;
+  reserved 6;
   repeated string locked_repos = 7;
   int64 process_pid = 8;
   int64 process_start_ms = 9;
@@ -141,7 +140,7 @@ message AttemptRecord {
 
 message DelegationRecord {
   string delegation_id = 1;
-  string task_id = 2;
+  string session_id = 2;
   string parent_conversation_id = 3;
   string parent_attempt_id = 4;
   string child_conversation_id = 5;
@@ -173,7 +172,7 @@ message RuntimeRequestRecord {
 message ListConversationsRequest {
   string workspace_id = 1;
   string profile_id = 2;
-  string task_id = 3;
+  string session_id = 3;
   ConversationKind kind = 4;
 }
 
@@ -215,19 +214,6 @@ message CleanupArtifact {
   string title = 2;
 }
 
-message DeleteWorkspaceChatRequest {
-  string command_id = 1;
-  string workspace_id = 2;
-  string conversation_id = 3;
-  bool confirm = 4;
-  bool delete_artifacts = 5;
-}
-
-message DeleteWorkspaceChatResponse {
-  bool deleted = 1;
-  repeated CleanupArtifact artifacts = 2;
-}
-
 message DeleteGeneralChatRequest {
   string command_id = 1;
   string profile_id = 2;
@@ -250,7 +236,7 @@ message CreateConversationRequest {
   string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
-  string task_id = 4;
+  string session_id = 4;
   string parent_conversation_id = 5;
   string pull_request_id = 6;
   ConversationKind kind = 7;
@@ -271,15 +257,6 @@ message EnqueueWorkRequest {
   repeated string target_repos = 10;
   string anchors_json = 11;
   int64 expected_revision = 12;
-}
-
-message StartTaskRequest {
-  string command_id = 1;
-  string workspace_id = 2;
-  string conversation_id = 3;
-  string provider_instance_id = 4;
-  string model = 5;
-  string effort = 6;
 }
 
 message EnqueueWorkResponse {
@@ -333,7 +310,7 @@ message ResolveUncertainAttemptResponse {
 message DelegateChildRequest {
   string command_id = 1;
   string workspace_id = 2;
-  string task_id = 3;
+  string session_id = 3;
   string title = 4;
   string prompt = 5;
   string provider_instance_id = 6;
@@ -353,7 +330,7 @@ message DelegateChildResponse {
 message StartReviewRequest {
   string command_id = 1;
   string workspace_id = 2;
-  string task_id = 3;
+  string session_id = 3;
   string prompt = 4;
   string provider_instance_id = 5;
   string model = 6;
@@ -392,11 +369,9 @@ service ThreadService {
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
   rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
   rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
-  rpc DeleteWorkspaceChat(DeleteWorkspaceChatRequest) returns (DeleteWorkspaceChatResponse);
   rpc DeleteGeneralChat(DeleteGeneralChatRequest) returns (DeleteGeneralChatResponse);
   rpc RenameConversation(RenameConversationRequest) returns (ConversationSummary);
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
-  rpc StartTask(StartTaskRequest) returns (EnqueueWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);

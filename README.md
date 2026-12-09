@@ -62,9 +62,7 @@ mise exec -- nsh check App.tsx
 mise exec -- nsh test App.test.tsx
 ```
 
-See [the backend architecture](docs/devcroft-v2-architecture.md) for the host
-architecture (self-contained `devcroft-next-host`, per-workspace `workspace.db`,
-and versioned Markdown Wiki), [the UX spec](docs/devcroft-ux.md) and
-[threading model](docs/threading-model.md) for workspace & task behavior, and
-[the Devcroft architecture plan](devcroft:artifact/art-tjvvrxgr) for the delivery
-sequence and coexistence checks.
+See the [backend architecture](docs/devcroft-v2-architecture.md) for host and
+storage details, the [UX specification](docs/devcroft-ux.md) for product
+behavior, and the [Session and Task redesign](docs/session-and-task-redesign.md)
+for the current cutover plan.

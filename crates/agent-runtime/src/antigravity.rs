@@ -22,11 +22,10 @@ use uuid::Uuid;
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
-    RuntimeRequestKind, SandboxMode, ScratchTempDir, ScrubbedEnv,
+    RuntimeRequestKind, ScrubbedEnv,
     process::{process_start_time_ms, shutdown_child},
 };
 
-const SEATBELT: &str = "/usr/bin/sandbox-exec";
 pub const MAX_ACP_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FRAME: usize = MAX_ACP_FRAME_BYTES;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(55);
@@ -42,59 +41,30 @@ impl AntigravityAdapter {
         Self { data_root }
     }
 
-    fn command(&self, req: &DispatchTurnRequest, scratch: &Path) -> Result<(Command, String)> {
-        let (roots, network_access, full_host_access) = match &req.sandbox {
-            SandboxMode::ReadOnly { network_access } => (&[][..], *network_access, false),
-            SandboxMode::WorkspaceWrite {
-                writable_roots,
-                network_access,
-            } => (writable_roots.as_slice(), *network_access, false),
-            SandboxMode::FullHostAccess => (&[][..], true, true),
-        };
-        ensure!(
-            network_access,
-            "Antigravity requires provider network access for inference"
-        );
+    fn command(&self, req: &DispatchTurnRequest) -> Result<(Command, String)> {
         let env = &req.launch_context.env_vars;
         let account_paths = account_paths(
             &req.account,
             &self.data_root,
             [
                 Some(req.cwd.as_path()),
-                env.get("DEVCROFT_TASK_ROOT").map(Path::new),
+                env.get("DEVCROFT_SESSION_ROOT").map(Path::new),
             ]
             .into_iter()
             .flatten(),
         )?;
         let (home, state) = &account_paths;
-        let mut repo_roots = Vec::new();
-        for root in roots {
-            if root != scratch {
-                repo_roots.push(canonical_directory(root)?);
-            }
-        }
         let reuse_key = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&json!([
                 home,
                 state,
                 req.account.login_generation,
-                full_host_access,
-                repo_roots,
-                network_access,
                 req.approval_policy,
                 req.account.config_json,
             ]))?)
         );
-        let cmd = acp_command(
-            &req.account,
-            &account_paths,
-            &req.cwd,
-            scratch,
-            &repo_roots,
-            full_host_access,
-            env,
-        )?;
+        let cmd = acp_command(&req.account, &account_paths, &req.cwd, env)?;
         Ok((cmd, reuse_key))
     }
 
@@ -103,13 +73,6 @@ impl AntigravityAdapter {
         account: &ProfileAccountConfig,
     ) -> Option<crate::ProviderAvailabilityReport> {
         use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
-        if !cfg!(target_os = "macos") {
-            return Some(ProviderAvailabilityReport {
-                state: ProviderAvailabilityState::UnsupportedMode,
-                detail: "Antigravity host Seatbelt containment is only supported on macOS."
-                    .to_owned(),
-            });
-        }
         if let Err(err) = resolve_binary() {
             return Some(ProviderAvailabilityReport {
                 state: ProviderAvailabilityState::MissingBinary,
@@ -129,10 +92,10 @@ impl AntigravityAdapter {
         &self,
         account: &ProfileAccountConfig,
     ) -> Result<Vec<ProviderModelInfo>> {
-        let scratch = ScratchTempDir::create(None, None)?;
-        let cwd = canonical_directory(scratch.path())?;
+        let temp_dir = tempfile::tempdir().context("create temp dir for Antigravity model list")?;
+        let cwd = canonical_directory(temp_dir.path())?;
         let paths = account_paths(account, &self.data_root, [&cwd as &Path])?;
-        let mut child = acp_command(account, &paths, &cwd, &cwd, &[], false, &BTreeMap::new())?
+        let mut child = acp_command(account, &paths, &cwd, &BTreeMap::new())?
             .spawn()
             .context("launch Antigravity to list models")?;
         let pid = child.id().context("Antigravity process has no PID")?;
@@ -177,35 +140,19 @@ impl AntigravityAdapter {
 
 fn acp_command(
     account: &ProfileAccountConfig,
-    (home, state): &(PathBuf, PathBuf),
+    (home, _state): &(PathBuf, PathBuf),
     cwd: &Path,
-    scratch: &Path,
-    repo_roots: &[PathBuf],
-    full_host_access: bool,
     env_vars: &BTreeMap<String, String>,
 ) -> Result<Command> {
-    let mut cmd = if full_host_access {
-        Command::new(resolve_binary()?)
-    } else {
-        ensure!(
-            cfg!(target_os = "macos") && Path::new(SEATBELT).is_file(),
-            "Antigravity requires macOS Seatbelt"
-        );
-        let writable_account = account.managed_home.as_deref().unwrap_or(state);
-        let mut wrapped = seatbelt_command(repo_roots, scratch, writable_account);
-        wrapped.arg(resolve_binary()?);
-        wrapped
-    };
+    let mut cmd = Command::new(resolve_binary()?);
     cmd.args([
         "acp",
         "--stdio",
         "--disable-telemetry",
         "--include-default-customizations=false",
-    ])
-    .arg("--log-file")
-    .arg(scratch.join("agy.log"));
+    ]);
     cmd.current_dir(cwd);
-    let mut env = ScrubbedEnv::build(account, Some(scratch), env_vars);
+    let mut env = ScrubbedEnv::build(account, env_vars);
     env.set
         .insert("HOME".to_owned(), home.to_string_lossy().into_owned());
     env.apply_to_tokio_command(&mut cmd);
@@ -253,8 +200,8 @@ fn canonical_directory(path: &Path) -> Result<PathBuf> {
         .canonicalize()
         .with_context(|| format!("resolve {}", path.display()))?;
     ensure!(
-        path.is_absolute() && real.is_dir() && real == path,
-        "sandbox write root '{}' must be a canonical directory",
+        path.is_absolute() && real.is_dir(),
+        "directory '{}' must be an absolute directory",
         path.display()
     );
     Ok(real)
@@ -316,48 +263,6 @@ fn account_paths<'a>(
     Ok((home, state))
 }
 
-fn seatbelt_command(roots: &[PathBuf], scratch: &Path, state: &Path) -> Command {
-    let mut policy = String::from(
-        r#"(version 1)
-(allow default)
-(deny file-write*)
-(allow file-write-data (literal "/dev/null"))
-(allow pseudo-tty)
-(allow file-read* file-write* file-ioctl
-    (require-all (literal "/dev/ptmx") (vnode-type CHARACTER-DEVICE)))
-(allow file-read* file-write* file-ioctl
-    (require-all (regex #"^/dev/ttys[0-9]+$") (vnode-type CHARACTER-DEVICE)
-                 (extension "com.apple.sandbox.pty")))
-(allow file-write* (subpath (param "SCRATCH")) (subpath (param "ACCOUNT")))
-"#,
-    );
-    let mut parameters = vec![
-        ("SCRATCH".into(), scratch.to_path_buf()),
-        ("ACCOUNT".into(), state.to_path_buf()),
-    ];
-    for (index, root) in roots.iter().enumerate() {
-        let key = format!("REPO_{index}");
-        policy.push_str(&format!(
-            "(allow file-write* (subpath (param \"{key}\")))\n"
-        ));
-        parameters.push((key, root.clone()));
-    }
-    for (index, root) in roots.iter().enumerate() {
-        let key = format!("GIT_{index}");
-        policy.push_str(&format!("(deny file-write* (subpath (param \"{key}\")))\n"));
-        parameters.push((key, root.join(".git")));
-    }
-    let mut cmd = Command::new(SEATBELT);
-    cmd.arg("-p").arg(policy);
-    for (name, path) in parameters {
-        let mut parameter = std::ffi::OsString::from(name);
-        parameter.push("=");
-        parameter.push(path);
-        cmd.arg("-D").arg(parameter);
-    }
-    cmd
-}
-
 enum Control {
     Cancel,
     Kill,
@@ -410,26 +315,12 @@ impl ProviderAdapter for AntigravityAdapter {
         mut req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
-        req.validate_sandbox_policy()?;
         req.cwd = req
             .cwd
             .canonicalize()
             .context("resolve Antigravity working directory")?;
-        let owned_scratch = req
-            .temp_dir
-            .is_none()
-            .then(|| ScratchTempDir::create(None, Some(&req.attempt_id)))
-            .transpose()?;
-        let scratch = req
-            .temp_dir
-            .as_deref()
-            .or_else(|| owned_scratch.as_ref().map(ScratchTempDir::path))
-            .context("Antigravity scratch is unavailable")?;
-        let scratch = canonical_directory(scratch)?;
-        let (mut cmd, reuse_key) = self.command(&req, &scratch)?;
-        let mut child = cmd
-            .spawn()
-            .context("launch Antigravity inside macOS Seatbelt")?;
+        let (mut cmd, reuse_key) = self.command(&req)?;
+        let mut child = cmd.spawn().context("launch Antigravity")?;
         let pid = child.id().context("Antigravity process has no PID")?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -447,7 +338,6 @@ impl ProviderAdapter for AntigravityAdapter {
         let alive = Arc::new(AtomicBool::new(true));
         let state = Arc::clone(&alive);
         tokio::spawn(async move {
-            let _scratch = owned_scratch;
             run(
                 req,
                 reuse_key,
@@ -1163,162 +1053,6 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    #[ignore = "requires a host allowed to apply a Seatbelt profile"]
-    async fn seatbelt_confines_repository_writes() {
-        use std::{fs, os::unix::fs::symlink};
-
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path().canonicalize().unwrap();
-        let api = root.join("api");
-        let web = root.join("web");
-        let scratch = root.join("scratch");
-        let state = root.join("account");
-        for dir in [&api, &web, &scratch, &state] {
-            fs::create_dir(dir).unwrap();
-        }
-        fs::create_dir(api.join(".git")).unwrap();
-        fs::write(web.join("readme"), "sibling readable").unwrap();
-        symlink(&web, api.join("sibling")).unwrap();
-
-        let output = seatbelt_command(std::slice::from_ref(&api), &scratch, &state)
-            .current_dir(&api)
-            .args([
-                "/bin/sh",
-                "-ec",
-                r#"
-test "$(/bin/cat ../web/readme)" = 'sibling readable'
-printf allowed > permitted
-printf allowed > "$1/permitted"
-printf allowed > "$2/permitted"
-if (printf denied > ../web/direct); then exit 10; fi
-if (printf denied > sibling/linked); then exit 11; fi
-if (printf denied > .git/protected); then exit 12; fi
-"#,
-                "fixture",
-            ])
-            .arg(&scratch)
-            .arg(&state)
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        for dir in [&api, &scratch, &state] {
-            assert_eq!(
-                fs::read_to_string(dir.join("permitted")).unwrap(),
-                "allowed"
-            );
-        }
-        for path in [
-            web.join("direct"),
-            web.join("linked"),
-            api.join(".git/protected"),
-        ] {
-            assert!(!path.exists());
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    #[ignore = "requires a host allowed to apply a Seatbelt profile"]
-    async fn seatbelt_confines_discovery_and_review_snapshots() {
-        use std::{fs, os::unix::fs::symlink};
-
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path().canonicalize().unwrap();
-        let canonical_api = root.join("repos/api");
-        let canonical_web = root.join("repos/web");
-        let snapshot_api = root.join("reviews/rev-1/api");
-        let scratch = root.join("scratch");
-        let state = root.join("account");
-        for dir in [
-            &canonical_api,
-            &canonical_web,
-            &snapshot_api,
-            &scratch,
-            &state,
-        ] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        fs::create_dir_all(canonical_api.join(".git")).unwrap();
-        fs::create_dir_all(snapshot_api.join(".git")).unwrap();
-        fs::write(canonical_api.join("readme"), "canonical api").unwrap();
-        fs::write(canonical_web.join("readme"), "canonical web").unwrap();
-        symlink(&canonical_api, snapshot_api.join("canonical_link")).unwrap();
-
-        // 1. Discovery (read-only): zero writable repo roots; only scratch + state are writable.
-        let ro_output = seatbelt_command(&[], &scratch, &state)
-            .current_dir(root.join("repos"))
-            .args([
-                "/bin/sh",
-                "-ec",
-                r#"
-test "$(/bin/cat api/readme)" = 'canonical api'
-test "$(/bin/cat web/readme)" = 'canonical web'
-printf allowed > "$1/ro_scratch"
-if (printf denied > api/blocked); then exit 20; fi
-if (printf denied > web/blocked); then exit 21; fi
-if (printf denied > api/.git/blocked); then exit 22; fi
-"#,
-                "fixture-ro",
-            ])
-            .arg(&scratch)
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            ro_output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&ro_output.stderr)
-        );
-        assert_eq!(
-            fs::read_to_string(scratch.join("ro_scratch")).unwrap(),
-            "allowed"
-        );
-        assert!(!canonical_api.join("blocked").exists());
-        assert!(!canonical_web.join("blocked").exists());
-        assert!(!canonical_api.join(".git/blocked").exists());
-
-        // 2. Review snapshot: writable only inside snapshot_api + scratch; canonical repos protected
-        // against both direct and symlink writes, and snapshot .git protected.
-        let rev_output = seatbelt_command(std::slice::from_ref(&snapshot_api), &scratch, &state)
-            .current_dir(&snapshot_api)
-            .args([
-                "/bin/sh",
-                "-ec",
-                r#"
-printf allowed > review_note.txt
-printf allowed > "$1/rev_scratch"
-if (printf denied > "$2/direct_escape"); then exit 30; fi
-if (printf denied > canonical_link/symlink_escape); then exit 31; fi
-if (printf denied > .git/blocked); then exit 32; fi
-"#,
-                "fixture-review",
-            ])
-            .arg(&scratch)
-            .arg(&canonical_api)
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            rev_output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&rev_output.stderr)
-        );
-        assert_eq!(
-            fs::read_to_string(snapshot_api.join("review_note.txt")).unwrap(),
-            "allowed"
-        );
-        assert!(!canonical_api.join("direct_escape").exists());
-        assert!(!canonical_api.join("symlink_escape").exists());
-        assert!(!snapshot_api.join(".git/blocked").exists());
-    }
 
     #[test]
     fn only_registered_devcroft_tools_get_automatic_approval() {

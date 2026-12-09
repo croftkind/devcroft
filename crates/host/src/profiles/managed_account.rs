@@ -661,7 +661,7 @@ mod tests {
         .unwrap();
         assert_eq!(personal_account.github_host.as_deref(), Some("github.com"));
         let personal_env =
-            ScrubbedEnv::build(&personal_account, None, &std::collections::BTreeMap::new());
+            ScrubbedEnv::build(&personal_account, &std::collections::BTreeMap::new());
         assert_eq!(
             personal_env.set.get("GH_HOST").map(String::as_str),
             Some("github.com")
@@ -756,7 +756,7 @@ mod tests {
             defaults_path.to_string_lossy().into_owned(),
         );
         extra_env.insert("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned());
-        let env = ScrubbedEnv::build(&account, None, &extra_env);
+        let env = ScrubbedEnv::build(&account, &extra_env);
         assert_eq!(
             env.set.get("HOME").map(String::as_str),
             Some(managed_home.to_str().unwrap())

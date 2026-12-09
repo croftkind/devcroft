@@ -11,10 +11,9 @@ use crate::canonical_or_normalized;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationKindContext {
-    WorkspaceChat,
-    TaskMain,
-    TaskChild,
-    TaskReview,
+    SessionMain,
+    SessionChild,
+    SessionReview,
     PrReview,
     General,
 }
@@ -22,10 +21,9 @@ pub enum ConversationKindContext {
 impl ConversationKindContext {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::WorkspaceChat => "workspace_chat",
-            Self::TaskMain => "task_main",
-            Self::TaskChild => "task_child",
-            Self::TaskReview => "task_review",
+            Self::SessionMain => "session_main",
+            Self::SessionChild => "session_child",
+            Self::SessionReview => "session_review",
             Self::PrReview => "pr_review",
             Self::General => "general",
         }
@@ -180,15 +178,19 @@ pub struct LaunchContextInput {
     pub workspace_dir: Option<PathBuf>,
     pub workspace_routing_rules_json: String,
     pub repo_index_md: String,
-    pub task_repos_root: Option<PathBuf>,
+    pub workspace_repos_root: Option<PathBuf>,
+    pub session_repos_root: Option<PathBuf>,
+    pub checked_out_repos: Vec<String>,
     pub locked_repos: Vec<String>,
     pub read_only_sibling_repos: Vec<String>,
+    /// Rendered context for Tasks linked to this Session (descriptions, subtasks, artifacts, PRs, comments).
+    pub linked_tasks_md: Option<String>,
     /// Bounded role-attributed conversation history used when starting a fresh native session
     /// (for example, when `cwd` changes or `thread/resume` is unavailable).
     pub conversation_handoff: Option<String>,
-    /// Turn- or kind-specific extra guidance (e.g., review manifest / task goal).
+    /// Turn- or kind-specific extra guidance (e.g., review manifest).
     pub extra_instructions_md: Option<String>,
-    /// Active turn provider/model/effort (surfaced to `task_main` for delegation/routing).
+    /// Active turn provider/model/effort (surfaced to `session_main` for delegation/routing).
     pub current_provider_instance_id: Option<String>,
     pub current_model: Option<String>,
     pub current_effort: Option<String>,
@@ -287,48 +289,76 @@ impl LaunchContextMaterializer {
         let mut env_vars = BTreeMap::new();
         let mut sections = Vec::new();
 
-        if let Some(task_root) = input
-            .task_repos_root
+        if let Some(ws_repos_root) = input
+            .workspace_repos_root
             .as_ref()
             .filter(|p| !p.as_os_str().is_empty())
         {
-            let canonical_task_root = canonical_or_normalized(task_root);
+            let canonical_ws_repos = canonical_or_normalized(ws_repos_root);
             env_vars.insert(
-                "DEVCROFT_TASK_ROOT".to_owned(),
-                canonical_task_root.to_string_lossy().into_owned(),
+                "DEVCROFT_WORKSPACE_REPOS".to_owned(),
+                canonical_ws_repos.to_string_lossy().into_owned(),
+            );
+        }
+
+        if let Some(session_root) = input
+            .session_repos_root
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let canonical_session_root = canonical_or_normalized(session_root);
+            env_vars.insert(
+                "DEVCROFT_SESSION_ROOT".to_owned(),
+                canonical_session_root.to_string_lossy().into_owned(),
             );
             let scope_lines = if input.conversation_kind
-                == Some(ConversationKindContext::TaskReview)
+                == Some(ConversationKindContext::SessionReview)
             {
                 vec![
                     "## Devcroft Review Snapshot Scope".to_owned(),
                     format!(
-                        "- Disposable review snapshot root (`DEVCROFT_TASK_ROOT`): `{}`",
-                        canonical_task_root.display()
+                        "- Disposable review snapshot root (`DEVCROFT_SESSION_ROOT`): `{}`",
+                        canonical_session_root.display()
                     ),
-                    "- Conversation kind: `task_review`".to_owned(),
-                    "- Write authority: writable strictly inside this disposable review snapshot so builds, tests, and linters run cleanly in isolation; canonical task checkouts are never modified."
+                    "- Conversation kind: `session_review`".to_owned(),
+                    "- This is a disposable CoW snapshot of the session's checked-out repositories. Run builds, tests, and linters freely here; canonical session checkouts are never modified."
                         .to_owned(),
                 ]
             } else {
                 let mut lines = vec![
-                    "## Devcroft Task Execution Scope".to_owned(),
+                    "## Devcroft Session Execution Scope".to_owned(),
                     format!(
-                        "- Task repositories root (`DEVCROFT_TASK_ROOT`): `{}`",
-                        canonical_task_root.display()
+                        "- Session checkout root (`DEVCROFT_SESSION_ROOT`, your current working directory): `{}`",
+                        canonical_session_root.display()
                     ),
                 ];
+                if let Some(ws_repos) = env_vars.get("DEVCROFT_WORKSPACE_REPOS") {
+                    lines.push(format!(
+                        "- Workspace exploration mirrors (`DEVCROFT_WORKSPACE_REPOS`, READ-ONLY — never edit files here): `{ws_repos}`"
+                    ));
+                }
                 if let Some(kind) = input.conversation_kind {
                     lines.push(format!("- Conversation kind: `{}`", kind.as_str()));
                 }
-                if input.locked_repos.is_empty() {
+                if input.checked_out_repos.is_empty() {
                     lines.push(
-                        "- Write authority: read-only (no repository write locks held for this turn)."
+                        "- Checked-out repositories in this session: none yet. Explore repositories read-only under `$DEVCROFT_WORKSPACE_REPOS/<repo>`, and call the `checkout_repo` MCP tool before making any edits so an isolated checkout is materialized at `./<repo>`."
                             .to_owned(),
                     );
                 } else {
                     lines.push(format!(
-                        "- Writable (locked) repositories: {}",
+                        "- Checked-out repositories in this session (`./<repo>`): {}",
+                        input
+                            .checked_out_repos
+                            .iter()
+                            .map(|r| format!("`{r}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if !input.locked_repos.is_empty() {
+                    lines.push(format!(
+                        "- Write-locked repositories for this turn: {}",
                         input
                             .locked_repos
                             .iter()
@@ -339,7 +369,7 @@ impl LaunchContextMaterializer {
                 }
                 if !input.read_only_sibling_repos.is_empty() {
                     lines.push(format!(
-                        "- Read-only sibling repositories (readable via `$DEVCROFT_TASK_ROOT/<repo>` or `../<repo>`, never writable): {}",
+                        "- Sibling repositories currently locked by another thread (do not edit): {}",
                         input
                             .read_only_sibling_repos
                             .iter()
@@ -354,12 +384,12 @@ impl LaunchContextMaterializer {
         } else if let Some(kind) = input.conversation_kind {
             if kind == ConversationKindContext::General {
                 sections.push(
-                    "## Devcroft Runtime Context\n- Conversation kind: `general`\n- Execution scope: Unsandboxed host access (starting in your profile scratch directory; you may inspect and fix files anywhere on this machine subject to user approval prompts)."
+                    "## Devcroft Runtime Context\n- Conversation kind: `general`\n- Execution scope: Host access starting in your profile scratch directory."
                         .to_owned(),
                 );
             } else if kind == ConversationKindContext::PrReview {
                 sections.push(
-                    "## Devcroft PR Review Context\n- Conversation kind: `pr_review` (read-only)\n- Use `read_pr_diff` and `read_pr_comments` to inspect the pull request diff and existing GitHub review threads.\n- Use `materialize_pr_checkout` only when you need full repository context beyond the diff; it populates your read-only working directory at the PR head commit.\n- Use `draft_pr_comment` to create local review comment drafts pinned to the current `head_oid`. Drafts are NEVER auto-posted to GitHub; the user must review and explicitly confirm posting."
+                    "## Devcroft PR Review Context\n- Conversation kind: `pr_review` (read-only)\n- Use `read_pr_diff` and `read_pr_comments` to inspect the pull request diff and existing GitHub review threads.\n- Use `materialize_pr_checkout` only when you need full repository context beyond the diff; it populates your working directory at the PR head commit.\n- Use `draft_pr_comment` to create local review comment drafts pinned to the current `head_oid`. Drafts are NEVER auto-posted to GitHub; the user must review and explicitly confirm posting."
                         .to_owned(),
                 );
             } else {
@@ -368,6 +398,15 @@ impl LaunchContextMaterializer {
                     kind.as_str()
                 ));
             }
+        }
+
+        if let Some(linked_tasks) = input
+            .linked_tasks_md
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sections.push(linked_tasks.to_owned());
         }
 
         let profile_md = input.profile_instructions_md.trim();
@@ -390,7 +429,7 @@ impl LaunchContextMaterializer {
             ));
         }
 
-        if input.conversation_kind == Some(ConversationKindContext::TaskMain) {
+        if input.conversation_kind == Some(ConversationKindContext::SessionMain) {
             if let Some(catalog) = format_available_providers_and_roles(input) {
                 sections.push(catalog);
             }

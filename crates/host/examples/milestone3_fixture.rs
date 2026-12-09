@@ -122,7 +122,7 @@ fn empty_account(root: &Path, provider: ProviderDriver) -> ProfileAccountConfig 
 
 fn probe_command(root: &Path, provider: ProviderDriver, binary: &Path) -> Command {
     let account = empty_account(root, provider);
-    let env = ScrubbedEnv::build(&account, Some(&root.join("scratch")), &BTreeMap::new());
+    let env = ScrubbedEnv::build(&account, &BTreeMap::new());
     let mut cmd = Command::new(binary);
     cmd.current_dir(root.join("repos/api"))
         .kill_on_drop(true)

@@ -489,7 +489,7 @@ impl Orchestrator {
         admitted
     }
 
-    /// Startup crash recovery across all readable workspaces (docs/threading-model.md §4.2):
+    /// Startup crash recovery across all readable workspaces:
     /// - `dispatching` with `process_pid IS NULL` and `acknowledged_at_ms IS NULL` (proven
     ///   unspawned) -> `interrupted`, baselines cleaned, locks released.
     /// - `dispatching` / `running` / `waiting_for_input` with `process_pid` confirmed dead AND
@@ -1469,7 +1469,7 @@ impl Orchestrator {
                     )?;
 
                     // Look up any linked delegation before updating so manual retries suppress
-                    // stale batch auto-wakes (docs/threading-model.md §4.2) and resolve old
+                    // stale batch auto-wakes and resolve old
                     // blocker/failure Inbox notices.
                     let linked_del: Option<(String, String, String, String)> = tx
                         .query_row(
@@ -6539,10 +6539,9 @@ impl Orchestrator {
         })?
     }
 
-    /// Creates a fresh `task_review` conversation pinned to every repository in `task_id`
-    /// (docs/threading-model.md §5.2), enqueues its initial review prompt, and immediately admits
-    /// it to materialize a full-layout disposable CoW snapshot under
-    /// `<task-root>/review-snapshots/<conversation-id>/`.
+    /// Creates a fresh `task_review` conversation pinned to every repository in `task_id`,
+    /// enqueues its initial prompt, and admits it to materialize a full-layout disposable CoW
+    /// snapshot under `<task-root>/review-snapshots/<conversation-id>/`.
     ///
     /// Runs creation through admission inside a host-owned Tokio task so dropping the caller's RPC
     /// future mid-pinning cannot strand the review in `queued`, and deduplicated retries resume
@@ -8269,7 +8268,7 @@ fn admit_conversation_locked(
         return Ok(None);
     }
 
-    // Decide which repos to lock according to docs/threading-model.md §4.1:
+    // Decide which repos to lock for this attempt:
     // - Explicit target_repos: every target repo must be ready and unlocked; else stay queued.
     // - task_main with empty target_repos:
     //     - If any repo is currently locked by another active/uncertain attempt (e.g., child),

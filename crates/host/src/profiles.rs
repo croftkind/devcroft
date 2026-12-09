@@ -191,7 +191,7 @@ impl ProfileManager {
             .managed_home
             .clone()
             .expect("sign-in provider must have a managed home");
-        let env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+        let env = ScrubbedEnv::build(&account, &BTreeMap::new());
         let command = std::iter::once(binary.to_string_lossy().into_owned())
             .chain(args.iter().map(|arg| (*arg).to_owned()))
             .collect();

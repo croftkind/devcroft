@@ -7,14 +7,14 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
 use crate::{
     DispatchTurnRequest, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle,
-    RuntimeRequestKind, SandboxMode,
+    RuntimeRequestKind,
     usage::{ContextUsage, ProviderUsage, RateLimitWindow, TurnUsage},
 };
 
@@ -71,18 +71,13 @@ fn default_request_kind() -> String {
 }
 
 impl ScriptSpec {
-    pub fn parse_or_default(
-        options_json: &str,
-        prompt: &str,
-        sandbox: &SandboxMode,
-    ) -> Result<Self> {
-        Self::parse_or_default_with_config(options_json, prompt, sandbox, None, None, None)
+    pub fn parse_or_default(options_json: &str, prompt: &str) -> Result<Self> {
+        Self::parse_or_default_with_config(options_json, prompt, None, None, None)
     }
 
     pub fn parse_or_default_with_config(
         options_json: &str,
         prompt: &str,
-        sandbox: &SandboxMode,
         model: Option<&str>,
         effort: Option<&str>,
         account_config: Option<&serde_json::Map<String, Value>>,
@@ -96,22 +91,6 @@ impl ScriptSpec {
                     .context("parse scripted provider script_spec");
             }
             return serde_json::from_value(value).context("parse scripted provider spec");
-        }
-        if matches!(sandbox, SandboxMode::ReadOnly { .. }) {
-            return Ok(Self {
-                ack_delay_ms: 10,
-                chunks: vec![
-                    ScriptChunk {
-                        text: format!("Read-only analysis for: {prompt}\n"),
-                        delay_ms: 15,
-                    },
-                    ScriptChunk {
-                        text: "No workspace files modified.".to_owned(),
-                        delay_ms: 15,
-                    },
-                ],
-                ..Self::default()
-            });
         }
         let auto_reply = account_config
             .and_then(|cfg| cfg.get("autoReply"))
@@ -222,12 +201,10 @@ impl ProviderAdapter for ScriptedProvider {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
-        req.validate_sandbox_policy()?;
         let account_config = req.account.parsed_config_object();
         let spec = ScriptSpec::parse_or_default_with_config(
             &req.options_json,
             &req.prompt,
-            &req.sandbox,
             req.model.as_deref(),
             req.effort.as_deref(),
             account_config.as_ref(),
@@ -380,14 +357,8 @@ async fn run_scripted_turn(
     }
 
     if !spec.write_files_before_requests.is_empty() {
-        if matches!(req.sandbox, SandboxMode::ReadOnly { .. }) {
-            let _ = events.send(ProviderEvent::Failed {
-                message: "scripted provider attempted write in read-only sandbox".to_owned(),
-            });
-            return;
-        }
         for file_write in &spec.write_files_before_requests {
-            if let Err(err) = apply_script_file_write(&req.cwd, &req.sandbox, file_write) {
+            if let Err(err) = apply_script_file_write(&req.cwd, file_write) {
                 let _ = events.send(ProviderEvent::Failed {
                     message: format!("{err:#}"),
                 });
@@ -479,14 +450,8 @@ async fn run_scripted_turn(
     }
 
     if !spec.write_files.is_empty() {
-        if matches!(req.sandbox, SandboxMode::ReadOnly { .. }) {
-            let _ = events.send(ProviderEvent::Failed {
-                message: "scripted provider attempted write in read-only sandbox".to_owned(),
-            });
-            return;
-        }
         for file_write in &spec.write_files {
-            if let Err(err) = apply_script_file_write(&req.cwd, &req.sandbox, file_write) {
+            if let Err(err) = apply_script_file_write(&req.cwd, file_write) {
                 let _ = events.send(ProviderEvent::Failed {
                     message: format!("{err:#}"),
                 });
@@ -670,35 +635,12 @@ fn synthesize_mock_usage(
     }
 }
 
-fn apply_script_file_write(
-    cwd: &Path,
-    sandbox: &SandboxMode,
-    write: &ScriptFileWrite,
-) -> Result<()> {
+fn apply_script_file_write(cwd: &Path, write: &ScriptFileWrite) -> Result<()> {
     let target = normalize_lexical(&cwd.join(&write.rel_path));
-    let canonical_cwd = fs::canonicalize(cwd)
-        .with_context(|| format!("canonicalize scripted cwd {}", cwd.display()))?;
-    let allowed_roots: Option<Vec<std::path::PathBuf>> = match sandbox {
-        SandboxMode::ReadOnly { .. } => bail!("cannot write in read-only sandbox"),
-        SandboxMode::WorkspaceWrite { writable_roots, .. } => {
-            if writable_roots.is_empty() {
-                Some(vec![canonical_cwd.clone()])
-            } else {
-                Some(
-                    writable_roots
-                        .iter()
-                        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-                        .collect(),
-                )
-            }
-        }
-        SandboxMode::FullHostAccess => None,
-    };
     let parent = target
         .parent()
         .context("script file write target has no parent")?;
 
-    // Reject dangling or unresolvable symlinks both at the terminal target and in its parent chain.
     let resolved_parent = resolve_checked_path(parent, &write.rel_path)?;
     let resolved_target = if let Ok(meta) = fs::symlink_metadata(&target) {
         if meta.file_type().is_symlink() {
@@ -723,16 +665,6 @@ fn apply_script_file_write(
         )
     };
 
-    if let Some(allowed_roots) = allowed_roots
-        && !allowed_roots
-            .iter()
-            .any(|root| resolved_parent.starts_with(root) && resolved_target.starts_with(root))
-    {
-        bail!(
-            "scripted write target '{}' escapes writable roots",
-            write.rel_path
-        );
-    }
     fs::create_dir_all(&resolved_parent)?;
     fs::write(&resolved_target, &write.content)
         .with_context(|| format!("write scripted file {}", resolved_target.display()))?;
@@ -821,11 +753,6 @@ mod tests {
             provider_instance_id: "pi-mock-1".to_owned(),
             account,
             cwd: dir.path().to_path_buf(),
-            temp_dir: None,
-            sandbox: SandboxMode::WorkspaceWrite {
-                writable_roots: vec![dir.path().to_path_buf()],
-                network_access: false,
-            },
             approval_policy: ApprovalPolicy::OnRequest,
             model: Some("scripted-v1".to_owned()),
             effort: Some("high".to_owned()),

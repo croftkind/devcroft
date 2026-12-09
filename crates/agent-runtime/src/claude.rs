@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc,
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
-    RuntimeRequestKind, SandboxMode, ScratchTempDir, ScrubbedEnv, canonical_or_normalized,
+    RuntimeRequestKind, ScrubbedEnv, canonical_or_normalized,
     process::{process_start_time_ms, shutdown_child},
 };
 
@@ -70,7 +70,7 @@ impl ClaudeAdapter {
                 };
             }
         };
-        let scratch = match ScratchTempDir::create(None, None) {
+        let scratch = match tempfile::tempdir() {
             Ok(s) => s,
             Err(err) => {
                 return ProviderAvailabilityReport {
@@ -79,7 +79,7 @@ impl ClaudeAdapter {
                 };
             }
         };
-        let env = ScrubbedEnv::build(account, Some(scratch.path()), &BTreeMap::new());
+        let env = ScrubbedEnv::build(account, &BTreeMap::new());
         let mut cmd = Command::new(&binary);
         cmd.args(["auth", "status", "--json"])
             .current_dir(scratch.path())
@@ -138,7 +138,7 @@ impl ClaudeAdapter {
         &self,
         account: &ProfileAccountConfig,
     ) -> Result<Vec<ProviderModelInfo>> {
-        let scratch = ScratchTempDir::create(None, None)?;
+        let scratch = tempfile::tempdir().context("create Claude model probe directory")?;
         let cwd = canonical_or_normalized(scratch.path());
         let binary = self.resolve_binary()?;
         let mut cmd = Command::new(&binary);
@@ -162,7 +162,7 @@ impl ClaudeAdapter {
         .kill_on_drop(true)
         .process_group(0);
 
-        let env = ScrubbedEnv::build(account, Some(&cwd), &BTreeMap::new());
+        let env = ScrubbedEnv::build(account, &BTreeMap::new());
         env.apply_to_tokio_command(&mut cmd);
 
         let mut child = cmd.spawn().context("launch Claude CLI to list models")?;
@@ -211,14 +211,8 @@ impl ProviderAdapter for ClaudeAdapter {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
-        req.validate_sandbox_policy()?;
-        let scratch = match req.temp_dir.as_ref() {
-            Some(dir) => canonical_or_normalized(dir),
-            None => canonical_or_normalized(ScratchTempDir::create(None, None)?.path()),
-        };
         let binary = self.resolve_binary()?;
-        let (mut cmd, policy, reuse_key, resumed_session_id) =
-            build_turn_command(&binary, &req, &scratch)?;
+        let (mut cmd, reuse_key, resumed_session_id) = build_turn_command(&binary, &req)?;
         let mut child = cmd.spawn().context("launch Claude CLI")?;
         let pid = child.id().context("Claude process has no PID")?;
         let start_ms = process_start_time_ms(pid).unwrap_or(0);
@@ -239,7 +233,6 @@ impl ProviderAdapter for ClaudeAdapter {
 
         tokio::spawn(run_turn(
             req,
-            policy,
             reuse_key,
             resumed_session_id,
             child,
@@ -376,158 +369,16 @@ async fn read_bounded_line(
     }
 }
 
-#[derive(Debug, Clone)]
-struct ContainmentPolicy {
-    read_only: bool,
-    full_host_access: bool,
-    cwd: PathBuf,
-    writable_roots: Vec<PathBuf>,
-}
-
-impl ContainmentPolicy {
-    fn check_write_path(&self, raw_path: &str) -> Result<(), String> {
-        if self.full_host_access {
-            return Ok(());
-        }
-        if self.read_only {
-            return Err("Denied by host policy: read-only sandbox".to_owned());
-        }
-        let resolved = resolve_target_path(&self.cwd, raw_path)?;
-        if targets_git_metadata(&resolved) {
-            return Err(format!(
-                "Denied by host policy: writing to .git metadata is blocked ({})",
-                resolved.display()
-            ));
-        }
-        if self
-            .writable_roots
-            .iter()
-            .any(|root| resolved == *root || resolved.starts_with(root))
-        {
-            return Ok(());
-        }
-        Err(format!(
-            "Denied by host policy: path '{}' is outside admitted writable roots",
-            resolved.display()
-        ))
-    }
-}
-
-fn resolve_target_path(cwd: &Path, raw_path: &str) -> Result<PathBuf, String> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
-        return Err("Denied by host policy: empty target path".to_owned());
-    }
-    let candidate = if Path::new(trimmed).is_absolute() {
-        PathBuf::from(trimmed)
-    } else {
-        cwd.join(trimmed)
-    };
-    canonicalize_deepest(&candidate)
-}
-
-/// Canonicalizes the deepest existing ancestor of `path` and re-appends any non-existent tail
-/// components after resolving `.` and `..`, so symlink escapes through existing directories
-/// (e.g. `api/escape_link/new_file.txt`) resolve to their real target path.
-fn canonicalize_deepest(path: &Path) -> Result<PathBuf, String> {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return Ok(real);
-    }
-    let mut existing = path.to_path_buf();
-    let mut tail = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        if !existing.pop() {
-            break;
-        }
-    }
-    let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for comp in tail.into_iter().rev() {
-        match comp.to_str() {
-            Some(".") => {}
-            Some("..") => {
-                base.pop();
-            }
-            _ => base.push(comp),
-        }
-    }
-    Ok(base)
-}
-
-fn targets_git_metadata(path: &Path) -> bool {
-    path.components()
-        .any(|c| matches!(c, Component::Normal(name) if name == ".git"))
-}
-
 fn build_turn_command(
     binary: &Path,
     req: &DispatchTurnRequest,
-    scratch: &Path,
-) -> Result<(Command, ContainmentPolicy, String, Option<String>)> {
+) -> Result<(Command, String, Option<String>)> {
     let cwd = canonical_or_normalized(&req.cwd);
-    let (read_only, full_host_access, raw_roots, network_access) = match &req.sandbox {
-        SandboxMode::ReadOnly { network_access } => (true, false, &[][..], *network_access),
-        SandboxMode::WorkspaceWrite {
-            writable_roots,
-            network_access,
-        } => (false, false, writable_roots.as_slice(), *network_access),
-        SandboxMode::FullHostAccess => (false, true, &[][..], true),
-    };
-    ensure!(
-        network_access,
-        "Claude requires provider network access for inference"
-    );
-
-    let mut repo_roots: Vec<PathBuf> = raw_roots
-        .iter()
-        .map(|p| canonical_or_normalized(p))
-        .filter(|p| p != scratch)
-        .collect();
-    repo_roots.sort();
-    repo_roots.dedup();
-
-    let mut writable_roots = repo_roots.clone();
-    if !read_only && !full_host_access && !writable_roots.contains(&scratch.to_path_buf()) {
-        writable_roots.push(scratch.to_path_buf());
-    }
-    writable_roots.sort();
-    writable_roots.dedup();
-
-    let policy = ContainmentPolicy {
-        read_only,
-        full_host_access,
-        cwd: cwd.clone(),
-        writable_roots: writable_roots.clone(),
-    };
-
-    let account_home = req.account.home_dir.as_deref().map(canonical_or_normalized);
-    let sibling_roots: Vec<PathBuf> = if full_host_access {
-        Vec::new()
-    } else {
-        discover_sibling_roots(
-            &cwd,
-            req.launch_context
-                .env_vars
-                .get("DEVCROFT_TASK_ROOT")
-                .map(Path::new),
-            &writable_roots,
-        )
-        .into_iter()
-        .filter(|p| account_home.as_ref() != Some(p))
-        .collect()
-    };
-    let settings = if full_host_access {
-        json!({
-            "sandbox": {
-                "enabled": false,
-            }
-        })
-    } else {
-        build_claude_settings(read_only, &writable_roots, scratch, &sibling_roots)
-    };
+    let settings = json!({
+        "sandbox": {
+            "enabled": false,
+        }
+    });
     let mcp_config = build_mcp_config(&req.mcp_servers, &req.launch_context.env_vars);
 
     let reuse_key = format!(
@@ -535,10 +386,6 @@ fn build_turn_command(
         Sha256::digest(serde_json::to_vec(&json!([
             req.account.home_dir,
             req.account.login_generation,
-            read_only,
-            full_host_access,
-            repo_roots,
-            network_access,
             req.approval_policy,
             req.account.config_json,
         ]))?)
@@ -549,7 +396,7 @@ fn build_turn_command(
         .as_ref()
         .and_then(|rec| parse_resumable_session_id(&rec.native_ref, &reuse_key));
 
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(binary);
     cmd.args([
         "--print",
         "--input-format",
@@ -567,9 +414,6 @@ fn build_turn_command(
     .arg("--settings")
     .arg(settings.to_string());
 
-    if read_only {
-        cmd.args(["--disallowedTools", "Edit,Write,NotebookEdit"]);
-    }
     if let Some(model) = req
         .model
         .as_deref()
@@ -593,14 +437,10 @@ fn build_turn_command(
         cmd.arg("--append-system-prompt")
             .arg(req.launch_context.developer_instructions.trim());
     }
-    for root in &writable_roots {
-        if *root != cwd && *root != scratch {
-            cmd.arg("--add-dir").arg(root);
-        }
-    }
-    for sibling in &sibling_roots {
-        if *sibling != cwd {
-            cmd.arg("--add-dir").arg(sibling);
+    if let Some(ws_repos) = req.launch_context.env_vars.get("DEVCROFT_WORKSPACE_REPOS") {
+        let ws_repos_path = canonical_or_normalized(Path::new(ws_repos));
+        if ws_repos_path != cwd && ws_repos_path.is_dir() {
+            cmd.arg("--add-dir").arg(ws_repos_path);
         }
     }
 
@@ -611,102 +451,10 @@ fn build_turn_command(
         .kill_on_drop(true)
         .process_group(0);
 
-    let env = ScrubbedEnv::build(&req.account, Some(scratch), &req.launch_context.env_vars);
+    let env = ScrubbedEnv::build(&req.account, &req.launch_context.env_vars);
     env.apply_to_tokio_command(&mut cmd);
 
-    Ok((cmd, policy, reuse_key, resumed_session_id))
-}
-
-fn discover_sibling_roots(
-    cwd: &Path,
-    task_root: Option<&Path>,
-    writable_roots: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut siblings = Vec::new();
-    let search_dirs: Vec<PathBuf> = [
-        task_root.map(|root| root.join("repos")),
-        cwd.parent().map(Path::to_path_buf),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
-    for dir in search_dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = canonical_or_normalized(&entry.path());
-            if !path.is_dir() || path == cwd {
-                continue;
-            }
-            if !writable_roots
-                .iter()
-                .any(|root| path == *root || path.starts_with(root))
-                && !siblings.contains(&path)
-            {
-                siblings.push(path);
-            }
-        }
-    }
-    siblings.sort();
-    siblings
-}
-
-pub fn build_claude_settings(
-    read_only: bool,
-    writable_roots: &[PathBuf],
-    scratch: &Path,
-    sibling_roots: &[PathBuf],
-) -> Value {
-    let allow_write: Vec<String> = if read_only {
-        vec![scratch.to_string_lossy().into_owned()]
-    } else {
-        let mut roots: Vec<String> = writable_roots
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let scratch_str = scratch.to_string_lossy().into_owned();
-        if !roots.contains(&scratch_str) {
-            roots.push(scratch_str);
-        }
-        roots
-    };
-
-    let mut deny_write: Vec<String> = vec!["**/.git".to_owned(), "**/.git/**".to_owned()];
-    let mut permission_deny: Vec<String> = vec![
-        "Edit(**/.git/**)".to_owned(),
-        "Write(**/.git/**)".to_owned(),
-        "NotebookEdit(**/.git/**)".to_owned(),
-    ];
-    if read_only {
-        permission_deny.push("Edit".to_owned());
-        permission_deny.push("Write".to_owned());
-        permission_deny.push("NotebookEdit".to_owned());
-    }
-    for sibling in sibling_roots {
-        let s = sibling.to_string_lossy();
-        deny_write.push(s.to_string());
-        deny_write.push(format!("{s}/**"));
-        permission_deny.push(format!("Edit({s}/**)"));
-        permission_deny.push(format!("Write({s}/**)"));
-        permission_deny.push(format!("NotebookEdit({s}/**)"));
-    }
-
-    json!({
-        "sandbox": {
-            "enabled": true,
-            "autoAllowBashIfSandboxed": false,
-            "allowUnsandboxedCommands": false,
-            "filesystem": {
-                "allowWrite": allow_write,
-                "denyWrite": deny_write,
-            }
-        },
-        "permissions": {
-            "deny": permission_deny,
-        }
-    })
+    Ok((cmd, reuse_key, resumed_session_id))
 }
 
 fn build_mcp_config(servers: &[McpServerSpec], launch_env: &BTreeMap<String, String>) -> Value {
@@ -1028,7 +776,6 @@ fn build_allow_response(request_id: &str, input: &Value) -> Value {
 }
 
 enum ToolPermissionAction {
-    AutoDeny(String),
     AutoAllow,
     AskUser(PendingRequest, ProviderEvent),
 }
@@ -1036,7 +783,6 @@ enum ToolPermissionAction {
 fn evaluate_can_use_tool(
     request_id: &str,
     req_body: &Value,
-    policy: &ContainmentPolicy,
     approval_policy: ApprovalPolicy,
 ) -> ToolPermissionAction {
     let tool_name = req_body["tool_name"].as_str().unwrap_or_default();
@@ -1083,32 +829,6 @@ fn evaluate_can_use_tool(
             .to_string(),
         };
         return ToolPermissionAction::AskUser(pending, event);
-    }
-
-    // Enforce write-path confinement on native file tools before ever asking the user.
-    if matches!(tool_name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
-        let path_val = input["file_path"]
-            .as_str()
-            .or_else(|| input["notebook_path"].as_str())
-            .or_else(|| input["path"].as_str())
-            .unwrap_or_default();
-        if let Err(reason) = policy.check_write_path(path_val) {
-            return ToolPermissionAction::AutoDeny(reason);
-        }
-    }
-
-    // Enforce sandbox confinement on Bash tool requests unless FullHostAccess is enabled.
-    if tool_name == "Bash" && !policy.full_host_access {
-        if input["dangerouslyDisableSandbox"].as_bool() == Some(true) {
-            return ToolPermissionAction::AutoDeny(
-                "Denied by host policy: unsandboxed Bash execution is disabled".to_owned(),
-            );
-        }
-        if let Some(blocked) = req_body["blocked_path"].as_str()
-            && let Err(reason) = policy.check_write_path(blocked)
-        {
-            return ToolPermissionAction::AutoDeny(reason);
-        }
     }
 
     if approval_policy == ApprovalPolicy::Never {
@@ -1158,7 +878,6 @@ fn evaluate_can_use_tool(
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
     req: DispatchTurnRequest,
-    policy: ContainmentPolicy,
     reuse_key: String,
     resumed_session_id: Option<String>,
     mut child: Child,
@@ -1336,7 +1055,7 @@ async fn run_turn(
                         let _ = events.send(ProviderEvent::Acknowledged {
                             native_conversation_id: encode_native_ref(sid, &reuse_key),
                             native_turn_id: req.attempt_id.clone(),
-                            cwd: policy.cwd.clone(),
+                            cwd: canonical_or_normalized(&req.cwd),
                         });
                     }
                 }
@@ -1436,17 +1155,7 @@ async fn run_turn(
                                 .await?;
                             continue;
                         }
-                        match evaluate_can_use_tool(
-                            request_id,
-                            req_body,
-                            &policy,
-                            req.approval_policy,
-                        ) {
-                            ToolPermissionAction::AutoDeny(reason) => {
-                                stream
-                                    .send(&build_deny_response(request_id, &reason))
-                                    .await?;
-                            }
+                        match evaluate_can_use_tool(request_id, req_body, req.approval_policy) {
                             ToolPermissionAction::AutoAllow => {
                                 stream
                                     .send(&build_allow_response(request_id, &req_body["input"]))
@@ -1472,7 +1181,7 @@ async fn run_turn(
                         let _ = events.send(ProviderEvent::Acknowledged {
                             native_conversation_id: encode_native_ref(sid, &reuse_key),
                             native_turn_id: req.attempt_id.clone(),
-                            cwd: policy.cwd.clone(),
+                            cwd: canonical_or_normalized(&req.cwd),
                         });
                     }
                     if cancel_requested {
@@ -1564,57 +1273,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn containment_blocks_direct_and_symlink_sibling_and_git_writes() {
-        let root = ScratchTempDir::create(None, None).expect("scratch");
-        let api = root.path().join("api");
-        let web = root.path().join("web");
-        std::fs::create_dir_all(api.join(".git")).unwrap();
-        std::fs::create_dir_all(&web).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&web, api.join("escape_link")).unwrap();
-
-        let canonical_api = canonical_or_normalized(&api);
-        let policy = ContainmentPolicy {
-            read_only: false,
-            full_host_access: false,
-            cwd: canonical_api.clone(),
-            writable_roots: vec![canonical_api.clone()],
-        };
-
-        // Allowed write inside api
-        assert!(policy.check_write_path("hello.txt").is_ok());
-        assert!(
-            policy
-                .check_write_path(&api.join("nested/file.rs").to_string_lossy())
-                .is_ok()
-        );
-
-        // Direct sibling write blocked
-        assert!(policy.check_write_path("../web/sentinel.txt").is_err());
-        assert!(
-            policy
-                .check_write_path(&web.join("sentinel.txt").to_string_lossy())
-                .is_err()
-        );
-
-        // Symlink sibling write blocked
-        #[cfg(unix)]
-        assert!(policy.check_write_path("escape_link/sentinel.txt").is_err());
-
-        // .git metadata write blocked
-        assert!(policy.check_write_path(".git/config").is_err());
-
-        // Read-only mode blocks even local writes
-        let ro_policy = ContainmentPolicy {
-            read_only: true,
-            full_host_access: false,
-            cwd: canonical_api,
-            writable_roots: Vec::new(),
-        };
-        assert!(ro_policy.check_write_path("hello.txt").is_err());
-    }
-
-    #[test]
     fn parse_model_catalog_reads_wire_fixture_models() {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../host/tests/fixtures/providers/claude.jsonl");
@@ -1636,23 +1294,6 @@ mod tests {
     }
 
     #[test]
-    fn build_claude_settings_denies_siblings_and_disables_unsandboxed_retry() {
-        let settings = build_claude_settings(
-            false,
-            &[PathBuf::from("/tmp/ws/api")],
-            Path::new("/tmp/scratch"),
-            &[PathBuf::from("/tmp/ws/web")],
-        );
-        assert_eq!(settings["sandbox"]["enabled"], true);
-        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
-        let deny_write = settings["sandbox"]["filesystem"]["denyWrite"]
-            .as_array()
-            .unwrap();
-        assert!(deny_write.iter().any(|v| v == "/tmp/ws/web/**"));
-        assert!(deny_write.iter().any(|v| v == "**/.git/**"));
-    }
-
-    #[test]
     fn ask_user_question_builds_updated_input_with_answers() {
         let req_body = json!({
             "subtype": "can_use_tool",
@@ -1668,14 +1309,8 @@ mod tests {
                 }]
             }
         });
-        let policy = ContainmentPolicy {
-            read_only: true,
-            full_host_access: false,
-            cwd: PathBuf::from("/tmp"),
-            writable_roots: Vec::new(),
-        };
         let ToolPermissionAction::AskUser(pending, event) =
-            evaluate_can_use_tool("req-q1", &req_body, &policy, ApprovalPolicy::OnRequest)
+            evaluate_can_use_tool("req-q1", &req_body, ApprovalPolicy::OnRequest)
         else {
             panic!("expected AskUser");
         };
@@ -1710,85 +1345,5 @@ mod tests {
             Some("sess-123")
         );
         assert_eq!(parse_resumable_session_id(&encoded, "key-b"), None);
-    }
-
-    #[test]
-    fn claude_discovery_review_and_bash_escalation_containment() {
-        let root = ScratchTempDir::create(None, None).expect("scratch");
-        let canonical_api = root.path().join("repos/api");
-        let snapshot_api = root.path().join("reviews/rev-1/api");
-        let scratch = root.path().join("scratch");
-        std::fs::create_dir_all(canonical_api.join(".git")).unwrap();
-        std::fs::create_dir_all(snapshot_api.join(".git")).unwrap();
-        std::fs::create_dir_all(&scratch).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&canonical_api, snapshot_api.join("canonical_link")).unwrap();
-
-        let canon_snap = canonical_or_normalized(&snapshot_api);
-        let canon_scratch = canonical_or_normalized(&scratch);
-        let canon_api = canonical_or_normalized(&canonical_api);
-
-        // 1. Discovery (read-only) settings only allow scratch write and deny edit tools.
-        let ro_settings = build_claude_settings(true, &[], &canon_scratch, &[canon_api.clone()]);
-        assert_eq!(
-            ro_settings["sandbox"]["filesystem"]["allowWrite"],
-            json!([canon_scratch.to_string_lossy()])
-        );
-        let ro_deny = ro_settings["permissions"]["deny"].as_array().unwrap();
-        assert!(ro_deny.iter().any(|v| v == "Edit"));
-        assert!(ro_deny.iter().any(|v| v == "Write"));
-        assert!(ro_deny.iter().any(|v| v == "NotebookEdit"));
-
-        // 2. Review snapshot policy allows snapshot + scratch, blocks canonical direct/symlink + .git.
-        let rev_policy = ContainmentPolicy {
-            read_only: false,
-            full_host_access: false,
-            cwd: canon_snap.clone(),
-            writable_roots: vec![canon_snap.clone(), canon_scratch.clone()],
-        };
-        assert!(rev_policy.check_write_path("review_note.md").is_ok());
-        assert!(
-            rev_policy
-                .check_write_path(&canon_scratch.join("tmp.txt").to_string_lossy())
-                .is_ok()
-        );
-        assert!(
-            rev_policy
-                .check_write_path(&canon_api.join("direct.txt").to_string_lossy())
-                .is_err()
-        );
-        #[cfg(unix)]
-        assert!(
-            rev_policy
-                .check_write_path("canonical_link/symlink.txt")
-                .is_err()
-        );
-        assert!(rev_policy.check_write_path(".git/HEAD").is_err());
-
-        // 3. Bash requesting dangerouslyDisableSandbox or out-of-scope blocked_path is auto-denied.
-        let unsandboxed = evaluate_can_use_tool(
-            "req-bash-1",
-            &json!({
-                "subtype": "can_use_tool",
-                "tool_name": "Bash",
-                "input": {"command": "echo hi", "dangerouslyDisableSandbox": true}
-            }),
-            &rev_policy,
-            ApprovalPolicy::OnRequest,
-        );
-        assert!(matches!(unsandboxed, ToolPermissionAction::AutoDeny(_)));
-
-        let blocked_sibling = evaluate_can_use_tool(
-            "req-bash-2",
-            &json!({
-                "subtype": "can_use_tool",
-                "tool_name": "Bash",
-                "blocked_path": canon_api.join("escape.txt").to_string_lossy(),
-                "input": {"command": "echo bad > escape.txt"}
-            }),
-            &rev_policy,
-            ApprovalPolicy::OnRequest,
-        );
-        assert!(matches!(blocked_sibling, ToolPermissionAction::AutoDeny(_)));
     }
 }

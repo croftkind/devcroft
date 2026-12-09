@@ -793,7 +793,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     account.git_author_name = Some("Work Dev Updated".into());
     account.git_author_email = Some("work-v2@corp.example".into());
     account.ssh_command = Some("ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes".into());
-    let agent_env = ScrubbedEnv::build(&account, None, &BTreeMap::new());
+    let agent_env = ScrubbedEnv::build(&account, &BTreeMap::new());
     assert_eq!(
         agent_env.set.get("GH_CONFIG_DIR").map(String::as_str),
         Some(data_root.join("profiles/work/gh").to_str().unwrap())

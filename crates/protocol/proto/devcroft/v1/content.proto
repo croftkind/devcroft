@@ -5,13 +5,13 @@ package devcroft.v1;
 enum FileScope {
   FILE_SCOPE_UNSPECIFIED = 0;
   FILE_SCOPE_WORKSPACE_ROOT = 1;
-  FILE_SCOPE_TASK_REPO = 2;
+  FILE_SCOPE_SESSION_REPO = 2;
 }
 
 message WorkspaceFileRef {
   string workspace_id = 1;
   FileScope scope = 2;
-  string task_id = 3;
+  string session_id = 3;
   string workspace_repo_id = 4;
   string rel_path = 5;
 }
@@ -51,7 +51,7 @@ message FileEntry {
 message ListFilesRequest {
   string workspace_id = 1;
   FileScope scope = 2;
-  string task_id = 3;
+  string session_id = 3;
   string workspace_repo_id = 4;
   string rel_prefix = 5;
   int32 max_entries = 6;
@@ -69,7 +69,7 @@ message ListFilesResponse {
 message SearchFilesRequest {
   string workspace_id = 1;
   FileScope scope = 2;
-  string task_id = 3;
+  string session_id = 3;
   string workspace_repo_id = 4;
   string query = 5;
   bool case_sensitive = 6;
@@ -160,7 +160,7 @@ message ArtifactAsset {
 
 message ListArtifactsRequest {
   string workspace_id = 1;
-  string task_id = 2;
+  string session_id = 2;
   bool include_archived = 3;
 }
 
@@ -243,19 +243,6 @@ message ArchiveArtifactRequest {
   string artifact_id = 3;
 }
 
-message LinkTaskArtifactRequest {
-  string command_id = 1;
-  string workspace_id = 2;
-  string task_id = 3;
-  string artifact_id = 4;
-  string relation = 5;
-}
-
-message LinkTaskArtifactResponse {
-  // True when the requested relation exists after the call, including on replay.
-  bool linked = 1;
-}
-
 message PullRequestRecord {
   string pull_request_id = 1;
   string workspace_id = 2;
@@ -269,7 +256,7 @@ message PullRequestRecord {
   string base_oid = 10;
   string head_oid = 11;
   bool watched = 12;
-  string task_id = 13;
+  string session_id = 13;
   string checks_json = 14;
   int64 synced_at_ms = 15;
   string url = 16;
@@ -280,6 +267,7 @@ message PullRequestRecord {
   bool participating = 21;
   string repo_name = 22;
   int64 updated_at_ms = 23;
+  repeated string task_ids = 24;
 }
 
 message PrDraftCommentRecord {
@@ -305,10 +293,11 @@ message ListPullRequestsRequest {
   string workspace_id = 1;
   string state = 2;
   bool watched_only = 3;
-  string task_id = 4;
+  reserved 4;
   string author = 5;
   bool participating_only = 6;
   string workspace_repo_id = 7;
+  string session_id = 8;
 }
 
 message ListPullRequestsResponse {
@@ -390,34 +379,11 @@ message MaterializePrCheckoutResponse {
 message SyncPullRequestsRequest {
   string command_id = 1;
   string workspace_id = 2;
-  string task_id = 3;
+  string session_id = 3;
 }
 
 message SyncPullRequestsResponse {
   repeated PullRequestRecord pull_requests = 1;
-}
-
-message LinkTaskPullRequestRequest {
-  string command_id = 1;
-  string workspace_id = 2;
-  string task_id = 3;
-  string workspace_repo_id = 4;
-  string pull_request = 5;
-}
-
-message LinkTaskPullRequestResponse {
-  string pull_request_id = 1;
-}
-
-message UnlinkTaskPullRequestRequest {
-  string command_id = 1;
-  string workspace_id = 2;
-  string task_id = 3;
-  string pull_request_id = 4;
-}
-
-message UnlinkTaskPullRequestResponse {
-  bool unlinked = 1;
 }
 
 message SetPullRequestWatchedRequest {
@@ -579,12 +545,13 @@ message SetPrThreadResolvedResponse {
 
 message CreatePullRequestRequest {
   string workspace_id = 1;
-  string task_id = 2;
+  string session_id = 2;
   string workspace_repo_id = 3;
   string title = 4;
   string body = 5;
   string base_ref = 6;
   bool draft = 7;
+  repeated string task_ids = 8;
 }
 
 message MergePullRequestRequest {
@@ -620,14 +587,11 @@ service WorkspaceContentService {
   rpc UpsertArtifactWithAssets(stream ArtifactUploadPart) returns (GetArtifactResponse);
   rpc GetArtifactAsset(GetArtifactAssetRequest) returns (GetArtifactAssetResponse);
   rpc ArchiveArtifact(ArchiveArtifactRequest) returns (ArtifactRecord);
-  rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
   rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
   rpc GetPullRequest(GetPullRequestRequest) returns (PullRequestRecord);
   rpc GetPullRequestDiff(GetPullRequestDiffRequest) returns (GetPullRequestDiffResponse);
   rpc ListPullRequestComments(ListPullRequestCommentsRequest) returns (ListPullRequestCommentsResponse);
   rpc SyncPullRequests(SyncPullRequestsRequest) returns (SyncPullRequestsResponse);
-  rpc LinkTaskPullRequest(LinkTaskPullRequestRequest) returns (LinkTaskPullRequestResponse);
-  rpc UnlinkTaskPullRequest(UnlinkTaskPullRequestRequest) returns (UnlinkTaskPullRequestResponse);
   rpc SetPullRequestWatched(SetPullRequestWatchedRequest) returns (PullRequestRecord);
   rpc AddPullRequest(AddPullRequestRequest) returns (PullRequestRecord);
   rpc DiscoverOpenPullRequests(DiscoverOpenPullRequestsRequest) returns (DiscoverOpenPullRequestsResponse);
