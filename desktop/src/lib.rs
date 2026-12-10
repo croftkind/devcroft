@@ -25,8 +25,9 @@ pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, Ghostty
 pub use workspaces::{
     CheckoutRepoInputDto, CleanupArtifactDto, CleanupDirtyRepoWarningDto, CleanupSessionResultDto,
     RepoDiffDto, SessionDiffResultDto, SessionDto, SessionLinkedTaskDto, SessionRepoDto,
-    SessionSummaryDto, TaskHost, TaskPullRequestLinkDto, TaskSummaryDto, WorkspaceDto,
-    WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
+    SessionSummaryDto, TaskArtifactLinkDto, TaskCommentDto, TaskDetailDto, TaskHost,
+    TaskProgressDto, TaskPullRequestLinkDto, TaskSessionLinkDto, TaskSummaryDto, TaskUpdateDto,
+    WorkspaceDto, WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
 };
 
 #[native_module("devcroft-next/native")]

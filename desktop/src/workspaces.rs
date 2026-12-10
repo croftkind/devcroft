@@ -1,13 +1,16 @@
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CheckoutRepoSpec, CheckoutSessionReposRequest, CleanupArtifact,
-    CleanupDirtyRepoWarning, CleanupSessionRequest, CleanupSessionResponse, CreateSessionRequest,
-    CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
-    DiscardSessionChangesRequest, GetSessionDiffRequest, GetSessionDiffResponse, GetSessionRequest,
-    GetWorkspaceRequest, LinkSessionTaskRequest, ListTasksRequest, ListWorkspacesRequest,
-    RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameSessionRequest, RepoDiff, Session,
-    SessionDiffMode, SessionLinkedTask, SessionRepo, SessionSummary, TaskPullRequestLink,
-    TaskSummary, UnlinkSessionTaskRequest, UpdateWorkspaceRequest, Workspace, WorkspaceRepo,
-    WorkspaceSummary,
+    AddTaskCommentRequest, AddWorkspaceRepoRequest, ArchiveTaskRequest, CheckoutRepoSpec,
+    CheckoutSessionReposRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupSessionRequest,
+    CleanupSessionResponse, CreateSessionRequest, CreateTaskRequest, CreateWorkspaceRequest,
+    DeleteTaskRequest, DeleteWorkspaceRequest, DiscardSessionChangesRequest, GetSessionDiffRequest,
+    GetSessionDiffResponse, GetSessionRequest, GetTaskRequest, GetWorkspaceRequest,
+    LinkSessionTaskRequest, LinkTaskArtifactRequest, LinkTaskPullRequestRequest, ListTasksRequest,
+    ListWorkspacesRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+    RenameSessionRequest, RepoDiff, Session, SessionDiffMode, SessionLinkedTask, SessionRepo,
+    SessionSummary, TaskArtifactLink, TaskComment, TaskDetail, TaskProgress, TaskPullRequestLink,
+    TaskSessionLink, TaskSummary, UnlinkSessionTaskRequest, UnlinkTaskArtifactRequest,
+    UnlinkTaskPullRequestRequest, UpdateTaskRequest, UpdateWorkspaceRequest, Workspace,
+    WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
 
@@ -814,6 +817,9 @@ pub struct TaskSummaryDto {
     pub task_number: i64,
     pub title: String,
     pub status: String,
+    pub parent_task_id: String,
+    pub archived_at_ms: i64,
+    pub progress: TaskProgressDto,
 }
 
 fn task_summary_dto(task: TaskSummary) -> TaskSummaryDto {
@@ -822,22 +828,155 @@ fn task_summary_dto(task: TaskSummary) -> TaskSummaryDto {
         task_number: task.task_number,
         title: task.title,
         status: task.status,
+        parent_task_id: task.parent_task_id,
+        archived_at_ms: task.archived_at_ms,
+        progress: task.progress.unwrap_or_default().into(),
     }
 }
 
-/// Lists and links workspace tasks for session workflows.
+#[derive(JsObject)]
+pub struct TaskProgressDto {
+    pub subtask_done: i32,
+    pub subtask_total: i32,
+    pub checklist_done: i32,
+    pub checklist_total: i32,
+    pub pr_merged: i32,
+    pub pr_total: i32,
+    pub active_session_count: i32,
+    pub session_count: i32,
+}
+
+impl From<TaskProgress> for TaskProgressDto {
+    fn from(progress: TaskProgress) -> Self {
+        Self {
+            subtask_done: progress.subtask_done,
+            subtask_total: progress.subtask_total,
+            checklist_done: progress.checklist_done,
+            checklist_total: progress.checklist_total,
+            pr_merged: progress.pr_merged,
+            pr_total: progress.pr_total,
+            active_session_count: progress.active_session_count,
+            session_count: progress.session_count,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct TaskCommentDto {
+    pub comment_id: String,
+    pub author_kind: String,
+    pub author_label: String,
+    pub session_id: String,
+    pub conversation_id: String,
+    pub body: String,
+    pub created_at_ms: i64,
+}
+
+impl From<TaskComment> for TaskCommentDto {
+    fn from(comment: TaskComment) -> Self {
+        Self {
+            comment_id: comment.comment_id,
+            author_kind: comment.author_kind,
+            author_label: comment.author_label,
+            session_id: comment.session_id,
+            conversation_id: comment.conversation_id,
+            body: comment.body,
+            created_at_ms: comment.created_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct TaskArtifactLinkDto {
+    pub artifact_id: String,
+    pub title: String,
+    pub mime_type: String,
+    pub latest_rev: i32,
+    pub relation: String,
+}
+
+impl From<TaskArtifactLink> for TaskArtifactLinkDto {
+    fn from(artifact: TaskArtifactLink) -> Self {
+        Self {
+            artifact_id: artifact.artifact_id,
+            title: artifact.title,
+            mime_type: artifact.mime_type,
+            latest_rev: artifact.latest_rev,
+            relation: artifact.relation,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct TaskSessionLinkDto {
+    pub session_id: String,
+    pub title: String,
+    pub running_thread_count: i32,
+    pub pending_approval_count: i32,
+    pub blocker_count: i32,
+    pub cleanup_phase: String,
+}
+
+impl From<TaskSessionLink> for TaskSessionLinkDto {
+    fn from(session: TaskSessionLink) -> Self {
+        Self {
+            session_id: session.session_id,
+            title: session.title,
+            running_thread_count: session.running_thread_count,
+            pending_approval_count: session.pending_approval_count,
+            blocker_count: session.blocker_count,
+            cleanup_phase: session.cleanup_phase,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct TaskDetailDto {
+    pub summary: TaskSummaryDto,
+    pub description: String,
+    pub subtasks: Vec<TaskSummaryDto>,
+    pub comments: Vec<TaskCommentDto>,
+    pub sessions: Vec<TaskSessionLinkDto>,
+    pub artifacts: Vec<TaskArtifactLinkDto>,
+    pub pull_requests: Vec<TaskPullRequestLinkDto>,
+}
+
+fn task_detail_dto(task: TaskDetail) -> Result<TaskDetailDto, String> {
+    Ok(TaskDetailDto {
+        summary: task_summary_dto(task.summary.ok_or("Missing task summary")?),
+        description: task.description,
+        subtasks: task.subtasks.into_iter().map(task_summary_dto).collect(),
+        comments: task.comments.into_iter().map(Into::into).collect(),
+        sessions: task.sessions.into_iter().map(Into::into).collect(),
+        artifacts: task.artifacts.into_iter().map(Into::into).collect(),
+        pull_requests: task.pull_requests.into_iter().map(task_pr_dto).collect(),
+    })
+}
+
+#[derive(JsObject)]
+pub struct TaskUpdateDto {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+}
+
+/// Manages the tasks and links for a workspace.
 #[module]
 pub struct TaskHost;
 
 #[module]
 impl TaskHost {
-    /// Lists active tasks for the session task picker.
-    pub async fn list(workspace_id: String) -> Result<Vec<TaskSummaryDto>, String> {
+    /// Lists workspace tasks, optionally including archived tasks.
+    pub async fn list(
+        workspace_id: String,
+        include_archived: Option<bool>,
+    ) -> Result<Vec<TaskSummaryDto>, String> {
         let response = call_host(move |client| async move {
             client
                 .task_service()
                 .list_tasks(ListTasksRequest {
                     workspace_id,
+                    include_archived: include_archived.unwrap_or_default(),
                     ..Default::default()
                 })
                 .await
@@ -854,6 +993,7 @@ impl TaskHost {
         workspace_id: String,
         title: String,
         session_ids: Vec<String>,
+        parent_task_id: Option<String>,
     ) -> Result<TaskSummaryDto, String> {
         let task = call_host(move |client| async move {
             client
@@ -863,6 +1003,7 @@ impl TaskHost {
                     workspace_id,
                     title,
                     session_ids,
+                    parent_task_id: parent_task_id.unwrap_or_default(),
                     ..Default::default()
                 })
                 .await
@@ -873,6 +1014,235 @@ impl TaskHost {
         Ok(task_summary_dto(
             task.summary.ok_or("Missing task summary")?,
         ))
+    }
+
+    /// Gets the task and its linked work.
+    pub async fn get(workspace_id: String, task_id: String) -> Result<TaskDetailDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .get_task(GetTaskRequest {
+                    workspace_id,
+                    task_id,
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        task_detail_dto(response)
+    }
+
+    /// Updates the supplied task fields.
+    pub async fn update(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        changes: TaskUpdateDto,
+    ) -> Result<TaskDetailDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .update_task(UpdateTaskRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    title: changes.title,
+                    description: changes.description,
+                    status: changes.status,
+                    ..Default::default()
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        task_detail_dto(response)
+    }
+
+    /// Archives or restores a task.
+    pub async fn archive(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        archived: bool,
+    ) -> Result<TaskDetailDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .archive_task(ArchiveTaskRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    archived,
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        task_detail_dto(response)
+    }
+
+    /// Deletes a task.
+    pub async fn delete(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+    ) -> Result<bool, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .delete_task(DeleteTaskRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.deleted)
+    }
+
+    /// Adds a comment from the desktop user.
+    pub async fn add_comment(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        body: String,
+    ) -> Result<TaskCommentDto, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .add_task_comment(AddTaskCommentRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    body,
+                    author_kind: "user".into(),
+                    ..Default::default()
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.into())
+    }
+
+    /// Links an artifact to the task as a reference.
+    pub async fn link_artifact(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        artifact_id: String,
+    ) -> Result<bool, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .link_task_artifact(LinkTaskArtifactRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    artifact_id,
+                    ..Default::default()
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.linked)
+    }
+
+    /// Removes a task's artifact reference.
+    pub async fn unlink_artifact(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        artifact_id: String,
+        relation: String,
+    ) -> Result<bool, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .unlink_task_artifact(UnlinkTaskArtifactRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    artifact_id,
+                    relation,
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.unlinked)
+    }
+
+    /// Links a tracked pull request to a task.
+    pub async fn link_pull_request(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        pull_request_id: String,
+    ) -> Result<String, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .link_task_pull_request(LinkTaskPullRequestRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    pull_request_id,
+                    ..Default::default()
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.pull_request_id)
+    }
+
+    /// Removes a task's pull request link.
+    pub async fn unlink_pull_request(
+        command_id: String,
+        workspace_id: String,
+        task_id: String,
+        pull_request_id: String,
+    ) -> Result<bool, String> {
+        let response = call_host(move |client| async move {
+            client
+                .task_service()
+                .unlink_task_pull_request(UnlinkTaskPullRequestRequest {
+                    command_id,
+                    workspace_id,
+                    task_id,
+                    pull_request_id,
+                })
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        Ok(response.unlinked)
+    }
+
+    /// Returns Markdown with one rendered task-list marker changed.
+    pub fn set_checklist_item(description: String, index: u32, checked: bool) -> String {
+        let marker = devcroft_next_client::checklist_items(&description)
+            .into_iter()
+            .nth(index as usize)
+            .map(|(range, _)| range);
+        let mut description = description;
+        if let Some(range) = marker {
+            description.replace_range(range, if checked { "[x]" } else { "[ ]" });
+        }
+        description
     }
 
     /// Links an existing task to a session in the same workspace.
@@ -919,5 +1289,37 @@ impl TaskHost {
                 .map_err(|error| error.message().to_owned())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskHost;
+
+    #[test]
+    fn checklist_updates_nested_items_without_touching_markdown_code() {
+        let source = "```md\n- [ ] Example\n```\n\n- [X] Café\n  - [ ] Nested\n";
+        assert_eq!(
+            TaskHost::set_checklist_item(source.into(), 1, true),
+            source.replace("[ ] Nested", "[x] Nested")
+        );
+        assert_eq!(
+            TaskHost::set_checklist_item(source.into(), 2, false),
+            source
+        );
+    }
+
+    #[test]
+    fn checklist_uses_rendered_footnote_order() {
+        let source = "[^a]:\n    - [ ] Alpha\n\n[^b]:\n    - [ ] Beta\n\n[^c]:\n    - [ ] Unused\n\n- [ ] Body\n\nSee [^b] and [^a].\n";
+        assert_eq!(
+            TaskHost::set_checklist_item(source.into(), 0, true),
+            source.replace("[ ] Body", "[x] Body")
+        );
+        assert_eq!(
+            TaskHost::set_checklist_item(source.into(), 1, true),
+            source.replace("[ ] Beta", "[x] Beta")
+        );
+        assert_eq!(TaskHost::set_checklist_item(source.into(), 3, true), source);
     }
 }

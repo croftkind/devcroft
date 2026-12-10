@@ -317,6 +317,7 @@ export function SessionInspector(props: {
   overlay: boolean;
   onToggleSection: (section: SessionInspectorSection) => void;
   onSelectConversation: (conversationId: string) => void;
+  onOpenTask: (taskId: string) => void;
   onNewChild?: () => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
   artifactVersion: number;
@@ -655,9 +656,12 @@ export function SessionInspector(props: {
             const status = taskStateToLabel(task.status);
             return (
               <View class="min-w-0 flex-row items-center gap-1.5 rounded px-1 py-0.5">
-                <StatusDot color={taskStatusColors[status]} />
-                <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
-                <Text class={rowText}>{task.title}</Text>
+                <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
+                  accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
+                  <StatusDot color={taskStatusColors[status]} />
+                  <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
+                  <Text class={rowText}>{task.title}</Text>
+                </Button>
                 {editable() && <IconButton
                   label={`Unlink task #${task.taskNumber}`}
                   icon="close"

@@ -42,7 +42,9 @@ import type {
   PullRequestDto,
   SessionDiffResultDto,
   SessionDto,
+  TaskDetailDto,
   TaskSummaryDto,
+  TaskUpdateDto,
   TerminalInfoDto,
   WorkspaceDto,
   WikiEntryDto,
@@ -396,7 +398,10 @@ function createFixtureState(): MockState {
     pullRequests: [],
   };
   ws.sessions.push(exploration.summary);
-  const ticket: TaskSummaryDto = { taskId: "ticket-7", taskNumber: 7, title: "Limit account requests", status: "in_progress" };
+  const ticket: TaskSummaryDto = {
+    taskId: "ticket-7", taskNumber: 7, title: "Limit account requests", status: "in_progress", parentTaskId: "", archivedAtMs: 0,
+    progress: { subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0, prMerged: 0, prTotal: 0, activeSessionCount: 0, sessionCount: 0 },
+  };
 
   const diffPatch = [
     "diff --git a/src/limiter.rs b/src/limiter.rs",
@@ -485,9 +490,10 @@ function createFixtureState(): MockState {
   };
 }
 
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+
 function buildNativeMocks(state: MockState) {
   resetModelCatalogCache();
-  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
   const record = (name: string, args: unknown[]) => state.calls.push({ name, args });
   const enqueueWork = async (args: unknown[]) => {
   const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos, anchorsJson] = args as [
@@ -2057,6 +2063,115 @@ test("opens a local session draft and creates the session with its first message
   const followup = state.calls.find(({ name }) => name === "ThreadHost.enqueueWork");
   expect(followup?.args[3]).toBe("conv-session-3");
   expect(followup?.args[7]).toBe(creates[0].args[7]);
+});
+
+test("manages tasks and subtasks and opens a prelinked session draft", async () => {
+  const state = createFixtureState();
+  const parent = state.tickets[0];
+  let description = "";
+  const detail = (taskId: string): TaskDetailDto => ({
+    summary: state.tickets.find((task) => task.taskId === taskId)!,
+    description: taskId === parent.taskId ? description : "",
+    subtasks: state.tickets.filter((task) => task.parentTaskId === taskId),
+    comments: [], sessions: [], artifacts: [], pullRequests: [],
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "TaskHost.get": async (_ws: string, id: string) => clone(detail(id)),
+      "TaskHost.create": async (_cmd: string, _ws: string, title: string, _sessions: string[], parentTaskId?: string) => {
+        const task: TaskSummaryDto = {
+          ...parent, taskId: `ticket-${state.tickets.length + 7}`, taskNumber: state.tickets.length + 7,
+          title, parentTaskId: parentTaskId ?? "", status: "todo", progress: { ...parent.progress },
+        };
+        state.tickets.push(task);
+        if (parentTaskId) parent.progress.subtaskTotal++;
+        return { ...task };
+      },
+      "TaskHost.update": async (_cmd: string, _ws: string, id: string, changes: TaskUpdateDto) => {
+        const { summary } = detail(id);
+        if (changes.status) summary.status = changes.status;
+        if (changes.title) summary.title = changes.title;
+        if (changes.description != null) description = changes.description;
+        parent.progress.subtaskDone = detail(parent.taskId).subtasks.filter((task) => task.status === "done").length;
+        return clone(detail(id));
+      },
+      "TaskHost.archive": async (_cmd: string, _ws: string, id: string, archived: boolean) => {
+        detail(id).summary.archivedAtMs = archived ? Date.now() : 0;
+        return clone(detail(id));
+      },
+    } },
+  });
+
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit task title");
+  await app.press("label:Filter task status");
+  await app.chooseMenuItem("Done");
+  await app.waitFor("No matching tasks.");
+  await app.press("label:Filter task status");
+  await app.chooseMenuItem("All");
+
+  await app.press("Edit description");
+  await app.type("label:Task description", "Wait for the rollout.");
+  state.workspaces[0].summary.repoCount = 3;
+  await app.host.send("devcroft:event", {
+    seq: 1, scope: "workspace:ws-1", kind: "task_updated", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("3 repos");
+  expect(app.value("label:Task description")).toBe("Wait for the rollout.");
+  await app.press("Save description");
+  await app.waitFor("Wait for the rollout.");
+
+  await app.press("label:New Task");
+  await app.type("label:New task title", "Document rollout");
+  await app.press("label:Create task");
+  await app.waitFor("label:Open task #8 Document rollout");
+  await app.press("label:Open task #7 Limit account requests");
+  await app.press("+ Add subtask");
+  await app.type("label:Subtask title", "Cover account limits");
+  await app.press("label:Create subtask");
+  await app.press("label:Mark #9 Cover account limits done");
+  await app.waitFor("Progress 1/1");
+  expect(state.tickets.find(({ taskId }) => taskId === "ticket-9")?.parentTaskId).toBe("ticket-7");
+
+  await app.press("label:Task actions");
+  await app.chooseMenuItem("Archive task");
+  await app.waitUntil(() => parent.archivedAtMs > 0 && !app.shows("label:New session from task"));
+  await app.press("label:Task actions");
+  await app.chooseMenuItem("Restore task");
+  await app.press("label:New session from task");
+  await app.waitFor("label:Message");
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
+  await app.type("label:Message", "Review the account limits");
+  await app.press("label:Send message");
+  expect(state.calls.find(({ name }) => name === "WorkspaceHost.createSession")?.args[2]).toEqual(["ticket-7"]);
+});
+
+test("passes task links selected in the session pull request form", async () => {
+  const state = createFixtureState();
+  const first = state.tickets[0];
+  const second = { ...first, taskId: "ticket-8", taskNumber: 8, title: "Document rollout" };
+  state.tickets.push(second);
+  state.sessions["session-1"].linkedTasks = [first];
+  state.sessions["session-1"].summary.linkedTasks = [first];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.createPullRequest": async (...args: unknown[]) => {
+        state.calls.push({ name: "ContentHost.createPullRequest", args });
+      },
+    } },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("Create PR");
+  await app.waitFor("label:Remove PR task #7");
+  await app.press("label:Link task on PR creation");
+  await app.chooseMenuItem("#8 Document rollout");
+  await app.press("label:Create pull request");
+  expect(state.calls.find(({ name }) => name === "ContentHost.createPullRequest")?.args[7]).toEqual(["ticket-7", "ticket-8"]);
 });
 
 test("supports exploratory sessions before and after their first checkout", async () => {
@@ -6059,7 +6174,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   await app.waitFor("label:Navigation mode: LEADER");
   await app.waitFor("label:Which-key shortcuts");
   await app.keyboard.press("g");
-  await app.waitFor("Threads / Workspaces");
+  await app.waitFor("Sessions / Workspaces");
   await app.keyboard.press("w");
   await app.waitFor("Choose an entry or create a new one.");
   expect(app.shows("label:Which-key shortcuts")).toBe(false);

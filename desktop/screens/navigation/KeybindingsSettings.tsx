@@ -57,7 +57,7 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Search", binding: `${leaderBadge}ff · ${leaderBadge}/` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
-      { action: "Go to Surface", binding: `${leaderBadge}g → t/r/a/p/w/g/o/,` },
+      { action: "Go to Surface", binding: `${leaderBadge}g → t/k/r/a/p/w/g/o/,` },
       { action: "Session Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(sessionTerminalShortcut)}` },
       { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}wi · ${leaderBadge}wz` },
       { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },

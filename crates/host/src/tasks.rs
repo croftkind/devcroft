@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use devcroft_next_client::checklist_items;
 use devcroft_next_protocol::v1::{
     AddTaskCommentRequest, ArchiveTaskRequest, CreateTaskRequest, DeleteTaskCommentRequest,
     DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskRequest,
@@ -13,7 +14,6 @@ use devcroft_next_protocol::v1::{
     UpdateTaskCommentRequest, UpdateTaskRequest,
 };
 use prost::Message;
-use pulldown_cmark::{Event, Options, Parser};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -585,11 +585,9 @@ fn apply_progress(
     )?;
     let mut checklist_done = 0;
     let mut checklist_total = 0;
-    for event in Parser::new_ext(&description, Options::ENABLE_TASKLISTS) {
-        if let Event::TaskListMarker(checked) = event {
-            checklist_total += 1;
-            checklist_done += i32::from(checked);
-        }
+    for (_, checked) in checklist_items(&description) {
+        checklist_total += 1;
+        checklist_done += i32::from(checked);
     }
     task.progress = Some(TaskProgress {
         subtask_done,

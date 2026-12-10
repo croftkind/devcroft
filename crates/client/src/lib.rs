@@ -1,3 +1,4 @@
+mod checklist;
 mod paths;
 
 use std::{
@@ -32,6 +33,7 @@ use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
+pub use checklist::checklist_items;
 pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir_selection_at};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);

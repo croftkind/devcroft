@@ -109,7 +109,8 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
       keyLabel: "g",
       label: "+Go to",
       children: [
-        { kind: "action", key: "t", keyLabel: "t", label: "Threads / Workspaces", actionId: "nav.sessions" },
+        { kind: "action", key: "t", keyLabel: "t", label: "Sessions / Workspaces", actionId: "nav.sessions" },
+        { kind: "action", key: "k", keyLabel: "k", label: "Tasks", actionId: "nav.tasks" },
         { kind: "action", key: "r", keyLabel: "r", label: "Repositories", actionId: "nav.repositories" },
         { kind: "action", key: "a", keyLabel: "a", label: "Artifacts", actionId: "nav.artifacts" },
         { kind: "action", key: "p", keyLabel: "p", label: "Pull Requests", actionId: "nav.pullRequests" },

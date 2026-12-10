@@ -1,7 +1,7 @@
 import { View, cleanup, computed, effect, openUrl, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Collapsible, Select } from "nsh/base";
-import { ContentHost, type SessionDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
+import { Button, Collapsible, MenuButton, Select } from "nsh/base";
+import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 import { hintRef } from "./navigation/hintRegistry";
@@ -27,6 +27,17 @@ function readChecks(json: string): Check[] {
   }
 }
 
+function summarizeChecks(checks: Check[]): CheckStatus | undefined {
+  if (checks.some(({ status }) => status === "failed")) return "failed";
+  if (checks.some(({ status }) => status === "pending")) return "pending";
+  return checks.length ? "passed" : undefined;
+}
+
+export function pullRequestCheckSummary(json: string) {
+  const status = summarizeChecks(readChecks(json));
+  return status ? `CI ${status}` : "No CI checks";
+}
+
 function PullRequestCard(props: {
   pr: TaskPullRequestLinkDto;
   repoName: string;
@@ -38,11 +49,7 @@ function PullRequestCard(props: {
 }) {
   const details = signal(false);
   const checks = computed(() => readChecks(props.pr.checksJson));
-  const rollup = computed(() =>
-    checks().some((check) => check.status === "failed") ? "failed"
-      : checks().some((check) => check.status === "pending") ? "pending"
-        : checks().length ? "passed" : undefined,
-  );
+  const rollup = computed(() => summarizeChecks(checks()));
   const label = () => rollup() ? `CI ${rollup()}` : "No CI checks";
   const openOnGitHub = () => {
     void openUrl(props.pr.url).catch(() => props.onError("Could not open the pull request in your browser."));
@@ -146,6 +153,9 @@ export function SessionPullRequests(props: {
   const prBody = signal("");
   const prBase = signal("");
   const prDraft = signal(false);
+  const prTasks = signal<SessionLinkedTaskDto[]>([]);
+  const taskChoices = signal<SessionLinkedTaskDto[]>([]);
+  const remainingTasks = () => taskChoices().filter((task) => !prTasks().some((selected) => selected.taskId === task.taskId));
   const chosenRepo = signal("");
   const sessionId = computed(() => props.session.summary.sessionId);
   const scope = computed(() => `${props.workspaceId}/${sessionId()}`);
@@ -227,6 +237,14 @@ export function SessionPullRequests(props: {
     prBody.set("");
     prBase.set(cleanBase);
     prDraft.set(false);
+    const current = generation;
+    const linkedTasks = props.session.linkedTasks;
+    prTasks.set([...linkedTasks]);
+    taskChoices.set([...linkedTasks]);
+    void TaskHost.list(props.workspaceId).then(
+      (tasks) => { if (current === generation && creating()) taskChoices.set(tasks); },
+      (failure) => { if (current === generation && creating()) error.set(String(failure)); },
+    );
     creating.set(true);
   }
 
@@ -242,7 +260,7 @@ export function SessionPullRequests(props: {
         prBody().trim(),
         prBase().trim(),
         prDraft(),
-        [],
+        prTasks().map((task) => task.taskId),
       );
     });
   }
@@ -315,6 +333,23 @@ export function SessionPullRequests(props: {
                 readonly={!!busy()}
                 class="h-14 rounded-md border border-[#303039] p-1.5 text-[11px] text-[#ececf0] placeholder:text-[#797987]"
               />
+              <View class="flex-row flex-wrap items-center gap-1">
+                {prTasks().map((task) => (
+                  <Button class={actionClass} accessibilityLabel={`Remove PR task #${task.taskNumber}`} disabled={!!busy()}
+                    onPress={() => prTasks.update((tasks) => tasks.filter((item) => item.taskId !== task.taskId))}>
+                    <Text class="text-[11px] text-[#a4baf0]">#{task.taskNumber} ×</Text>
+                  </Button>
+                ))}
+                <MenuButton accessibilityLabel="Link task on PR creation" class={actionClass}
+                  disabled={!!busy() || !remainingTasks().length}
+                  items={remainingTasks().map((task) => ({ id: task.taskId, label: `#${task.taskNumber} ${task.title}` }))}
+                  onSelect={({ id }) => {
+                    const task = remainingTasks().find((item) => item.taskId === id);
+                    if (task) prTasks.update((tasks) => [...tasks, task]);
+                  }}>
+                  <Text class={actionText}>+ Link task</Text>
+                </MenuButton>
+              </View>
               <View class="flex-row items-center gap-1">
                 <Button
                   accessibilityLabel="Toggle draft pull request"

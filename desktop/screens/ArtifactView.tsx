@@ -6,6 +6,7 @@ import { Text, TextView, scaleFont } from "./fontScale";
 import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
+import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
 import { Icon } from "./workspaceUI";
@@ -185,6 +186,9 @@ export function ArtifactView(props: {
             </Text>
           )}
         </View>
+        {metadata() && !metadata()?.archived && (
+          <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
+        )}
         <MenuButton
           accessibilityLabel="Revision history"
           class={controlClass}

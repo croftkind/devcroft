@@ -120,6 +120,7 @@ import {
   type CodeSearchMode,
 } from "./CodeSearchDialog";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { TasksView } from "./TasksView";
 import { UsageLimitsPopover } from "./UsageLimitsPopover";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import { RepositoryTerminal, SessionTerminal, terminalShortcut, WorkspaceTerminal } from "./WorkspaceTerminal";
@@ -145,7 +146,7 @@ const globalDestinations = [
   { id: "settings", label: "Settings", icon: "settings" },
 ] as const;
 
-type Page = (typeof globalDestinations)[number]["id"] | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
+type Page = (typeof globalDestinations)[number]["id"] | "tasks" | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
 
 type HeaderDialog = "terminal" | "switcher" | "inbox" | "keybindingsHelp";
 const timelinePageSize = 100;
@@ -444,6 +445,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactListError = signal("");
   const artifactVersion = signal(0);
   const sessionDraft = signal<{ focus: number; tasks: TaskSummaryDto[] } | null>(null);
+  const selectedTaskId = signal("");
+  const taskRevision = signal(0);
   let draftFocus = 0;
   const taskChoices = signal<TaskSummaryDto[]>([]);
   const taskChoiceError = signal("");
@@ -701,6 +704,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const workspacePage = computed(() => !currentGlobalDestination() || page() === "sessions");
   const usesSidebar = computed(() => workspacePage() || page() === "settings");
   const prSurface = computed(() => page() === "pull-requests" && !!activeWorkspace());
+  const taskWorkspaceId = computed(() => page() === "tasks" ? activeWorkspace()?.summary.workspaceId ?? "" : "");
+  const workspaceDashboard = computed(() => prSurface() || page() === "tasks");
   const sidebarOpen = computed(() => usesSidebar()
     && (sidebarOverride() ?? (sidebarDocked() && !sessionSurfaceOpen() && !onboardingActive())));
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
@@ -909,6 +914,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const resnapshotWorkspace = (wsId: string) => {
+    if (page() === "tasks") taskRevision.update((version) => version + 1);
     void refreshWorkspace(wsId);
     artifactVersion.update((n) => n + 1);
     const t = activeSession();
@@ -953,6 +959,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       try {
         const { session_id } = JSON.parse(env.payloadJson);
         if (session_id) {
+          if (page() === "tasks") taskRevision.update((version) => version + 1);
           removeDeletedEntry(wsId, session_id);
           return;
         }
@@ -1027,7 +1034,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       } catch {}
     }
 
-    if (env.kind === "artifact_published" || env.kind === "artifact_archived" || env.kind === "session_archived") {
+    if (page() === "tasks" && /^(task_|session_|attempt_|pull_request_|artifact_)/.test(env.kind)) {
+      taskRevision.update((version) => version + 1);
+    }
+    if (env.kind === "artifact_published" || env.kind === "artifact_archived" || env.kind === "session_archived"
+      || env.kind.startsWith("task_artifact_") || env.kind.startsWith("session_task_")) {
       artifactVersion.update((n) => n + 1);
     }
 
@@ -1118,6 +1129,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       sessionMainSummary.set(null);
       activeSnapshot.set(null);
       selectedEntryId.set("");
+      selectedTaskId.set("");
       repoRestoredForWs = "";
       selectedRepoId.set(null);
       selectedArtifact.set(null);
@@ -1161,6 +1173,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       sessionMainSummary.set(null);
       activeSnapshot.set(null);
       selectedEntryId.set("");
+      selectedTaskId.set("");
       repoRestoredForWs = "";
       selectedRepoId.set(null);
       selectedArtifact.set(null);
@@ -1565,6 +1578,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     sidebarOverride.set(true);
   });
 
+  const openTask = (taskId: string) => batch(() => {
+    selectedTaskId.set(taskId);
+    navigate("tasks");
+    if (windowSize().width < 1040) sidebarOverride.set(false);
+  });
+
+  const openTaskSession = (sessionId: string, conversationId?: string) => batch(() => {
+    chooseEntry({ id: `session:${sessionId}` });
+    if (conversationId) activeSessionThreadId.set(conversationId);
+  });
+
   const returnToArtifactConversation = (keepDisplayedThread = false) => batch(() => {
     const origin = artifactOrigin();
     if (page() !== "artifacts" || !origin) return;
@@ -1664,7 +1688,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ?? (workspace ? defaultSessionSelection(workspace) : defaultSelectionForInstances([]));
   };
 
-  const openSessionDraft = () => {
+  const openSessionDraft = (task?: TaskSummaryDto) => {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy()) return;
     const workspaceId = workspace.summary.workspaceId;
@@ -1674,7 +1698,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     convGen += 1;
     enqueueReceipts.delete(draftComposerId);
     batch(() => {
-      sessionDraft.set({ focus, tasks: [] });
+      sessionDraft.set({ focus, tasks: task ? [task] : [] });
       activeSession.set(null);
       activeSessionThreadId.set("");
       sessionMainSummary.set(null);
@@ -2306,6 +2330,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       page(),
       activeWorkspace()?.summary.workspaceId ?? "",
       selectedEntry()?.id ?? "",
+      selectedTaskId(),
       activeConversationId(),
       tool() ?? "",
       prSurface() ? "1" : "0",
@@ -2328,7 +2353,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   effect(() => {
     const dest = page();
-    if (!sidebarOpen() || prSurface()) return;
+    if (!sidebarOpen() || workspaceDashboard()) return;
     if (dest === "settings" || dest === "workspace-settings") {
       return registerPane({
         id: "settings-nav",
@@ -2525,6 +2550,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       };
     }
 
+    if (dest === "tasks") {
+      return {
+        key: `tasks:${wsId}:${selectedTaskId()}`,
+        label: "Tasks",
+        workspaceId: wsId || undefined,
+        page: dest,
+        entryId: selectedTaskId(),
+      };
+    }
+
     if (dest === "pull-requests") {
       const prId = activePrId() || prTarget()?.pullRequestId || "";
       return {
@@ -2628,6 +2663,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           diffInitialMode.set(loc.diffMode as DiffModeOption["id"] | undefined);
           diffInitialAttemptId.set(loc.diffAttemptId);
           page.set("sessions");
+        } else if (targetPage === "tasks") {
+          selectedTaskId.set(loc.entryId ?? "");
+          navigate("tasks");
         } else if (targetPage === "pull-requests") {
           const prId = loc.pullRequestId ?? "";
           prTarget.set({ pullRequestId: prId, nonce: ++prTargetNonce });
@@ -2950,6 +2988,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "checkCircle",
         neovimShortcut: "<Space>gt",
         run: () => navigate("sessions"),
+      },
+      {
+        id: "nav.tasks",
+        title: "Go to Tasks",
+        category: "Surface",
+        icon: "checkCircle",
+        neovimShortcut: "<Space>gk",
+        when: () => Boolean(activeWorkspace()),
+        run: () => navigate("tasks"),
       },
       {
         id: "nav.repositories",
@@ -3620,6 +3667,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         />
         {activeWorkspace() && (
           <IconButton
+            buttonRef={hintRef({ id: "footer:tasks", label: "Tasks", onActivate: () => navigate("tasks") })}
+            label="Workspace Tasks"
+            icon="checkCircle"
+            size={14}
+            selected={page() === "tasks"}
+            onPress={() => navigate("tasks")}
+          />
+        )}
+        {activeWorkspace() && (
+          <IconButton
             buttonRef={hintRef({ id: "footer:artifacts", label: "Artifacts", onActivate: () => navigate("artifacts") })}
             label="Workspace Artifacts"
             icon="layers"
@@ -3818,7 +3875,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           </View>
 
-          {() => sidebarOpen() && !prSurface() && !sidebarDocked() && (
+          {() => sidebarOpen() && !workspaceDashboard() && !sidebarDocked() && (
             <View
               ref={(node) => { sidebarContainerRef = node; }}
               focusable
@@ -3972,12 +4029,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               size={appSidebarWidth()}
               minSize={SIDEBAR_MIN_WIDTH}
               maxSize={SIDEBAR_MAX_WIDTH}
-              visible={sidebarOpen() && !prSurface() && sidebarDocked()}
+              visible={sidebarOpen() && !workspaceDashboard() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
               class="min-h-0 border-r border-transparent bg-[#0f0f12]"
               style={paneBorderStyle(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
             >
-              {() => sidebarOpen() && !prSurface() && sidebarDocked() && (
+              {() => sidebarOpen() && !workspaceDashboard() && sidebarDocked() && (
                 <View
                   ref={(node) => { sidebarContainerRef = node; }}
                   focusable
@@ -4309,7 +4366,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </ResizablePanel>
 
             <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
-            <View class={prSurface() ? "hidden" : "h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3"}>
+            {() => !workspaceDashboard() && (
+            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3">
               {() => {
                 const ws = activeWorkspace();
                 if (page() === "artifacts" && ws) {
@@ -4538,6 +4596,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 </View>
               )}
             </View>
+            )}
 
             <ResizablePanelGroup
               axis="vertical"
@@ -4592,6 +4651,27 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           settingsSection.set("Profiles & Providers");
                           navigate("settings");
                         })}
+                      />
+                    );
+                  }
+                  if (destination === "tasks") {
+                    const workspaceId = taskWorkspaceId();
+                    if (!workspaceId) return null;
+                    return (
+                      <TasksView
+                        workspace={activeWorkspace()!}
+                        taskId={selectedTaskId()}
+                        revision={taskRevision()}
+                        width={windowSize().width}
+                        sidebarOpen={sidebarOpen()}
+                        sidebarHeader={<WorkspaceSidebarHeader />}
+                        sidebarFooter={<WorkspaceSidebarFooter />}
+                        onSidebarOpen={(open) => sidebarOverride.set(open)}
+                        onSelect={(taskId) => selectedTaskId.set(taskId)}
+                        onNewSession={openSessionDraft}
+                        onOpenSession={openTaskSession}
+                        onOpenArtifact={(id, rev) => openArtifact(workspaceId, id, rev)}
+                        onOpenPullRequest={(id) => void openPullRequest(workspaceId, id)}
                       />
                     );
                   }
@@ -4808,6 +4888,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                             })
                           }
                           onSelectConversation={(targetId) => selectSessionConversation(targetId)}
+                          onOpenTask={openTask}
                           onNewChild={() => createChildDialog.set({})}
                           onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
                           onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}

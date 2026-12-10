@@ -179,6 +179,7 @@ dependencies = [
  "devcroft-next-protocol",
  "hyper-util",
  "libc",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "sha2",

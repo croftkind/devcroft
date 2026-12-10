@@ -19,6 +19,7 @@ import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
+import { TaskLinkMenu } from "./TaskLinkMenu";
 import {
   Button,
   DiffView,
@@ -3028,6 +3029,13 @@ export function PullRequestView(props: {
             {!!pr.author && <Text class="text-[10.5px] text-[#8c8c99]">@{pr.author}</Text>}
             <Text class="min-w-0 line-clamp-1 rounded border border-[#28282d] bg-[#17171a] px-1 font-mono text-[10px] text-[#9d9daa]">{pr.headRef} → {pr.baseRef}</Text>
             <DiffTotals additions={totals().additions} deletions={totals().deletions} />
+            <TaskLinkMenu workspaceId={workspaceId()} entityId={pr.pullRequestId} kind="pull request"
+              linkedTaskIds={pr.taskIds} onLinked={(taskId) => {
+                const addTask = (record: PullRequestDto) => record.taskIds.includes(taskId)
+                  ? record : { ...record, taskIds: [...record.taskIds, taskId] };
+                selectedPr.update((record) => record?.pullRequestId === pr.pullRequestId ? addTask(record) : record);
+                prs.update((records) => records.map((record) => record.pullRequestId === pr.pullRequestId ? addTask(record) : record));
+              }} />
             {decision && <Text class="rounded border px-1 text-[10px]" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
             {!!pr.url && <IconButton label="Open PR on GitHub" icon="externalLink" size={12} class="h-5 w-5" onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))} />}
             {generalComments().length > 0 && (
