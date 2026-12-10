@@ -190,9 +190,9 @@ Replace the old `Tasks` + `Workspace Chats` split tabs with 6 clean workspace vi
   - **Comments & Activity:** Chronological Markdown comment thread (human notes + agent handoff summaries) with composer at the bottom.
 
 ### Deleted Desktop Files
-- [`desktop/screens/CreateChatDialog.tsx`](../desktop/screens/CreateChatDialog.tsx)
-- [`desktop/screens/CreateTaskDialog.tsx`](../desktop/screens/CreateTaskDialog.tsx)
-- [`desktop/screens/WorkspaceChatStatusBar.tsx`](../desktop/screens/WorkspaceChatStatusBar.tsx)
+- `desktop/screens/CreateChatDialog.tsx`
+- `desktop/screens/CreateTaskDialog.tsx`
+- `desktop/screens/WorkspaceChatStatusBar.tsx`
 
 ---
 
@@ -219,9 +219,11 @@ Replace the old `Tasks` + `Workspace Chats` split tabs with 6 clean workspace vi
 The Rust workspace run passed 171 tests. One live Antigravity test was skipped because it requires a signed-in account.
 
 ### Phase 3: Desktop Bridge & Session Experience
-1. Update `desktop/src/` (`bridge.rs`, `workspaces.rs`, `terminal.rs`) for `Session` + `TaskService` RPCs.
-2. Refactor [`desktop/screens/WorkspaceLayout.tsx`](../desktop/screens/WorkspaceLayout.tsx), [`desktop/screens/WorkspaceInspector.tsx`](../desktop/screens/WorkspaceInspector.tsx), `WorkspaceConversation.tsx`, `TaskDiff.tsx` → `SessionDiff.tsx`, `TaskEditor.tsx` → `SessionEditor.tsx`, `WorkspaceTerminal.tsx`, and `navigation/` actions/keybindings.
-3. Remove `CreateChatDialog.tsx`, `CreateTaskDialog.tsx`, `WorkspaceChatStatusBar.tsx`; implement instant `+` draft session composer and zero-confusion pre-checkout states.
+- [x] Update the desktop Rust bridge for the session RPCs and the TaskService operations used by the session composer and inspector.
+- [x] Port [workspace navigation](../desktop/screens/WorkspaceLayout.tsx), the [session inspector](../desktop/screens/SessionInspector.tsx), conversations, Diff, Editor, Terminal, and keyboard actions to sessions.
+- [x] Remove the obsolete creation dialogs and workspace chat status bar. The `+` button focuses a local draft, and the first message creates the session and queues the turn. Diff, Editor, and Terminal support sessions with no checkouts.
+
+The desktop check and all 82 desktop tests passed. The macOS preview was verified with temporary seeded data.
 
 ### Phase 4: Dedicated Tasks View & Full Verification
 1. Build `desktop/screens/TasksView.tsx` (list, filters, detail view, subtasks, derived progress, comments, linked artifacts/PRs/sessions, `+ New Session` from task).

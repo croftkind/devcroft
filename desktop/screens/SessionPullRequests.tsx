@@ -1,8 +1,8 @@
 import { View, cleanup, computed, effect, openUrl, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Collapsible, Select } from "nsh/base";
-import { ContentHost, type TaskDto, type TaskPullRequestSummaryDto, type WorkspaceRepoDto } from "devcroft-next/native";
-import { nextCommandId, shortSha } from "./hostUtils";
+import { ContentHost, type SessionDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
+import { nextCommandId } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 import { hintRef } from "./navigation/hintRegistry";
 
@@ -28,14 +28,12 @@ function readChecks(json: string): Check[] {
 }
 
 function PullRequestCard(props: {
-  pr: TaskPullRequestSummaryDto;
+  pr: TaskPullRequestLinkDto;
   repoName: string;
-  busy: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
   onOpenReview?: () => void;
-  onUnlink: () => void;
   onError: (message: string) => void;
 }) {
   const details = signal(false);
@@ -64,7 +62,7 @@ function PullRequestCard(props: {
           getFocusRef: () => primaryButtonRef,
           onActivate: props.onOpenReview,
           onSecondary: props.pr.url ? openOnGitHub : undefined,
-          getYankText: () => props.pr.url || props.pr.headOid || `#${props.pr.prNumber}`,
+          getYankText: () => props.pr.url || `#${props.pr.prNumber}`,
         },
         props.rowRef,
       )}
@@ -80,15 +78,12 @@ function PullRequestCard(props: {
       </View>
       <View class="ml-[17px] flex-row items-center justify-between gap-1.5">
         <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#6d6d7c]">
-          {props.repoName} · {shortSha(props.pr.headOid)}
+          {props.repoName} · {props.pr.state}
         </Text>
         <Text class="shrink-0 text-[10.5px]" style={{ color: rollup() ? checkColors[rollup()!] : "#6d6d7c" }}>
           {label()}
         </Text>
       </View>
-      {!!props.pr.refreshError && (
-        <Text role="alert" class="ml-[17px] text-[10.5px] text-[#d9a441]">Stale · {props.pr.refreshError}</Text>
-      )}
       <View class="ml-[13px] flex-row flex-wrap items-center gap-1">
         {props.onOpenReview && (
           <Button
@@ -115,14 +110,6 @@ function PullRequestCard(props: {
             <Text class={actionText}>{details() ? "Hide checks" : "Checks"}</Text>
           </Button>
         )}
-        <Button
-          class={actionClass}
-          accessibilityLabel={`Unlink PR #${props.pr.prNumber}`}
-          disabled={props.busy}
-          onPress={props.onUnlink}
-        >
-          <Text class={actionText}>Unlink</Text>
-        </Button>
       </View>
       {details() && !!checks().length && (
         <View class="ml-[17px] gap-1 border-t border-[#1e1e24] pt-1.5">
@@ -138,9 +125,9 @@ function PullRequestCard(props: {
   );
 }
 
-export function TaskPullRequests(props: {
+export function SessionPullRequests(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
   activeRepos: readonly WorkspaceRepoDto[];
   open: boolean;
   headerCursor?: boolean;
@@ -150,28 +137,25 @@ export function TaskPullRequests(props: {
   clipRef?: () => ViewRef | undefined;
   onToggle: () => void;
   onOpenReview?: (pullRequestId: string) => void;
-  onProjectionChanged: (taskId: string) => Promise<void>;
+  onProjectionChanged: (sessionId: string) => Promise<void>;
 }) {
-  const adding = signal(false);
   const creating = signal(false);
-  const busy = signal<"link" | "unlink" | "refresh" | "create" | "">("");
+  const busy = signal<"refresh" | "create" | "">("");
   const error = signal("");
-  const input = signal("");
   const prTitle = signal("");
   const prBody = signal("");
   const prBase = signal("");
   const prDraft = signal(false);
   const chosenRepo = signal("");
-  const taskId = computed(() => props.task.summary.taskId);
-  const scope = computed(() => `${props.workspaceId}/${taskId()}`);
-  const hasLinks = computed(() => props.task.pullRequests.length > 0);
-  const repos = computed(() => props.task.repos.filter((repo) =>
-    props.activeRepos.some((active) => active.workspaceRepoId === repo.workspaceRepoId),
+  const sessionId = computed(() => props.session.summary.sessionId);
+  const scope = computed(() => `${props.workspaceId}/${sessionId()}`);
+  const hasLinks = computed(() => props.session.pullRequests.length > 0);
+  const repos = computed(() => props.session.repos.filter((repo) =>
+    repo.checkoutPhase === "ready" && props.activeRepos.some((active) => active.workspaceRepoId === repo.workspaceRepoId),
   ));
   const selectedRepo = () =>
     repos().find((repo) => repo.workspaceRepoId === chosenRepo()) ?? repos()[0];
-  const canLink = () => props.task.summary.cleanupPhase === "active" && !!repos().length;
-  const canSubmit = () => canLink() && !!input().trim() && !busy();
+  const canCreate = () => props.session.summary.cleanupPhase === "active" && !!repos().length;
 
   let currentScope = "";
   let initiallyRefreshed = false;
@@ -189,9 +173,7 @@ export function TaskPullRequests(props: {
         generation++;
         busy.set("");
         error.set("");
-        adding.set(false);
         creating.set(false);
-        input.set("");
         prTitle.set("");
         prBody.set("");
         prBase.set("");
@@ -205,20 +187,16 @@ export function TaskPullRequests(props: {
     });
   });
 
-  async function run(action: "link" | "unlink" | "refresh" | "create", request: () => Promise<void>) {
+  async function run(action: "refresh" | "create", request: () => Promise<void>) {
     if (busy()) return;
     const started = generation;
-    const id = taskId();
+    const id = sessionId();
     busy.set(action);
     error.set("");
     try {
       await request();
       if (started !== generation) return;
-      if (action === "link") {
-        initiallyRefreshed = true;
-        adding.set(false);
-        input.set("");
-      } else if (action === "create") {
+      if (action === "create") {
         initiallyRefreshed = true;
         creating.set(false);
         prTitle.set("");
@@ -235,17 +213,9 @@ export function TaskPullRequests(props: {
   }
 
   function refresh() {
-    return run("refresh", () =>
-      ContentHost.syncTaskPullRequests(nextCommandId("refresh-prs"), props.workspaceId, taskId()),
-    );
-  }
-
-  function link() {
-    const repo = selectedRepo();
-    if (!repo || !canSubmit()) return;
-    void run("link", () => ContentHost.linkTaskPullRequest(
-      nextCommandId("link-pr"), props.workspaceId, taskId(), repo.workspaceRepoId, input().trim(),
-    ));
+    return run("refresh", async () => {
+      await ContentHost.syncPullRequests(nextCommandId("refresh-prs"), props.workspaceId, sessionId());
+    });
   }
 
   function openCreateForm() {
@@ -253,8 +223,7 @@ export function TaskPullRequests(props: {
     const rawBase = repo?.baseRef || "main";
     const cleanBase = rawBase.replace(/^refs\/remotes\/origin\//, "").replace(/^origin\//, "");
     error.set("");
-    adding.set(false);
-    prTitle.set(props.task.summary.title);
+    prTitle.set(props.session.summary.title);
     prBody.set("");
     prBase.set(cleanBase);
     prDraft.set(false);
@@ -267,20 +236,15 @@ export function TaskPullRequests(props: {
     void run("create", async () => {
       await ContentHost.createPullRequest(
         props.workspaceId,
-        taskId(),
+        sessionId(),
         repo.workspaceRepoId,
         prTitle().trim(),
         prBody().trim(),
         prBase().trim(),
         prDraft(),
+        [],
       );
     });
-  }
-
-  function unlink(pr: TaskPullRequestSummaryDto) {
-    void run("unlink", () => ContentHost.unlinkTaskPullRequest(
-      nextCommandId("unlink-pr"), props.workspaceId, taskId(), pr.pullRequestId,
-    ));
   }
 
   return (
@@ -290,15 +254,11 @@ export function TaskPullRequests(props: {
       content={
         <View class="gap-1 pt-1">
           <View class="flex-row flex-wrap gap-1 px-1">
-            {canLink() && !adding() && !creating() && (
+            {canCreate() && !creating() && (
               <>
                 <Button class="h-5 flex-row items-center gap-1 rounded border border-[#2d3b54] bg-[#141a26] px-1.5 hover:bg-[#1c2536]" disabled={!!busy()} onPress={openCreateForm}>
                   <Icon name="plus" size={9} color="#8db4fa" />
                   <Text class="text-[10.5px] text-[#bfd4ff]">Create PR</Text>
-                </Button>
-                <Button class="h-5 flex-row items-center gap-1 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" disabled={!!busy()} onPress={() => { error.set(""); adding.set(true); }}>
-                  <Icon name="link" size={9} color="#8a8a9a" />
-                  <Text class="text-[10.5px] text-[#9b9baa]">Link PR</Text>
                 </Button>
               </>
             )}
@@ -308,7 +268,7 @@ export function TaskPullRequests(props: {
               </Button>
             )}
           </View>
-          {canLink() && creating() && (
+          {canCreate() && creating() && (
             <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
               {repos().length > 1 ? (
                 <Select
@@ -375,61 +335,17 @@ export function TaskPullRequests(props: {
               </View>
             </View>
           )}
-          {canLink() && adding() && (
-            <View class="gap-1.5 rounded-lg border border-[#303039] px-2 py-2">
-              {repos().length > 1 ? (
-                <Select
-                  accessibilityLabel="PR repository"
-                  items={repos().map((repo) => ({ value: repo.workspaceRepoId, title: repo.repoName }))}
-                  value={selectedRepo()?.workspaceRepoId ?? ""}
-                  onChange={({ value }) => { if (value) chosenRepo.set(value); }}
-                  cover={false}
-                  offset={4}
-                  popupClass="min-w-[120px] rounded-lg border border-[#303039] bg-[#151518] p-1"
-                  itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
-                  trigger={(
-                    <View class={`flex-row items-center justify-between ${actionClass}`}>
-                      <Text class={actionText}>{selectedRepo()?.repoName}</Text>
-                      <Icon name="chevron" size={10} color="#818190" />
-                    </View>
-                  )}
-                />
-              ) : <Text class={detailText}>{selectedRepo()?.repoName}</Text>}
-              <Input
-                accessibilityLabel="GitHub PR URL or number"
-                value={input()}
-                onChange={({ value }) => { input.set(value); error.set(""); }}
-                onSubmit={link}
-                submitBehavior="submit"
-                placeholder="GitHub PR URL or number"
-                autoCorrect={false}
-                autoCapitalize="none"
-                readonly={!!busy()}
-                class="h-7 rounded-md border border-[#303039] px-1.5 text-[11px] text-[#ececf0] placeholder:text-[#797987]"
-              />
-              <View class="flex-row gap-1">
-                <Button class={actionClass} accessibilityLabel="Submit PR link" disabled={!canSubmit()} onPress={link}>
-                  <Text class={actionText}>{busy() === "link" ? "Linking…" : "Link"}</Text>
-                </Button>
-                <Button class={actionClass} disabled={!!busy()} onPress={() => { adding.set(false); error.set(""); }}>
-                  <Text class={actionText}>Cancel</Text>
-                </Button>
-              </View>
-            </View>
-          )}
           {!!error() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{error()}</Text>}
-          {!hasLinks() && !adding() && <Text class={detailText}>No linked pull requests.</Text>}
-          <Each of={props.task.pullRequests} key={(pr) => pr.pullRequestId}>
+          {!hasLinks() && <Text class={detailText}>No pull requests for this session.</Text>}
+          <Each of={props.session.pullRequests} key={(pr) => pr.pullRequestId}>
             {(pr) => (
               <PullRequestCard
                 pr={pr()}
-                repoName={props.task.repos.find((repo) => repo.workspaceRepoId === pr().workspaceRepoId)?.repoName ?? "Repository"}
-                busy={!!busy()}
+                repoName={pr().repoName}
                 cursor={props.activePrCursorId === pr().pullRequestId}
                 rowRef={props.bindPrRowRef?.(pr().pullRequestId)}
                 clipRef={props.clipRef}
                 onOpenReview={props.onOpenReview ? () => props.onOpenReview?.(pr().pullRequestId) : undefined}
-                onUnlink={() => unlink(pr())}
                 onError={(message) => error.set(message)}
               />
             )}
@@ -449,7 +365,7 @@ export function TaskPullRequests(props: {
       >
         <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
         <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
-        <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.task.pullRequests.length}</Text>
+        <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
       </View>
     </Collapsible>
   );

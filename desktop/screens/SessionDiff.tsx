@@ -6,7 +6,7 @@ import {
   WorkspaceHost,
   type AttemptDto,
   type RepoDiffDto,
-  type TaskDto,
+  type SessionDto,
 } from "devcroft-next/native";
 import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
 import { Icon } from "./workspaceUI";
@@ -105,7 +105,7 @@ function FolderBranch(props: {
             return (
               <Button
                 ref={hintRef({
-                  id: `task-diff-file:${file.id}`,
+                  id: `session-diff-file:${file.id}`,
                   label: file.path,
                   paneId: "diff-files",
                   priority: 10,
@@ -131,9 +131,9 @@ function FolderBranch(props: {
   );
 }
 
-export function TaskDiff(props: {
+export function SessionDiff(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
   attempts: AttemptDto[];
   initialRepoId?: string;
   initialMode?: DiffModeOption["id"];
@@ -166,7 +166,6 @@ export function TaskDiff(props: {
         attemptNo: 1,
         status: "completed",
         cwd: "",
-        tempDir: "",
         lockedRepos: [],
         processPid: 0,
         processStartMs: 0,
@@ -214,9 +213,9 @@ export function TaskDiff(props: {
     loading.set(true);
     error.set("");
     try {
-      const res = await WorkspaceHost.getTaskDiff(
+      const res = await WorkspaceHost.getSessionDiff(
         props.workspaceId,
-        props.task.summary.taskId,
+        props.session.summary.sessionId,
         currentMode,
         attemptId,
         "",
@@ -236,7 +235,7 @@ export function TaskDiff(props: {
 
   effect(() => {
     props.workspaceId;
-    props.task.summary.taskId;
+    props.session.summary.sessionId;
     props.refreshToken;
     const currentMode = mode();
     if (currentMode === "attempt_checkpoint") {
@@ -271,13 +270,13 @@ export function TaskDiff(props: {
   });
 
   const activeFile = computed(() => allFiles().find((f) => f.id === selectedFileId()) ?? allFiles()[0]);
-  const activeTaskRepo = computed(() => {
+  const activeSessionRepo = computed(() => {
     const repoId = activeFile()?.workspaceRepoId;
-    return props.task.repos.find((r) => r.workspaceRepoId === repoId) ?? props.task.repos[0];
+    return props.session.repos.find((r) => r.workspaceRepoId === repoId) ?? props.session.repos[0];
   });
-  const isWriteLocked = computed(() => !!activeTaskRepo()?.writeLockAttemptId);
+  const isWriteLocked = computed(() => !!activeSessionRepo()?.writeLockAttemptId);
   const canRevertUncommitted = computed(
-    () => mode() === "uncommitted" && props.task.summary.cleanupPhase === "active",
+    () => mode() === "uncommitted" && props.session.summary.cleanupPhase === "active",
   );
 
   effect(() => {
@@ -293,9 +292,9 @@ export function TaskDiff(props: {
     reverting.set(true);
     error.set("");
     try {
-      await WorkspaceHost.discardTaskChanges(
+      await WorkspaceHost.discardSessionChanges(
         props.workspaceId,
-        props.task.summary.taskId,
+        props.session.summary.sessionId,
         file.workspaceRepoId,
         file.path,
         file.oldPath ?? "",
@@ -321,9 +320,9 @@ export function TaskDiff(props: {
     reverting.set(true);
     error.set("");
     try {
-      await WorkspaceHost.discardTaskChanges(
+      await WorkspaceHost.discardSessionChanges(
         props.workspaceId,
-        props.task.summary.taskId,
+        props.session.summary.sessionId,
         file.workspaceRepoId,
         file.path,
         file.oldPath ?? "",
@@ -511,7 +510,7 @@ export function TaskDiff(props: {
   });
 
   const openExternal = async () => {
-    const targetRel = activeTaskRepo()?.canonicalRelPath || props.task.taskRelPath;
+    const targetRel = activeSessionRepo()?.canonicalRelPath || props.session.sessionRelPath;
     editorStatus.set("Opening…");
     try {
       await HostBridge.openExternalEditor(externalEditor(), props.workspaceId, targetRel);
@@ -524,7 +523,7 @@ export function TaskDiff(props: {
   const showFileTree = computed(() => windowSize().width >= 720);
 
   return (
-    <View accessibilityLabel="Task diff" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
+    <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
       <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
         <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
           <Button
@@ -538,7 +537,7 @@ export function TaskDiff(props: {
           <Icon name="code" size={13} color="#7aa2f7" />
           <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Diff</Text>
           <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
-          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#838391]">{props.task.summary.title}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#838391]">{props.session.summary.title}</Text>
           <DiffCounts additions={totalAdditions()} deletions={totalDeletions()} size="md" />
           <View class="flex-1" />
 
@@ -546,7 +545,7 @@ export function TaskDiff(props: {
             {diffModes.map((option) => (
               <Button
                 ref={hintRef({
-                  id: `task-diff-mode:${option.id}`,
+                  id: `session-diff-mode:${option.id}`,
                   label: option.label,
                   paneId: "diff-body",
                   onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
@@ -610,7 +609,7 @@ export function TaskDiff(props: {
 
           {windowSize().width >= 960 && (
             <Button
-              accessibilityLabel="Open in task editor"
+              accessibilityLabel="Open in session editor"
               onPress={() => props.onOpenEditor(activeFile()?.workspaceRepoId)}
               class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
             >
@@ -736,14 +735,14 @@ export function TaskDiff(props: {
           >
             {() => loading() && allFiles().length === 0 ? (
               <View class="min-h-0 flex-1 items-center justify-center">
-                <Text class="text-xs text-[#8a8a98]">Computing task diff…</Text>
+                <Text class="text-xs text-[#8a8a98]">Computing session diff…</Text>
               </View>
             ) : activeFile() ? (
               <>
                 <View class="h-[36px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#0e0e12] px-3">
                   <View
                     ref={hintRef({
-                      id: `task-diff-active-file:${activeFile()!.id}`,
+                      id: `session-diff-active-file:${activeFile()!.id}`,
                       label: activeFile()!.path,
                       paneId: "diff-body",
                       priority: 9,
@@ -875,11 +874,13 @@ export function TaskDiff(props: {
               <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
                 <Icon name="code" size={20} color="#585866" />
                 <Text class="text-xs text-[#8a8a98]">
-                  {mode() === "attempt_checkpoint"
+                  {mode() === "against_base" && !props.session.repos.some((repo) => repo.checkoutPhase === "ready")
+                    ? "No repositories checked out."
+                    : mode() === "attempt_checkpoint"
                     ? "No checkpoint diff recorded for this attempt."
                     : mode() === "uncommitted"
-                      ? "No uncommitted changes in this task."
-                      : "No modified repositories in this task yet."}
+                      ? "No uncommitted changes in this session."
+                      : "No modified repositories in this session yet."}
                 </Text>
               </View>
             )}

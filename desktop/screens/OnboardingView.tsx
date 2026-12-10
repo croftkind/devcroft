@@ -723,7 +723,7 @@ export function OnboardingView(props: {
                 <View class="gap-0.5">
                   <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
                   <Text class="text-[11.5px] text-[#7c7c8a]">
-                    Stores your workspaces, cloned repositories, isolated task checkouts, provider accounts, and local databases.
+                    Stores your workspaces, cloned repositories, isolated session checkouts, provider accounts, and local databases.
                   </Text>
                 </View>
 

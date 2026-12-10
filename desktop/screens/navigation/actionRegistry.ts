@@ -9,7 +9,7 @@ import {
 export type ActionCategory =
   | "Navigation"
   | "Workspace"
-  | "Task"
+  | "Session"
   | "Thread"
   | "Surface"
   | "View"

@@ -287,7 +287,7 @@ export function CommandPalette(props: {
   const emptyMessage = () => {
     const { mode } = parsed();
     if (mode === "commands") return "No matching commands";
-    if (mode === "threads") return "No matching threads or tasks";
+    if (mode === "threads") return "No matching sessions or threads";
     if (mode === "prs") return "No matching pull requests";
     if (mode === "wiki") return "No matching Wiki pages";
     return "No matching destinations or commands";

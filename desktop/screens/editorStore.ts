@@ -2,12 +2,12 @@ import { batch, signal } from "nsh";
 import { ContentHost, type FileEntryDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 
-export type EditorScopeKind = "task_repo" | "workspace_root";
+export type EditorScopeKind = "session_repo" | "workspace_root";
 
 export type EditorBuffer = {
   workspaceId: string;
   scope: EditorScopeKind;
-  taskId: string;
+  sessionId: string;
   workspaceRepoId: string;
   relPath: string;
   content: string;
@@ -33,27 +33,27 @@ export type RepoFileListState = {
   error: string;
 };
 
-export function scopeIdFor(scope: EditorScopeKind, workspaceId: string, taskId: string): string {
-  return scope === "task_repo" ? `task:${workspaceId}:${taskId}` : `workspace:${workspaceId}`;
+export function scopeIdFor(scope: EditorScopeKind, workspaceId: string, sessionId: string): string {
+  return scope === "session_repo" ? `session:${workspaceId}:${sessionId}` : `workspace:${workspaceId}`;
 }
 
 export function repoKeyFor(
   scope: EditorScopeKind,
   workspaceId: string,
-  taskId: string,
+  sessionId: string,
   workspaceRepoId: string,
 ): string {
-  return `${scopeIdFor(scope, workspaceId, taskId)}:${workspaceRepoId}`;
+  return `${scopeIdFor(scope, workspaceId, sessionId)}:${workspaceRepoId}`;
 }
 
 export function bufferKeyFor(
   scope: EditorScopeKind,
   workspaceId: string,
-  taskId: string,
+  sessionId: string,
   workspaceRepoId: string,
   relPath: string,
 ): string {
-  return `${repoKeyFor(scope, workspaceId, taskId, workspaceRepoId)}::${relPath}`;
+  return `${repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId)}::${relPath}`;
 }
 
 export function createEditorStore() {
@@ -70,10 +70,10 @@ export function createEditorStore() {
   const loadFiles = async (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
   ) => {
-    const key = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const key = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const existing = fileListsByRepo()[key];
     fileListsByRepo.update((prev) => ({
       ...prev,
@@ -85,7 +85,7 @@ export function createEditorStore() {
       },
     }));
     try {
-      const res = await ContentHost.listFiles(workspaceId, scope, taskId, workspaceRepoId, "", 1000);
+      const res = await ContentHost.listFiles(workspaceId, scope, sessionId, workspaceRepoId, "", 1000);
       fileListsByRepo.update((prev) => ({
         ...prev,
         [key]: {
@@ -111,12 +111,12 @@ export function createEditorStore() {
   const loadFile = async (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     relPath: string,
     opts?: { forceReload?: boolean },
   ) => {
-    const key = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, relPath);
+    const key = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
     const current = buffers()[key];
     if (!current) {
       buffers.update((prev) => ({
@@ -124,7 +124,7 @@ export function createEditorStore() {
         [key]: {
           workspaceId,
           scope,
-          taskId,
+          sessionId,
           workspaceRepoId,
           relPath,
           content: "",
@@ -146,7 +146,7 @@ export function createEditorStore() {
     }
 
     try {
-      const res = await ContentHost.readFile(workspaceId, scope, taskId, workspaceRepoId, relPath);
+      const res = await ContentHost.readFile(workspaceId, scope, sessionId, workspaceRepoId, relPath);
       buffers.update((prev) => {
         const latest = prev[key];
         const hasLoadedBefore = !!latest && !latest.loading && latest.contentSha256.length > 0;
@@ -191,7 +191,7 @@ export function createEditorStore() {
           [key]: {
             workspaceId,
             scope,
-            taskId,
+            sessionId,
             workspaceRepoId,
             relPath,
             content: res.content,
@@ -223,12 +223,12 @@ export function createEditorStore() {
   const openFile = (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     relPath: string,
   ) => {
-    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
-    const bKey = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, relPath);
+    const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
+    const bKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
     batch(() => {
       const tabs = openTabsByRepo()[rKey] ?? [];
       if (!tabs.includes(relPath)) {
@@ -237,18 +237,18 @@ export function createEditorStore() {
       activeTabByRepo.update((prev) => ({ ...prev, [rKey]: relPath }));
     });
     if (!buffers()[bKey]) {
-      void loadFile(scope, workspaceId, taskId, workspaceRepoId, relPath);
+      void loadFile(scope, workspaceId, sessionId, workspaceRepoId, relPath);
     }
   };
 
   const closeTab = (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     relPath: string,
   ) => {
-    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     batch(() => {
       const tabs = openTabsByRepo()[rKey] ?? [];
       const index = tabs.indexOf(relPath);
@@ -292,7 +292,7 @@ export function createEditorStore() {
     void loadFile(
       current.scope,
       current.workspaceId,
-      current.taskId,
+      current.sessionId,
       current.workspaceRepoId,
       current.relPath,
       { forceReload: true },
@@ -337,7 +337,7 @@ export function createEditorStore() {
         nextCommandId("save-file"),
         current.workspaceId,
         current.scope,
-        current.taskId,
+        current.sessionId,
         current.workspaceRepoId,
         current.relPath,
         current.content,
@@ -373,7 +373,7 @@ export function createEditorStore() {
       await loadFile(
         current.scope,
         current.workspaceId,
-        current.taskId,
+        current.sessionId,
         current.workspaceRepoId,
         current.relPath,
       );
@@ -381,13 +381,13 @@ export function createEditorStore() {
     }
   };
 
-  const refreshOpenBuffersForTask = async (workspaceId: string, taskId: string) => {
+  const refreshOpenBuffersForSession = async (workspaceId: string, sessionId: string) => {
     const matching = Object.values(buffers()).filter(
-      (buf) => buf.scope === "task_repo" && buf.workspaceId === workspaceId && buf.taskId === taskId,
+      (buf) => buf.scope === "session_repo" && buf.workspaceId === workspaceId && buf.sessionId === sessionId,
     );
     await Promise.all(
       matching.map((buf) =>
-        loadFile(buf.scope, buf.workspaceId, buf.taskId, buf.workspaceRepoId, buf.relPath),
+        loadFile(buf.scope, buf.workspaceId, buf.sessionId, buf.workspaceRepoId, buf.relPath),
       ),
     );
   };
@@ -398,7 +398,7 @@ export function createEditorStore() {
     );
     await Promise.all(
       matching.map((buf) =>
-        loadFile(buf.scope, buf.workspaceId, buf.taskId, buf.workspaceRepoId, buf.relPath),
+        loadFile(buf.scope, buf.workspaceId, buf.sessionId, buf.workspaceRepoId, buf.relPath),
       ),
     );
   };
@@ -406,7 +406,7 @@ export function createEditorStore() {
   const createEntry = async (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     relPath: string,
     isDir: boolean,
@@ -416,16 +416,16 @@ export function createEditorStore() {
       nextCommandId("create-entry"),
       workspaceId,
       scope,
-      taskId,
+      sessionId,
       workspaceRepoId,
       relPath,
       isDir,
       initialContent,
     );
-    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    await loadFiles(scope, workspaceId, sessionId, workspaceRepoId);
     if (!isDir && res.relPath) {
-      openFile(scope, workspaceId, taskId, workspaceRepoId, res.relPath);
-      await loadFile(scope, workspaceId, taskId, workspaceRepoId, res.relPath, { forceReload: true });
+      openFile(scope, workspaceId, sessionId, workspaceRepoId, res.relPath);
+      await loadFile(scope, workspaceId, sessionId, workspaceRepoId, res.relPath, { forceReload: true });
     }
     return res;
   };
@@ -433,7 +433,7 @@ export function createEditorStore() {
   const renameEntry = async (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     fromRelPath: string,
     newRelPath: string,
@@ -442,12 +442,12 @@ export function createEditorStore() {
       nextCommandId("rename-entry"),
       workspaceId,
       scope,
-      taskId,
+      sessionId,
       workspaceRepoId,
       fromRelPath,
       newRelPath,
     );
-    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const newPath = res.relPath || newRelPath;
     const oldPrefix = `${fromRelPath}/`;
     const remapPath = (path: string): string | null => {
@@ -485,7 +485,7 @@ export function createEditorStore() {
             const mapped = remapPath(buf.relPath);
             if (mapped !== null) {
               changed = true;
-              const nextKey = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, mapped);
+              const nextKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, mapped);
               next[nextKey] = { ...buf, relPath: mapped };
               continue;
             }
@@ -495,14 +495,14 @@ export function createEditorStore() {
         return changed ? next : prev;
       });
     });
-    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    await loadFiles(scope, workspaceId, sessionId, workspaceRepoId);
     return res;
   };
 
   const deleteEntry = async (
     scope: EditorScopeKind,
     workspaceId: string,
-    taskId: string,
+    sessionId: string,
     workspaceRepoId: string,
     relPath: string,
     recursive = false,
@@ -511,20 +511,20 @@ export function createEditorStore() {
       nextCommandId("delete-entry"),
       workspaceId,
       scope,
-      taskId,
+      sessionId,
       workspaceRepoId,
       relPath,
       recursive,
     );
-    const rKey = repoKeyFor(scope, workspaceId, taskId, workspaceRepoId);
+    const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const prefix = `${relPath}/`;
     const openTabs = openTabsByRepo()[rKey] ?? [];
     for (const tab of openTabs) {
       if (tab === relPath || tab.startsWith(prefix)) {
-        closeTab(scope, workspaceId, taskId, workspaceRepoId, tab);
+        closeTab(scope, workspaceId, sessionId, workspaceRepoId, tab);
       }
     }
-    const exactBufKey = bufferKeyFor(scope, workspaceId, taskId, workspaceRepoId, relPath);
+    const exactBufKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
     const prefixBufKey = `${rKey}::${prefix}`;
     buffers.update((prev) => {
       let changed = false;
@@ -538,7 +538,7 @@ export function createEditorStore() {
       }
       return changed ? next : prev;
     });
-    await loadFiles(scope, workspaceId, taskId, workspaceRepoId);
+    await loadFiles(scope, workspaceId, sessionId, workspaceRepoId);
     return res;
   };
 
@@ -562,7 +562,7 @@ export function createEditorStore() {
     createEntry,
     renameEntry,
     deleteEntry,
-    refreshOpenBuffersForTask,
+    refreshOpenBuffersForSession,
     refreshOpenBuffersForWorkspace,
   };
 }

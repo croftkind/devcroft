@@ -889,7 +889,7 @@ export function SettingsView(props: {
               <View class="gap-1">
                 <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
                 <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-                  Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated task checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
+                  Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated session checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
                 </Text>
               </View>
 
@@ -1062,7 +1062,7 @@ export function SettingsView(props: {
               <View class="gap-1">
                 <Text class="text-[13px] font-semibold text-[#ededf2]">Preferred External Editor</Text>
                 <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-                  Used by "Open in Editor" buttons in Task Editor, Task Diff, and Workspace Inspector.
+                  Used by "Open in Editor" buttons in Session Editor, Session Diff, and Session Inspector.
                 </Text>
               </View>
 
@@ -2225,7 +2225,7 @@ export function SettingsView(props: {
                   <View class="gap-3 rounded-xl border border-[#4a262b] bg-[#191012] p-4">
                     <Text class="text-[13px] font-semibold text-[#f3b0b4]">Danger Zone</Text>
                     <Text class="text-[12px] text-[#c49a9e]">
-                      Deleting this workspace removes its cloned repositories, task checkouts, and local workspace database.
+                      Deleting this workspace removes its cloned repositories, session checkouts, and local workspace database.
                     </Text>
                     <View class="flex-row items-center gap-2">
                       {confirmDeleteWs() ? (

@@ -5,7 +5,8 @@ import {
   ThreadHost,
   type ConversationSnapshotDto,
   type ProfileDto,
-  type TaskDto,
+  type SessionDto,
+  type WorkspaceRepoDto,
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
@@ -21,7 +22,8 @@ import { Icon, IconButton, StatusDot } from "./workspaceUI";
 
 export function CreateChildThreadDialog(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
+  workspaceRepos: readonly WorkspaceRepoDto[];
   profile: ProfileDto | null;
   initialSelection?: Partial<ThreadModelSelection>;
   preferAlternateProviderId?: string;
@@ -69,7 +71,10 @@ export function CreateChildThreadDialog(props: {
   const error = signal("");
   let pendingDelegateCmd: { key: string; id: string } | undefined;
 
-  const readyRepos = computed(() => props.task.repos.filter((repo) => repo.checkoutPhase !== "failed"));
+  const targetRepos = computed(() => props.workspaceRepos.map((repo) => ({
+    repoName: repo.repoName,
+    locked: !!props.session.repos.find((entry) => entry.workspaceRepoId === repo.workspaceRepoId)?.writeLockAttemptId,
+  })));
   const valid = () =>
     !submitting()
     && !!effectiveSelection().providerInstanceId
@@ -98,7 +103,7 @@ export function CreateChildThreadDialog(props: {
 
     const delegateKey = JSON.stringify([
       props.workspaceId,
-      props.task.summary.taskId,
+      props.session.summary.sessionId,
       derivedTitle,
       trimmedPrompt,
       sel.providerInstanceId,
@@ -116,7 +121,7 @@ export function CreateChildThreadDialog(props: {
       const res = await ThreadHost.delegateChild(
         pendingDelegateCmd.id,
         props.workspaceId,
-        props.task.summary.taskId,
+        props.session.summary.sessionId,
         derivedTitle,
         trimmedPrompt,
         sel.providerInstanceId,
@@ -162,7 +167,7 @@ export function CreateChildThreadDialog(props: {
           <Text class="shrink-0 text-[14px] font-semibold text-[#f1f1f5]">New Child Thread</Text>
           <Text class="shrink-0 text-[12px] text-[#5c5c6a]">·</Text>
           <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#838391]">
-            {props.task.summary.title}
+            {props.session.summary.title}
           </Text>
           <IconButton label="Close dialog" icon="close" size={13} disabled={submitting()} onPress={dismiss} />
         </View>
@@ -210,9 +215,9 @@ export function CreateChildThreadDialog(props: {
               Sibling repositories remain readable. If a selected repository is currently locked by another thread, this child queues automatically until the lock releases.
             </Text>
             <View class="flex-row flex-wrap gap-1.5 pt-0.5">
-              {readyRepos().map((repo) => {
+              {targetRepos().map((repo) => {
                 const chosen = () => selectedRepos().includes(repo.repoName);
-                const busy = () => !!repo.writeLockAttemptId;
+                const busy = () => repo.locked;
                 return (
                   <Button
                     accessibilityLabel={`Target repo: ${repo.repoName}`}

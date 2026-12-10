@@ -2,7 +2,7 @@ import type {
   ConversationSnapshotDto,
   ConversationSummaryDto,
   ProviderInstanceDto,
-  TaskRepoDto,
+  SessionRepoDto,
   TimelineItemDto,
 } from "devcroft-next/native";
 import { shortSha } from "./hostUtils";
@@ -138,7 +138,7 @@ export function parsePinnedReviewManifest(raw: string | Record<string, unknown> 
 
 export function buildReviewRepoPills(
   manifestRaw: string | Record<string, unknown> | undefined,
-  taskRepos: readonly TaskRepoDto[] = [],
+  sessionRepos: readonly SessionRepoDto[] = [],
   targetedOnly = true,
 ): ReviewRepoPill[] {
   const entries = parsePinnedReviewManifest(manifestRaw);
@@ -150,7 +150,7 @@ export function buildReviewRepoPills(
     : entries;
 
   return filtered.map((entry) => {
-    const canonical = taskRepos.find(
+    const canonical = sessionRepos.find(
       (repo) => repo.workspaceRepoId === entry.workspaceRepoId || repo.repoName === entry.repoName,
     );
     const latestOid = canonical?.latestCheckpointOid ?? "";
@@ -182,9 +182,9 @@ export function reviewPillText(pill: ReviewRepoPill): string {
 
 export function primaryReviewShortSha(
   pinnedRefsJson: string,
-  taskRepos: readonly TaskRepoDto[] = [],
+  sessionRepos: readonly SessionRepoDto[] = [],
 ): string {
-  const pills = buildReviewRepoPills(pinnedRefsJson, taskRepos, true);
+  const pills = buildReviewRepoPills(pinnedRefsJson, sessionRepos, true);
   if (pills.length === 0) return "";
   return pills[0].reviewedSha;
 }

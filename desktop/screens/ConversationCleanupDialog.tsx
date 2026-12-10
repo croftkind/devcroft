@@ -1,13 +1,11 @@
 import { Scroll, View, cleanup, keymap, signal, windowSize } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Checkbox, Dialog } from "nsh/base";
-import { ThreadHost, WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
+import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton } from "./workspaceUI";
 
-export type CleanupTarget =
-  | { kind: "task"; mode: "archive" | "delete"; id: string; title: string }
-  | { kind: "chat"; id: string; title: string };
+export type CleanupTarget = { mode: "archive" | "delete"; id: string; title: string };
 
 type CleanupPreview = {
   warnings: CleanupDirtyRepoWarningDto[];
@@ -22,13 +20,11 @@ export function ConversationCleanupDialog(props: {
 }) {
   const target = props.target;
   const workspaceId = props.workspaceId;
-  const archive = target.kind === "task" && target.mode === "archive";
-  const label = archive ? "Archive Task" : target.kind === "task" ? "Delete Task" : "Delete Chat";
+  const archive = target.mode === "archive";
+  const label = archive ? "Archive Session" : "Delete Session";
   const description = archive
-    ? `Archive “${target.title}”? Local task checkouts will be removed while keeping conversations readable.`
-    : target.kind === "task"
-      ? `Permanently delete “${target.title}”, its thread history, and its isolated checkouts?`
-      : `Permanently delete “${target.title}” and its message history? Tasks created from this chat will be kept.`;
+    ? `Archive “${target.title}”? Local checkouts will be removed and the conversation will stay readable.`
+    : `Permanently delete “${target.title}”, its threads, and its local checkouts? Linked tasks and pull requests will be kept.`;
 
   const preview = signal<CleanupPreview | null>(null);
   const loading = signal(true);
@@ -39,46 +35,34 @@ export function ConversationCleanupDialog(props: {
   const error = signal("");
   const commandId = nextCommandId("cleanup-confirm");
   const busy = () => confirming() || cancelling();
-  const canConfirm = () => !loading() && !busy() && (target.kind === "chat" || !!preview());
+  const canConfirm = () => !loading() && !busy() && !!preview();
 
   const request = async (command: string, confirm: boolean, removeArtifacts: boolean): Promise<CleanupPreview> => {
-    if (target.kind === "chat") {
-      const artifacts = await ThreadHost.deleteWorkspaceChat(command, workspaceId, target.id, confirm, removeArtifacts);
-      return { artifacts, warnings: [] };
-    }
     return target.mode === "archive"
-      ? WorkspaceHost.archiveTask(command, workspaceId, target.id, confirm)
-      : WorkspaceHost.deleteTask(command, workspaceId, target.id, confirm, removeArtifacts);
+      ? WorkspaceHost.archiveSession(command, workspaceId, target.id, confirm, removeArtifacts)
+      : WorkspaceHost.deleteSession(command, workspaceId, target.id, confirm, removeArtifacts);
   };
 
   const previewRequest = request(nextCommandId("cleanup-preview"), false, false).then(
     (result) => preview.set(result),
     (err) => {
       const message = (err instanceof Error ? err.message : String(err)).trim();
-      if (target.kind === "chat") {
-        error.set(message
-          ? `${message} Generated artifacts will be kept.`
-          : "Couldn’t check for generated artifacts. Deleting this chat will keep them.");
-      } else {
-        error.set(message || "Couldn’t check the task’s local work.");
-      }
+      error.set(message || "Couldn’t check the session’s local work.");
     },
   ).finally(() => loading.set(false));
 
   const cancelAndClose = async () => {
     if (busy()) return;
     cancelling.set(true);
-    if (target.kind === "task") {
-      // Wait until the preview has finished changing the task phase, even if it failed.
-      await previewRequest;
-      try {
-        await WorkspaceHost.cancelTaskCleanup(workspaceId, target.id);
-      } catch (err) {
-        if (attempted()) {
-          error.set(err instanceof Error ? err.message : String(err));
-          cancelling.set(false);
-          return;
-        }
+    // The cleanup preview can change the session phase.
+    await previewRequest;
+    try {
+      await WorkspaceHost.cancelSessionCleanup(workspaceId, target.id);
+    } catch (err) {
+      if (attempted()) {
+        error.set(err instanceof Error ? err.message : String(err));
+        cancelling.set(false);
+        return;
       }
     }
     props.onClose();
@@ -94,7 +78,7 @@ export function ConversationCleanupDialog(props: {
       props.onCompleted();
     } catch (err) {
       const message = (err instanceof Error ? err.message : String(err)).trim();
-      error.set(message || `Couldn’t ${archive ? "archive" : "delete"} this ${target.kind}. Try again.`);
+      error.set(message || `Couldn’t ${archive ? "archive" : "delete"} this session. Try again.`);
       confirming.set(false);
     }
   };
@@ -102,7 +86,7 @@ export function ConversationCleanupDialog(props: {
   const uncommittedCount = () => preview()?.warnings.reduce((sum, repo) => sum + repo.uncommittedFileCount, 0) ?? 0;
   const localCommitCount = () => preview()?.warnings.reduce((sum, repo) => sum + repo.localOnlyCommitCount, 0) ?? 0;
   const artifacts = () => preview()?.artifacts ?? [];
-  const confirmLabel = archive ? "Confirm Archive Task" : "Delete Permanently";
+  const confirmLabel = archive ? "Confirm Archive Session" : "Delete Permanently";
   cleanup(keymap.bind("escape", () => { void cancelAndClose(); }, { when: "always", overFocused: true }));
 
   return (
@@ -130,14 +114,14 @@ export function ConversationCleanupDialog(props: {
 
             {loading() ? (
               <Text class="text-[12px] text-[#9494a2]">
-                {target.kind === "task" ? "Checking task checkouts for uncommitted files and local commits…" : "Checking for generated artifacts…"}
+                Checking session checkouts for uncommitted files and local commits…
               </Text>
             ) : preview()?.warnings.length ? (
               <View class="flex-row items-start gap-2 rounded-xl border border-[#694b24] bg-[#2b2117] p-3">
                 <Icon name="alert" size={15} color="#f1aa43" />
                 <View class="min-w-0 flex-1 gap-1">
                   <Text class="text-[12px] font-semibold text-[#f1aa43]">
-                    {archive ? "Local work will be discarded:" : "Unpushed work detected in task checkouts"}
+                    {archive ? "Local work will be discarded:" : "Unpushed work detected in session checkouts"}
                   </Text>
                   <Text class="font-mono text-[11px] text-[#efae57]">
                     {`${uncommittedCount()} uncommitted ${uncommittedCount() === 1 ? "file" : "files"} · ${localCommitCount()} local ${localCommitCount() === 1 ? "commit" : "commits"}`}
@@ -147,8 +131,8 @@ export function ConversationCleanupDialog(props: {
                   </Text>
                 </View>
               </View>
-            ) : preview() && target.kind === "task" && (
-              <Text class="text-[12px] text-[#8baa9b]">All task checkouts are clean with no local-only commits.</Text>
+            ) : preview() && (
+              <Text class="text-[12px] text-[#8baa9b]">All session checkouts are clean with no local-only commits.</Text>
             )}
 
             {artifacts().length > 0 && (
@@ -174,7 +158,7 @@ export function ConversationCleanupDialog(props: {
               </View>
             )}
 
-            {!archive && target.kind === "task" && (
+            {!archive && (
               <Text class="text-[11px] text-[#a3a3b0]">Local branches inside the isolated checkouts will be removed with them.</Text>
             )}
             {error() && <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text>}

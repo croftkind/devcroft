@@ -24,7 +24,7 @@ import {
   setNavigationMode,
   setPendingKeys,
   setTerminalEscapePending,
-  taskTerminalShortcut,
+  sessionTerminalShortcut,
   terminalEscapeKey,
   terminalEscapePending,
   updateLeaderMode,
@@ -84,10 +84,10 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
     { kind: "action", key: leader, keyLabel: leaderBadge, label: "Command Palette", actionId: "palette.open" },
     { kind: "action", key: "shift+;", keyLabel: ":", label: "Command Mode (>)", actionId: "palette.commands" },
     { kind: "action", key: "/", keyLabel: "/", label: "Search in Files", actionId: "search.code" },
-    { kind: "action", key: "d", keyLabel: "d", label: "Task Diff", actionId: "task.diff" },
-    { kind: "action", key: "e", keyLabel: "e", label: "Task Editor", actionId: "task.editor" },
+    { kind: "action", key: "d", keyLabel: "d", label: "Session Diff", actionId: "session.diff" },
+    { kind: "action", key: "e", keyLabel: "e", label: "Session Editor", actionId: "session.editor" },
     { kind: "action", key: "c", keyLabel: "c", label: "Focus Composer", actionId: "composer.focus" },
-    { kind: "action", key: "t", keyLabel: "t", label: "Task Terminal", actionId: "task.terminal" },
+    { kind: "action", key: "t", keyLabel: "t", label: "Session Terminal", actionId: "session.terminal" },
     { kind: "action", key: "shift+t", keyLabel: "T", label: "Workspace Terminal", actionId: "workspace.terminal" },
     { kind: "action", key: "i", keyLabel: "i", label: "Inbox", actionId: "nav.inbox" },
     {
@@ -97,7 +97,7 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
       label: "+Find",
       children: [
         { kind: "action", key: "f", keyLabel: "f", label: "Find Files", actionId: "search.quickOpen" },
-        { kind: "action", key: "b", keyLabel: "b", label: "Threads & Tasks (@)", actionId: "palette.threads" },
+        { kind: "action", key: "b", keyLabel: "b", label: "Sessions (@)", actionId: "palette.threads" },
         { kind: "action", key: "w", keyLabel: "w", label: "Search Wiki (/)", actionId: "palette.wiki" },
         { kind: "action", key: "p", keyLabel: "p", label: "Pull Requests (#)", actionId: "palette.prs" },
         { kind: "action", key: "/", keyLabel: "/", label: "Search in Files", actionId: "search.code" },
@@ -109,7 +109,7 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
       keyLabel: "g",
       label: "+Go to",
       children: [
-        { kind: "action", key: "t", keyLabel: "t", label: "Threads / Workspaces", actionId: "nav.threads" },
+        { kind: "action", key: "t", keyLabel: "t", label: "Threads / Workspaces", actionId: "nav.sessions" },
         { kind: "action", key: "r", keyLabel: "r", label: "Repositories", actionId: "nav.repositories" },
         { kind: "action", key: "a", keyLabel: "a", label: "Artifacts", actionId: "nav.artifacts" },
         { kind: "action", key: "p", keyLabel: "p", label: "Pull Requests", actionId: "nav.pullRequests" },
@@ -137,23 +137,22 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
       keyLabel: "n",
       label: "+New",
       children: [
-        { kind: "action", key: "t", keyLabel: "t", label: "New Task", actionId: "create.task" },
-        { kind: "action", key: "c", keyLabel: "c", label: "New Workspace Chat", actionId: "create.chat" },
+        { kind: "action", key: "s", keyLabel: "s", label: "New Session", actionId: "create.session" },
         { kind: "action", key: "h", keyLabel: "h", label: "New Child Thread", actionId: "create.childThread" },
         { kind: "action", key: "r", keyLabel: "r", label: "Start Review", actionId: "create.review" },
         { kind: "action", key: "p", keyLabel: "p", label: "Add Pull Request", actionId: "create.pr" },
         { kind: "action", key: "shift+w", keyLabel: "W", label: "New Workspace", actionId: "create.workspace" },
       ],
     },
-    { kind: "action", key: "1", keyLabel: "1", label: "Thread 1 (Main)", actionId: "task.thread.1" },
-    { kind: "action", key: "2", keyLabel: "2", label: "Thread 2", actionId: "task.thread.2" },
-    { kind: "action", key: "3", keyLabel: "3", label: "Thread 3", actionId: "task.thread.3" },
-    { kind: "action", key: "4", keyLabel: "4", label: "Thread 4", actionId: "task.thread.4" },
-    { kind: "action", key: "5", keyLabel: "5", label: "Thread 5", actionId: "task.thread.5" },
-    { kind: "action", key: "6", keyLabel: "6", label: "Thread 6", actionId: "task.thread.6" },
-    { kind: "action", key: "7", keyLabel: "7", label: "Thread 7", actionId: "task.thread.7" },
-    { kind: "action", key: "8", keyLabel: "8", label: "Thread 8", actionId: "task.thread.8" },
-    { kind: "action", key: "9", keyLabel: "9", label: "Thread 9", actionId: "task.thread.9" },
+    { kind: "action", key: "1", keyLabel: "1", label: "Thread 1 (Main)", actionId: "session.thread.1" },
+    { kind: "action", key: "2", keyLabel: "2", label: "Thread 2", actionId: "session.thread.2" },
+    { kind: "action", key: "3", keyLabel: "3", label: "Thread 3", actionId: "session.thread.3" },
+    { kind: "action", key: "4", keyLabel: "4", label: "Thread 4", actionId: "session.thread.4" },
+    { kind: "action", key: "5", keyLabel: "5", label: "Thread 5", actionId: "session.thread.5" },
+    { kind: "action", key: "6", keyLabel: "6", label: "Thread 6", actionId: "session.thread.6" },
+    { kind: "action", key: "7", keyLabel: "7", label: "Thread 7", actionId: "session.thread.7" },
+    { kind: "action", key: "8", keyLabel: "8", label: "Thread 8", actionId: "session.thread.8" },
+    { kind: "action", key: "9", keyLabel: "9", label: "Thread 9", actionId: "session.thread.9" },
   ];
 }
 
@@ -162,7 +161,7 @@ const NEXT_BRACKET_NODES: KeyTreeNode[] = [
   { kind: "action", key: "c", keyLabel: "c", label: "Next Hunk / Change", actionId: "pane.nextChange" },
   { kind: "action", key: "f", keyLabel: "f", label: "Next Changed File", actionId: "pane.nextFile" },
   { kind: "action", key: "m", keyLabel: "m", label: "Next Message Turn", actionId: "pane.nextSemantic" },
-  { kind: "action", key: "t", keyLabel: "t", label: "Next Task Thread", actionId: "task.thread.next" },
+  { kind: "action", key: "t", keyLabel: "t", label: "Next Session Thread", actionId: "session.thread.next" },
 ];
 
 const PREV_BRACKET_NODES: KeyTreeNode[] = [
@@ -170,7 +169,7 @@ const PREV_BRACKET_NODES: KeyTreeNode[] = [
   { kind: "action", key: "c", keyLabel: "c", label: "Previous Hunk / Change", actionId: "pane.prevChange" },
   { kind: "action", key: "f", keyLabel: "f", label: "Previous Changed File", actionId: "pane.prevFile" },
   { kind: "action", key: "m", keyLabel: "m", label: "Previous Message Turn", actionId: "pane.prevSemantic" },
-  { kind: "action", key: "t", keyLabel: "t", label: "Previous Task Thread", actionId: "task.thread.prev" },
+  { kind: "action", key: "t", keyLabel: "t", label: "Previous Session Thread", actionId: "session.thread.prev" },
 ];
 
 const G_PREFIX_NODES: KeyTreeNode[] = [
@@ -316,7 +315,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           if (dialog && dialog !== "switcher") return;
           registry.run("palette.commands");
         },
-        [taskTerminalShortcut]: () => runIfUnblocked("task.terminal"),
+        [sessionTerminalShortcut]: () => runIfUnblocked("session.terminal"),
         [keybindingsHelpShortcut]: () => {
           if (isModalOpen()) return;
           const dialog = activeHeaderDialog();
@@ -338,7 +337,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
             return;
           }
           if (dialog) return;
-          if (!registry.run("task.terminal")) {
+          if (!registry.run("session.terminal")) {
             registry.run("workspace.terminal");
           }
         },
@@ -360,19 +359,18 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+b": () => runIfUnblocked("view.toggleSidebar"),
         "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
         "mod+,": () => runIfUnblocked("nav.settings"),
-        "mod+n": () => runIfUnblocked("create.task"),
-        "mod+shift+n": () => runIfUnblocked("create.chat"),
-        "mod+shift+d": () => runIfUnblocked("task.diff"),
-        "mod+shift+e": () => runIfUnblocked("task.editor"),
-        "mod+1": () => runIfUnblocked("task.thread.1"),
-        "mod+2": () => runIfUnblocked("task.thread.2"),
-        "mod+3": () => runIfUnblocked("task.thread.3"),
-        "mod+4": () => runIfUnblocked("task.thread.4"),
-        "mod+5": () => runIfUnblocked("task.thread.5"),
-        "mod+6": () => runIfUnblocked("task.thread.6"),
-        "mod+7": () => runIfUnblocked("task.thread.7"),
-        "mod+8": () => runIfUnblocked("task.thread.8"),
-        "mod+9": () => runIfUnblocked("task.thread.9"),
+        "mod+n": () => runIfUnblocked("create.session"),
+        "mod+shift+d": () => runIfUnblocked("session.diff"),
+        "mod+shift+e": () => runIfUnblocked("session.editor"),
+        "mod+1": () => runIfUnblocked("session.thread.1"),
+        "mod+2": () => runIfUnblocked("session.thread.2"),
+        "mod+3": () => runIfUnblocked("session.thread.3"),
+        "mod+4": () => runIfUnblocked("session.thread.4"),
+        "mod+5": () => runIfUnblocked("session.thread.5"),
+        "mod+6": () => runIfUnblocked("session.thread.6"),
+        "mod+7": () => runIfUnblocked("session.thread.7"),
+        "mod+8": () => runIfUnblocked("session.thread.8"),
+        "mod+9": () => runIfUnblocked("session.thread.9"),
         "mod+=": () => registry.run("view.fontZoomIn"),
         "mod+-": () => registry.run("view.fontZoomOut"),
         "mod+0": () => registry.run("view.fontZoomReset"),
@@ -818,7 +816,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         }
       };
       for (const chord of TERMINAL_FALLBACK_KEYS) {
-        if (chord === escapeChord || chord === taskTerminalShortcut) continue;
+        if (chord === escapeChord || chord === sessionTerminalShortcut) continue;
         try {
           unbinds.push(
             keymap.bind(chord, flushPending, {

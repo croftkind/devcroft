@@ -994,7 +994,7 @@ export function PullRequestView(props: {
     };
   });
 
-  // Handle deep-link targets (from TaskPullRequests, Global Inbox, or Jumplist)
+  // Handle deep-link targets (from SessionPullRequests, Global Inbox, or Jumplist)
   effect(() => {
     const target = props.target;
     const wsId = workspaceId();
@@ -2269,7 +2269,7 @@ export function PullRequestView(props: {
                                   {pr.author ? (
                                     <Text class="font-mono text-[11px] text-[#858594]">@{pr.author}</Text>
                                   ) : null}
-                                  {pr.taskId ? (
+                                  {pr.taskIds.length ? (
                                     <View class="flex-row items-center gap-1">
                                       <Icon name="checkCircle" size={10} color="#5cc494" />
                                       <Text class="text-[11px] text-[#5cc494]">Linked task</Text>
@@ -2863,8 +2863,6 @@ export function PullRequestView(props: {
             onAnswerRequest={(requestId, decision, answerJson) => {
               void ThreadHost.answerRequest(nextCommandId("pr-answer"), workspaceId(), "", requestId, decision, answerJson).catch(reportError);
             }}
-            onCreateTaskFromDraft={async () => ""}
-            onOpenDraftTask={async () => {}}
           />
         ) : (
           <View class="flex-1 items-center justify-center gap-2 p-4">

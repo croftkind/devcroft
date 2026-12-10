@@ -5,7 +5,7 @@ import {
   ThreadHost,
   type ProfileDto,
   type StartReviewResultDto,
-  type TaskDto,
+  type SessionDto,
 } from "devcroft-next/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
@@ -20,11 +20,11 @@ import {
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
 
 const DEFAULT_REVIEW_FOCUS =
-  "Review the current task changes for correctness, edge cases, regressions, and test coverage.";
+  "Review the current session changes for correctness, edge cases, regressions, and test coverage.";
 
 export function StartReviewDialog(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
   profile: ProfileDto | null;
   initialSelection?: Partial<ThreadModelSelection>;
   initialTargetRepos?: string[];
@@ -60,7 +60,7 @@ export function StartReviewDialog(props: {
   const error = signal("");
   let pendingCmd: { key: string; id: string } | undefined;
 
-  const readyRepos = computed(() => props.task.repos.filter((repo) => repo.checkoutPhase !== "failed"));
+  const readyRepos = computed(() => props.session.repos.filter((repo) => repo.checkoutPhase === "ready"));
   const modifiedRepos = computed(() => readyRepos().filter((repo) => repo.modified));
   const previewRepos = computed(() => {
     const chosen = selectedRepos();
@@ -85,7 +85,7 @@ export function StartReviewDialog(props: {
     const targetRepos = selectedRepos();
     const key = JSON.stringify([
       props.workspaceId,
-      props.task.summary.taskId,
+      props.session.summary.sessionId,
       reviewPrompt,
       sel.providerInstanceId,
       sel.model,
@@ -102,7 +102,7 @@ export function StartReviewDialog(props: {
       const result = await ThreadHost.startReview(
         pendingCmd.id,
         props.workspaceId,
-        props.task.summary.taskId,
+        props.session.summary.sessionId,
         reviewPrompt,
         sel.providerInstanceId,
         sel.model,
@@ -143,7 +143,7 @@ export function StartReviewDialog(props: {
           <Text class="shrink-0 text-[14px] font-semibold text-[#f1f1f5]">Start Independent Review</Text>
           <Text class="shrink-0 text-[12px] text-[#5c5c6a]">·</Text>
           <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#838391]">
-            {props.task.summary.title}
+            {props.session.summary.title}
           </Text>
           <IconButton label="Close dialog" icon="close" size={13} disabled={submitting()} onPress={props.onClose} />
         </View>
@@ -157,7 +157,7 @@ export function StartReviewDialog(props: {
               </Text>
             </View>
             <Text class="text-[12px] leading-[18px] text-[#9b99ab]">
-              Materializes a full-layout disposable snapshot pinned to the latest checkpoints or manual edits without Main/Child chat history, so builds and tests run freely without locking task checkouts.
+              Materializes a full-layout disposable snapshot pinned to the latest checkpoints or manual edits without Main/Child chat history, so builds and tests run freely without locking session checkouts.
             </Text>
             <View class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
               {previewRepos().map((repo) => {

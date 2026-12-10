@@ -1,28 +1,28 @@
 import { Scroll, View, computed, effect, signal, type ScrollRef, type ViewRef } from "nsh";
-import { Text } from "./fontScale";
-import { Button, Collapsible } from "nsh/base";
-import type { JSX } from "nsh/jsx-runtime";
+import { Text, Input } from "./fontScale";
+import { Button, Collapsible, MenuButton } from "nsh/base";
 import {
   HostBridge,
+  ContentHost,
+  TaskHost,
+  type TaskSummaryDto,
   type ArtifactSummaryDto,
   type ConversationSummaryDto,
-  type TaskArtifactLinkDto,
   type ProviderInstanceDto,
-  type TaskDto,
-  type TaskRepoDto,
-  type TaskSummaryDto,
+  type SessionDto,
+  type SessionRepoDto,
   type WorkspaceRepoDto,
 } from "devcroft-next/native";
 import { artifactFormat } from "./ArtifactView";
 import { preferredExternalEditor } from "./editorPreference";
-import { shortSha, taskStateToLabel, taskStatusColors } from "./hostUtils";
+import { nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {
   buildReviewRepoPills,
   providerBadgeLabel,
   reviewPillText,
   threadStatusMeta,
 } from "./threadUiHelpers";
-import { TaskPullRequests } from "./TaskPullRequests";
+import { SessionPullRequests } from "./SessionPullRequests";
 import { Icon, IconButton, Spinner, StatusDot } from "./workspaceUI";
 import {
   getPaneCursor,
@@ -34,8 +34,8 @@ import {
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
-export type TaskInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
-export type TaskTool = "diff" | "editor" | "terminal";
+export type SessionInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
+export type SessionTool = "diff" | "editor" | "terminal";
 
 const rowText = "min-w-0 flex-1 line-clamp-1 text-[12.5px] text-[#e6e6ee]";
 const mono = "font-mono text-[10.5px]";
@@ -83,115 +83,15 @@ function ArtifactInspectorRow(props: {
   );
 }
 
-function ChatInspectorSection(props: { title: string; count: number; children: JSX.Element }) {
-  const open = signal(true);
-  return (
-    <Collapsible open={open()} class="px-2 pb-1 pt-1.5" content={
-      <View class="gap-1.5 pb-1.5">{props.children}</View>
-    }>
-      <View
-        role="button"
-        accessibilityLabel={props.title}
-        accessibilityState={{ expanded: open() }}
-        class={`${rowFocus} mb-1 h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1`}
-        onPress={() => open.update((value) => !value)}
-      >
-        <Icon name={open() ? "chevron" : "right"} size={11} color="#818190" />
-        <Text class="min-w-0 flex-1 text-[11px] uppercase tracking-[0.45px] text-[#8b8b99]">{props.title}</Text>
-        <Text class={`${mono} shrink-0 text-[#878794]`}>{props.count}</Text>
-      </View>
-    </Collapsible>
-  );
-}
-
-function ChatTaskRow(props: { task: TaskSummaryDto; onOpen: () => void }) {
-  const status = () => taskStateToLabel(props.task.userState);
-  return (
-    <Button
-      accessibilityLabel={`Open created task: ${props.task.title}`}
-      class={`${card} gap-1 px-2.5 py-2 hover:bg-[#202026] focus-visible:border-[#729ce3]`}
-      onPress={props.onOpen}
-    >
-      <View class="flex-row items-center gap-1.5">
-        <StatusDot color={taskStatusColors[status()]} />
-        <Text class="min-w-0 flex-1 text-[11px] text-[#9b9baa]">
-          {status()}{props.task.cleanupPhase === "archived" ? " · archived" : ""}
-        </Text>
-        <Icon name="right" size={10} color="#878794" />
-      </View>
-      <Text class="line-clamp-2 text-[12px] font-medium text-[#ececf0]">{props.task.title}</Text>
-      <Text class={`${mono} text-[#878794]`}>
-        {props.task.checkoutTotalCount} {props.task.checkoutTotalCount === 1 ? "repo" : "repos"}
-      </Text>
-    </Button>
-  );
-}
-
-export function WorkspaceChatInspector(props: {
-  artifacts: ArtifactSummaryDto[];
-  tasks: TaskSummaryDto[];
-  loading: boolean;
-  error: string;
-  overlay: boolean;
-  onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
-  onOpenTask: (taskId: string) => void;
-  onClose: () => void;
-  onRetry: () => void;
-}) {
-  return (
-    <View
-      accessibilityLabel="Workspace Chat inspector"
-      class={`w-[292px] shrink-0 p-2.5 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
-    >
-      <View class={`min-h-0 shrink overflow-hidden rounded-xl border border-[#24242c] bg-[#111115] ${props.overlay ? "shadow-2xl" : ""}`}>
-        {props.overlay && (
-          <View class="shrink-0 items-end px-1.5 pt-1.5">
-            <IconButton label="Close chat inspector" icon="close" size={12} onPress={props.onClose} />
-          </View>
-        )}
-        <Scroll class="min-h-0 shrink" scrollbar={false}>
-          <ChatInspectorSection title="Artifacts" count={props.artifacts.length}>
-            {props.artifacts.map((artifact) => (
-              <ArtifactInspectorRow artifact={artifact} detail={artifactFormat(artifact.mimeType)} onOpen={() => props.onOpenArtifact(artifact)} />
-            ))}
-            {props.error ? (
-              <View class="items-start gap-1.5 p-1">
-                <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not load artifacts. {props.error}</Text>
-                <Button accessibilityLabel="Retry loading chat artifacts" class="rounded-md border border-[#2a2a33] px-2 py-1 hover:bg-[#1c1c24]" onPress={props.onRetry}>
-                  <Text class="text-[11px] text-[#d6d6e0]">Retry</Text>
-                </Button>
-              </View>
-            ) : !props.artifacts.length && (
-              <Text class="px-2 py-1 text-[11.5px] text-[#6d6d7c]">
-                {props.loading ? "Loading artifacts…" : "No artifacts published in this chat yet."}
-              </Text>
-            )}
-          </ChatInspectorSection>
-          <View class="border-t border-[#1e1e24]">
-            <ChatInspectorSection title="Created Tasks" count={props.tasks.length}>
-              {props.tasks.map((task) => (
-                <ChatTaskRow task={task} onOpen={() => props.onOpenTask(task.taskId)} />
-              ))}
-              {!props.tasks.length && (
-                <Text class="px-2 py-1 text-[11.5px] text-[#6d6d7c]">No tasks created from this chat yet.</Text>
-              )}
-            </ChatInspectorSection>
-          </View>
-        </Scroll>
-      </View>
-    </View>
-  );
-}
-
 function RepoRow(props: {
   workspaceId: string;
-  repo: TaskRepoDto;
+  repo: SessionRepoDto;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
-  onOpenDiff: (repo: TaskRepoDto) => void;
-  onOpenEditor: (repo: TaskRepoDto) => void;
-  onStartReview: (repo: TaskRepoDto) => void;
+  onOpenDiff: (repo: SessionRepoDto) => void;
+  onOpenEditor: (repo: SessionRepoDto) => void;
+  onStartReview: (repo: SessionRepoDto) => void;
 }) {
   const externalStatus = signal("");
   const locked = () => !!props.repo.writeLockAttemptId;
@@ -405,37 +305,121 @@ function ThreadRow(props: {
   );
 }
 
-export function WorkspaceInspector(props: {
+export function SessionInspector(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
   activeRepos: readonly WorkspaceRepoDto[];
-  onProjectionChanged: (taskId: string) => Promise<void>;
+  onProjectionChanged: (sessionId: string) => Promise<void>;
   mainSummary?: ConversationSummaryDto | null;
   activeConversationId: string;
   instances: readonly ProviderInstanceDto[];
-  collapsed: ReadonlySet<TaskInspectorSection>;
+  collapsed: ReadonlySet<SessionInspectorSection>;
   overlay: boolean;
-  onToggleSection: (section: TaskInspectorSection) => void;
+  onToggleSection: (section: SessionInspectorSection) => void;
   onSelectConversation: (conversationId: string) => void;
   onNewChild?: () => void;
-  onOpenArtifact: (artifact: TaskArtifactLinkDto) => void;
+  onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
+  artifactVersion: number;
+  onCheckoutRepo: (repoId: string) => Promise<void>;
   onOpenPullRequest?: (pullRequestId: string) => void;
-  onOpenRepoDiff: (repo: TaskRepoDto) => void;
-  onOpenRepoEditor: (repo: TaskRepoDto) => void;
-  onStartRepoReview: (repo: TaskRepoDto) => void;
+  onOpenRepoDiff: (repo: SessionRepoDto) => void;
+  onOpenRepoEditor: (repo: SessionRepoDto) => void;
+  onStartRepoReview: (repo: SessionRepoDto) => void;
   onClose: () => void;
 }) {
-  const modifiedRepos = () => props.task.repos.filter((r) => r.modified);
+  const checkedOutRepos = () => props.session.repos.filter((repo) => repo.checkoutPhase === "ready");
+  const availableRepos = () => props.activeRepos.filter((repo) =>
+    !props.session.repos.some((entry) => entry.workspaceRepoId === repo.workspaceRepoId && entry.checkoutPhase !== "failed"));
+  const editable = () => props.session.summary.cleanupPhase === "active";
+  const artifacts = signal<ArtifactSummaryDto[]>([]);
+  const artifactError = signal("");
+  const checkoutBusy = signal(false);
+  const checkoutError = signal("");
+  const linkChoices = signal<TaskSummaryDto[] | null>(null);
+  const createOpen = signal(false);
+  const taskTitle = signal("");
+  const taskBusy = signal(false);
+  const taskError = signal("");
+
+  effect(() => {
+    const workspaceId = props.workspaceId;
+    const sessionId = props.session.summary.sessionId;
+    props.artifactVersion;
+    let current = true;
+    artifacts.set([]);
+    artifactError.set("");
+    void ContentHost.listArtifacts(workspaceId, sessionId).then(
+      (list) => { if (current) artifacts.set(list.filter((entry) => !entry.archived)); },
+      (error) => { if (current) artifactError.set(String(error)); },
+    );
+    return () => { current = false; };
+  });
+
+  effect(() => {
+    props.session.summary.sessionId;
+    linkChoices.set(null);
+    createOpen.set(false);
+    taskTitle.set("");
+    taskError.set("");
+  });
+
+  const updateTasks = async (update: (workspaceId: string, sessionId: string) => Promise<void>) => {
+    if (taskBusy()) return;
+    const workspaceId = props.workspaceId;
+    const sessionId = props.session.summary.sessionId;
+    taskBusy.set(true);
+    taskError.set("");
+    try {
+      await update(workspaceId, sessionId);
+      await props.onProjectionChanged(sessionId);
+    } catch (error) {
+      if (sessionId === props.session.summary.sessionId) taskError.set(String(error));
+    } finally {
+      taskBusy.set(false);
+    }
+  };
+
+  const loadTaskChoices = () => updateTasks(async (workspaceId, sessionId) => {
+    const choices = await TaskHost.list(workspaceId);
+    if (sessionId === props.session.summary.sessionId) linkChoices.set(choices);
+  });
+
+  const linkTask = (taskId: string) => updateTasks(async (workspaceId, sessionId) => {
+    await TaskHost.linkSession(nextCommandId("link-task"), workspaceId, sessionId, taskId);
+    linkChoices.set(null);
+  });
+
+  const createTask = () => updateTasks(async (workspaceId, sessionId) => {
+    const title = taskTitle().trim();
+    if (!title) return;
+    await TaskHost.create(nextCommandId("create-task"), workspaceId, title, [sessionId]);
+    createOpen.set(false);
+    taskTitle.set("");
+  });
+
+  const checkout = async (repoId: string) => {
+    if (checkoutBusy()) return;
+    checkoutBusy.set(true);
+    checkoutError.set("");
+    try {
+      await props.onCheckoutRepo(repoId);
+    } catch (error) {
+      checkoutError.set(String(error));
+    } finally {
+      checkoutBusy.set(false);
+    }
+  };
+
 
   const reposOpen = () => !props.collapsed.has("repositories");
   const threadsOpen = () => !props.collapsed.has("threads");
   const artifactsOpen = () => !props.collapsed.has("artifacts");
   const prsOpen = () => !props.collapsed.has("prs");
-  const totalThreads = () => 1 + props.task.childConversations.length + props.task.reviewConversations.length;
+  const totalThreads = () => 1 + props.session.childConversations.length + props.session.reviewConversations.length;
 
   type InspectorNavItem = {
     id: string;
-    section: TaskInspectorSection;
+    section: SessionInspectorSection;
     isHeader?: boolean;
     isOpen?: boolean;
     activate: () => void;
@@ -451,7 +435,7 @@ export function WorkspaceInspector(props: {
       activate: () => props.onToggleSection("repositories"),
     });
     if (reposOpen()) {
-      for (const repo of modifiedRepos()) {
+      for (const repo of checkedOutRepos()) {
         list.push({
           id: `repo:${repo.workspaceRepoId}`,
           section: "repositories",
@@ -469,12 +453,12 @@ export function WorkspaceInspector(props: {
     });
     if (threadsOpen()) {
       list.push({
-        id: `thread:${props.task.mainConversationId}`,
+        id: `thread:${props.session.mainConversationId}`,
         section: "threads",
         isOpen: true,
-        activate: () => props.onSelectConversation(props.task.mainConversationId),
+        activate: () => props.onSelectConversation(props.session.mainConversationId),
       });
-      for (const child of props.task.childConversations) {
+      for (const child of props.session.childConversations) {
         list.push({
           id: `thread:${child.conversationId}`,
           section: "threads",
@@ -482,7 +466,7 @@ export function WorkspaceInspector(props: {
           activate: () => props.onSelectConversation(child.conversationId),
         });
       }
-      for (const review of props.task.reviewConversations) {
+      for (const review of props.session.reviewConversations) {
         list.push({
           id: `thread:${review.conversationId}`,
           section: "threads",
@@ -491,7 +475,7 @@ export function WorkspaceInspector(props: {
         });
       }
     }
-    if (props.task.artifacts.length > 0) {
+    if (artifacts().length > 0) {
       list.push({
         id: "section:artifacts",
         section: "artifacts",
@@ -500,7 +484,7 @@ export function WorkspaceInspector(props: {
         activate: () => props.onToggleSection("artifacts"),
       });
       if (artifactsOpen()) {
-        for (const art of props.task.artifacts) {
+        for (const art of artifacts()) {
           list.push({
             id: `artifact:${art.artifactId}`,
             section: "artifacts",
@@ -518,7 +502,7 @@ export function WorkspaceInspector(props: {
       activate: () => props.onToggleSection("prs"),
     });
     if (prsOpen()) {
-      for (const pr of props.task.pullRequests) {
+      for (const pr of props.session.pullRequests) {
         list.push({
           id: `pr:${pr.pullRequestId}`,
           section: "prs",
@@ -603,7 +587,7 @@ export function WorkspaceInspector(props: {
     <View
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
-      accessibilityLabel="Task inspector"
+      accessibilityLabel="Session inspector"
       class={`w-[292px] shrink-0 p-2.5 ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10" : "min-h-0"}`}
       onFocusIn={() => setActivePane("inspector")}
     >
@@ -623,12 +607,78 @@ export function WorkspaceInspector(props: {
           </View>
         )}
 
+        <View class="gap-1.5 border-b border-[#1e1e24] px-3 py-2">
+          <View class="flex-row items-center gap-1">
+            <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase text-[#858595]">Linked Tasks</Text>
+            {editable() && (
+              <>
+                <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => void loadTaskChoices()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                  <Text class="text-[11px] text-[#a4baf0]">+ Link</Text>
+                </Button>
+                <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => createOpen.update((open) => !open)} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                  <Text class="text-[11px] text-[#a4baf0]">+ Create</Text>
+                </Button>
+              </>
+            )}
+          </View>
+          {linkChoices() !== null && (
+            <View class="gap-1 rounded-md border border-[#282833] p-1">
+              {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
+                <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                  <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
+                </Button>
+              ))}
+              {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
+                <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
+              )}
+              <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
+              </Button>
+            </View>
+          )}
+          {createOpen() && (
+            <View class="flex-row items-center gap-1">
+              <Input
+                autoFocus
+                accessibilityLabel="New task title"
+                class="min-w-0 flex-1 rounded border border-[#303039] px-1.5 py-1 text-[11px] text-[#e6e6ee]"
+                value={taskTitle()}
+                onChange={({ value }) => taskTitle.set(value)}
+                onSubmit={() => void createTask()}
+              />
+              <Button disabled={taskBusy() || !taskTitle().trim()} onPress={() => void createTask()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                <Text class="text-[11px] text-[#a4baf0]">Create</Text>
+              </Button>
+            </View>
+          )}
+          {props.session.linkedTasks.map((task) => {
+            const status = taskStateToLabel(task.status);
+            return (
+              <View class="min-w-0 flex-row items-center gap-1.5 rounded px-1 py-0.5">
+                <StatusDot color={taskStatusColors[status]} />
+                <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
+                <Text class={rowText}>{task.title}</Text>
+                {editable() && <IconButton
+                  label={`Unlink task #${task.taskNumber}`}
+                  icon="close"
+                  size={10}
+                  disabled={taskBusy()}
+                  onPress={() => void updateTasks((workspaceId, sessionId) =>
+                    TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
+                />}
+              </View>
+            );
+          })}
+          {!props.session.linkedTasks.length && <Text class="text-[11px] text-[#7a7a89]">No linked tasks.</Text>}
+          {taskError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskError()}</Text>}
+        </View>
+
         <Collapsible
           open={reposOpen()}
           class="border-b border-[#1e1e24] px-2.5 py-2"
           content={
             <View class="gap-1 pt-1">
-              {modifiedRepos().map((repo) => (
+              {checkedOutRepos().map((repo) => (
                 <RepoRow
                   workspaceId={props.workspaceId}
                   repo={repo}
@@ -640,26 +690,41 @@ export function WorkspaceInspector(props: {
                   onStartReview={props.onStartRepoReview}
                 />
               ))}
-              {modifiedRepos().length === 0 && (
-                <Text class="px-1.5 py-1.5 text-[11px] text-[#6d6d7c]">No modified repositories.</Text>
+              {checkedOutRepos().length === 0 && (
+                <Text class="px-1.5 py-1.5 text-[11px] text-[#8a8a9a]">
+                  {editable() ? "Exploring read-only. Repositories check out when the agent needs to edit." : "No local checkouts."}
+                </Text>
               )}
+              {editable() && availableRepos().length > 0 && (
+                <MenuButton
+                  accessibilityLabel="Check out repo"
+                  disabled={checkoutBusy()}
+                  class="h-7 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
+                  items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+                  onSelect={({ id }) => void checkout(id)}
+                >
+                  <Icon name="plus" size={10} />
+                  <Text class="text-[11px] text-[#a4baf0]">{checkoutBusy() ? "Checking out…" : "Check out repo…"}</Text>
+                </MenuButton>
+              )}
+              {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
             </View>
           }
         >
           <View
             ref={bindRowRef("section:repositories")}
             role="button"
-            accessibilityLabel="Modified Repositories"
+            accessibilityLabel="Repositories"
             accessibilityState={{ expanded: reposOpen() }}
             class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
             onPress={() => props.onToggleSection("repositories")}
           >
             <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
-              Modified Repositories
+              Repositories
             </Text>
             <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-              {modifiedRepos().length}
+              {checkedOutRepos().length}
             </Text>
           </View>
         </Collapsible>
@@ -670,19 +735,19 @@ export function WorkspaceInspector(props: {
           content={
             <View class="gap-1 pt-1">
               <ThreadRow
-                id={props.task.mainConversationId}
+                id={props.session.mainConversationId}
                 title="Main"
                 accessibilityLabel="Inspector thread: Main Thread"
                 summary={props.mainSummary}
-                selected={props.activeConversationId === props.task.mainConversationId}
-                cursor={isRowCursor(`thread:${props.task.mainConversationId}`)}
-                rowRef={bindRowRef(`thread:${props.task.mainConversationId}`)}
+                selected={props.activeConversationId === props.session.mainConversationId}
+                cursor={isRowCursor(`thread:${props.session.mainConversationId}`)}
+                rowRef={bindRowRef(`thread:${props.session.mainConversationId}`)}
                 clipRef={() => inspectorContainerRef}
                 provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)}
-                onPress={() => props.onSelectConversation(props.task.mainConversationId)}
+                onPress={() => props.onSelectConversation(props.session.mainConversationId)}
               />
 
-              {props.task.childConversations.map((child) => {
+              {props.session.childConversations.map((child) => {
                 const title = child.title || "Child Thread";
                 return (
                   <ThreadRow
@@ -700,9 +765,9 @@ export function WorkspaceInspector(props: {
                 );
               })}
 
-              {props.task.reviewConversations.map((review) => {
+              {props.session.reviewConversations.map((review) => {
                 const title = review.title || "Independent Review";
-                const pills = buildReviewRepoPills(review.pinnedRefsJson, props.task.repos, true);
+                const pills = buildReviewRepoPills(review.pinnedRefsJson, props.session.repos, true);
                 const stale = pills.some((pill) => pill.stale);
                 const subtitle = pills.map(reviewPillText).join(" · ");
                 return (
@@ -741,7 +806,7 @@ export function WorkspaceInspector(props: {
               </Text>
               <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
             </View>
-            {props.onNewChild && (
+            {editable() && props.onNewChild && (
               <Button
                 accessibilityLabel="New Child Thread"
                 onPress={props.onNewChild}
@@ -754,16 +819,17 @@ export function WorkspaceInspector(props: {
           </View>
         </Collapsible>
 
-        {props.task.artifacts.length > 0 && (
+        {(artifacts().length > 0 || artifactError()) && (
           <Collapsible
             open={artifactsOpen()}
             class="border-b border-[#1e1e24] px-2.5 py-2"
             content={
               <View class="gap-1 pt-1">
-                {props.task.artifacts.map((art) => (
+                {artifactError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{artifactError()}</Text>}
+                {artifacts().map((art) => (
                   <ArtifactInspectorRow
                     artifact={art}
-                    detail={art.relation}
+                    detail={artifactFormat(art.mimeType)}
                     cursor={isRowCursor(`artifact:${art.artifactId}`)}
                     rowRef={bindRowRef(`artifact:${art.artifactId}`)}
                     clipRef={() => inspectorContainerRef}
@@ -785,14 +851,14 @@ export function WorkspaceInspector(props: {
               <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
                 Artifacts
               </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{props.task.artifacts.length}</Text>
+              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{artifacts().length}</Text>
             </View>
           </Collapsible>
         )}
 
-        <TaskPullRequests
+        <SessionPullRequests
           workspaceId={props.workspaceId}
-          task={props.task}
+          session={props.session}
           activeRepos={props.activeRepos}
           open={prsOpen()}
           headerCursor={isRowCursor("section:prs")}

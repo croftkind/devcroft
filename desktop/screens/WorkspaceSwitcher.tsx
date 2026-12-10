@@ -83,7 +83,7 @@ export function WorkspaceSwitcher(props: {
                 <WorkspaceBadge label={profileLabel(ws.profileId)} />
               </View>
               <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">
-                {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeTaskCount} active tasks
+                {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeSessionCount} active sessions
               </Text>
             </View>
             <View class="w-3.5 shrink-0 items-center">

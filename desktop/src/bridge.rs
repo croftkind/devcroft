@@ -15,38 +15,37 @@ use devcroft_next_protocol::{
         AttemptStatus, CancelAttemptRequest, CloseTerminalRequest, ConversationKind,
         ConversationSnapshot, ConversationSummary, CreateConversationRequest, CreateEntryRequest,
         DataDirectoryInfo, DelegateChildRequest, DelegationRecord, DelegationStatus,
-        DeleteEntryRequest, DeleteGeneralChatRequest, DeleteProfileRequest,
-        DeleteWorkspaceChatRequest, EnqueueWorkRequest, EventEnvelope, FileEntry, FileScope,
-        FileSearchMatch, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
-        GetDataDirectoryRequest, GetGitHubAccountRequest, ListArtifactRevisionsRequest,
-        ListArtifactsRequest, ListConversationsRequest, ListFilesRequest, ListProfilesRequest,
-        ListProviderModelsRequest, ListProviderModelsResponse, ListTerminalsRequest,
-        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest, Profile,
-        ProviderAvailability, ProviderEffortOption, ProviderInstance, ProviderInstanceInput,
-        ProviderKind, ProviderModelInfo, ReadFileRequest, RenameConversationRequest,
-        RenameEntryRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
-        RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest,
-        SearchFilesRequest, SetDataDirectoryRequest, StartReviewRequest, StartTaskRequest,
-        SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem, UpsertProfileRequest,
-        WorkRequestRecord, WorkRequestSource, WorkRequestStatus, WorkspaceFileRef,
+        DeleteEntryRequest, DeleteGeneralChatRequest, DeleteProfileRequest, EnqueueWorkRequest,
+        EventEnvelope, FileEntry, FileScope, FileSearchMatch, GetArtifactAssetRequest,
+        GetArtifactRequest, GetConversationRequest, GetDataDirectoryRequest,
+        GetGitHubAccountRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
+        ListConversationsRequest, ListFilesRequest, ListProfilesRequest, ListProviderModelsRequest,
+        ListProviderModelsResponse, ListTerminalsRequest, OpenGitHubLoginRequest,
+        OpenProviderLoginRequest, OpenTerminalRequest, Profile, ProviderAvailability,
+        ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind,
+        ProviderModelInfo, ReadFileRequest, RenameConversationRequest, RenameEntryRequest,
+        ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
+        RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SearchFilesRequest,
+        SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
+        TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
+        WorkRequestStatus, WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
 use tokio_stream::StreamExt;
 
-use crate::workspaces::CleanupArtifactDto;
 use devcroft_next_protocol::v1::{
     AddPullRequestRequest, CreatePullRequestRequest, DeletePrWatchRuleRequest,
     DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest, DiscoveredPullRequest,
     GetPullRequestDiffRequest, GetPullRequestRequest, InboxItem, InboxPageCursor,
-    LinkTaskPullRequestRequest, ListAgentSessionsRequest, ListInboxRequest,
-    ListPrDraftCommentsRequest, ListPrWatchRulesRequest, ListPullRequestCommentsRequest,
-    ListPullRequestsRequest, MarkInboxReadRequest, MaterializePrCheckoutRequest,
-    MergePullRequestRequest, PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PrWatchRuleRecord,
-    PullRequestRecord, ReplyToPrCommentRequest, RerunPrChecksRequest, SetPrThreadResolvedRequest,
+    ListAgentSessionsRequest, ListInboxRequest, ListPrDraftCommentsRequest,
+    ListPrWatchRulesRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
+    MarkInboxReadRequest, MaterializePrCheckoutRequest, MergePullRequestRequest, PrDiffFile,
+    PrDraftCommentRecord, PrGitHubComment, PrWatchRuleRecord, PullRequestRecord,
+    ReplyToPrCommentRequest, RerunPrChecksRequest, SetPrThreadResolvedRequest,
     SetPullRequestWatchedRequest, SubmitPrReviewRequest, SubscribeInboxRequest,
-    SyncPrWatchRulesRequest, SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
-    UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
+    SyncPrWatchRulesRequest, SyncPullRequestsRequest, UpsertPrDraftCommentRequest,
+    UpsertPrWatchRuleRequest,
 };
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
@@ -220,7 +219,7 @@ pub struct ConversationSummaryDto {
     pub conversation_id: String,
     pub workspace_id: String,
     pub profile_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub parent_conversation_id: String,
     pub pull_request_id: String,
     pub kind: String,
@@ -276,7 +275,6 @@ pub struct AttemptDto {
     pub attempt_no: i32,
     pub status: String,
     pub cwd: String,
-    pub temp_dir: String,
     pub locked_repos: Vec<String>,
     pub process_pid: i64,
     pub process_start_ms: i64,
@@ -293,7 +291,7 @@ pub struct AttemptDto {
 #[derive(JsObject)]
 pub struct DelegationDto {
     pub delegation_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub parent_conversation_id: String,
     pub parent_attempt_id: String,
     pub child_conversation_id: String,
@@ -524,7 +522,8 @@ pub struct PullRequestDto {
     pub base_oid: String,
     pub head_oid: String,
     pub watched: bool,
-    pub task_id: String,
+    pub session_id: String,
+    pub task_ids: Vec<String>,
     pub checks_json: String,
     pub synced_at_ms: i64,
     pub url: String,
@@ -552,7 +551,8 @@ impl From<PullRequestRecord> for PullRequestDto {
             base_oid: pr.base_oid,
             head_oid: pr.head_oid,
             watched: pr.watched,
-            task_id: pr.task_id,
+            session_id: pr.session_id,
+            task_ids: pr.task_ids,
             checks_json: pr.checks_json,
             synced_at_ms: pr.synced_at_ms,
             url: pr.url,
@@ -785,7 +785,7 @@ pub struct TerminalInfoDto {
     pub terminal_id: String,
     pub scope: String,
     pub workspace_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub repo_name: String,
     pub cwd: String,
     pub cols: u32,
@@ -839,7 +839,7 @@ impl EventSubscription {
 pub struct InboxItemDto {
     pub inbox_item_id: String,
     pub workspace_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub conversation_id: String,
     pub source_kind: String,
     pub source_id: String,
@@ -857,7 +857,7 @@ impl From<InboxItem> for InboxItemDto {
         Self {
             inbox_item_id: item.inbox_item_id,
             workspace_id: item.workspace_id,
-            task_id: item.task_id,
+            session_id: item.session_id,
             conversation_id: item.conversation_id,
             source_kind: item.source_kind,
             source_id: item.source_id,
@@ -889,7 +889,7 @@ pub struct InboxPageDto {
 #[derive(JsObject)]
 pub struct AgentSessionDto {
     pub workspace_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub conversation_id: String,
     pub title: String,
     pub attempt_id: String,
@@ -974,7 +974,7 @@ impl InboxHost {
                 .into_iter()
                 .map(|session| AgentSessionDto {
                     workspace_id: session.workspace_id,
-                    task_id: session.task_id,
+                    session_id: session.session_id,
                     conversation_id: session.conversation_id,
                     title: session.title,
                     attempt_id: session.attempt_id,
@@ -1300,7 +1300,7 @@ impl HostBridge {
         Ok(provider_models_to_dto(resp))
     }
 
-    /// Opens a workspace or task directory in an allowlisted external editor.
+    /// Opens a workspace or session directory in an allowlisted external editor.
     pub async fn open_external_editor(
         editor: String,
         workspace_id: String,
@@ -1727,7 +1727,7 @@ impl ThreadHost {
     pub async fn list_conversations(
         workspace_id: String,
         profile_id: String,
-        task_id: String,
+        session_id: String,
         kind: String,
     ) -> Result<Vec<ConversationSummaryDto>, String> {
         let kind_val = parse_conversation_kind(&kind);
@@ -1737,7 +1737,7 @@ impl ThreadHost {
                 .list_conversations(ListConversationsRequest {
                     workspace_id,
                     profile_id,
-                    task_id,
+                    session_id,
                     kind: kind_val,
                 })
                 .await
@@ -1778,13 +1778,13 @@ impl ThreadHost {
         conversation_snapshot_to_dto(snap)
     }
 
-    /// Creates a new conversation (such as a workspace chat, general chat, or PR review).
+    /// Creates a new conversation (such as a general chat or PR review).
     #[allow(clippy::too_many_arguments)]
     pub async fn create_conversation(
         command_id: String,
         workspace_id: String,
         profile_id: String,
-        task_id: String,
+        session_id: String,
         parent_conversation_id: String,
         pull_request_id: String,
         kind: String,
@@ -1799,7 +1799,7 @@ impl ThreadHost {
                     command_id,
                     workspace_id,
                     profile_id,
-                    task_id,
+                    session_id,
                     parent_conversation_id,
                     pull_request_id,
                     kind: kind_val,
@@ -1812,39 +1812,6 @@ impl ThreadHost {
         })
         .await?;
         conversation_snapshot_to_dto(snap)
-    }
-
-    /// Previews generated artifacts or permanently deletes a workspace chat.
-    pub async fn delete_workspace_chat(
-        command_id: String,
-        workspace_id: String,
-        conversation_id: String,
-        confirm: bool,
-        delete_artifacts: bool,
-    ) -> Result<Vec<CleanupArtifactDto>, String> {
-        let response = call_host(move |client| async move {
-            client
-                .thread_service()
-                .delete_workspace_chat(DeleteWorkspaceChatRequest {
-                    command_id,
-                    workspace_id,
-                    conversation_id,
-                    confirm,
-                    delete_artifacts,
-                })
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| {
-                    let message = e.message().trim();
-                    if message.is_empty() {
-                        e.code().description().to_owned()
-                    } else {
-                        message.to_owned()
-                    }
-                })
-        })
-        .await?;
-        Ok(response.artifacts.into_iter().map(Into::into).collect())
     }
 
     /// Permanently deletes a standalone general chat when no attempt is active or uncertain.
@@ -1956,34 +1923,7 @@ impl ThreadHost {
         })
     }
 
-    /// Starts a task's first Main thread run using its saved description.
-    pub async fn start_task(
-        command_id: String,
-        workspace_id: String,
-        conversation_id: String,
-        provider_instance_id: String,
-        model: String,
-        effort: String,
-    ) -> Result<(), String> {
-        call_host(move |client| async move {
-            client
-                .thread_service()
-                .start_task(StartTaskRequest {
-                    command_id,
-                    workspace_id,
-                    conversation_id,
-                    provider_instance_id,
-                    model,
-                    effort,
-                })
-                .await
-                .map(|_| ())
-                .map_err(|e| e.message().to_owned())
-        })
-        .await
-    }
-
-    /// Requests cooperative cancellation of a running attempt.
+    /// Cancels an attempt in a workspace or general conversation.
     pub async fn cancel_attempt(
         command_id: String,
         workspace_id: String,
@@ -2076,7 +2016,7 @@ impl ThreadHost {
     pub async fn delegate_child(
         command_id: String,
         workspace_id: String,
-        task_id: String,
+        session_id: String,
         title: String,
         prompt: String,
         provider_instance_id: String,
@@ -2091,7 +2031,7 @@ impl ThreadHost {
                 .delegate_child(DelegateChildRequest {
                     command_id,
                     workspace_id,
-                    task_id,
+                    session_id,
                     title,
                     prompt,
                     provider_instance_id,
@@ -2122,7 +2062,7 @@ impl ThreadHost {
     pub async fn start_review(
         command_id: String,
         workspace_id: String,
-        task_id: String,
+        session_id: String,
         prompt: String,
         provider_instance_id: String,
         model: String,
@@ -2135,7 +2075,7 @@ impl ThreadHost {
                 .start_review(StartReviewRequest {
                     command_id,
                     workspace_id,
-                    task_id,
+                    session_id,
                     prompt,
                     provider_instance_id,
                     model,
@@ -2228,82 +2168,13 @@ pub struct ContentHost;
 
 #[module]
 impl ContentHost {
-    /// Links a GitHub pull request in a registered task repository.
-    pub async fn link_task_pull_request(
-        command_id: String,
-        workspace_id: String,
-        task_id: String,
-        workspace_repo_id: String,
-        pull_request: String,
-    ) -> Result<(), String> {
-        call_host(move |client| async move {
-            client
-                .content_service()
-                .link_task_pull_request(LinkTaskPullRequestRequest {
-                    command_id,
-                    workspace_id,
-                    task_id,
-                    workspace_repo_id,
-                    pull_request,
-                })
-                .await
-                .map_err(|error| error.message().to_owned())?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// Removes the association between a task and a pull request.
-    pub async fn unlink_task_pull_request(
-        command_id: String,
-        workspace_id: String,
-        task_id: String,
-        pull_request_id: String,
-    ) -> Result<(), String> {
-        call_host(move |client| async move {
-            client
-                .content_service()
-                .unlink_task_pull_request(UnlinkTaskPullRequestRequest {
-                    command_id,
-                    workspace_id,
-                    task_id,
-                    pull_request_id,
-                })
-                .await
-                .map_err(|error| error.message().to_owned())?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// Refreshes the saved GitHub snapshots for pull requests linked to a task.
-    pub async fn sync_task_pull_requests(
-        command_id: String,
-        workspace_id: String,
-        task_id: String,
-    ) -> Result<(), String> {
-        call_host(move |client| async move {
-            client
-                .content_service()
-                .sync_pull_requests(SyncPullRequestsRequest {
-                    command_id,
-                    workspace_id,
-                    task_id,
-                })
-                .await
-                .map_err(|error| error.message().to_owned())?;
-            Ok(())
-        })
-        .await
-    }
-
     /// Lists pull requests in a workspace with optional filters.
     #[allow(clippy::too_many_arguments)]
     pub async fn list_pull_requests(
         workspace_id: String,
         state: String,
         watched_only: bool,
-        task_id: String,
+        session_id: String,
         author: String,
         participating_only: bool,
         workspace_repo_id: String,
@@ -2315,7 +2186,7 @@ impl ContentHost {
                     workspace_id,
                     state,
                     watched_only,
-                    task_id,
+                    session_id,
                     author,
                     participating_only,
                     workspace_repo_id,
@@ -2348,11 +2219,11 @@ impl ContentHost {
         Ok(resp.into())
     }
 
-    /// Discovers and refreshes pull requests across the workspace (or a single task).
+    /// Discovers and refreshes pull requests across the workspace (or a single session).
     pub async fn sync_pull_requests(
         command_id: String,
         workspace_id: String,
-        task_id: String,
+        session_id: String,
     ) -> Result<Vec<PullRequestDto>, String> {
         let resp = call_host(move |client| async move {
             client
@@ -2360,7 +2231,7 @@ impl ContentHost {
                 .sync_pull_requests(SyncPullRequestsRequest {
                     command_id,
                     workspace_id,
-                    task_id,
+                    session_id,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -2781,27 +2652,29 @@ impl ContentHost {
         Ok(resp.resolved)
     }
 
-    /// Pushes a task repository branch and creates a GitHub pull request linked to the task.
+    /// Pushes a session repository branch and creates a GitHub pull request linked to the session.
     pub async fn create_pull_request(
         workspace_id: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         title: String,
         body: String,
         base_ref: String,
         draft: bool,
+        task_ids: Vec<String>,
     ) -> Result<PullRequestDto, String> {
         let resp = call_host(move |client| async move {
             client
                 .content_service()
                 .create_pull_request(CreatePullRequestRequest {
                     workspace_id,
-                    task_id,
+                    session_id,
                     workspace_repo_id,
                     title,
                     body,
                     base_ref,
                     draft,
+                    task_ids,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -2861,13 +2734,16 @@ impl ContentHost {
     }
 
     /// Lists workspace artifact metadata, including records that have been archived.
-    pub async fn list_artifacts(workspace_id: String) -> Result<Vec<ArtifactSummaryDto>, String> {
+    pub async fn list_artifacts(
+        workspace_id: String,
+        session_id: Option<String>,
+    ) -> Result<Vec<ArtifactSummaryDto>, String> {
         let resp = call_host(move |client| async move {
             client
                 .content_service()
                 .list_artifacts(ListArtifactsRequest {
                     workspace_id,
-                    task_id: String::new(),
+                    session_id: session_id.unwrap_or_default(),
                     include_archived: true,
                 })
                 .await
@@ -2977,11 +2853,11 @@ impl ContentHost {
             .collect())
     }
 
-    /// Lists files inside a task checkout or workspace-root repository, along with lock metadata.
+    /// Lists files inside a session checkout or workspace-root repository, along with lock metadata.
     pub async fn list_files(
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_prefix: String,
         max_entries: Option<i32>,
@@ -2994,7 +2870,7 @@ impl ContentHost {
                 .list_files(ListFilesRequest {
                     workspace_id,
                     scope: scope_val,
-                    task_id,
+                    session_id,
                     workspace_repo_id,
                     rel_prefix,
                     max_entries: max_entries.unwrap_or(1000),
@@ -3022,11 +2898,11 @@ impl ContentHost {
         })
     }
 
-    /// Searches UTF-8 text files across a task checkout or workspace repositories.
+    /// Searches UTF-8 text files across a session checkout or workspace repositories.
     pub async fn search_files(
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         query: String,
         case_sensitive: Option<bool>,
@@ -3039,7 +2915,7 @@ impl ContentHost {
                 .search_files(SearchFilesRequest {
                     workspace_id,
                     scope: scope_val,
-                    task_id,
+                    session_id,
                     workspace_repo_id,
                     query,
                     case_sensitive: case_sensitive.unwrap_or(false),
@@ -3066,12 +2942,12 @@ impl ContentHost {
         })
     }
 
-    /// Creates a new file or folder inside a task checkout or workspace repository.
+    /// Creates a new file or folder inside a session checkout or workspace repository.
     pub async fn create_entry(
         command_id: String,
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_path: String,
         is_dir: bool,
@@ -3086,7 +2962,7 @@ impl ContentHost {
                     file_ref: Some(WorkspaceFileRef {
                         workspace_id,
                         scope: scope_val,
-                        task_id,
+                        session_id,
                         workspace_repo_id,
                         rel_path,
                     }),
@@ -3104,12 +2980,12 @@ impl ContentHost {
         })
     }
 
-    /// Renames or moves a file or folder inside a task checkout or workspace repository.
+    /// Renames or moves a file or folder inside a session checkout or workspace repository.
     pub async fn rename_entry(
         command_id: String,
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         from_rel_path: String,
         new_rel_path: String,
@@ -3123,7 +2999,7 @@ impl ContentHost {
                     from_ref: Some(WorkspaceFileRef {
                         workspace_id,
                         scope: scope_val,
-                        task_id,
+                        session_id,
                         workspace_repo_id,
                         rel_path: from_rel_path,
                     }),
@@ -3139,12 +3015,12 @@ impl ContentHost {
         })
     }
 
-    /// Deletes a file or folder inside a task checkout or workspace repository.
+    /// Deletes a file or folder inside a session checkout or workspace repository.
     pub async fn delete_entry(
         command_id: String,
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_path: String,
         recursive: bool,
@@ -3158,7 +3034,7 @@ impl ContentHost {
                     file_ref: Some(WorkspaceFileRef {
                         workspace_id,
                         scope: scope_val,
-                        task_id,
+                        session_id,
                         workspace_repo_id,
                         rel_path,
                     }),
@@ -3179,7 +3055,7 @@ impl ContentHost {
     pub async fn read_file(
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_path: String,
     ) -> Result<ReadFileResultDto, String> {
@@ -3191,7 +3067,7 @@ impl ContentHost {
                     file_ref: Some(WorkspaceFileRef {
                         workspace_id,
                         scope: scope_val,
-                        task_id,
+                        session_id,
                         workspace_repo_id,
                         rel_path,
                     }),
@@ -3219,7 +3095,7 @@ impl ContentHost {
         command_id: String,
         workspace_id: String,
         scope: String,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_path: String,
         content: String,
@@ -3234,7 +3110,7 @@ impl ContentHost {
                     file_ref: Some(WorkspaceFileRef {
                         workspace_id,
                         scope: scope_val,
-                        task_id,
+                        session_id,
                         workspace_repo_id,
                         rel_path,
                     }),
@@ -3254,18 +3130,18 @@ impl ContentHost {
     }
 }
 
-/// Dual-scope persistent PTY sessions (`task_scoped` and `workspace_root`).
+/// Dual-scope persistent PTY sessions (`session_scoped` and `workspace_root`).
 #[module]
 pub struct TerminalHost;
 
 #[module]
 impl TerminalHost {
-    /// Opens a persistent host PTY session scoped to a task checkout or workspace root.
+    /// Opens a persistent host PTY session scoped to a session checkout or workspace root.
     #[allow(clippy::too_many_arguments)]
     pub async fn open(
         scope: String,
         workspace_id: String,
-        task_id: String,
+        session_id: String,
         repo_name: String,
         cwd: String,
         cols: Option<u32>,
@@ -3279,7 +3155,7 @@ impl TerminalHost {
                 .open_terminal(OpenTerminalRequest {
                     scope: scope_val,
                     workspace_id,
-                    task_id,
+                    session_id,
                     repo_name,
                     cwd,
                     cols: cols.unwrap_or(100),
@@ -3329,17 +3205,17 @@ impl TerminalHost {
         Ok(terminal_to_dto(info))
     }
 
-    /// Lists persistent PTY sessions for a workspace or task.
+    /// Lists persistent PTY sessions for a workspace or session.
     pub async fn list(
         workspace_id: String,
-        task_id: String,
+        session_id: String,
     ) -> Result<Vec<TerminalInfoDto>, String> {
         let resp = call_host(move |client| async move {
             client
                 .terminal_service()
                 .list_terminals(ListTerminalsRequest {
                     workspace_id,
-                    task_id,
+                    session_id,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -3498,10 +3374,9 @@ fn profile_to_dto(profile: Profile) -> ProfileDto {
 
 pub fn conversation_kind_str(kind: i32) -> String {
     match ConversationKind::try_from(kind).unwrap_or(ConversationKind::Unspecified) {
-        ConversationKind::WorkspaceChat => "workspace_chat".into(),
-        ConversationKind::TaskMain => "task_main".into(),
-        ConversationKind::TaskChild => "task_child".into(),
-        ConversationKind::TaskReview => "task_review".into(),
+        ConversationKind::SessionMain => "session_main".into(),
+        ConversationKind::SessionChild => "session_child".into(),
+        ConversationKind::SessionReview => "session_review".into(),
         ConversationKind::PrReview => "pr_review".into(),
         ConversationKind::General => "general".into(),
         ConversationKind::Unspecified => "unspecified".into(),
@@ -3510,10 +3385,9 @@ pub fn conversation_kind_str(kind: i32) -> String {
 
 fn parse_conversation_kind(kind: &str) -> i32 {
     match kind {
-        "workspace_chat" => ConversationKind::WorkspaceChat as i32,
-        "task_main" => ConversationKind::TaskMain as i32,
-        "task_child" => ConversationKind::TaskChild as i32,
-        "task_review" => ConversationKind::TaskReview as i32,
+        "session_main" => ConversationKind::SessionMain as i32,
+        "session_child" => ConversationKind::SessionChild as i32,
+        "session_review" => ConversationKind::SessionReview as i32,
         "pr_review" => ConversationKind::PrReview as i32,
         "general" => ConversationKind::General as i32,
         _ => ConversationKind::Unspecified as i32,
@@ -3588,7 +3462,7 @@ fn request_status_str(status: i32) -> String {
 
 fn parse_file_scope(scope: &str) -> i32 {
     match scope {
-        "task_repo" => FileScope::TaskRepo as i32,
+        "session_repo" => FileScope::SessionRepo as i32,
         "workspace_root" => FileScope::WorkspaceRoot as i32,
         _ => FileScope::Unspecified as i32,
     }
@@ -3596,7 +3470,7 @@ fn parse_file_scope(scope: &str) -> i32 {
 
 fn parse_terminal_scope(scope: &str) -> i32 {
     match scope {
-        "task_scoped" => TerminalScope::TaskScoped as i32,
+        "session_scoped" => TerminalScope::SessionScoped as i32,
         "workspace_root" => TerminalScope::WorkspaceRoot as i32,
         _ => TerminalScope::Unspecified as i32,
     }
@@ -3604,7 +3478,7 @@ fn parse_terminal_scope(scope: &str) -> i32 {
 
 fn terminal_scope_str(scope: i32) -> String {
     match TerminalScope::try_from(scope).unwrap_or(TerminalScope::Unspecified) {
-        TerminalScope::TaskScoped => "task_scoped".into(),
+        TerminalScope::SessionScoped => "session_scoped".into(),
         TerminalScope::WorkspaceRoot => "workspace_root".into(),
         TerminalScope::Unspecified => "unspecified".into(),
     }
@@ -3615,7 +3489,7 @@ pub fn conversation_summary_to_dto(summary: ConversationSummary) -> Conversation
         conversation_id: summary.conversation_id,
         workspace_id: summary.workspace_id,
         profile_id: summary.profile_id,
-        task_id: summary.task_id,
+        session_id: summary.session_id,
         parent_conversation_id: summary.parent_conversation_id,
         pull_request_id: summary.pull_request_id,
         kind: conversation_kind_str(summary.kind),
@@ -3674,7 +3548,6 @@ fn attempt_to_dto(att: AttemptRecord) -> AttemptDto {
         attempt_no: att.attempt_no,
         status: attempt_status_str(att.status),
         cwd: att.cwd,
-        temp_dir: att.temp_dir,
         locked_repos: att.locked_repos,
         process_pid: att.process_pid,
         process_start_ms: att.process_start_ms,
@@ -3692,7 +3565,7 @@ fn attempt_to_dto(att: AttemptRecord) -> AttemptDto {
 fn delegation_to_dto(del: DelegationRecord) -> DelegationDto {
     DelegationDto {
         delegation_id: del.delegation_id,
-        task_id: del.task_id,
+        session_id: del.session_id,
         parent_conversation_id: del.parent_conversation_id,
         parent_attempt_id: del.parent_attempt_id,
         child_conversation_id: del.child_conversation_id,
@@ -3782,7 +3655,7 @@ fn terminal_to_dto(info: TerminalInfo) -> TerminalInfoDto {
         terminal_id: info.terminal_id,
         scope: terminal_scope_str(info.scope),
         workspace_id: info.workspace_id,
-        task_id: info.task_id,
+        session_id: info.session_id,
         repo_name: info.repo_name,
         cwd: info.cwd,
         cols: info.cols,

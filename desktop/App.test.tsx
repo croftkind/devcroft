@@ -27,8 +27,7 @@ import type {
   ArtifactRevisionDto,
   ArtifactSummaryDto,
   AttemptDto,
-  CleanupArtifactDto,
-  CleanupTaskResultDto,
+  CleanupSessionResultDto,
   ConversationSnapshotDto,
   TimelineItemDto,
   DataDirectoryInfoDto,
@@ -41,10 +40,10 @@ import type {
   ProviderModelsResultDto,
   PullRequestDiffDto,
   PullRequestDto,
-  TaskDiffResultDto,
-  TaskDto,
+  SessionDiffResultDto,
+  SessionDto,
+  TaskSummaryDto,
   TerminalInfoDto,
-  WorkspaceChatDriftResultDto,
   WorkspaceDto,
   WikiEntryDto,
   WikiSummaryDto,
@@ -68,10 +67,10 @@ type MockState = {
   dataDir: DataDirectoryInfoDto;
   profiles: ProfileDto[];
   workspaces: WorkspaceDto[];
-  tasks: Record<string, TaskDto>;
+  sessions: Record<string, SessionDto>;
+  tickets: TaskSummaryDto[];
   conversations: Record<string, ConversationSnapshotDto>;
-  chatDrift: Record<string, WorkspaceChatDriftResultDto>;
-  diffs: Record<string, TaskDiffResultDto>;
+  diffs: Record<string, SessionDiffResultDto>;
   files: Record<string, { content: string; sha: string; readOnly?: boolean; lockedByAttemptId?: string }>;
   terminals: TerminalInfoDto[];
   eventHandler?: (env: EventEnvelopeDto) => void;
@@ -137,7 +136,8 @@ function createFixtureState(): MockState {
       profileId: "prof-work",
       name: "cluster-platform",
       repoCount: 2,
-      activeTaskCount: 1,
+      activeSessionCount: 1,
+      openTaskCount: 1,
       attentionCount: 1,
       runningThreadCount: 1,
       createdAtMs: now,
@@ -172,13 +172,12 @@ function createFixtureState(): MockState {
         createdAtMs: now,
       },
     ],
-    tasks: [
+    sessions: [
       {
-        taskId: "task-1",
+        sessionId: "session-1",
         workspaceId: "ws-1",
         title: "Add rate limiting",
-        userState: "in_progress",
-        sourceChatId: "conv-chat-1",
+        linkedTasks: [],
         cleanupOp: "",
         cleanupPhase: "active",
         checkoutReadyCount: 2,
@@ -192,34 +191,13 @@ function createFixtureState(): MockState {
         updatedAtMs: now,
       },
     ],
-    workspaceChats: [
-      {
-        conversationId: "conv-chat-1",
-        workspaceId: "ws-1",
-        profileId: "",
-        taskId: "",
-        parentConversationId: "",
-        pullRequestId: "",
-        kind: "workspace_chat",
-        title: "Architecture exploration",
-        providerInstanceId: "pi-codex-1",
-        pinnedRefsJson: "{}",
-        activeAttemptStatus: "completed",
-        queuedCount: 0,
-        pendingRequestCount: 0,
-        blocked: false,
-        revision: 2,
-        createdAtMs: now - 60000,
-        updatedAtMs: now - 30000,
-      },
-    ],
   };
 
-  const task1: TaskDto = {
-    summary: ws.tasks[0],
-    description: "",
-    taskRelPath: "tasks/task-1",
-    mainConversationId: "conv-task-1",
+  const task1: SessionDto = {
+    summary: ws.sessions[0],
+    linkedTasks: [],
+    sessionRelPath: "sessions/session-1",
+    mainConversationId: "conv-session-1",
     childConversations: [],
     reviewConversations: [],
     repos: [
@@ -227,8 +205,8 @@ function createFixtureState(): MockState {
         workspaceRepoId: "repo-api",
         repoName: "api",
         strategy: "cow_clone",
-        canonicalRelPath: "tasks/task-1/repos/api",
-        branchName: "devcroft-next/task-1",
+        canonicalRelPath: "sessions/session-1/repos/api",
+        branchName: "devcroft-next/session-1",
         baseRef: "main",
         baseOid: "aaaa1111",
         checkoutPhase: "ready",
@@ -244,8 +222,8 @@ function createFixtureState(): MockState {
         workspaceRepoId: "repo-web",
         repoName: "web",
         strategy: "cow_clone",
-        canonicalRelPath: "tasks/task-1/repos/web",
-        branchName: "devcroft-next/task-1",
+        canonicalRelPath: "sessions/session-1/repos/web",
+        branchName: "devcroft-next/session-1",
         baseRef: "main",
         baseOid: "bbbb2222",
         checkoutPhase: "ready",
@@ -258,20 +236,18 @@ function createFixtureState(): MockState {
         updatedAtMs: now,
       },
     ],
-    artifacts: [],
     pullRequests: [],
-    driftDisclosures: [],
   };
 
   const taskConv: ConversationSnapshotDto = {
     summary: {
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       workspaceId: "ws-1",
       profileId: "",
-      taskId: "task-1",
+      sessionId: "session-1",
       parentConversationId: "",
       pullRequestId: "",
-      kind: "task_main",
+      kind: "session_main",
       title: "Add rate limiting",
       providerInstanceId: "pi-codex-1",
       pinnedRefsJson: "{}",
@@ -287,7 +263,7 @@ function createFixtureState(): MockState {
     items: [
       {
         itemId: "item-1",
-        conversationId: "conv-task-1",
+        conversationId: "conv-session-1",
         itemSeq: 1,
         role: "user",
         kind: "message",
@@ -299,7 +275,7 @@ function createFixtureState(): MockState {
       },
       {
         itemId: "item-2",
-        conversationId: "conv-task-1",
+        conversationId: "conv-session-1",
         itemSeq: 2,
         role: "assistant",
         kind: "message",
@@ -314,7 +290,7 @@ function createFixtureState(): MockState {
       {
         requestId: "req-1",
         commandId: "cmd-1",
-        conversationId: "conv-task-1",
+        conversationId: "conv-session-1",
         sourceKind: "user",
         providerInstanceId: "pi-codex-1",
         model: "gpt-6.2-sol",
@@ -335,8 +311,7 @@ function createFixtureState(): MockState {
         requestId: "req-1",
         attemptNo: 1,
         status: "waiting_for_input",
-        cwd: "/tmp/ws/tasks/task-1/repos",
-        tempDir: "/tmp/scratch",
+        cwd: "/tmp/ws/sessions/session-1/repos",
         lockedRepos: ["api"],
         processPid: 1234,
         processStartMs: now,
@@ -354,7 +329,7 @@ function createFixtureState(): MockState {
       {
         runtimeRequestId: "rr-perm-1",
         attemptId: "att-1",
-        conversationId: "conv-task-1",
+        conversationId: "conv-session-1",
         nativeRequestId: "nat-req-1",
         kind: "permission",
         status: "pending",
@@ -372,7 +347,17 @@ function createFixtureState(): MockState {
   };
 
   const chatConv: ConversationSnapshotDto = {
-    summary: ws.workspaceChats[0],
+    summary: {
+      ...taskConv.summary,
+      conversationId: "conv-chat-1",
+      sessionId: "session-explore",
+      title: "Architecture exploration",
+      activeAttemptStatus: "completed",
+      pendingRequestCount: 0,
+      blocked: false,
+      createdAtMs: now - 60000,
+      updatedAtMs: now - 30000,
+    },
     highWaterSeq: 5,
     items: [
       {
@@ -396,6 +381,23 @@ function createFixtureState(): MockState {
     delegations: [],
   };
 
+  const exploration: SessionDto = {
+    summary: {
+      ...task1.summary, sessionId: "session-explore", title: chatConv.summary.title,
+      runningThreadCount: 0, pendingApprovalCount: 0, checkoutReadyCount: 0, checkoutTotalCount: 0,
+      linkedTasks: [], createdAtMs: chatConv.summary.createdAtMs, updatedAtMs: chatConv.summary.updatedAtMs,
+    },
+    linkedTasks: [],
+    sessionRelPath: "sessions/session-explore",
+    mainConversationId: chatConv.summary.conversationId,
+    childConversations: [],
+    reviewConversations: [],
+    repos: [],
+    pullRequests: [],
+  };
+  ws.sessions.push(exploration.summary);
+  const ticket: TaskSummaryDto = { taskId: "ticket-7", taskNumber: 7, title: "Limit account requests", status: "in_progress" };
+
   const diffPatch = [
     "diff --git a/src/limiter.rs b/src/limiter.rs",
     "--- a/src/limiter.rs",
@@ -418,31 +420,12 @@ function createFixtureState(): MockState {
     },
     profiles: [profile],
     workspaces: [ws],
-    tasks: { "task-1": task1 },
-    conversations: { "conv-task-1": taskConv, "conv-chat-1": chatConv },
-    chatDrift: {
-      "conv-chat-1": {
-        conversationId: "conv-chat-1",
-        attemptId: "chat-att-1",
-        repos: [
-          {
-            workspaceRepoId: "repo-api",
-            repoName: "api",
-            turnStartOid: "aaaa1111",
-            discussedRefName: "main",
-            discussedOid: "aaaa1111",
-            liveRefName: "main",
-            liveOid: "dddd9999",
-            headMoved: true,
-            hasUncommittedChanges: false,
-            summary: "Repository 'api' HEAD on main moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
-          },
-        ],
-      },
-    },
+    sessions: { "session-1": task1, "session-explore": exploration },
+    tickets: [ticket],
+    conversations: { "conv-session-1": taskConv, "conv-chat-1": chatConv },
     diffs: {
       "against_base:": {
-        taskId: "task-1",
+        sessionId: "session-1",
         mode: "against_base",
         repos: [
           {
@@ -458,12 +441,12 @@ function createFixtureState(): MockState {
         ],
       },
       "uncommitted:": {
-        taskId: "task-1",
+        sessionId: "session-1",
         mode: "uncommitted",
         repos: [],
       },
       "attempt_checkpoint:att-1": {
-        taskId: "task-1",
+        sessionId: "session-1",
         mode: "attempt_checkpoint",
         repos: [
           {
@@ -480,13 +463,13 @@ function createFixtureState(): MockState {
       },
     },
     files: {
-      "task_repo:task-1:repo-api:src/limiter.rs": {
+      "session_repo:session-1:repo-api:src/limiter.rs": {
         content: "pub fn check_limit() -> bool {\n    true\n}\n",
         sha: "sha-api-v1",
         readOnly: true,
         lockedByAttemptId: "att-1",
       },
-      "task_repo:task-1:repo-web:src/app.ts": {
+      "session_repo:session-1:repo-web:src/app.ts": {
         content: "export const version = 1;\n",
         sha: "sha-web-v1",
         readOnly: false,
@@ -804,7 +787,8 @@ function buildNativeMocks(state: MockState) {
           profileId,
           name,
           repoCount: urls.length,
-          activeTaskCount: 0,
+          activeSessionCount: 0,
+          openTaskCount: 1,
           attentionCount: 0,
           runningThreadCount: 0,
           createdAtMs: Date.now(),
@@ -823,8 +807,8 @@ function buildNativeMocks(state: MockState) {
           removedAtMs: 0,
           createdAtMs: Date.now(),
         })),
-        tasks: [],
-        workspaceChats: [],
+        sessions: [],
+
       };
       state.workspaces = [...state.workspaces, ws];
       return ws;
@@ -868,106 +852,75 @@ function buildNativeMocks(state: MockState) {
       ws.repoIndexMd = "# Refreshed Index";
       return { ...ws };
     },
-    "WorkspaceHost.createTask": async (...args: unknown[]) => {
-      record("WorkspaceHost.createTask", args);
-      const [, wsId, title, sourceChatId] = args as [string, string, string, string];
-      const newTaskId = `task-${Object.keys(state.tasks).length + 1}`;
-      const mainConvId = `conv-${newTaskId}`;
+    "WorkspaceHost.createSession": async (...args: unknown[]) => {
+      record("WorkspaceHost.createSession", args);
+      const [command, wsId, ticketIds, provider, prompt, model, effort, options, anchors] =
+        args as [string, string, string[], string, string, string, string, string, string];
+      const id = `session-${Object.keys(state.sessions).length + 1}`;
+      const conversationId = `conv-${id}`;
+      const title = prompt.slice(0, 60);
       const now = Date.now();
+      const linkedTasks = state.tickets.filter((ticket) => ticketIds.includes(ticket.taskId));
       const summary = {
-        taskId: newTaskId,
-        workspaceId: wsId,
-        title,
-        userState: "todo",
-        sourceChatId,
-        cleanupOp: "",
-        cleanupPhase: "active",
-        checkoutReadyCount: 2,
-        checkoutTotalCount: 2,
-        checkoutFailedCount: 0,
-        runningThreadCount: 0,
-        pendingApprovalCount: 0,
-        blockerCount: 0,
-        uncertainCount: 0,
-        createdAtMs: now,
-        updatedAtMs: now,
+        sessionId: id, workspaceId: wsId, title, linkedTasks, cleanupOp: "", cleanupPhase: "active",
+        checkoutReadyCount: 0, checkoutTotalCount: 0, checkoutFailedCount: 0, runningThreadCount: 0,
+        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, createdAtMs: now, updatedAtMs: now,
       };
-      const taskDto: TaskDto = {
-        summary,
-        description: String(args[7] ?? ""),
-        taskRelPath: `tasks/${newTaskId}`,
-        mainConversationId: mainConvId,
-        childConversations: [],
-        reviewConversations: [],
-        repos: state.tasks["task-1"].repos.map((r) => ({ ...r, writeLockAttemptId: "", modified: false, linesAdded: 0, linesDeleted: 0 })),
-        artifacts: [],
-        pullRequests: [],
-        driftDisclosures: sourceChatId
-          ? [
-              {
-                workspaceRepoId: "repo-api",
-                repoName: "api",
-                discussedRefName: "main",
-                discussedOid: "aaaa1111",
-                liveRefName: "main",
-                liveOid: "dddd9999",
-                headMoved: true,
-                hasUncommittedChanges: false,
-                summary: "Repository 'api' moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
-              },
-            ]
-          : [],
+      const session: SessionDto = {
+        summary, sessionRelPath: `sessions/${id}`, mainConversationId: conversationId,
+        repos: [], childConversations: [], reviewConversations: [], linkedTasks, pullRequests: [],
       };
-      state.tasks[newTaskId] = taskDto;
-      state.conversations[mainConvId] = {
+      state.sessions[id] = session;
+      state.conversations[conversationId] = {
         summary: {
-          conversationId: mainConvId,
-          workspaceId: wsId,
-          profileId: "",
-          taskId: newTaskId,
-          parentConversationId: "",
-          pullRequestId: "",
-          kind: "task_main",
-          title,
-          providerInstanceId: "",
-          pinnedRefsJson: "{}",
-          activeAttemptStatus: "unspecified",
-          queuedCount: 0,
-          pendingRequestCount: 0,
-          blocked: false,
-          revision: 0,
-          createdAtMs: now,
-          updatedAtMs: now,
+          conversationId, workspaceId: wsId, profileId: "", sessionId: id, parentConversationId: "",
+          pullRequestId: "", kind: "session_main", title, providerInstanceId: provider, pinnedRefsJson: "{}",
+          activeAttemptStatus: "unspecified", queuedCount: 0, pendingRequestCount: 0, blocked: false,
+          revision: 1, createdAtMs: now, updatedAtMs: now,
         },
-        highWaterSeq: 1,
-        items: [],
-        workRequests: [],
-        attempts: [],
-        pendingChildRequestIds: [],
-        pendingRequests: [],
-        artifactPublications: [],
-        delegations: [],
+        highWaterSeq: 1, items: [], workRequests: [], attempts: [], pendingChildRequestIds: [],
+        pendingRequests: [], artifactPublications: [], delegations: [],
       };
-      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
-      ws.tasks = [summary, ...ws.tasks];
-      return taskDto;
+      await enqueueWork([command, wsId, "", conversationId, provider, model, effort, options, prompt, [], anchors]);
+      const workspace = state.workspaces.find((entry) => entry.summary.workspaceId === wsId)!;
+      workspace.sessions = [summary, ...workspace.sessions];
+      return clone(session);
     },
-    "WorkspaceHost.getTask": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
-    "WorkspaceHost.retryTaskCheckouts": async (_wsId: string, taskId: string) => clone(state.tasks[taskId]),
-    "WorkspaceHost.updateTaskDescription": async (command: string, wsId: string, taskId: string, description: string) => {
-      record("WorkspaceHost.updateTaskDescription", [command, wsId, taskId, description]);
-      state.tasks[taskId].description = description.trim();
-      return clone(state.tasks[taskId]);
+    "WorkspaceHost.getSession": async (_wsId: string, sessionId: string) => clone(state.sessions[sessionId]),
+    "WorkspaceHost.retrySessionCheckouts": async (_wsId: string, sessionId: string) => clone(state.sessions[sessionId]),
+    "WorkspaceHost.renameSession": async (commandId: string, workspaceId: string, sessionId: string, title: string) => {
+      record("WorkspaceHost.renameSession", [commandId, workspaceId, sessionId, title]);
+      const session = state.sessions[sessionId];
+      session.summary.title = title;
+      const workspace = state.workspaces.find((entry) => entry.summary.workspaceId === workspaceId)!;
+      workspace.sessions = workspace.sessions.map((entry) => entry.sessionId === sessionId ? session.summary : entry);
+      return clone(session);
     },
-    "WorkspaceHost.updateTaskState": async (_cmd: string, _wsId: string, taskId: string, userState: string) => {
-      record("WorkspaceHost.updateTaskState", [taskId, userState]);
-      state.tasks[taskId].summary.userState = userState;
-      return clone(state.tasks[taskId]);
+    "WorkspaceHost.checkoutSessionRepos": async (commandId: string, workspaceId: string, sessionId: string, repos: { workspaceRepoId: string }[]) => {
+      record("WorkspaceHost.checkoutSessionRepos", [commandId, workspaceId, sessionId, repos]);
+      const session = state.sessions[sessionId];
+      session.repos = repos.flatMap(({ workspaceRepoId }) => {
+        const repo = state.sessions["session-1"].repos.find((entry) => entry.workspaceRepoId === workspaceRepoId);
+        return repo ? [{ ...repo, canonicalRelPath: `sessions/${sessionId}/repos/${repo.repoName}`, modified: false, writeLockAttemptId: "" }] : [];
+      });
+      return clone(session);
     },
-    "WorkspaceHost.archiveTask": async (_cmd: string, _wsId: string, taskId: string, confirm: boolean) => {
-      record("WorkspaceHost.archiveTask", [taskId, confirm]);
+    "TaskHost.list": async () => clone(state.tickets),
+    "TaskHost.linkSession": async (_command: string, _workspaceId: string, sessionId: string, ticketId: string) => {
+      const ticket = state.tickets.find((entry) => entry.taskId === ticketId)!;
+      const session = state.sessions[sessionId];
+      session.linkedTasks = [...session.linkedTasks, ticket];
+      session.summary.linkedTasks = session.linkedTasks;
+    },
+    "TaskHost.unlinkSession": async (_command: string, _workspaceId: string, sessionId: string, ticketId: string) => {
+      const session = state.sessions[sessionId];
+      session.linkedTasks = session.linkedTasks.filter((entry) => entry.taskId !== ticketId);
+      session.summary.linkedTasks = session.linkedTasks;
+    },
+    "WorkspaceHost.archiveSession": async (_cmd: string, _wsId: string, sessionId: string, confirm: boolean) => {
+      record("WorkspaceHost.archiveSession", [sessionId, confirm]);
       return {
-        taskId,
+        sessionId,
         cleanupOp: "archive",
         cleanupPhase: confirm ? "archived" : "confirming",
         deleted: false,
@@ -984,15 +937,15 @@ function buildNativeMocks(state: MockState) {
         artifacts: [],
       };
     },
-    "WorkspaceHost.deleteTask": async (_cmd: string, wsId: string, taskId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupTaskResultDto> => {
-      record("WorkspaceHost.deleteTask", [taskId, confirm, deleteArtifacts]);
+    "WorkspaceHost.deleteSession": async (_cmd: string, wsId: string, sessionId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupSessionResultDto> => {
+      record("WorkspaceHost.deleteSession", [sessionId, confirm, deleteArtifacts]);
       if (confirm) {
         const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
-        ws.tasks = ws.tasks.filter((task) => task.taskId !== taskId);
-        delete state.tasks[taskId];
+        ws.sessions = ws.sessions.filter((task) => task.sessionId !== sessionId);
+        delete state.sessions[sessionId];
       }
       return {
-        taskId,
+        sessionId,
         cleanupOp: "delete",
         cleanupPhase: confirm ? "deleted" : "confirming",
         deleted: confirm,
@@ -1000,29 +953,16 @@ function buildNativeMocks(state: MockState) {
         artifacts: [],
       };
     },
-    "WorkspaceHost.cancelTaskCleanup": async (_wsId: string, taskId: string) => {
-      record("WorkspaceHost.cancelTaskCleanup", [taskId]);
-      state.tasks[taskId].summary.cleanupPhase = "active";
-      state.tasks[taskId].summary.cleanupOp = "";
-      return clone(state.tasks[taskId]);
+    "WorkspaceHost.cancelSessionCleanup": async (_wsId: string, sessionId: string) => {
+      record("WorkspaceHost.cancelSessionCleanup", [sessionId]);
+      state.sessions[sessionId].summary.cleanupPhase = "active";
+      state.sessions[sessionId].summary.cleanupOp = "";
+      return clone(state.sessions[sessionId]);
     },
-    "WorkspaceHost.getTaskDiff": async (_wsId: string, _taskId: string, mode: string, attemptId: string) => {
-      record("WorkspaceHost.getTaskDiff", [mode, attemptId]);
-      return state.diffs[`${mode}:${attemptId}`] ?? { taskId: _taskId, mode, repos: [] };
-    },
-    "WorkspaceHost.getWorkspaceChatDrift": async (_wsId: string, convId: string) => {
-      return state.chatDrift[convId] ?? { conversationId: convId, attemptId: "", repos: [] };
-    },
-
-    "ThreadHost.deleteWorkspaceChat": async (_cmd: string, wsId: string, convId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupArtifactDto[]> => {
-      record("ThreadHost.deleteWorkspaceChat", [convId, confirm, deleteArtifacts]);
-      if (confirm) {
-        const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
-        ws.workspaceChats = ws.workspaceChats.filter((chat) => chat.conversationId !== convId);
-        ws.tasks = ws.tasks.map((task) => task.sourceChatId === convId ? { ...task, sourceChatId: "" } : task);
-        delete state.conversations[convId];
-      }
-      return [];
+    "WorkspaceHost.getSessionDiff": async (_wsId: string, _sessionId: string, mode: string, attemptId: string) => {
+      record("WorkspaceHost.getSessionDiff", [mode, attemptId]);
+      const diff = state.diffs[`${mode}:${attemptId}`];
+      return diff?.sessionId === _sessionId ? diff : { sessionId: _sessionId, mode, repos: [] };
     },
     "ThreadHost.deleteGeneralChat": async (...args: unknown[]) => {
       record("ThreadHost.deleteGeneralChat", args);
@@ -1037,7 +977,7 @@ function buildNativeMocks(state: MockState) {
       snap.summary = { ...snap.summary, title, revision: snap.summary.revision + 1 };
       return clone(snap.summary);
     },
-    "ThreadHost.listConversations": async (wsId: string, profId: string, taskId: string, kind: string) =>
+    "ThreadHost.listConversations": async (wsId: string, profId: string, sessionId: string, kind: string) =>
       clone(
         Object.values(state.conversations)
           .map((c) => c.summary)
@@ -1045,7 +985,7 @@ function buildNativeMocks(state: MockState) {
             (s) =>
               (!wsId || s.workspaceId === wsId)
               && (!profId || s.profileId === profId)
-              && (!taskId || s.taskId === taskId)
+              && (!sessionId || s.sessionId === sessionId)
               && (!kind || s.kind === kind),
           ),
       ),
@@ -1056,14 +996,14 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.createConversation": async (...args: unknown[]) => {
       record("ThreadHost.createConversation", args);
-      const [, wsId, profId, taskId, parentConversationId, pullRequestId, kind, title, providerInstanceId] = args as string[];
+      const [, wsId, profId, sessionId, parentConversationId, pullRequestId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
       const snap: ConversationSnapshotDto = {
         summary: {
           conversationId: convId,
           workspaceId: wsId,
           profileId: profId || "",
-          taskId: taskId || "",
+          sessionId: sessionId || "",
           parentConversationId: parentConversationId || "",
           pullRequestId: pullRequestId || "",
           kind,
@@ -1088,11 +1028,8 @@ function buildNativeMocks(state: MockState) {
         delegations: [],
       };
       state.conversations[convId] = snap;
-      if (kind === "workspace_chat") {
-        state.workspaces.find((ws) => ws.summary.workspaceId === wsId)?.workspaceChats.push(snap.summary);
-      }
-      if (kind === "task_child" && taskId && state.tasks[taskId]) {
-        state.tasks[taskId].childConversations = [...state.tasks[taskId].childConversations, snap.summary];
+      if (kind === "session_child" && sessionId && state.sessions[sessionId]) {
+        state.sessions[sessionId].childConversations = [...state.sessions[sessionId].childConversations, snap.summary];
       }
       return clone(snap);
     },
@@ -1100,16 +1037,9 @@ function buildNativeMocks(state: MockState) {
       record("ThreadHost.enqueueWork", args);
       return enqueueWork(args);
     },
-    "ThreadHost.startTask": async (...args: unknown[]) => {
-      record("ThreadHost.startTask", args);
-      const [command, wsId, convId, provider, model, effort] = args as string[];
-      const task = state.tasks[state.conversations[convId].summary.taskId];
-      task.summary.userState = "in_progress";
-      return enqueueWork([command, wsId, "", convId, provider, model, effort, "{}", task.description || task.summary.title, [], "{}"]);
-    },
     "ThreadHost.delegateChild": async (...args: unknown[]) => {
       record("ThreadHost.delegateChild", args);
-      const [, wsId, taskId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
+      const [, wsId, sessionId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
         string,
         string,
         string,
@@ -1121,7 +1051,7 @@ function buildNativeMocks(state: MockState) {
         string,
         string[],
       ];
-      const task = state.tasks[taskId];
+      const task = state.sessions[sessionId];
       const convId = `conv-child-${Object.keys(state.conversations).length + 1}`;
       const reqId = `req-${convId}`;
       const delId = `del-${convId}`;
@@ -1131,10 +1061,10 @@ function buildNativeMocks(state: MockState) {
           conversationId: convId,
           workspaceId: wsId,
           profileId: "",
-          taskId,
+          sessionId,
           parentConversationId: task?.mainConversationId ?? "",
           pullRequestId: "",
-          kind: "task_child",
+          kind: "session_child",
           title,
           providerInstanceId,
           pinnedRefsJson: "{}",
@@ -1186,8 +1116,7 @@ function buildNativeMocks(state: MockState) {
             requestId: reqId,
             attemptNo: 1,
             status: "running",
-            cwd: `/tmp/ws/tasks/${taskId}/repos`,
-            tempDir: "/tmp/scratch-child",
+            cwd: `/tmp/ws/tasks/${sessionId}/repos`,
             lockedRepos: targetRepos ?? [],
             processPid: 3210,
             processStartMs: now,
@@ -1206,7 +1135,7 @@ function buildNativeMocks(state: MockState) {
         delegations: [
           {
             delegationId: delId,
-            taskId,
+            sessionId,
             parentConversationId: task?.mainConversationId ?? "",
             parentAttemptId: "",
             childConversationId: convId,
@@ -1233,7 +1162,7 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.startReview": async (...args: unknown[]) => {
       record("ThreadHost.startReview", args);
-      const [, wsId, taskId, prompt, providerInstanceId, model, effort, targetRepos] = args as [
+      const [, wsId, sessionId, prompt, providerInstanceId, model, effort, targetRepos] = args as [
         string,
         string,
         string,
@@ -1243,7 +1172,7 @@ function buildNativeMocks(state: MockState) {
         string,
         string[],
       ];
-      const task = state.tasks[taskId];
+      const task = state.sessions[sessionId];
       const convId = `conv-review-${Object.keys(state.conversations).length + 1}`;
       const manifest: Record<string, unknown> = {};
       for (const repo of task?.repos ?? []) {
@@ -1270,10 +1199,10 @@ function buildNativeMocks(state: MockState) {
           conversationId: convId,
           workspaceId: wsId,
           profileId: "",
-          taskId,
+          sessionId,
           parentConversationId: task?.mainConversationId ?? "",
           pullRequestId: "",
-          kind: "task_review",
+          kind: "session_review",
           title: `Review (${targetRepos?.length ? targetRepos.join(", ") : "modified"})`,
           providerInstanceId,
           pinnedRefsJson: JSON.stringify(manifest),
@@ -1325,8 +1254,7 @@ function buildNativeMocks(state: MockState) {
             requestId: `req-${convId}`,
             attemptNo: 1,
             status: "running",
-            cwd: `/tmp/ws/tasks/${taskId}/reviews/${convId}/repos`,
-            tempDir: "/tmp/scratch-rev",
+            cwd: `/tmp/ws/tasks/${sessionId}/reviews/${convId}/repos`,
             lockedRepos: [],
             processPid: 4321,
             processStartMs: now,
@@ -1364,17 +1292,17 @@ function buildNativeMocks(state: MockState) {
     },
     "ThreadHost.resolveUncertainAttempt": async (...args: unknown[]) => {
       record("ThreadHost.resolveUncertainAttempt", args);
-      const conv = state.conversations["conv-task-1"];
+      const conv = state.conversations["conv-session-1"];
       if (conv) {
         conv.attempts = conv.attempts.map((a) => ({ ...a, status: "interrupted", lockedRepos: [] }));
       }
-      state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+      state.sessions["session-1"].repos[0].writeLockAttemptId = "";
       return { attempt: null, releasedRepos: ["api"], deduplicated: false };
     },
     "ThreadHost.answerRequest": async (...args: unknown[]) => {
       record("ThreadHost.answerRequest", args);
       const [, , , rrId, decision, answerJson] = args as string[];
-      const conv = state.conversations["conv-task-1"];
+      const conv = state.conversations["conv-session-1"];
       const req = conv.pendingRequests.find((r) => r.runtimeRequestId === rrId);
       conv.pendingRequests = conv.pendingRequests.filter((r) => r.runtimeRequestId !== rrId);
       return { ...(req ?? {}), status: "answered", decision, answerJson };
@@ -1394,19 +1322,19 @@ function buildNativeMocks(state: MockState) {
     "ContentHost.listFiles": async (
       _wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       _relPrefix = "",
       _maxEntries = 1000,
       query = "",
     ) => {
-      const prefix = `${scope}:${taskId}:${repoId}:`;
+      const prefix = `${scope}:${sessionId}:${repoId}:`;
       const q = (query || "").toLowerCase();
       const entries = Object.keys(state.files)
         .filter((k) => k.startsWith(prefix))
         .map((k) => ({ relPath: k.slice(prefix.length), isDir: false, sizeBytes: state.files[k].content.length }))
         .filter((e) => !q || e.relPath.toLowerCase().includes(q));
-      const taskRepo = scope === "task_repo" ? state.tasks[taskId]?.repos.find((r) => r.workspaceRepoId === repoId) : undefined;
+      const taskRepo = scope === "session_repo" ? state.sessions[sessionId]?.repos.find((r) => r.workspaceRepoId === repoId) : undefined;
       return {
         entries,
         truncated: false,
@@ -1418,18 +1346,18 @@ function buildNativeMocks(state: MockState) {
     "ContentHost.searchFiles": async (
       wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       query: string,
       caseSensitive = false,
     ) => {
-      record("ContentHost.searchFiles", [wsId, scope, taskId, repoId, query, caseSensitive]);
+      record("ContentHost.searchFiles", [wsId, scope, sessionId, repoId, query, caseSensitive]);
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
       const needle = caseSensitive ? query : query.toLowerCase();
       const matches: Array<{ workspaceRepoId: string; repoName: string; relPath: string; lineNumber: number; lineText: string }> = [];
       for (const [k, f] of Object.entries(state.files)) {
         const parts = k.split(":");
-        if (parts[0] !== scope || parts[1] !== taskId) continue;
+        if (parts[0] !== scope || parts[1] !== sessionId) continue;
         if (repoId && parts[2] !== repoId) continue;
         const rId = parts[2];
         const relPath = parts.slice(3).join(":");
@@ -1448,15 +1376,15 @@ function buildNativeMocks(state: MockState) {
       _cmd: string,
       _wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       relPath: string,
       isDir: boolean,
       initialContent = "",
     ) => {
-      record("ContentHost.createEntry", [scope, taskId, repoId, relPath, isDir]);
+      record("ContentHost.createEntry", [scope, sessionId, repoId, relPath, isDir]);
       if (!isDir) {
-        const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+        const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
         state.files[key] = { content: initialContent, sha: `sha-${Date.now()}` };
       }
       return { relPath, isDir };
@@ -1465,14 +1393,14 @@ function buildNativeMocks(state: MockState) {
       _cmd: string,
       _wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       fromRelPath: string,
       newRelPath: string,
     ) => {
-      record("ContentHost.renameEntry", [scope, taskId, repoId, fromRelPath, newRelPath]);
-      const oldKey = `${scope}:${taskId}:${repoId}:${fromRelPath}`;
-      const newKey = `${scope}:${taskId}:${repoId}:${newRelPath}`;
+      record("ContentHost.renameEntry", [scope, sessionId, repoId, fromRelPath, newRelPath]);
+      const oldKey = `${scope}:${sessionId}:${repoId}:${fromRelPath}`;
+      const newKey = `${scope}:${sessionId}:${repoId}:${newRelPath}`;
       if (state.files[oldKey]) {
         state.files[newKey] = state.files[oldKey];
         delete state.files[oldKey];
@@ -1483,18 +1411,18 @@ function buildNativeMocks(state: MockState) {
       _cmd: string,
       _wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       relPath: string,
       recursive: boolean,
     ) => {
-      record("ContentHost.deleteEntry", [scope, taskId, repoId, relPath, recursive]);
-      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+      record("ContentHost.deleteEntry", [scope, sessionId, repoId, relPath, recursive]);
+      const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       delete state.files[key];
       return { relPath, deleted: true };
     },
-    "ContentHost.readFile": async (_wsId: string, scope: string, taskId: string, repoId: string, relPath: string) => {
-      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+    "ContentHost.readFile": async (_wsId: string, scope: string, sessionId: string, repoId: string, relPath: string) => {
+      const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       const f = state.files[key];
       if (!f) throw new Error(`file ${relPath} not found`);
       return {
@@ -1510,14 +1438,14 @@ function buildNativeMocks(state: MockState) {
       _cmd: string,
       _wsId: string,
       scope: string,
-      taskId: string,
+      sessionId: string,
       repoId: string,
       relPath: string,
       content: string,
       expectedSha: string,
     ) => {
-      record("ContentHost.saveFile", [scope, taskId, repoId, relPath, expectedSha]);
-      const key = `${scope}:${taskId}:${repoId}:${relPath}`;
+      record("ContentHost.saveFile", [scope, sessionId, repoId, relPath, expectedSha]);
+      const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       const existing = state.files[key];
       if (existing?.readOnly) throw new Error("repo_locked_by_agent");
       if (existing && expectedSha && existing.sha !== expectedSha) {
@@ -1527,6 +1455,7 @@ function buildNativeMocks(state: MockState) {
       state.files[key] = { content, sha: nextSha, readOnly: false, lockedByAttemptId: "" };
       return { relPath, contentSha256: nextSha, deduplicated: false };
     },
+    "ContentHost.listArtifacts": async () => [],
     "ContentHost.listPullRequests": async () => [],
     "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
     "ContentHost.syncPullRequests": async () => [],
@@ -1548,21 +1477,23 @@ function buildNativeMocks(state: MockState) {
     "TerminalHost.open": async (
       scope: string,
       workspaceId: string,
-      taskId: string,
+      sessionId: string,
       repoName: string,
       _cwd: string,
       cols: number,
       rows: number,
       label: string,
     ) => {
-      record("TerminalHost.open", [scope, workspaceId, taskId, repoName, label]);
+      record("TerminalHost.open", [scope, workspaceId, sessionId, repoName, label]);
+      const fallsBack = scope === "session_scoped" && !repoName
+        && !state.sessions[sessionId]?.repos.some((repo) => repo.checkoutPhase === "ready");
       const info: TerminalInfoDto = {
         terminalId: `term-${state.terminals.length + 1}`,
-        scope,
+        scope: fallsBack ? "workspace_root" : scope,
         workspaceId,
-        taskId,
+        sessionId,
         repoName,
-        cwd: `${taskId ? `/tmp/ws/tasks/${taskId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
+        cwd: `${sessionId && !fallsBack ? `/tmp/ws/sessions/${sessionId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
         cols,
         rows,
         label,
@@ -1574,20 +1505,20 @@ function buildNativeMocks(state: MockState) {
     "TerminalHost.openProviderLogin": async (profileId: string, instanceId: string) => {
       record("TerminalHost.openProviderLogin", [profileId, instanceId]);
       return {
-        terminalId: "provider-login", scope: "", workspaceId: "", taskId: "", repoName: "",
+        terminalId: "provider-login", scope: "", workspaceId: "", sessionId: "", repoName: "",
         cwd: "/tmp/ws/profiles", cols: 100, rows: 28, label: "Provider sign-in", alive: true,
       };
     },
     "TerminalHost.openGitHubLogin": async (profileId: string) => {
       record("TerminalHost.openGitHubLogin", [profileId]);
       return {
-        terminalId: "github-login", scope: "", workspaceId: "", taskId: "", repoName: "",
+        terminalId: "github-login", scope: "", workspaceId: "", sessionId: "", repoName: "",
         cwd: "/tmp/ws/profiles/work/gh", cols: 100, rows: 28, label: "GitHub sign-in", alive: true,
       };
     },
-    "TerminalHost.list": async (workspaceId: string, taskId: string) =>
+    "TerminalHost.list": async (workspaceId: string, sessionId: string) =>
       state.terminals.filter(
-        (t) => t.workspaceId === workspaceId && (taskId ? t.taskId === taskId : t.scope === "workspace_root"),
+        (t) => t.workspaceId === workspaceId && (sessionId ? t.sessionId === sessionId : t.scope === "workspace_root"),
       ),
     "TerminalHost.close": async (terminalId: string) => {
       record("TerminalHost.close", [terminalId]);
@@ -1639,28 +1570,28 @@ test("shows the host restart message when either Inbox feed is unavailable", asy
 test("unifies agent activity and global updates in one Inbox with cross-workspace indicators and safe workspace switching", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
-  const task = state.tasks["task-1"];
-  const taskSnapshot = state.conversations["conv-task-1"];
+  const task = state.sessions["session-1"];
+  const taskSnapshot = state.conversations["conv-session-1"];
   const request = taskSnapshot.pendingRequests[0];
   const second = {
     ...first,
     summary: { ...first.summary, workspaceId: "ws-inbox", name: "Inbox destination" },
-    tasks: [{ ...task.summary, workspaceId: "ws-inbox" }],
-    workspaceChats: [],
+    sessions: [{ ...task.summary, workspaceId: "ws-inbox" }],
+
   };
-  first.tasks = [];
+  first.sessions = first.sessions.filter((entry) => entry.sessionId !== task.summary.sessionId);
   state.workspaces.push(second);
-  task.summary = second.tasks[0];
+  task.summary = second.sessions[0];
   taskSnapshot.summary.workspaceId = "ws-inbox";
   taskSnapshot.pendingRequests.unshift({ ...request, runtimeRequestId: "rr-other", title: "Other approval" });
   const approval: InboxItemDto = {
-    inboxItemId: "inb-approval", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    inboxItemId: "inb-approval", workspaceId: "ws-inbox", sessionId: "session-1", conversationId: "conv-session-1",
     sourceKind: "runtime_request", sourceId: request.runtimeRequestId, severity: "attention",
     title: "Approve workspace test run", body: request.detail, readAtMs: 0, resolvedAtMs: 0,
     createdAtMs: 20, updatedAtMs: 20,
   };
   const currentWsApproval: InboxItemDto = {
-    ...approval, inboxItemId: "inb-current-ws", workspaceId: "ws-1", taskId: "", conversationId: "conv-chat-1",
+    ...approval, inboxItemId: "inb-current-ws", workspaceId: "ws-1", sessionId: "session-explore", conversationId: "conv-chat-1",
     title: "Current workspace approval", createdAtMs: 21, updatedAtMs: 21,
   };
   const history: InboxItemDto = {
@@ -1678,7 +1609,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     title: "PR checks passed",
   };
   const running = {
-    workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1", title: "Run workspace checks",
+    workspaceId: "ws-inbox", sessionId: "session-1", conversationId: "conv-session-1", title: "Run workspace checks",
     attemptId: "att-other", status: "running", providerInstanceId: "codex", model: "gpt-6",
     lockedRepos: ["api"], createdAtMs: 25,
   };
@@ -1774,82 +1705,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(app.shows("The result is ready.")).toBe(false);
 });
 
-test("creates a task from a chat draft card and reopens it with source and drift disclosures", async () => {
-  const state = createFixtureState();
-  state.workspaces[0].tasks[0].updatedAtMs = Date.now() - 2000;
-  state.workspaces[0].workspaceChats[0].updatedAtMs = Date.now() - 1000;
-  const chat = state.conversations["conv-chat-1"];
-  const draftMetadata = {
-    draft_id: "draft-1",
-    description: "Implement the API follow-up.",
-    base_pins: [{ workspace_repo_id: "repo-api", base_ref: "main" }],
-    artifact_ids: ["art-example"],
-  };
-  const draft = {
-    ...chat.items[0],
-    itemId: "item-draft",
-    itemSeq: 3,
-    role: "system",
-    kind: "task_draft",
-    content: "Follow-up from chat",
-    attemptId: "att-original-draft",
-    metadataJson: JSON.stringify(draftMetadata),
-  };
-  const native = buildNativeMocks(state);
-  const createTask = native["WorkspaceHost.createTask"];
-  native["WorkspaceHost.createTask"] = async (...args: unknown[]) => {
-    const created = await createTask(...args) as TaskDto;
-    draft.metadataJson = JSON.stringify({ ...draftMetadata, task_id: created.summary.taskId });
-    return created;
-  };
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": native },
-  });
-
-  await app.waitFor("label:Workspace chat status bar");
-  await app.waitFor(
-    "Repository 'api' HEAD on main moved from aaaa111 to dddd999; task pinned to discussed commit aaaa111.",
-  );
-
-  expect(app.shows("label:Create Task from Chat")).toBe(false);
-  chat.items.push(draft);
-  await app.host.send("devcroft:event", {
-    seq: 15, scope: "conversation:conv-chat-1", kind: "timeline_item_added", payloadJson: "{}", resnapshotRequired: false,
-  });
-  await app.waitFor("Implement the API follow-up.");
-  expect(state.calls.some((call) => call.name === "WorkspaceHost.createTask")).toBe(false);
-  expect(app.shows("label:Open created task: Follow-up from chat")).toBe(false);
-  await app.press("label:Create task: Follow-up from chat");
-  await app.waitFor("label:Open task: Follow-up from chat");
-  await app.waitFor("label:Open created task: Follow-up from chat");
-  expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
-  expect(app.shows("Where should rate limiting live?")).toBe(true);
-  await app.press("label:Open task: Follow-up from chat");
-  await app.waitFor("label:Start task");
-  await app.waitFor("Implement the API follow-up.");
-  await app.waitFor("label:Task drift disclosure");
-  expect(state.calls.filter((call) => call.name === "WorkspaceHost.createTask").map((call) => call.args))
-    .toEqual([[
-      "accept-task-draft:draft-1", "ws-1", "Follow-up from chat", "conv-chat-1", "att-original-draft",
-      [{ workspaceRepoId: "repo-api", baseRef: "main" }], ["art-example"], "Implement the API follow-up.",
-    ]]);
-  await app.press("label:Workspace Chats");
-  await app.press("label:Architecture exploration");
-  await app.waitFor("label:Open task: Follow-up from chat");
-  await app.press("label:Open created task: Follow-up from chat");
-  await app.waitFor("label:Start task");
-  const taskInspector = app.layout("label:Task inspector")!;
-  const repositories = app.layout("label:Modified Repositories")!;
-  expect(repositories.y - taskInspector.y).toBeLessThan(32);
-});
-
 test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
   const state = createFixtureState();
-  state.conversations["conv-task-1"].attempts[0].status = "uncertain";
-  state.conversations["conv-task-1"].pendingRequests = [];
+  state.conversations["conv-session-1"].attempts[0].status = "uncertain";
+  state.conversations["conv-session-1"].pendingRequests = [];
 
   const app = await open("./App.tsx", {
     width: 1440,
@@ -1863,9 +1722,9 @@ test("renders uncertain attempt resolution banner and releases locks via Resolve
   expect(state.calls.some((c) => c.name === "ThreadHost.resolveUncertainAttempt")).toBe(true);
 });
 
-test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows saving unlocked repo", async () => {
+test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows saving unlocked repo", async () => {
   const state = createFixtureState();
-  state.files["task_repo:task-1:repo-api:src/generated/schema.rs"] = { content: "", sha: "sha-schema" };
+  state.files["session_repo:session-1:repo-api:src/generated/schema.rs"] = { content: "", sha: "sha-schema" };
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
@@ -1875,7 +1734,7 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
-  await app.waitFor("label:Task editor");
+  await app.waitFor("label:Session editor");
   await app.waitFor("label:Write lock warning");
   await app.waitFor("label:Folder src");
   expect(app.shows("label:Open file limiter.rs")).toBe(false);
@@ -1904,7 +1763,7 @@ test("opens lock-aware TaskEditor, blocks writes on locked repo, and allows savi
   await app.waitFor("Writable");
 });
 
-test("opens grouped TaskDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
+test("opens grouped SessionDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -1915,17 +1774,17 @@ test("opens grouped TaskDiff and switches between Against base, Uncommitted, and
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Diff");
-  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Session diff");
   await app.waitFor("label:Diff file limiter.rs");
 
   await app.press("label:Uncommitted");
-  await app.waitFor("No uncommitted changes in this task.");
+  await app.waitFor("No uncommitted changes in this session.");
 
   await app.press("label:Checkpoints");
   await app.waitFor("label:Select checkpoint attempt");
   await app.waitFor("label:Diff file limiter.rs");
   expect(
-    state.calls.some((c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1"),
+    state.calls.some((c) => c.name === "WorkspaceHost.getSessionDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1"),
   ).toBe(true);
 });
 
@@ -1959,10 +1818,10 @@ test("opens Data Directory and Profile Settings and saves a custom data director
 
 test("streams live text_delta events and supports retrying a failed request", async () => {
   const state = createFixtureState();
-  state.conversations["conv-task-1"].workRequests[0].status = "failed";
-  state.conversations["conv-task-1"].attempts[0].status = "failed";
-  state.conversations["conv-task-1"].attempts[0].errorMessage = "provider exited unexpectedly";
-  state.conversations["conv-task-1"].pendingRequests = [];
+  state.conversations["conv-session-1"].workRequests[0].status = "failed";
+  state.conversations["conv-session-1"].attempts[0].status = "failed";
+  state.conversations["conv-session-1"].attempts[0].errorMessage = "provider exited unexpectedly";
+  state.conversations["conv-session-1"].pendingRequests = [];
 
   const app = await open("./App.tsx", {
     width: 1440,
@@ -1977,7 +1836,7 @@ test("streams live text_delta events and supports retrying a failed request", as
   await app.press("label:Retry last request");
   expect(state.calls.some((c) => c.name === "ThreadHost.retryAttempt")).toBe(true);
 
-  state.conversations["conv-task-1"].attempts[0].status = "running";
+  state.conversations["conv-session-1"].attempts[0].status = "running";
   await app.host.send("devcroft:event", {
     seq: 0,
     scope: "workspace:ws-1",
@@ -1990,9 +1849,9 @@ test("streams live text_delta events and supports retrying a failed request", as
 
   await app.host.send("devcroft:event", {
     seq: 0,
-    scope: "conversation:conv-task-1",
+    scope: "conversation:conv-session-1",
     kind: "text_delta",
-    payloadJson: JSON.stringify({ conversation_id: "conv-task-1", text: "Streaming live output" }),
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", text: "Streaming live output" }),
     resnapshotRequired: false,
   });
   await app.waitFor("Streaming live output");
@@ -2024,8 +1883,8 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     mermaid,
     "```",
   ].join("\n");
-  const task = state.conversations["conv-task-1"];
-  const chatId = state.workspaces[0].workspaceChats[0].conversationId;
+  const task = state.conversations["conv-session-1"];
+  const chatId = "conv-chat-1";
   const chat = state.conversations[chatId];
   for (const snap of [task, chat]) {
     const id = snap.summary.conversationId;
@@ -2067,7 +1926,6 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Mermaid diagram");
   expect(diagramRenders).toBe(1);
 
-  await app.press("label:Workspace Chats");
   await app.press(chat.summary.title);
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("Checks passed");
@@ -2076,7 +1934,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
 
 test("loads historical messages and keeps them when the live tail refreshes", async () => {
   const state = createFixtureState();
-  const snap = state.conversations["conv-task-1"];
+  const snap = state.conversations["conv-session-1"];
   snap.pendingRequests = [];
   snap.items = Array.from({ length: 103 }, (_, index): TimelineItemDto => ({
     ...snap.items[0],
@@ -2103,13 +1961,13 @@ test("loads historical messages and keeps them when the live tail refreshes", as
   expect(Math.abs(after - before)).toBeLessThan(2);
   snap.items.push({ ...snap.items[102], itemId: "history-104", itemSeq: 104, content: "New committed entry" });
   await app.host.send("devcroft:event", {
-    seq: 2, scope: "conversation:conv-task-1", kind: "attempt_settled", payloadJson: "{}", resnapshotRequired: false,
+    seq: 2, scope: "conversation:conv-session-1", kind: "attempt_settled", payloadJson: "{}", resnapshotRequired: false,
   });
   await app.waitFor("New committed entry");
   await app.waitFor("Fixture entry 1");
 });
 
-test("auto-reloads clean TaskEditor buffer on lock release and shows conflict banner for dirty draft", async () => {
+test("auto-reloads clean SessionEditor buffer on lock release and shows conflict banner for dirty draft", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -2121,7 +1979,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
-  await app.waitFor("label:Task editor");
+  await app.waitFor("label:Session editor");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
@@ -2129,8 +1987,8 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   await app.waitFor("Read-only (Agent Lock)");
 
   // Simulate lock release + updated file content on disk -> clean buffer auto-reloads & becomes editable.
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: "pub fn check_limit() -> bool {\n    false\n}\n",
     sha: "sha-api-v2",
     readOnly: false,
@@ -2139,8 +1997,8 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   await app.host.send("devcroft:event", {
     seq: 11,
     scope: "workspace:ws-1",
-    kind: "task_repo_locks_changed",
-    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    kind: "session_repo_locks_changed",
+    payloadJson: JSON.stringify({ session_id: "session-1" }),
     resnapshotRequired: false,
   });
   await app.waitFor("Writable");
@@ -2148,7 +2006,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   // Edit buffer locally (dirty) while disk changes again -> non-destructive Compare/Reload/Keep banner appears.
   await app.type("label:Code editor: limiter.rs", "// local draft\n");
   await app.waitFor("Modified");
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: "pub fn check_limit() -> bool {\n    // disk v3\n    false\n}\n",
     sha: "sha-api-v3",
     readOnly: false,
@@ -2158,7 +2016,7 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
     seq: 12,
     scope: "workspace:ws-1",
     kind: "file_saved",
-    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    payloadJson: JSON.stringify({ session_id: "session-1" }),
     resnapshotRequired: false,
   });
   await app.waitFor("label:Dirty draft conflict banner");
@@ -2166,7 +2024,71 @@ test("auto-reloads clean TaskEditor buffer on lock release and shows conflict ba
   await app.waitFor("Writable");
 });
 
-test("toggles the task terminal and switches between task checkout shells", async () => {
+test("opens a local session draft and creates the session with its first message", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  await app.keyboard.press("a");
+  expect(app.value("label:Message")).toBe("a");
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
+  await app.type("label:Message", "udit quotas");
+  await app.press("label:Attach Task");
+  await app.chooseMenuItem("#7 Limit account requests");
+  await app.press("label:Turn approval policy");
+  await app.press("label:Auto-edit");
+  await app.press("label:Send message");
+  await app.waitFor("label:Session actions");
+  const creates = state.calls.filter(({ name }) => name === "WorkspaceHost.createSession");
+  expect(creates.length).toBe(1);
+  expect(creates[0].args.slice(1, 5)).toEqual(["ws-1", ["ticket-7"], "pi-codex-1", "audit quotas"]);
+  expect(state.sessions["session-3"].repos).toEqual([]);
+  expect(JSON.parse(String(creates[0].args[7])).approval_policy).toBe("untrusted");
+  expect(state.calls.filter(({ name }) => name === "ThreadHost.enqueueWork")).toEqual([]);
+
+  await app.type("label:Message", "Start with API quotas");
+  await app.press("label:Send message");
+  const followup = state.calls.find(({ name }) => name === "ThreadHost.enqueueWork");
+  expect(followup?.args[3]).toBe("conv-session-3");
+  expect(followup?.args[7]).toBe(creates[0].args[7]);
+});
+
+test("supports exploratory sessions before and after their first checkout", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.press("Architecture exploration");
+  await app.press("label:Diff");
+  await app.waitFor("No repositories checked out.");
+  await app.press("label:Back to conversation");
+  await app.keyboard.press("mod+/");
+  await app.waitFor("Workspace repositories");
+  expect(state.terminals[0].cwd).toBe("/tmp/ws/repos");
+  await app.keyboard.press("mod+/");
+
+  await app.press("label:Editor");
+  await app.press("label:Check out to edit");
+  await app.chooseMenuItem("web");
+  await app.waitFor("label:Editor repository");
+  const checkout = state.calls.find(({ name }) => name === "WorkspaceHost.checkoutSessionRepos");
+  expect(checkout?.args.slice(1, 3)).toEqual(["ws-1", "session-explore"]);
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Session terminal tab session #2");
+  expect(state.terminals[1].cwd).toBe("/tmp/ws/sessions/session-explore/repos");
+});
+
+test("toggles the session terminal and switches between session checkout shells", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -2177,32 +2099,32 @@ test("toggles the task terminal and switches between task checkout shells", asyn
 
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+/");
-  await app.waitFor("label:Task terminal panel");
-  await app.waitFor("label:Task terminal tab task #1");
-  await app.waitFor("label:Task terminal agent lock badge");
-  await app.press("label:Task terminal repository");
+  await app.waitFor("label:Session terminal panel");
+  await app.waitFor("label:Session terminal tab session #1");
+  await app.waitFor("label:Session terminal agent lock badge");
+  await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: web");
-  await app.waitFor("label:Task terminal tab web #2");
-  expect(state.terminals[1].cwd).toBe("/tmp/ws/tasks/task-1/repos/web");
-  expect(app.shows("label:Task terminal agent lock badge")).toBe(false);
+  await app.waitFor("label:Session terminal tab web #2");
+  expect(state.terminals[1].cwd).toBe("/tmp/ws/sessions/session-1/repos/web");
+  expect(app.shows("label:Session terminal agent lock badge")).toBe(false);
 
-  await app.press("label:Task terminal repository");
+  await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: api");
-  await app.waitFor("label:Task terminal tab api #3");
-  expect(state.terminals[2].cwd).toBe("/tmp/ws/tasks/task-1/repos/api");
-  await app.waitFor("label:Task terminal agent lock badge");
+  await app.waitFor("label:Session terminal tab api #3");
+  expect(state.terminals[2].cwd).toBe("/tmp/ws/sessions/session-1/repos/api");
+  await app.waitFor("label:Session terminal agent lock badge");
 
-  await app.press("label:Task terminal repository");
+  await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: web");
-  await app.waitUntil(() => !app.shows("label:Task terminal agent lock badge"));
+  await app.waitUntil(() => !app.shows("label:Session terminal agent lock badge"));
   expect(state.terminals.length).toBe(3);
-  await app.press("label:Task terminal tab api #3");
-  await app.waitFor("label:Task terminal agent lock badge");
+  await app.press("label:Session terminal tab api #3");
+  await app.waitFor("label:Session terminal agent lock badge");
 
   await app.keyboard.press("mod+/");
-  await app.waitUntil(() => !app.shows("label:Task terminal panel"));
+  await app.waitUntil(() => !app.shows("label:Session terminal panel"));
   await app.keyboard.press("mod+/");
-  await app.waitFor("label:Task terminal agent lock badge");
+  await app.waitFor("label:Session terminal agent lock badge");
   expect(state.terminals.length).toBe(3);
 
   await app.press("label:Open terminal");
@@ -2231,9 +2153,9 @@ test("Backspace edits the composer and palette while using Neovim navigation", a
   await app.keyboard.press("backspace");
   expect(app.value("label:Message")).toBe("Draft");
   await app.keyboard.press("mod+/");
-  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("mod+/");
-  await app.waitUntil(() => !app.shows("label:Task terminal panel"));
+  await app.waitUntil(() => !app.shows("label:Session terminal panel"));
   await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "Terminalx");
   await app.keyboard.press("backspace");
@@ -2312,11 +2234,11 @@ test("archive task dialog previews dirty repo warnings before confirming", async
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Task status");
-  await app.press("label:Archive Task…");
+  await app.press("label:Session actions");
+  await app.press("label:Archive Session…");
   await app.waitFor("Local work will be discarded:");
-  await app.press("label:Confirm Archive Task");
-  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveTask" && c.args[1] === true)).toBe(true);
+  await app.press("label:Confirm Archive Session");
+  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[1] === true)).toBe(true);
 });
 
 test("walks a new user through 2-step onboarding: storage + profile/providers -> 1-repo workspace", async () => {
@@ -2352,7 +2274,7 @@ test("walks a new user through 2-step onboarding: storage + profile/providers ->
   await app.press("label:Browse local repository");
   await app.waitFor("solo-app");
   await app.press("label:Create first workspace");
-  await app.waitFor("Start exploring solo-app or create a task.");
+  await app.waitFor("No sessions yet.");
   expect(
     state.calls.some(
       (c) =>
@@ -2477,7 +2399,7 @@ test("resubscribes workspace event stream after resnapshotRequired and stream er
   expect(afterReconnect[afterReconnect.length - 1].args[2]).toBe(55);
 });
 
-test("cancelling Archive or Delete cleanup dialog calls CancelTaskCleanup to restore active state", async () => {
+test("cancelling Archive or Delete cleanup dialog calls CancelSessionCleanup to restore active state", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -2487,26 +2409,26 @@ test("cancelling Archive or Delete cleanup dialog calls CancelTaskCleanup to res
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Task status");
-  await app.press("label:Archive Task…");
+  await app.press("label:Session actions");
+  await app.press("label:Archive Session…");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Cancel cleanup");
-  await app.waitFor("label:Task status");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(1);
+  await app.waitFor("label:Session actions");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(1);
 
-  await app.press("label:Task status");
-  await app.press("label:Delete Task…");
-  await app.waitFor("All task checkouts are clean with no local-only commits.");
+  await app.press("label:Session actions");
+  await app.press("label:Delete Session…");
+  await app.waitFor("All session checkouts are clean with no local-only commits.");
   await app.press("label:Cancel cleanup");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelTaskCleanup").length).toBe(2);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(2);
 });
 
 test("deletes a task from its status menu with opt-in artifact cleanup", async () => {
   const state = createFixtureState();
   const mocks = buildNativeMocks(state);
-  const deleteTask = mocks["WorkspaceHost.deleteTask"];
-  mocks["WorkspaceHost.deleteTask"] = async (...args: Parameters<typeof deleteTask>) => {
-    const result = await deleteTask(...args);
+  const deleteSession = mocks["WorkspaceHost.deleteSession"];
+  mocks["WorkspaceHost.deleteSession"] = async (...args: Parameters<typeof deleteSession>) => {
+    const result = await deleteSession(...args);
     return args[3] ? result : {
       ...result,
       warnings: [{
@@ -2523,92 +2445,29 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
     modules: { "devcroft-next/native": mocks },
   });
 
-  await app.press("label:Task status");
+  await app.press("label:Session actions");
   expect(app.shows("label:Inspector new child thread")).toBe(false);
   expect(app.shows("label:Inspector start review")).toBe(false);
-  expect(app.shows("label:Archive task")).toBe(false);
-  expect(app.shows("label:Delete task")).toBe(false);
-  await app.waitFor("label:Archive Task…");
-  await app.press("label:Delete Task…");
+  expect(app.shows("label:Archive session")).toBe(false);
+  expect(app.shows("label:Delete session")).toBe(false);
+  await app.waitFor("label:Archive Session…");
+  await app.press("label:Delete Session…");
   await app.waitFor("1 uncommitted file · 2 local commits");
   await app.waitFor("Generated design notes");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteTask").map((c) => c.args)).toEqual([
-    ["task-1", false, false],
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([
+    ["session-1", false, false],
   ]);
   await app.press("label:Delete generated artifacts");
   await app.press("label:Delete Permanently");
   await app.waitFor("Where should rate limiting live?");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteTask").at(-1)?.args).toEqual(["task-1", true, true]);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").at(-1)?.args).toEqual(["session-1", true, true]);
   expect(app.shows("label:Add rate limiting")).toBe(false);
 });
 
-test("cancels workspace chat deletion and then deletes the chat while keeping its task", async () => {
+test("keepDraft rebases savedContent onto disk version in both SessionEditor and RepositoryView", async () => {
   const state = createFixtureState();
-  const mocks = buildNativeMocks(state);
-  const deleteChat = mocks["ThreadHost.deleteWorkspaceChat"];
-  mocks["ThreadHost.deleteWorkspaceChat"] = async (...args: Parameters<typeof deleteChat>) => {
-    const result = await deleteChat(...args);
-    return args[3] ? result : [{ artifactId: "art-chat-notes", title: "Exploration notes" }];
-  };
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": mocks },
-  });
-
-  await app.press("label:Workspace Chats");
-  await app.press("label:Architecture exploration");
-  await app.press("label:Chat actions");
-  await app.press("label:Delete Chat…");
-  await app.waitFor("Exploration notes");
-  await app.press("label:Cancel cleanup");
-  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").map((c) => c.args)).toEqual([
-    ["conv-chat-1", false, false],
-  ]);
-  await app.waitFor("Where should rate limiting live?");
-  await app.press("label:Chat actions");
-  await app.press("label:Delete Chat…");
-  await app.waitFor("Exploration notes");
-  await app.press("label:Delete Permanently");
-  await app.waitFor("label:Task status");
-  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").at(-1)?.args).toEqual(["conv-chat-1", true, false]);
-  expect(app.shows("label:Architecture exploration")).toBe(false);
-  await app.press("label:Tasks");
-  expect(app.shows("label:Add rate limiting")).toBe(true);
-});
-
-test("can delete a workspace chat while keeping its artifacts if preview fails without a message", async () => {
-  const state = createFixtureState();
-  const mocks = buildNativeMocks(state);
-  const deleteChat = mocks["ThreadHost.deleteWorkspaceChat"];
-  mocks["ThreadHost.deleteWorkspaceChat"] = async (...args: Parameters<typeof deleteChat>) => {
-    if (!args[3]) throw new Error("");
-    return deleteChat(...args);
-  };
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": mocks },
-  });
-
-  await app.press("label:Workspace Chats");
-  await app.press("label:Architecture exploration");
-  await app.press("label:Chat actions");
-  await app.press("label:Delete Chat…");
-  await app.waitFor("Couldn’t check for generated artifacts. Deleting this chat will keep them.");
-  expect(app.shows("label:Delete generated artifacts")).toBe(false);
-  await app.press("label:Delete Permanently");
-  await app.waitFor("label:Task status");
-  expect(state.calls.filter((c) => c.name === "ThreadHost.deleteWorkspaceChat").at(-1)?.args).toEqual(["conv-chat-1", true, false]);
-  expect(app.shows("label:Architecture exploration")).toBe(false);
-});
-
-test("keepDraft rebases savedContent onto disk version in both TaskEditor and RepositoryView", async () => {
-  const state = createFixtureState();
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: "A",
     sha: "sha-A",
     readOnly: false,
@@ -2627,7 +2486,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
 
-  // 1. TaskEditor scope: saved "A" -> type "C" ("CA") -> disk becomes "CA" (sha-CA) -> Keep draft rebases savedContent to "CA" -> no longer Modified!
+  // 1. SessionEditor scope: saved "A" -> type "C" ("CA") -> disk becomes "CA" (sha-CA) -> Keep draft rebases savedContent to "CA" -> no longer Modified!
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
   await app.waitFor("label:Folder src");
@@ -2639,7 +2498,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.type("label:Code editor: limiter.rs", "C");
   await app.waitFor("Modified");
 
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: "CA",
     sha: "sha-CA",
     readOnly: false,
@@ -2661,7 +2520,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   // Also verify saving a kept draft when disk diverges ("B") uses the rebased disk SHA ("sha-B").
   await app.type("label:Code editor: limiter.rs", "X");
   await app.waitFor("Modified");
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: "B",
     sha: "sha-B",
     readOnly: false,
@@ -2680,7 +2539,7 @@ test("keepDraft rebases savedContent onto disk version in both TaskEditor and Re
   await app.press("label:Save file");
   await app.waitFor("Writable");
   expect(
-    state.calls.some((c) => c.name === "ContentHost.saveFile" && c.args[0] === "task_repo" && c.args[4] === "sha-B"),
+    state.calls.some((c) => c.name === "ContentHost.saveFile" && c.args[0] === "session_repo" && c.args[4] === "sha-B"),
   ).toBe(true);
 
   // 2. RepositoryView scope: return to main layout to access sidebar, then repeat for workspace_root repo file.
@@ -2728,7 +2587,8 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
       profileId: "prof-1",
       name: "payments-platform",
       repoCount: 0,
-      activeTaskCount: 0,
+      activeSessionCount: 0,
+      openTaskCount: 1,
       attentionCount: 0,
       runningThreadCount: 0,
       createdAtMs: Date.now(),
@@ -2738,8 +2598,8 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
     repoIndexMd: "",
     repoIndexUpdatedAtMs: 0,
     repos: [],
-    tasks: [],
-    workspaceChats: [],
+    sessions: [],
+
   };
   state.workspaces.push(ws2);
 
@@ -2779,86 +2639,21 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
   // Switch to ws-2 while ws-1 refresh is still in flight.
   await app.press("label:Workspace");
   await app.press("label:payments-platform");
-  await app.waitFor("Start exploring payments-platform or create a task.");
+  await app.waitFor("No sessions yet.");
 
   // Now complete the stale ws-1 response -> active workspace must stay payments-platform!
   releaseStaleWs1?.();
   await app.wait(30);
-  expect(app.shows("Start exploring payments-platform or create a task.")).toBe(true);
-});
-
-test("saves edits before Start and reuses the command on retry", async () => {
-  const state = createFixtureState();
-  let failStartOnce = true;
-  const mocks = buildNativeMocks(state);
-  const startTask = mocks["ThreadHost.startTask"];
-  mocks["ThreadHost.startTask"] = async (...args: unknown[]) => {
-    if (failStartOnce) {
-      failStartOnce = false;
-      state.calls.push({ name: "ThreadHost.startTask", args });
-      throw new Error("transient host timeout");
-    }
-    return startTask(...args);
-  };
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": mocks },
-  });
-
-  await app.waitFor("Add rate limiting");
-  expect(app.layout("label:Active repo write lock: api")).toBeNull();
-  expect(app.layout("label:Task brief")).toBeNull();
-  expect(app.shows("label:Diff: api")).toBe(true);
-  expect(app.shows("label:Diff: web")).toBe(false);
-  expect(app.shows("label:Show untouched repositories")).toBe(false);
-  await app.press("label:New Task");
-  await app.waitFor("label:Task Name");
-  await app.type("label:Task Name", "Idempotent Task");
-  await app.type("label:Task Description", "**Implement feature safely**");
-  await app.press("label:New Task >> label:Create Task");
-  await app.waitFor("label:Task brief >> text:Implement feature safely");
-  expect(app.shows("No modified repositories.")).toBe(true);
-  expect(app.shows("label:Diff: api")).toBe(false);
-  expect(app.shows("label:Diff: web")).toBe(false);
-  expect(app.spanStyle("label:Task brief >> text:Implement feature safely").fontWeight).toBeGreaterThan(400);
-  const brief = app.layout("label:Task brief")!;
-  const composer = app.layout("id:conversation-composer")!;
-  expect(brief.x).toBe(composer.x);
-  expect(brief.width).toBe(composer.width);
-  await app.waitFor("label:Start task");
-  expect(state.tasks["task-2"].summary.userState).toBe("todo");
-  expect(state.calls.some((call) => call.name === "ThreadHost.startTask" || call.name === "ThreadHost.enqueueWork")).toBe(false);
-
-  await app.press("label:Edit task description");
-  await app.type("label:Task description editor", " and verify behavior");
-  await app.press("label:Save task description");
-  expect(state.tasks["task-2"].description).toBe("**Implement feature safely** and verify behavior");
-
-  await app.press("label:Start task");
-  await app.waitFor("Error: transient host timeout");
-  await app.press("label:Start task");
-  await app.waitFor("label:Conversation messages >> text:Implement feature safely and verify behavior");
-  expect(app.layout("label:Task brief")).toBeNull();
-
-  const createCalls = state.calls.filter((c) => c.name === "WorkspaceHost.createTask");
-  const startCalls = state.calls.filter((c) => c.name === "ThreadHost.startTask");
-  expect(createCalls.length).toBe(1);
-  expect(startCalls.length).toBe(2);
-  expect(startCalls[0].args[0]).toBe(startCalls[1].args[0]);
-  expect(state.tasks["task-2"].summary.userState).toBe("in_progress");
-  expect(state.conversations["conv-task-2"].workRequests[0].prompt).toBe("**Implement feature safely** and verify behavior");
+  expect(app.shows("No sessions yet.")).toBe(true);
 });
 
 test("encodes question answers as JSON strings matching Codex adapter expectations", async () => {
   const state = createFixtureState();
-  state.conversations["conv-task-1"].pendingRequests = [
+  state.conversations["conv-session-1"].pendingRequests = [
     {
       runtimeRequestId: "rr-q1",
       attemptId: "att-1",
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       nativeRequestId: "native-q1",
       kind: "question",
       title: "Which database should we target?",
@@ -2886,18 +2681,18 @@ test("encodes question answers as JSON strings matching Codex adapter expectatio
   expect(ansCall?.args[5]).toBe(JSON.stringify("Postgres"));
 });
 
-test("discards stale TaskDiff responses when switching diff modes out of order", async () => {
+test("discards stale SessionDiff responses when switching diff modes out of order", async () => {
   const state = createFixtureState();
   let stallNextAgainstBase = false;
   const releaseAgainstBase: Array<() => void> = [];
   const mocks = buildNativeMocks(state);
-  const origDiff = mocks["WorkspaceHost.getTaskDiff"];
-  mocks["WorkspaceHost.getTaskDiff"] = async (wsId: string, taskId: string, mode: string, attemptId: string) => {
+  const origDiff = mocks["WorkspaceHost.getSessionDiff"];
+  mocks["WorkspaceHost.getSessionDiff"] = async (wsId: string, sessionId: string, mode: string, attemptId: string) => {
     if (mode === "against_base" && stallNextAgainstBase) {
       stallNextAgainstBase = false;
       await new Promise<void>((resolve) => { releaseAgainstBase.push(resolve); });
     }
-    return origDiff(wsId, taskId, mode, attemptId);
+    return origDiff(wsId, sessionId, mode, attemptId);
   };
 
   const app = await open("./App.tsx", {
@@ -2924,13 +2719,13 @@ test("discards stale TaskDiff responses when switching diff modes out of order",
   await app.waitUntil(() => releaseAgainstBase.length > 0);
 
   await app.press("label:Uncommitted");
-  await app.waitFor("No uncommitted changes in this task.");
+  await app.waitFor("No uncommitted changes in this session.");
 
   // Now resolve the earlier slow Against base response -> Uncommitted view must NOT be overwritten!
   for (const release of releaseAgainstBase) release();
   await evDone;
   await app.wait(30);
-  expect(app.shows("No uncommitted changes in this task.")).toBe(true);
+  expect(app.shows("No uncommitted changes in this session.")).toBe(true);
   expect(app.shows("label:Diff file limiter.rs")).toBe(false);
 });
 
@@ -3023,13 +2818,13 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
 
 test("keeps Markdown preview scoped to the active task editor tab", async () => {
   const state = createFixtureState();
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
   const body = Array.from({ length: 35 }, (_, index) => `Paragraph ${index + 1} of the guide.`).join("\n\n");
-  state.files["task_repo:task-1:repo-api:GUIDE.MD"] = {
+  state.files["session_repo:session-1:repo-api:GUIDE.MD"] = {
     content: `# Getting started\n\n${body}\n\n\`\`\`md\n# Example only\n\`\`\`\n\nSettings\n--------\n\n### Advanced *setup*\n\n${body}`,
     sha: "sha-guide",
   };
-  state.files["task_repo:task-1:repo-api:NOTES.markdown"] = { content: "Project notes without headings.\n", sha: "sha-notes" };
+  state.files["session_repo:session-1:repo-api:NOTES.markdown"] = { content: "Project notes without headings.\n", sha: "sha-notes" };
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
@@ -3077,7 +2872,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
   await app.waitFor("label:Markdown preview");
   await app.waitFor("Getting started");
   await app.press(advanced);
-  state.files["task_repo:task-1:repo-api:GUIDE.MD"] = {
+  state.files["session_repo:session-1:repo-api:GUIDE.MD"] = {
     content: `# Updated guide\n\n${body}\n\n${body}\n\n${body}`,
     sha: "sha-updated-guide",
   };
@@ -3133,9 +2928,8 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     mimeType: "text/markdown",
     latestRev: 1,
     archived: false,
-    createdByConversationId: "conv-task-1",
+    createdByConversationId: "conv-session-1",
   };
-  state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
   const revisions: ArtifactRevisionDto[] = [
     { rev: 1, summary: "Initial plan", createdAtMs: Date.now(), authorKind: "user" },
   ];
@@ -3200,7 +2994,6 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   };
   const firstBody = "First passage about release timing";
   const secondBody = "Second passage about canary results";
-  state.tasks["task-1"].artifacts = [{ ...first, relation: "consumed" }];
   const mocks = {
     ...buildNativeMocks(state),
     "ContentHost.listArtifacts": async () => [first, second],
@@ -3211,15 +3004,15 @@ test("keeps an artifact selection scoped to its revision and retries the first c
         : { artifact: second, rev, content: secondBody, assetPaths: [] },
   };
 
-  const enqueue = mocks["ThreadHost.enqueueWork"];
+  const createSession = mocks["WorkspaceHost.createSession"];
   let fail = true;
-  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+  mocks["WorkspaceHost.createSession"] = async (...args: unknown[]) => {
     if (fail) {
       fail = false;
-      state.calls.push({ name: "ThreadHost.enqueueWork", args });
+      state.calls.push({ name: "WorkspaceHost.createSession", args });
       throw new Error("Retry this artifact prompt");
     }
-    return enqueue(...args);
+    return createSession(...args);
   };
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
@@ -3240,32 +3033,29 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   await app.waitFor(secondBody);
   expect(app.shows("Attach selection")).toBe(false);
 
-  await app.press("label:Workspace Chats");
+  await app.press("label:Sessions");
   await app.press("label:Architecture exploration");
   await app.press("label:Workspace Artifacts");
   await app.press("label:Second artifact");
   await app.waitFor(secondBody);
-  expect(app.shows("label:Artifact task thread")).toBe(false);
-  expect(app.shows("label:Back to task")).toBe(false);
+  expect(app.shows("label:Artifact session thread")).toBe(false);
+  expect(app.shows("label:Back to session")).toBe(false);
   await selectSource(secondBody);
-  await app.waitFor("New chat with selection");
-  await app.press("New chat with selection");
+  await app.waitFor("New session with selection");
+  await app.press("New session with selection");
   await app.type("label:First message", "Explain the results");
-  await app.press("Start chat");
+  await app.press("Start session");
 
   await app.waitFor("Error: Retry this artifact prompt");
-  await app.waitFor("label:Remove artifact selection");
-  expect(app.value("label:Message")).toBe("Explain the results");
-  await app.press("label:Send message");
+  expect(app.value("label:First message")).toBe("Explain the results");
+  await app.press("Start session");
   await app.waitFor("label:Open artifact selection, revision 1");
   expect(app.shows("label:Remove artifact selection")).toBe(false);
 
-  const created = state.calls.filter((call) => call.name === "ThreadHost.createConversation");
-  const attempts = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork");
-  expect(created.length).toBe(1);
+  const attempts = state.calls.filter((call) => call.name === "WorkspaceHost.createSession");
   expect(attempts.length).toBe(2);
   expect(attempts[1].args).toEqual(attempts[0].args);
-  expect(parseArtifactAnchors(String(attempts[1].args[10]))).toEqual([{
+  expect(parseArtifactAnchors(String(attempts[1].args[8]))).toEqual([{
     kind: "artifact", artifact_id: second.artifactId, rev: 1,
     selection: { kind: "markdown", start: 0, end: secondBody.length, quote: secondBody },
   }]);
@@ -3274,106 +3064,16 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   expect(app.shows(secondBody)).toBe(true);
 });
 
-test("shows artifacts and created tasks for the selected chat in the inspector", async () => {
-  const state = createFixtureState();
-  const chat = state.conversations["conv-chat-1"];
-  state.workspaces[0].tasks.push({
-    ...state.workspaces[0].tasks[0],
-    taskId: "task-other-chat",
-    title: "Other chat task",
-    sourceChatId: "conv-other-chat",
-    updatedAtMs: 1,
-  });
-  const other: ArtifactSummaryDto = {
-    artifactId: "art-unrelated", title: "Unrelated artifact", mimeType: "text/html",
-    latestRev: 1, createdByConversationId: "conv-task-1", archived: false,
-  };
-  const artifact: ArtifactSummaryDto = {
-    artifactId: "art-chat-notes", title: "Exploration notes", mimeType: "text/markdown",
-    latestRev: 1, createdByConversationId: chat.summary.conversationId, archived: false,
-  };
-  const published = {
-    artifactId: artifact.artifactId, rev: 1, title: artifact.title, mimeType: artifact.mimeType,
-    summary: "Initial research", createdAtMs: chat.items[0].createdAtMs + 1,
-  };
-  chat.artifactPublications = [published];
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: { "devcroft-next/native": {
-      ...buildNativeMocks(state),
-      "ContentHost.listArtifacts": async () => [{ ...artifact }, other],
-      "ContentHost.listArtifactRevisions": async () => [],
-      "ContentHost.getArtifact": async (_ws: string, _id: string, rev: number): Promise<ArtifactBodyDto> => ({
-        artifact: { ...artifact }, rev, content: rev === 1 ? "# Original notes" : "# Updated notes", assetPaths: [],
-      }),
-    } },
-  });
-  await app.press("label:Workspace Chats");
-  await app.press("label:Architecture exploration");
-  await app.waitFor("label:Workspace Chat inspector");
-  expect(app.shows("Where should rate limiting live?")).toBe(true);
-  await app.waitFor("label:Exploration notes");
-  await app.waitFor("label:Open artifact: Exploration notes, revision 1");
-  await app.waitFor("label:Open created task: Add rate limiting");
-  expect(app.shows("label:Unrelated artifact")).toBe(false);
-  expect(app.shows("label:Open created task: Other chat task")).toBe(false);
-  const sidebar = app.layout("label:Workspace Chat inspector")!;
-  const statusBar = app.layout("label:Workspace chat status bar")!;
-  const composer = app.layout("label:Message")!;
-  expect(sidebar.x >= composer.x + composer.width - 1).toBe(true);
-  expect(statusBar.x + statusBar.width).toBe(sidebar.x + sidebar.width);
-  expect(sidebar.y).toBeGreaterThanOrEqual(statusBar.y + statusBar.height);
-  expect(app.layout("label:Artifacts")!.y - sidebar.y).toBeLessThan(32);
-  await app.press("label:Created Tasks");
-  expect(app.shows("label:Open created task: Add rate limiting")).toBe(false);
-  expect(app.shows("label:Exploration notes")).toBe(true);
-  await app.press("label:Created Tasks");
-  await app.waitFor("label:Open created task: Add rate limiting");
-  await app.press("label:Toggle chat inspector");
-  expect(app.shows("label:Workspace Chat inspector")).toBe(false);
-  await app.press("label:Toggle chat inspector");
-  await app.waitFor("label:Workspace Chat inspector");
-
-  await app.setViewport(1020, 640);
-  await app.waitFor("label:Close chat inspector");
-  const overlay = app.layout("label:Workspace Chat inspector")!;
-  const narrowStatusBar = app.layout("label:Workspace chat status bar")!;
-  expect(narrowStatusBar.x + narrowStatusBar.width).toBe(overlay.x + overlay.width);
-  expect(overlay.y).toBeGreaterThanOrEqual(narrowStatusBar.y + narrowStatusBar.height);
-  await app.press("label:Close chat inspector");
-  expect(app.shows("label:Workspace Chat inspector")).toBe(false);
-  await app.setViewport(1440, 900);
-  await app.press("label:Toggle chat inspector");
-
-  artifact.latestRev = 2;
-  chat.artifactPublications.push({ ...published, rev: 2, summary: "Follow-up research", createdAtMs: published.createdAtMs + 1 });
-  await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
-  await app.waitFor("label:Open artifact: Exploration notes, revision 2");
-  await app.waitFor("v2");
-  await app.type("label:Message", "Keep this draft");
-  await app.press("label:Open artifact: Exploration notes, revision 1");
-  await app.waitFor("Original notes");
-  await app.waitFor("label:Artifact Workspace Chat >> label:Workspace chat status bar");
-  await app.press("label:Back to chat");
-  await app.waitFor("label:Workspace Chat inspector");
-  expect(app.value("label:Message")).toBe("Keep this draft");
-  await app.press("label:Exploration notes");
-  await app.waitFor("Updated notes");
-});
-
 test("keeps the selected task thread and its draft beside an artifact", async () => {
   const state = createFixtureState();
-  const main = state.conversations["conv-task-1"];
+  const main = state.conversations["conv-session-1"];
   const child: ConversationSnapshotDto = {
     ...main,
     summary: {
       ...main.summary,
       conversationId: "conv-artifact-child",
       parentConversationId: main.summary.conversationId,
-      kind: "task_child",
+      kind: "session_child",
       title: "Canary follow-up",
       activeAttemptStatus: "completed",
       pendingRequestCount: 0,
@@ -3387,14 +3087,13 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
     artifactPublications: [],
     delegations: [],
   };
-  state.tasks["task-1"].childConversations = [child.summary];
+  state.sessions["session-1"].childConversations = [child.summary];
   state.conversations[child.summary.conversationId] = child;
   const artifact: ArtifactSummaryDto = {
     artifactId: `art-${"a".repeat(32)}`, title: "Canary notes", mimeType: "text/markdown", latestRev: 1, archived: false,
     createdByConversationId: child.summary.conversationId,
   };
   const content = "Canary passed in both regions.";
-  state.tasks["task-1"].artifacts = [{ ...artifact, relation: "produced" }];
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
@@ -3411,20 +3110,20 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.type("label:Message", "Compare both regions");
   await app.press("label:Canary notes");
   await app.waitFor(content);
-  await app.waitFor("label:Artifact task thread");
+  await app.waitFor("label:Artifact session thread");
   const preview = app.layout("label:Artifact viewer")!;
-  const thread = app.layout("label:Artifact task thread")!;
+  const thread = app.layout("label:Artifact session thread")!;
   expect(thread.x >= preview.x + preview.width - 1).toBe(true);
   expect(thread.y).toBe(preview.y);
   expect(app.shows("Inspect the canary logs.")).toBe(true);
   expect(app.value("label:Message")).toBe("Compare both regions");
   await app.type("label:Message", " before release");
 
-  await app.press("label:Choose task thread");
+  await app.press("label:Choose session thread");
   await app.chooseMenuItem("Main");
   await app.waitFor("Implement per-account rate limiting in api.");
   expect(app.value("label:Message")).toBe("");
-  await app.press("label:Choose task thread");
+  await app.press("label:Choose session thread");
   await app.chooseMenuItem("Canary follow-up");
   await app.waitFor("Inspect the canary logs.");
   expect(app.value("label:Message")).toBe("Compare both regions before release");
@@ -3436,27 +3135,27 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.waitFor("label:Remove artifact selection");
   expect(app.shows("label:Artifact source")).toBe(true);
 
-  await app.press("label:Back to task");
+  await app.press("label:Back to session");
   await app.waitFor("label:Pinned child thread header");
   expect(app.shows("Inspect the canary logs.")).toBe(true);
-  expect(app.shows("label:Artifact task thread")).toBe(false);
+  expect(app.shows("label:Artifact session thread")).toBe(false);
   expect(app.shows("label:Remove artifact selection")).toBe(true);
   expect(app.value("label:Message")).toBe("Compare both regions before release");
 });
 
 test("follows each artifact's producing chat or task thread across viewer switches", async () => {
   const state = createFixtureState();
-  const task = state.tasks["task-1"];
+  const task = state.sessions["session-1"];
   const main = state.conversations[task.mainConversationId];
   const chat = state.conversations["conv-chat-1"];
-  const otherTask = { ...task.summary, taskId: "task-2", title: "Prepare canary rollout" };
-  const otherMain = { ...main.summary, taskId: otherTask.taskId, conversationId: "conv-task-2" };
+  const otherTask = { ...task.summary, sessionId: "session-2", title: "Prepare canary rollout" };
+  const otherMain = { ...main.summary, sessionId: otherTask.sessionId, conversationId: "conv-session-2" };
   const child = {
-    ...main.summary, taskId: otherTask.taskId, conversationId: "conv-canary",
-    parentConversationId: otherMain.conversationId, kind: "task_child", title: "Canary checks",
+    ...main.summary, sessionId: otherTask.sessionId, conversationId: "conv-canary",
+    parentConversationId: otherMain.conversationId, kind: "session_child", title: "Canary checks",
   };
-  state.workspaces[0].tasks.push(otherTask);
-  state.tasks[otherTask.taskId] = {
+  state.workspaces[0].sessions.push(otherTask);
+  state.sessions[otherTask.sessionId] = {
     ...task, summary: otherTask, mainConversationId: otherMain.conversationId, childConversations: [child],
   };
   state.conversations[otherMain.conversationId] = { ...main, summary: otherMain };
@@ -3495,12 +3194,12 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("Check the canary across regions.");
   expect(app.shows("Prepare canary rollout")).toBe(true);
   await app.press("label:Exploration notes");
-  await app.waitFor("label:Open originating thread: Architecture exploration");
+  await app.waitFor("label:Open originating thread: Main");
   await app.waitFor("Where should rate limiting live?");
   await app.type("label:Message", "Chat draft");
   await app.host.send("devcroft:event", { seq: 21, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
-  await app.waitFor("label:Open originating thread: Architecture exploration");
-  expect(app.shows("label:Artifact task thread")).toBe(false);
+  await app.waitFor("label:Open originating thread: Main");
+  expect(app.shows("label:Artifact session thread")).toBe(true);
   expect(app.value("label:Message")).toBe("Chat draft");
 
   await app.press("label:Canary report");
@@ -3517,7 +3216,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
   expect(app.value("label:Message")).toBe("Main draft");
   await app.press("label:Exploration notes");
   await app.waitFor("Where should rate limiting live?");
-  await app.press("label:Back to chat");
+  await app.press("label:Back to session");
   expect(app.value("label:Message")).toBe("Chat draft");
 });
 
@@ -3560,13 +3259,9 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Chats");
-  await app.press("label:New Chat");
-  await app.waitFor("label:Start Chat");
-  await app.press("label:Start Chat");
-  await app.waitFor("label:Workspace Chat");
-  const created = state.calls.find((call) => call.name === "ThreadHost.createConversation");
-  expect(created?.args[8]).toBe("");
+  await app.press("label:New Session");
+  await app.waitFor("label:Message");
+  expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
 
   await app.press("label:Model");
   await app.press("label:Choose provider");
@@ -3578,8 +3273,8 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.keyboard.press("escape");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
-  const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
-  expect(queued?.args[4]).toBe("pi-antigravity-1");
+  const queued = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
+  expect(queued?.args[3]).toBe("pi-antigravity-1");
   expect(queued?.args[5]).toBe("gemini-4-carbon");
   expect(queued?.args[6]).toBe("low");
   await app.waitFor("Antigravity Personal");
@@ -3589,7 +3284,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.keyboard.press("escape");
   await app.type("label:Message", "Continue using Orchestrator");
   await app.press("label:Send message");
-  const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")[1];
+  const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")[0];
   expect(switched?.args[4]).toBe("pi-antigravity-1");
   expect(switched?.args[5]).toBe("gemini-pro-orchestrator-neon");
   expect(switched?.args[6]).toBe("");
@@ -3633,12 +3328,9 @@ test("new workspace chat can send a selected live Claude model", async () => {
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Chats");
-  await app.press("label:New Chat");
-  await app.waitFor("label:Chat Title");
-  await app.type("label:Chat Title", "Claude Investigation");
-  await app.press("label:Start Chat");
-  await app.waitFor("label:Claude Investigation");
+  await app.press("label:New Session");
+  await app.waitFor("label:Message");
+  expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
 
   await app.press("label:Model");
   await app.press("label:Choose provider");
@@ -3650,8 +3342,8 @@ test("new workspace chat can send a selected live Claude model", async () => {
   await app.keyboard.press("escape");
   await app.type("label:Message", "Explore with Claude");
   await app.press("label:Send message");
-  const queued = state.calls.find((call) => call.name === "ThreadHost.enqueueWork");
-  expect(queued?.args[4]).toBe("pi-claude-1");
+  const queued = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
+  expect(queued?.args[3]).toBe("pi-claude-1");
   expect(queued?.args[5]).toBe("sonnet");
   expect(queued?.args[6]).toBe("high");
 });
@@ -3791,74 +3483,6 @@ test("Settings shows Antigravity sign-in without per-tool permission controls", 
   expect(app.shows("label:Apply permissions")).toBe(false);
 });
 
-test("starts a task with the model and single-supported effort discovered on its thread", async () => {
-  const state = createFixtureState();
-  state.profiles[0].providerInstances[0].defaultModel = "";
-  state.profiles[0].providerInstances[0].defaultEffort = "";
-  state.workspaces[0].routingRulesJson = JSON.stringify({
-    defaultProviderInstanceId: "pi-codex-1",
-    defaultModel: "",
-    defaultEffort: "",
-  });
-
-  let callCount = 0;
-  const mocks = buildNativeMocks(state);
-  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
-    state.calls.push({ name: "HostBridge.listProviderModels", args });
-    callCount += 1;
-    if (callCount === 1) {
-      return {
-        provider: "codex",
-        live: false,
-        note: "",
-        models: [],
-      };
-    }
-    // Subsequent refresh discovers a default model whose ONLY supported effort is `high`.
-    return {
-      provider: "codex",
-      live: true,
-      note: "",
-      models: [
-        {
-          slug: "gpt-6.2-high-only",
-          displayName: "GPT-6.2-High-Only",
-          description: "High-only reasoning model.",
-          isDefault: true,
-          defaultEffort: "high",
-          supportedEfforts: [{ value: "high", description: "High reasoning only" }],
-        },
-      ],
-    };
-  };
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": mocks },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.press("label:New Task");
-  await app.waitFor("label:Task Name");
-  await app.type("label:Task Name", "Delayed discovery task");
-  await app.press("label:New Task >> label:Create Task");
-  await app.waitFor("label:Start task");
-
-  await app.press("label:Model");
-  await app.waitFor("label:Refresh Codex Work models");
-  await app.press("label:Refresh Codex Work models");
-  await app.waitFor("GPT-6.2-High-Only");
-  await app.waitFor("label:Reasoning effort: High");
-  await app.press("label:Start task");
-
-  const startCall = state.calls.find((c) => c.name === "ThreadHost.startTask");
-  expect(startCall).toBeDefined();
-  expect(startCall?.args[4]).toBe("gpt-6.2-high-only");
-  expect(startCall?.args[5]).toBe("high");
-});
-
 test("ignores stale out-of-order model discovery response after forced refresh", async () => {
   resetModelCatalogCache();
   const resolvers: Array<(value: ProviderModelsResultDto) => void> = [];
@@ -3924,18 +3548,18 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   const now = Date.now();
 
   // Add a second task to verify flat sidebar badge priority (blocker > approval > running, never nested child rows).
-  state.workspaces[0].tasks[0].blockerCount = 1;
-  state.workspaces[0].tasks[0].pendingApprovalCount = 1;
-  state.workspaces[0].tasks[0].runningThreadCount = 2;
+  state.workspaces[0].sessions[0].blockerCount = 1;
+  state.workspaces[0].sessions[0].pendingApprovalCount = 1;
+  state.workspaces[0].sessions[0].runningThreadCount = 2;
 
   const childApiSummary = {
     conversationId: "conv-child-api",
     workspaceId: "ws-1",
     profileId: "",
-    taskId: "task-1",
-    parentConversationId: "conv-task-1",
+    sessionId: "session-1",
+    parentConversationId: "conv-session-1",
     pullRequestId: "",
-    kind: "task_child",
+    kind: "session_child",
     title: "api limiter",
     providerInstanceId: "pi-codex-1",
     pinnedRefsJson: "{}",
@@ -3951,17 +3575,17 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     conversationId: "conv-review-1",
     workspaceId: "ws-1",
     profileId: "",
-    taskId: "task-1",
-    parentConversationId: "conv-task-1",
+    sessionId: "session-1",
+    parentConversationId: "conv-session-1",
     pullRequestId: "",
-    kind: "task_review",
+    kind: "session_review",
     title: "Security Review",
     providerInstanceId: "pi-scripted-1",
     // Pinned to a1b2c3d while canonical api repo has advanced to cccc3333 -> must show Reviewed @ ... · Latest @ ...
     pinnedRefsJson: JSON.stringify({
       "repo-api": {
         repo_name: "api",
-        canonical_rel_path: "tasks/task-1/repos/api",
+        canonical_rel_path: "sessions/session-1/repos/api",
         base_oid: "aaaa1111",
         pinned_oid: "a1b2c3d4e5f6",
         modified: true,
@@ -3980,14 +3604,14 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     updatedAtMs: now - 500,
   };
 
-  state.tasks["task-1"].childConversations = [childApiSummary];
-  state.tasks["task-1"].reviewConversations = [reviewSummary];
+  state.sessions["session-1"].childConversations = [childApiSummary];
+  state.sessions["session-1"].reviewConversations = [reviewSummary];
 
-  // Add inline coordination cards on task_main
-  state.conversations["conv-task-1"].items.push(
+  // Add inline coordination cards on session_main
+  state.conversations["conv-session-1"].items.push(
     {
       itemId: "item-card-delegated",
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       itemSeq: 3,
       role: "system",
       kind: "delegation_created",
@@ -4008,7 +3632,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     },
     {
       itemId: "item-card-blocker",
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       itemSeq: 4,
       role: "system",
       kind: "child_blocker",
@@ -4026,7 +3650,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     },
     {
       itemId: "item-card-completed",
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       itemSeq: 5,
       role: "system",
       kind: "child_completed",
@@ -4047,7 +3671,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     },
     {
       itemId: "item-card-review",
-      conversationId: "conv-task-1",
+      conversationId: "conv-session-1",
       itemSeq: 6,
       role: "system",
       kind: "review_completed",
@@ -4126,8 +3750,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         requestId: "req-child-1",
         attemptNo: 1,
         status: "running",
-        cwd: "/tmp/ws/tasks/task-1/repos/api",
-        tempDir: "/tmp/scratch-child",
+        cwd: "/tmp/ws/sessions/session-1/repos/api",
         lockedRepos: ["api"],
         processPid: 2345,
         processStartMs: now - 3000,
@@ -4170,8 +3793,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         requestId: "req-rev-1",
         attemptNo: 1,
         status: "completed",
-        cwd: "/tmp/ws/tasks/task-1/reviews/conv-review-1/repos",
-        tempDir: "/tmp/scratch-rev",
+        cwd: "/tmp/ws/sessions/session-1/reviews/conv-review-1/repos",
         lockedRepos: [],
         processPid: 0,
         processStartMs: 0,
@@ -4208,7 +3830,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
   expect(app.shows("1 queued")).toBe(true);
 
-  // 3. Inline coordination cards render in task_main with expected actions.
+  // 3. Inline coordination cards render in session_main with expected actions.
   expect(app.shows("label:Delegated child card: api limiter")).toBe(true);
   expect(app.shows("label:Child blocker card: api limiter")).toBe(true);
   expect(app.shows("label:Child completion card: api limiter")).toBe(true);
@@ -4216,15 +3838,15 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("+142")).toBe(true);
   expect(app.shows("-18")).toBe(true);
 
-  // 4. Right Inspector shows Modified Repositories (with Review + IDE actions) and Threads & Reviews.
-  expect(app.shows("label:Modified Repositories")).toBe(true);
+  // 4. Right Inspector shows Repositories (with Review + IDE actions) and Threads & Reviews.
+  expect(app.shows("label:Repositories")).toBe(true);
   expect(app.shows("label:Threads & Reviews")).toBe(true);
   expect(app.shows("label:Review: api")).toBe(true);
   expect(app.shows("label:Open in external IDE: api")).toBe(true);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
 
-  // 5. Clicking Jump to child thread opens pinned task_child header with Write lock + Queued pills.
+  // 5. Clicking Jump to child thread opens pinned session_child header with Write lock + Queued pills.
   await app.press("label:Jump to child thread: api limiter");
   await app.waitFor("label:Pinned child thread header");
   expect(app.shows("Write lock: api")).toBe(true);
@@ -4234,19 +3856,19 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   state.eventHandler?.({
     seq: 42,
     scope: "workspace:ws-1",
-    kind: "task_repo_locks_changed",
-    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    kind: "session_repo_locks_changed",
+    payloadJson: JSON.stringify({ session_id: "session-1" }),
     resnapshotRequired: false,
   });
   await app.waitFor("label:Pinned child thread header");
 
-  // 6. Clicking Review in Inspector opens pinned task_review header showing Reviewed @ ... · Latest @ ...
+  // 6. Clicking Review in Inspector opens pinned session_review header showing Reviewed @ ... · Latest @ ...
   await app.press("label:Inspector review: Security Review");
   await app.waitFor("label:Pinned review thread header");
   await app.waitFor("Independent Review (no impl history)");
   await app.waitFor("api · Reviewed @ a1b2c3d · Latest @ cccc333");
 
-  // 7. Clicking "Address findings in Main" switches back to task_main and prefills composer draft.
+  // 7. Clicking "Address findings in Main" switches back to session_main and prefills composer draft.
   await app.press("label:Address findings in Main");
   await app.waitFor("label:Child completion card: api limiter");
   await app.press("label:Send message");
@@ -4254,26 +3876,26 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     state.calls.some(
       (c) =>
         c.name === "ThreadHost.enqueueWork"
-        && c.args[3] === "conv-task-1"
+        && c.args[3] === "conv-session-1"
         && typeof c.args[8] === "string"
         && (c.args[8] as string).includes("Security Review")
         && (c.args[8] as string).includes("api @ a1b2c3d"),
     ),
   ).toBe(true);
 
-  // 8. Clicking child checkpoint diff (+142 -18) jumps directly to TaskDiff in checkpoint mode.
+  // 8. Clicking child checkpoint diff (+142 -18) jumps directly to SessionDiff in checkpoint mode.
   await app.press("label:View checkpoint diff: api limiter");
-  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Session diff");
   expect(
     state.calls.some(
-      (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-child-1",
+      (c) => c.name === "WorkspaceHost.getSessionDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-child-1",
     ),
   ).toBe(true);
 });
 
 test("main thread removes a granted child approval while keeping other pending requests", async () => {
   const state = createFixtureState();
-  const main = state.conversations["conv-task-1"];
+  const main = state.conversations["conv-session-1"];
   const approvals = [
     { id: "rr-child-tests", detail: "Run the API test suite" },
     { id: "rr-child-build", detail: "Run the API build" },
@@ -4347,7 +3969,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
       (c) =>
         c.name === "ThreadHost.delegateChild"
         && c.args[1] === "ws-1"
-        && c.args[2] === "task-1"
+        && c.args[2] === "session-1"
         && c.args[3] === "web retry banner"
         && c.args[4] === "Display retry-after countdown in web."
         && Array.isArray(c.args[9])
@@ -4364,7 +3986,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
   await app.waitFor("label:Pinned review thread header");
   expect(
     state.calls.some(
-      (c) => c.name === "ThreadHost.startReview" && c.args[1] === "ws-1" && c.args[2] === "task-1",
+      (c) => c.name === "ThreadHost.startReview" && c.args[1] === "ws-1" && c.args[2] === "session-1",
     ),
   ).toBe(true);
 });
@@ -4372,45 +3994,43 @@ test("Slice 2: launches new cross-provider child thread and independent review v
 test("Slice 2: preserves per-task Editor state isolation across task switches", async () => {
   const state = createFixtureState();
   const now = Date.now();
-  // Unlock repo-api on task-1 and add a second task (task-2) with its own independent files.
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"].readOnly = false;
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"].lockedByAttemptId = "";
+  // Unlock repo-api on session-1 and add a second task (session-2) with its own independent files.
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"].readOnly = false;
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"].lockedByAttemptId = "";
 
   const task2Summary = {
-    ...state.workspaces[0].tasks[0],
-    taskId: "task-2",
+    ...state.workspaces[0].sessions[0],
+    sessionId: "session-2",
     title: "Refactor auth middleware",
     runningThreadCount: 0,
     pendingApprovalCount: 0,
     updatedAtMs: now - 5000,
   };
-  state.workspaces[0].tasks.push(task2Summary);
-  state.tasks["task-2"] = {
+  state.workspaces[0].sessions.push(task2Summary);
+  state.sessions["session-2"] = {
     summary: task2Summary,
-    description: "",
-    taskRelPath: "tasks/task-2",
-    mainConversationId: "conv-task-2",
+    linkedTasks: [],
+    sessionRelPath: "sessions/session-2",
+    mainConversationId: "conv-session-2",
     childConversations: [],
     reviewConversations: [],
-    repos: state.tasks["task-1"].repos.map((r) => ({
+    repos: state.sessions["session-1"].repos.map((r) => ({
       ...r,
-      canonicalRelPath: r.canonicalRelPath.replace("task-1", "task-2"),
-      branchName: "devcroft-next/task-2",
+      canonicalRelPath: r.canonicalRelPath.replace("session-1", "session-2"),
+      branchName: "devcroft-next/session-2",
       writeLockAttemptId: "",
       modified: false,
       linesAdded: 0,
       linesDeleted: 0,
     })),
-    artifacts: [],
     pullRequests: [],
-    driftDisclosures: [],
   };
-  state.conversations["conv-task-2"] = {
+  state.conversations["conv-session-2"] = {
     summary: {
-      ...state.conversations["conv-task-1"].summary,
-      conversationId: "conv-task-2",
-      taskId: "task-2",
+      ...state.conversations["conv-session-1"].summary,
+      conversationId: "conv-session-2",
+      sessionId: "session-2",
       title: "Refactor auth middleware",
       activeAttemptStatus: "completed",
       pendingRequestCount: 0,
@@ -4424,7 +4044,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     artifactPublications: [],
     delegations: [],
   };
-  state.files["task_repo:task-2:repo-api:src/auth.rs"] = {
+  state.files["session_repo:session-2:repo-api:src/auth.rs"] = {
     content: "pub fn verify_token() -> bool { true }\n",
     sha: "sha-task2-auth-v1",
     readOnly: false,
@@ -4441,7 +4061,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   // Open limiter.rs in Task 1's editor.
   await app.waitFor("Add rate limiting");
   await app.press("label:Editor");
-  await app.waitFor("label:Task editor");
+  await app.waitFor("label:Session editor");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
@@ -4476,10 +4096,10 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     conversationId: "conv-child-stay",
     workspaceId: "ws-1",
     profileId: "",
-    taskId: "task-1",
-    parentConversationId: "conv-task-1",
+    sessionId: "session-1",
+    parentConversationId: "conv-session-1",
     pullRequestId: "",
-    kind: "task_child",
+    kind: "session_child",
     title: "stay on child",
     providerInstanceId: "pi-codex-1",
     pinnedRefsJson: "{}",
@@ -4491,7 +4111,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     createdAtMs: now - 2000,
     updatedAtMs: now - 1000,
   };
-  state.tasks["task-1"].childConversations = [childSummary];
+  state.sessions["session-1"].childConversations = [childSummary];
   state.conversations["conv-child-stay"] = {
     summary: childSummary,
     highWaterSeq: 1,
@@ -4556,7 +4176,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
   expect(app.shows("label:Pinned child thread header")).toBe(true);
   expect(app.shows("Child ready for follow-up.")).toBe(true);
 
-  // Sending a follow-up message now must target `conv-child-stay`, NOT `conv-task-1`.
+  // Sending a follow-up message now must target `conv-child-stay`, NOT `conv-session-1`.
   await app.type("label:Message", "Follow up on child only");
   await app.press("label:Send message");
   expect(
@@ -4581,16 +4201,16 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     conversationId: "conv-review-full",
     workspaceId: "ws-1",
     profileId: "",
-    taskId: "task-1",
-    parentConversationId: "conv-task-1",
+    sessionId: "session-1",
+    parentConversationId: "conv-session-1",
     pullRequestId: "",
-    kind: "task_review",
+    kind: "session_review",
     title: "Deep Audit",
     providerInstanceId: "pi-scripted-1",
     pinnedRefsJson: JSON.stringify({
       "repo-api": {
         repo_name: "api",
-        canonical_rel_path: "tasks/task-1/repos/api",
+        canonical_rel_path: "sessions/session-1/repos/api",
         base_oid: "aaaa1111",
         pinned_oid: "cccc3333",
         baseline_checkpoint_oid: "cccc3333",
@@ -4609,7 +4229,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     createdAtMs: now - 2000,
     updatedAtMs: now - 1000,
   };
-  state.tasks["task-1"].reviewConversations = [reviewSummary];
+  state.sessions["session-1"].reviewConversations = [reviewSummary];
   state.conversations["conv-review-full"] = {
     summary: reviewSummary,
     highWaterSeq: 2,
@@ -4634,8 +4254,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
         requestId: "req-rev-full-1",
         attemptNo: 1,
         status: "completed",
-        cwd: "/tmp/ws/tasks/task-1/reviews/conv-review-full/repos",
-        tempDir: "/tmp/scratch-rev",
+        cwd: "/tmp/ws/sessions/session-1/reviews/conv-review-full/repos",
         lockedRepos: [],
         processPid: 0,
         processStartMs: 0,
@@ -4653,9 +4272,9 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     artifactPublications: [],
     delegations: [],
   };
-  state.conversations["conv-task-1"].items.push({
+  state.conversations["conv-session-1"].items.push({
     itemId: "item-rev-card-truncated",
-    conversationId: "conv-task-1",
+    conversationId: "conv-session-1",
     itemSeq: 10,
     role: "system",
     kind: "review_completed",
@@ -4689,7 +4308,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
   await app.press("label:Send message");
 
   const headerEnqueue = state.calls.find(
-    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-task-1",
+    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-session-1",
   );
   expect(headerEnqueue).toBeDefined();
   const headerSentText = String(headerEnqueue?.args[8] ?? "");
@@ -4704,7 +4323,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
   await app.press("label:Send message");
 
   const enqueueCalls = state.calls.filter(
-    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-task-1",
+    (c) => c.name === "ThreadHost.enqueueWork" && c.args[3] === "conv-session-1",
   );
   expect(enqueueCalls.length).toBe(2);
   const cardSentText = String(enqueueCalls[1].args[8] ?? "");
@@ -4716,18 +4335,18 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   const state = createFixtureState();
   const now = Date.now();
   // Both repos already have canonical checkpoints prior to manual edits.
-  state.tasks["task-1"].repos[0].latestCheckpointOid = "cccc3333";
-  state.tasks["task-1"].repos[1].latestCheckpointOid = "bbbb2222";
-  state.tasks["task-1"].repos[1].modified = true;
+  state.sessions["session-1"].repos[0].latestCheckpointOid = "cccc3333";
+  state.sessions["session-1"].repos[1].latestCheckpointOid = "bbbb2222";
+  state.sessions["session-1"].repos[1].modified = true;
 
   const reviewSummary = {
     conversationId: "conv-review-manual-pins",
     workspaceId: "ws-1",
     profileId: "",
-    taskId: "task-1",
-    parentConversationId: "conv-task-1",
+    sessionId: "session-1",
+    parentConversationId: "conv-session-1",
     pullRequestId: "",
-    kind: "task_review",
+    kind: "session_review",
     title: "Manual Pin Review",
     providerInstanceId: "pi-scripted-1",
     // api: dirty synthetic commit dddd1111 after baseline checkpoint cccc3333
@@ -4735,7 +4354,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     pinnedRefsJson: JSON.stringify({
       "repo-api": {
         repo_name: "api",
-        canonical_rel_path: "tasks/task-1/repos/api",
+        canonical_rel_path: "sessions/session-1/repos/api",
         base_oid: "aaaa1111",
         pinned_oid: "dddd1111",
         baseline_checkpoint_oid: "cccc3333",
@@ -4747,7 +4366,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
       },
       "repo-web": {
         repo_name: "web",
-        canonical_rel_path: "tasks/task-1/repos/web",
+        canonical_rel_path: "sessions/session-1/repos/web",
         base_oid: "bbbb0000",
         pinned_oid: "eeee2222",
         baseline_checkpoint_oid: "bbbb2222",
@@ -4766,7 +4385,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     createdAtMs: now - 1000,
     updatedAtMs: now - 500,
   };
-  state.tasks["task-1"].reviewConversations = [reviewSummary];
+  state.sessions["session-1"].reviewConversations = [reviewSummary];
   state.conversations["conv-review-manual-pins"] = {
     summary: reviewSummary,
     highWaterSeq: 1,
@@ -4798,12 +4417,12 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   expect(app.shows("web · Reviewed @ eeee222 · Latest @ bbbb222")).toBe(false);
 
   // Now simulate a subsequent canonical agent checkpoint on `api` (`ffff9999`) -> `api` becomes stale!
-  state.tasks["task-1"].repos[0].latestCheckpointOid = "ffff9999";
+  state.sessions["session-1"].repos[0].latestCheckpointOid = "ffff9999";
   await app.host.send("devcroft:event", {
     seq: 99,
     scope: "workspace:ws-1",
     kind: "attempt_settled",
-    payloadJson: JSON.stringify({ task_id: "task-1" }),
+    payloadJson: JSON.stringify({ session_id: "session-1" }),
     resnapshotRequired: false,
   });
 
@@ -4811,96 +4430,31 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   expect(app.shows("web @ eeee222")).toBe(true);
 });
 
-test("links and unlinks task PRs and preserves the last check snapshot when refresh fails", async () => {
-  const state = createFixtureState();
-  const task = state.tasks["task-1"];
-  const pr = {
-    pullRequestId: "pr-api-42", workspaceRepoId: "repo-api", prNumber: 42,
-    title: "Ship rate limiting", author: "octocat", state: "open",
-    baseRef: "main", headRef: "limits", baseOid: "1".repeat(40), headOid: "2".repeat(40),
-    watched: false, checksJson: '[{"name":"Build","status":"pending"}]',
-    syncedAtMs: Date.now(), url: "https://github.com/example/api/pull/42", refreshError: "",
-  };
-  let refreshes = 0;
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "devcroft-next/native": {
-        ...buildNativeMocks(state),
-        "ContentHost.linkTaskPullRequest": async (_command: string, workspace: string, taskId: string, repo: string, input: string) => {
-          expect([workspace, taskId, repo, input]).toEqual(["ws-1", "task-1", "repo-api", "42"]);
-          task.pullRequests = [{ ...pr }];
-        },
-        "ContentHost.syncTaskPullRequests": async (_command: string, workspace: string, taskId: string) => {
-          expect([workspace, taskId]).toEqual(["ws-1", "task-1"]);
-          refreshes++;
-          if (refreshes === 1) {
-            task.pullRequests = [{ ...pr, headOid: "3".repeat(40), checksJson: '[{"name":"Tests","status":"failed"}]' }];
-          } else {
-            task.pullRequests = [{ ...task.pullRequests[0], refreshError: "GitHub rate limited this request." }];
-          }
-        },
-        "ContentHost.unlinkTaskPullRequest": async (_command: string, workspace: string, taskId: string, prId: string) => {
-          expect([workspace, taskId, prId]).toEqual(["ws-1", "task-1", "pr-api-42"]);
-          task.pullRequests = [];
-        },
-      },
-    },
-  });
-
-  await app.waitFor("No linked pull requests.");
-  await app.press("Link PR");
-  await app.waitFor("label:PR repository");
-  await app.type("label:GitHub PR URL or number", "42");
-  await app.press("label:Submit PR link");
-  await app.waitFor("CI pending");
-  expect(refreshes).toBe(0);
-
-  await app.press("label:Toggle task inspector");
-  await app.press("label:Toggle task inspector");
-  await app.waitFor("CI failed");
-  await app.press("label:CI check details");
-  await app.waitFor("Tests");
-  await app.press("label:Refresh PR checks");
-  await app.waitFor("Stale · GitHub rate limited this request.");
-  expect(app.shows("CI failed")).toBe(true);
-  expect(app.shows("Tests")).toBe(true);
-  expect(app.shows("label:Open on GitHub")).toBe(true);
-  expect(refreshes).toBe(2);
-
-  await app.press("label:Unlink PR #42");
-  await app.waitFor("No linked pull requests.");
-  expect(app.shows("CI failed")).toBe(false);
-});
-
 test("delivers non-sensitive OS notifications, suppresses replay duplicates, and reopens closed macOS window on press", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
-  const task = state.tasks["task-1"];
-  const taskSnapshot = state.conversations["conv-task-1"];
+  const task = state.sessions["session-1"];
+  const taskSnapshot = state.conversations["conv-session-1"];
   const request = taskSnapshot.pendingRequests[0];
   const second = {
     ...first,
     summary: { ...first.summary, workspaceId: "ws-inbox", name: "Inbox destination" },
-    tasks: [{ ...task.summary, workspaceId: "ws-inbox" }],
-    workspaceChats: [],
+    sessions: [{ ...task.summary, workspaceId: "ws-inbox" }],
+
   };
-  first.tasks = [];
+  first.sessions = first.sessions.filter((entry) => entry.sessionId !== task.summary.sessionId);
   state.workspaces.push(second);
-  task.summary = second.tasks[0];
+  task.summary = second.sessions[0];
   taskSnapshot.summary.workspaceId = "ws-inbox";
 
   const historical: InboxItemDto = {
-    inboxItemId: "inb-old", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    inboxItemId: "inb-old", workspaceId: "ws-inbox", sessionId: "session-1", conversationId: "conv-session-1",
     sourceKind: "attempt_completion", sourceId: "att-old", severity: "info",
     title: "Turn completed", body: "Historical completion", readAtMs: 0, resolvedAtMs: 0,
     createdAtMs: 10, updatedAtMs: 10,
   };
   const liveApproval: InboxItemDto = {
-    inboxItemId: "inb-live-approval", workspaceId: "ws-inbox", taskId: "task-1", conversationId: "conv-task-1",
+    inboxItemId: "inb-live-approval", workspaceId: "ws-inbox", sessionId: "session-1", conversationId: "conv-session-1",
     sourceKind: "runtime_request", sourceId: request.runtimeRequestId, severity: "attention",
     title: "Approve shell command", body: "SECRET_TOKEN_12345 must never appear in OS banner",
     readAtMs: 0, resolvedAtMs: 0, createdAtMs: 25, updatedAtMs: 25,
@@ -5018,7 +4572,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
 test("keeps Agents and Global Inbox usable when OS notifications are denied", async () => {
   const state = createFixtureState();
   const prNotice: InboxItemDto = {
-    inboxItemId: "inb-pr-denied", workspaceId: "ws-1", taskId: "task-1", conversationId: "",
+    inboxItemId: "inb-pr-denied", workspaceId: "ws-1", sessionId: "session-1", conversationId: "",
     sourceKind: "pull_request_check", sourceId: "pr-42", severity: "info",
     title: "PR checks updated", body: "Checks passed on main", readAtMs: 0, resolvedAtMs: 0,
     createdAtMs: 30, updatedAtMs: 30,
@@ -5090,142 +4644,6 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   await app.waitFor("PR checks updated");
   await app.waitFor("Desktop alerts are off in System Settings. In-app feeds stay active.");
   expect(showCalls).toBe(0);
-});
-
-test("switches workspaces on a single click and does not leave a stray empty CreateTaskDialog on workspace refresh", async () => {
-  const state = createFixtureState();
-  const first = state.workspaces[0];
-  const second: WorkspaceDto = {
-    ...first,
-    summary: { ...first.summary, workspaceId: "ws-2", name: "billing-service", activeTaskCount: 0 },
-    tasks: [],
-    workspaceChats: [],
-  };
-  state.workspaces.push(second);
-
-  let createTaskCalls = 0;
-  const native = buildNativeMocks(state);
-  const origCreateTask = native["WorkspaceHost.createTask"];
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "devcroft-next/native": {
-        ...native,
-        "WorkspaceHost.createTask": async (...args: unknown[]) => {
-          createTaskCalls++;
-          const created = await origCreateTask(...args) as TaskDto;
-          await new Promise((resolve) => setTimeout(resolve, 40));
-          return created;
-        },
-        "ContentHost.listArtifacts": async () => [],
-    "ContentHost.listPullRequests": async () => [],
-    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
-    "ContentHost.syncPullRequests": async () => [],
-    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
-    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
-    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
-    "ContentHost.listPrWatchRules": async () => [],
-    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
-    "ContentHost.deletePrWatchRule": async () => false,
-    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
-    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
-    "ContentHost.listPullRequestComments": async () => [],
-    "ContentHost.listPrDraftComments": async () => [],
-    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
-    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
-    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
-    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
-      },
-    },
-  });
-
-  // Wait until the first workspace conversation is loaded.
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
-
-  // 1. Switch to the second workspace with a single click in WorkspaceSwitcher.
-  await app.press("label:Workspace");
-  await app.waitFor("billing-service");
-  await app.press("label:billing-service");
-  await app.waitFor("Start exploring billing-service or create a task.");
-
-  // 2. Open New Task dialog, trigger a live workspace refresh while open, then create the task.
-  await app.press("label:Start New Task");
-  await app.waitFor("label:Task Name");
-  await app.type("label:Task Name", "Add invoice export");
-  await app.host.send("devcroft:event", {
-    seq: 10,
-    scope: "workspace:ws-2",
-    kind: "task_created",
-    payloadJson: "{}",
-    resnapshotRequired: false,
-  });
-  await app.press("label:Create Task");
-  await app.waitFor("Add invoice export");
-  expect(createTaskCalls).toBe(1);
-  // No stray empty CreateTaskDialog should remain open.
-  expect(app.shows("label:Task Name")).toBe(false);
-});
-
-test("switching model in CreateTaskDialog preserves title and initial prompt", async () => {
-  resetModelCatalogCache();
-  const state = createFixtureState();
-  const native = buildNativeMocks(state);
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "devcroft-next/native": {
-        ...native,
-        "ContentHost.listArtifacts": async () => [],
-        "ContentHost.listPullRequests": async () => [],
-        "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
-        "ContentHost.syncPullRequests": async () => [],
-        "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
-        "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
-        "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
-        "ContentHost.listPrWatchRules": async () => [],
-        "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
-        "ContentHost.deletePrWatchRule": async () => false,
-        "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
-        "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
-        "ContentHost.listPullRequestComments": async () => [],
-        "ContentHost.listPrDraftComments": async () => [],
-        "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
-        "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
-        "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
-        "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
-      },
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.press("label:New Task");
-  await app.waitFor("label:Task Name");
-
-  await app.type("label:Task Name", "Preserve draft on model switch");
-  await app.type("label:Task Description", "Keep this initial prompt intact.");
-
-  // Opening the model selector triggers lazy model catalog loads (e.g. scripted),
-  // which must not remount CreateTaskDialog or discard form inputs.
-  await app.press("label:Select model");
-  await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-
-  await app.press("label:Create Task");
-  await app.waitFor("Preserve draft on model switch");
-
-  const createCall = state.calls.find((call) => call.name === "WorkspaceHost.createTask");
-  expect(createCall).toBeTruthy();
-  expect(createCall?.args[2]).toBe("Preserve draft on model switch");
-  expect(createCall?.args[7]).toBe("Keep this initial prompt intact.");
 });
 
 test("configures profile agent roles and routing rules in Settings and applies role presets in CreateChildThreadDialog", async () => {
@@ -5364,8 +4782,8 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   const state = createFixtureState();
   const first = state.workspaces[0];
   state.workspaces.push({
-    ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing", activeTaskCount: 0 },
-    tasks: [], workspaceChats: [],
+    ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing", activeSessionCount: 0 },
+    sessions: [],
   });
   const app = await open("./App.tsx", {
     width: 1100, height: 760, platform: "macos", host: {},
@@ -5384,7 +4802,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "Billing");
   await app.keyboard.press("enter");
-  await app.waitFor("Start exploring Billing or create a task.");
+  await app.waitFor("No sessions yet.");
 });
 
 test("composer quota follows the selected provider account and hides unavailable windows", async () => {
@@ -5435,7 +4853,7 @@ test("composer quota follows the selected provider account and hides unavailable
 
 test("assistant response metadata shows compact token counts with details on click and context window popover", async () => {
   const state = createFixtureState();
-  const conversation = state.conversations["conv-task-1"];
+  const conversation = state.conversations["conv-session-1"];
   const attempt = conversation.attempts[0];
   const turn = { inputTokens: 16_200, outputTokens: 5_000, cachedReadTokens: 15_000, cachedWriteTokens: 0, thinkingTokens: 800 };
   attempt.usageJson = JSON.stringify({
@@ -5488,10 +4906,10 @@ test("assistant response metadata shows compact token counts with details on cli
   attempt.usageJson = JSON.stringify({ context, turn });
   await app.host.send("devcroft:event", {
     seq: 0,
-    scope: "conversation:conv-task-1",
+    scope: "conversation:conv-session-1",
     kind: "attempt_context_updated",
     payloadJson: JSON.stringify({
-      conversation_id: "conv-task-1",
+      conversation_id: "conv-session-1",
       attempt_id: attempt.attemptId,
       context,
     }),
@@ -5516,16 +4934,15 @@ test("assistant response metadata shows compact token counts with details on cli
   });
   await app.host.send("devcroft:event", {
     seq: 11,
-    scope: "conversation:conv-task-1",
+    scope: "conversation:conv-session-1",
     kind: "attempt_settled",
-    payloadJson: JSON.stringify({ conversation_id: "conv-task-1", task_id: "task-1", status: "completed" }),
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", session_id: "session-1", status: "completed" }),
     resnapshotRequired: false,
   });
   await app.waitFor("A follow-up without usage data.");
   await app.waitFor("40%");
   expect(app.shows("31.2k in")).toBe(true);
 
-  await app.press("label:Workspace Chats");
   await app.press("label:Architecture exploration");
   await app.waitFor("Where should rate limiting live?");
   expect(app.shows("id:composer-context-trigger")).toBe(false);
@@ -5604,7 +5021,7 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
       },
       "WikiHost.history": async () => [{
         commitOid: "aabbccddeeff", committedAtMs: 1, change: "edited", authorKind: "agent",
-        provider: "codex", workspaceId: "ws-1", taskId: "", conversationId: "wiki-thread", attemptId: "wiki-attempt", revertsOid: "",
+        provider: "codex", workspaceId: "ws-1", sessionId: "", conversationId: "wiki-thread", attemptId: "wiki-attempt", revertsOid: "",
       }],
       "WikiHost.diff": async () => ({ oldSource: original, newSource: page.source }),
     } },
@@ -5658,7 +5075,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
     const chat = state.conversations[String(args[3])];
     const completedAtMs = Date.now();
     const attempt: AttemptDto = {
-      ...state.conversations["conv-task-1"].attempts[0],
+      ...state.conversations["conv-session-1"].attempts[0],
       attemptId: "att-general-completed",
       requestId: chat.workRequests[0].requestId,
       status: "completed",
@@ -5719,6 +5136,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
 test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submits PRs", async () => {
   const state = createFixtureState();
   const prRecord: PullRequestDto = {
+    taskIds: [],
     pullRequestId: "pr-42",
     workspaceId: "ws-1",
     workspaceRepoId: "repo-1",
@@ -5731,7 +5149,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     baseOid: "aaaa1111bbbb2222",
     headOid: "cccc3333dddd4444",
     watched: false,
-    taskId: "task-1",
+    sessionId: "session-1",
     checksJson: JSON.stringify([{ name: "ci/build", status: "passed" }]),
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/42",
@@ -6121,7 +5539,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   const notif = buildSafeNotificationContent({
     inboxItemId: "inbox-pr-1",
     workspaceId: "ws-1",
-    taskId: "",
+    sessionId: "",
     conversationId: "",
     sourceKind: "pull_request_update",
     sourceId: "pr-42:abcdef",
@@ -6197,7 +5615,8 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
     baseOid: "aaa1111",
     headOid: "bbb2222",
     watched,
-    taskId: "",
+    sessionId: "",
+    taskIds: [],
     checksJson: "[]",
     syncedAtMs: Date.now(),
     url: `https://github.com/acme/api-server/pull/${num}`,
@@ -6392,8 +5811,8 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
 
 test("Phase 3: quick open, code search, editor file tree mutations, external IDE preference, and workspace editing", async () => {
   const state = createFixtureState();
-  // Unlock the task repo so file tree mutations are enabled in TaskEditor.
-  for (const repo of state.tasks["task-1"].repos) {
+  // Unlock the task repo so file tree mutations are enabled in SessionEditor.
+  for (const repo of state.sessions["session-1"].repos) {
     repo.writeLockAttemptId = "";
   }
   for (const file of Object.values(state.files)) {
@@ -6429,7 +5848,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   const updateCall = state.calls.find((c) => c.name === "WorkspaceHost.update")!;
   expect(updateCall.args[2]).toBe("Renamed Core Workspace");
 
-  // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in Task Editor.
+  // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in Session Editor.
   await app.press("label:Workspaces");
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+p");
@@ -6438,7 +5857,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("label:Open api/src/limiter.rs");
   await app.press("label:Open api/src/limiter.rs");
 
-  // Task Editor opens with Cursor as the preferred external editor.
+  // Session Editor opens with Cursor as the preferred external editor.
   await app.waitFor("label:Open in Cursor");
 
   // 4. Create a new file in the Editor file tree.
@@ -6539,7 +5958,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
     baseOid: "1111111",
     headOid: "2222222",
     watched: true,
-    taskId: "",
+    sessionId: "",
     checksJson: "[]",
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/42",
@@ -6547,7 +5966,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
     body: "Implements token bucket",
     isDraft: false,
     reviewDecision: "",
-    linkedTaskTitle: "",
+    taskIds: [],
     headBehindBase: 0,
     mergeable: "MERGEABLE",
     updatedAtMs: Date.now(),
@@ -6686,15 +6105,15 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   const firstWs = state.workspaces[0];
   state.workspaces.push({
     ...firstWs,
-    summary: { ...firstWs.summary, workspaceId: "ws-2", name: "Billing", activeTaskCount: 0 },
-    tasks: [],
-    workspaceChats: [],
+    summary: { ...firstWs.summary, workspaceId: "ws-2", name: "Billing", activeSessionCount: 0 },
+    sessions: [],
+
   });
 
-  // Add a child completion card to task-1 so we can open a checkpoint diff.
-  state.conversations["conv-task-1"].items.push({
+  // Add a child completion card to session-1 so we can open a checkpoint diff.
+  state.conversations["conv-session-1"].items.push({
     itemId: "item-child-done",
-    conversationId: "conv-task-1",
+    conversationId: "conv-session-1",
     itemSeq: 99,
     role: "system",
     kind: "child_completed",
@@ -6788,23 +6207,22 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
 
   // Finding 5: Preserve checkpoint mode & attempt in diff history entries across sidebar switch + Back.
   await app.press("label:View checkpoint diff: api limiter");
-  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Session diff");
   const checkpointCallsBefore = state.calls.filter(
-    (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
+    (c) => c.name === "WorkspaceHost.getSessionDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
   ).length;
   expect(checkpointCallsBefore).toBeGreaterThan(0);
 
   await app.keyboard.press("mod+b");
-  await app.press("label:Workspace Chats");
   await app.waitFor("Architecture exploration");
   await app.press("Architecture exploration");
-  await app.waitUntil(() => !app.shows("label:Task diff"));
+  await app.waitUntil(() => !app.shows("label:Session diff"));
 
   await app.keyboard.press("mod+[");
-  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Session diff");
   await app.waitFor("Attempt att-1");
   const checkpointCallsAfter = state.calls.filter(
-    (c) => c.name === "WorkspaceHost.getTaskDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
+    (c) => c.name === "WorkspaceHost.getSessionDiff" && c.args[0] === "attempt_checkpoint" && c.args[1] === "att-1",
   ).length;
   expect(checkpointCallsAfter).toBeGreaterThan(checkpointCallsBefore);
 
@@ -6860,7 +6278,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   await app.waitFor("label:Search Command Palette");
   await app.type("label:Search Command Palette", "Billing");
   await app.keyboard.press("enter");
-  await app.waitFor("Start exploring Billing or create a task.");
+  await app.waitFor("No sessions yet.");
 
   // Jump Back toward ws-1 while ws-1's fetch is delayed, then immediately Jump Forward back to Billing (ws-2).
   holdWs1Get = true;
@@ -6871,7 +6289,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   holdWs1Get = false;
   // Let microtasks flush and verify Billing (ws-2) was NOT overwritten by the stale ws-1 jump.
   await new Promise((resolve) => setTimeout(resolve, 40));
-  expect(app.shows("Start exploring Billing or create a task.")).toBe(true);
+  expect(app.shows("No sessions yet.")).toBe(true);
 });
 
 test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention jump + inline approval, and TERMINAL mode escape", async () => {
@@ -6882,8 +6300,8 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   const approvalItem: InboxItemDto = {
     inboxItemId: "inb-att-1",
     workspaceId: "ws-1",
-    taskId: "task-1",
-    conversationId: "conv-task-1",
+    sessionId: "session-1",
+    conversationId: "conv-session-1",
     sourceKind: "runtime_request",
     sourceId: "rr-perm-1",
     title: "Approve cargo test",
@@ -6918,19 +6336,19 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Task dialog; d opens Task Diff.
+  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("r");
-  await app.waitFor("Rename Task");
+  await app.waitFor("Rename Session");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("Rename Task"));
+  await app.waitUntil(() => !app.shows("Rename Session"));
 
   await app.keyboard.press("d");
-  await app.waitFor("label:Task diff");
+  await app.waitFor("label:Session diff");
   await app.keyboard.press("ctrl+o");
-  await app.waitUntil(() => !app.shows("label:Task diff"));
+  await app.waitUntil(() => !app.shows("label:Session diff"));
 
-  // 3. Inspector pane: Ctrl-l -> inspector -> h collapses Modified Repositories -> l expands it.
+  // 3. Inspector pane: Ctrl-l -> inspector -> h collapses Repositories -> l expands it.
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("h");
   await app.waitUntil(() => !app.shows("label:Diff: api"));
@@ -6944,10 +6362,9 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 5. Cross-task attention jump (]a) from Workspace Chat -> task with pending approval + explicit 'yy' approval chord.
-  await app.press("label:Workspace Chats");
+  // 5. Jump from an exploratory session to pending approval and approve with 'yy'.
   await app.press("Architecture exploration");
-  await app.waitFor("Ask anything across workspace repositories (read-only)...");
+  await app.waitFor("Where should rate limiting live?");
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("label:Allow request");
@@ -6961,7 +6378,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   // 6. TERMINAL mode: <Space>t opens TaskTerminal -> Ctrl-j focuses terminal -> TERMINAL mode.
   await app.keyboard.press("space");
   await app.keyboard.press("t");
-  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
   await app.waitFor("label:Navigation mode: TERMINAL");
 
@@ -6996,8 +6413,8 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   const baseMocks = buildNativeMocks(state);
 
   // Two pending approvals in the SAME conversation: rr-unrelated first, rr-perm-1 second.
-  const existingReq = state.conversations["conv-task-1"].pendingRequests[0];
-  state.conversations["conv-task-1"].pendingRequests = [
+  const existingReq = state.conversations["conv-session-1"].pendingRequests[0];
+  state.conversations["conv-session-1"].pendingRequests = [
     {
       ...existingReq,
       runtimeRequestId: "rr-unrelated",
@@ -7010,8 +6427,8 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   const inboxItem1: InboxItemDto = {
     inboxItemId: "inb-req-unrelated",
     workspaceId: "ws-1",
-    taskId: "task-1",
-    conversationId: "conv-task-1",
+    sessionId: "session-1",
+    conversationId: "conv-session-1",
     sourceKind: "runtime_request",
     sourceId: "rr-unrelated",
     title: "Unrelated approval",
@@ -7025,8 +6442,8 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   const inboxItem2: InboxItemDto = {
     inboxItemId: "inb-req-perm-1",
     workspaceId: "ws-1",
-    taskId: "task-1",
-    conversationId: "conv-task-1",
+    sessionId: "session-1",
+    conversationId: "conv-session-1",
     sourceKind: "runtime_request",
     sourceId: existingReq.runtimeRequestId,
     title: "Run cargo test in api",
@@ -7038,8 +6455,9 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
     resolvedAtMs: 0,
   };
 
-  // Linked PR in task-1 + two PRs in PR dashboard for Finding 6.
+  // Linked PR in session-1 + two PRs in PR dashboard for Finding 6.
   const pr99: PullRequestDto = {
+    taskIds: [],
     pullRequestId: "pr-99",
     workspaceId: "ws-1",
     workspaceRepoId: "repo-api",
@@ -7053,7 +6471,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
     baseOid: "aaaa1111",
     headOid: "cccc3333",
     watched: true,
-    taskId: "task-1",
+    sessionId: "session-1",
     checksJson: "[]",
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/99",
@@ -7069,28 +6487,10 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
     pullRequestId: "pr-100",
     prNumber: 100,
     title: "Second dashboard PR",
-    taskId: "",
+    sessionId: "",
     updatedAtMs: pr99.updatedAtMs - 5000,
   };
-  state.tasks["task-1"].pullRequests = [
-    {
-      pullRequestId: "pr-99",
-      workspaceRepoId: "repo-api",
-      prNumber: 99,
-      title: "Rate limiter PR",
-      author: "emruz",
-      state: "open",
-      baseRef: "main",
-      headRef: "feat/limiter",
-      baseOid: "aaaa1111",
-      headOid: "cccc3333",
-      watched: true,
-      checksJson: "[]",
-      syncedAtMs: Date.now(),
-      url: "https://github.com/acme/api/pull/99",
-      refreshError: "",
-    },
-  ];
+  state.sessions["session-1"].pullRequests = [pr99];
 
   const app = await open("./App.tsx", {
     width: 1440,
@@ -7144,7 +6544,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   // Finding 3: In TERMINAL mode, Ctrl+\ followed by Left arrow cancels pending prefix so subsequent 'n' stays in TERMINAL.
   await app.keyboard.press("space");
   await app.keyboard.press("t");
-  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
   await app.waitFor("label:Navigation mode: TERMINAL");
   await app.keyboard.press("ctrl+\\");
@@ -7153,7 +6553,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
-  // Close docked task terminal before modal workspace terminal test.
+  // Close docked session terminal before modal workspace terminal test.
   await app.keyboard.press("space");
   await app.keyboard.press("t");
 
@@ -7175,9 +6575,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
 
   // Finding 6 (Inspector): Linked PR #99 is navigable in Inspector and Enter opens it.
   await app.keyboard.press("ctrl+l");
-  // Inspector items: section:repositories (0), repo:api (1), section:threads (2), thread:main (3), section:prs (4), pr:pr-99 (5)
-  await app.keyboard.press("5");
-  await app.keyboard.press("j");
+  await app.keyboard.press("shift+g");
   await app.keyboard.press("enter");
   await app.waitFor("Rate limiter PR");
   // Return to PR dashboard (empty PR selection) and verify visible PR list cursor navigation.
@@ -7204,12 +6602,12 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   });
   await appDefault.waitFor("Add rate limiting");
   await appDefault.keyboard.press("mod+f");
-  await appDefault.type("label:Filter tasks", "abc");
-  expect(appDefault.value("label:Filter tasks")).toBe("abc");
+  await appDefault.type("label:Filter sessions", "abc");
+  expect(appDefault.value("label:Filter sessions")).toBe("abc");
   // Move spatial pane right via Cmd+Option+Right -> must move native focus out of the sidebar search input.
   await appDefault.keyboard.press("mod+alt+right");
   await appDefault.keyboard.press("z");
-  expect(appDefault.value("label:Filter tasks")).toBe("abc");
+  expect(appDefault.value("label:Filter sessions")).toBe("abc");
 });
 
 test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modified terminal fallback, PR review sidebar isolation, Return on focused controls, and narrow-window sidebar", async () => {
@@ -7221,8 +6619,8 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   const blockerItem: InboxItemDto = {
     inboxItemId: "inb-blocker-1",
     workspaceId: "ws-1",
-    taskId: "task-1",
-    conversationId: "conv-task-1",
+    sessionId: "session-1",
+    conversationId: "conv-session-1",
     sourceKind: "child_blocker",
     sourceId: "del-blocker-1",
     title: "Child thread blocked on schema decision",
@@ -7235,6 +6633,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   };
 
   const pr99: PullRequestDto = {
+    taskIds: [],
     pullRequestId: "pr-99",
     workspaceId: "ws-1",
     workspaceRepoId: "repo-api",
@@ -7248,7 +6647,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
     baseOid: "aaaa1111",
     headOid: "cccc3333",
     watched: true,
-    taskId: "task-1",
+    sessionId: "session-1",
     checksJson: "[]",
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/99",
@@ -7264,7 +6663,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
     pullRequestId: "pr-100",
     prNumber: 100,
     title: "Other PR should not open from review sidebar",
-    taskId: "",
+    sessionId: "",
     updatedAtMs: pr99.updatedAtMs - 5000,
   };
 
@@ -7314,7 +6713,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   // Finding 2 (P2): Ctrl+\ followed by Alt+x, Shift+Left, or Shift+; resolves pending prefix so later 'n' stays in TERMINAL.
   await app.keyboard.press("space");
   await app.keyboard.press("t");
-  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
   await app.waitFor("label:Navigation mode: TERMINAL");
 
@@ -7370,7 +6769,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await narrowApp.waitFor("Add rate limiting");
   await narrowApp.waitFor("label:Navigation mode: NORMAL");
   await narrowApp.keyboard.press("mod+b");
-  await narrowApp.waitFor("label:Filter tasks");
+  await narrowApp.waitFor("label:Filter sessions");
   await narrowApp.keyboard.press("ctrl+h");
   await narrowApp.keyboard.press("/");
   await narrowApp.waitFor("label:Navigation mode: INSERT");
@@ -7404,7 +6803,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
 
   // Seed 35 overflow workspace chats so the bottom row starts well below a 700px viewport.
-  const baseChat = state.workspaces[0].workspaceChats[0];
+  const baseChat = state.conversations["conv-chat-1"].summary;
   const baseChatSnap = state.conversations[baseChat.conversationId];
   for (let i = 1; i <= 35; i++) {
     const id = `chat-overflow-${i}`;
@@ -7414,7 +6813,15 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
       title: `Overflow chat ${i}`,
       updatedAtMs: baseChat.updatedAtMs - i * 1000,
     };
-    state.workspaces[0].workspaceChats.push(summary);
+    const baseSession = state.sessions["session-explore"];
+    const sessionId = `session-${id}`;
+    summary.sessionId = sessionId;
+    const session = {
+      ...baseSession, mainConversationId: id,
+      summary: { ...baseSession.summary, sessionId: sessionId, title: summary.title, updatedAtMs: summary.updatedAtMs },
+    };
+    state.sessions[sessionId] = session;
+    state.workspaces[0].sessions.push(session.summary);
     state.conversations[id] = {
       ...baseChatSnap,
       summary,
@@ -7431,19 +6838,19 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
     };
   }
 
-  // Seed 18 overflow child threads in task-1 so bottom Inspector items start offscreen.
-  const mainConv = state.conversations["conv-task-1"];
+  // Seed 18 overflow child threads in session-1 so bottom Inspector items start offscreen.
+  const mainConv = state.conversations["conv-session-1"];
   for (let i = 1; i <= 18; i++) {
     const cid = `conv-child-overflow-${i}`;
     const childSummary = {
       ...mainConv.summary,
       conversationId: cid,
-      kind: "task_child",
+      kind: "session_child",
       title: `Inspector overflow thread ${i}`,
       pendingRequestCount: 0,
       updatedAtMs: mainConv.summary.updatedAtMs - i * 1000,
     };
-    state.tasks["task-1"].childConversations.push(childSummary);
+    state.sessions["session-1"].childConversations.push(childSummary);
     state.conversations[cid] = {
       ...mainConv,
       summary: childSummary,
@@ -7467,7 +6874,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
       mimeType: "text/html",
       latestRev: 1,
       archived: false,
-      createdByConversationId: "conv-task-1",
+      createdByConversationId: "conv-session-1",
     },
     {
       artifactId: "art-md",
@@ -7475,7 +6882,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
       mimeType: "text/markdown",
       latestRev: 2,
       archived: false,
-      createdByConversationId: "conv-task-1",
+      createdByConversationId: "conv-session-1",
     },
   ];
   const requestedArtifacts: string[] = [];
@@ -7509,7 +6916,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   // --- Finding 1 (P2): Native terminal Left / Ctrl+Q / Mod+Left resolve Ctrl+\ via base_terminal().on_data ---
   await app.keyboard.press("space");
   await app.keyboard.press("t");
-  await app.waitFor("label:Task terminal panel");
+  await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
   await app.waitFor("label:Navigation mode: TERMINAL");
 
@@ -7527,20 +6934,20 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("⌃\\");
   await app.keyboard.press("ctrl+n");
   await app.waitFor("label:Navigation mode: NORMAL");
-  // Close task terminal panel.
+  // Close session terminal panel.
   await app.keyboard.press("space");
   await app.keyboard.press("t");
 
   // --- Finding 3 (P2): Offscreen Inspector rows scroll into view on G/k, render cursor highlight, and activate ---
-  const inspectorRect = app.layout("label:Task inspector");
+  const inspectorRect = app.layout("label:Session inspector");
   const beforeThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
   expect(inspectorRect).toBeDefined();
   expect(beforeThreadRect?.clipped).toBe(true);
 
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
-  // Last item is "Pull Requests" section header; move up 1 to "Inspector overflow thread 18".
-  await app.keyboard.press("k");
+  // Move past the Pull Requests header, two artifacts, and their section header.
+  for (let index = 0; index < 4; index++) await app.keyboard.press("k");
   const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
   expect(lastThreadRect).toBeDefined();
   expect(lastThreadRect!.clipped).toBe(false);
@@ -7551,7 +6958,6 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("Child body 18");
 
   // --- Finding 3 (P2): Offscreen Sidebar rows scroll into view on G and activate ---
-  await app.press("label:Workspace Chats");
   const beforeChatRect = app.layout("label:Overflow chat 35");
   expect(beforeChatRect?.clipped).toBe(true);
   // Move from Inspector -> Center -> Sidebar
@@ -7623,7 +7029,7 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
   const state = createFixtureState();
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
   // Add 30 overflow sidebar chats to verify offscreen viewport clipping AND >26 hint prefix filtering.
-  const baseChat = state.workspaces[0].workspaceChats[0];
+  const baseChat = state.conversations["conv-chat-1"].summary;
   const baseChatSnap = state.conversations[baseChat.conversationId];
   for (let i = 1; i <= 30; i++) {
     const id = `flash-chat-${i}`;
@@ -7633,7 +7039,15 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
       title: `Flash overflow chat ${i}`,
       updatedAtMs: baseChat.updatedAtMs - i * 1000,
     };
-    state.workspaces[0].workspaceChats.push(summary);
+    const baseSession = state.sessions["session-explore"];
+    const sessionId = `session-${id}`;
+    summary.sessionId = sessionId;
+    const session = {
+      ...baseSession, mainConversationId: id,
+      summary: { ...baseSession.summary, sessionId: sessionId, title: summary.title, updatedAtMs: summary.updatedAtMs },
+    };
+    state.sessions[sessionId] = session;
+    state.workspaces[0].sessions.push(session.summary);
     state.conversations[id] = {
       ...baseChatSnap,
       summary,
@@ -7693,7 +7107,6 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
   expect(app.shows("label:Flash hints overlay")).toBe(false);
 
   // Use 'f' to jump to and activate "Architecture exploration" in the Workspace Chats tab.
-  await app.press("label:Workspace Chats");
   await app.keyboard.press("f");
   await app.waitFor("label:Flash hints overlay");
   const archHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
@@ -7705,7 +7118,7 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
   await app.waitFor("Where should rate limiting live?");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Jump back to task-1 via jumplist (Ctrl-o), then test 'F' secondary action -> opens Task Diff.
+  // Jump back to session-1 via jumplist (Ctrl-o), then test 'F' secondary action -> opens Task Diff.
   await app.keyboard.press("ctrl+o");
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.keyboard.press("shift+f");
@@ -7781,7 +7194,7 @@ test("Navigation Phase 3 review regressions: yf approval disambiguation, stale s
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
 
   // Seed an assistant message with both a clickable external link and a fenced Rust code block.
-  const taskConv = state.conversations["conv-task-1"];
+  const taskConv = state.conversations["conv-session-1"];
   taskConv.items = [
     taskConv.items[0],
     {
@@ -7908,10 +7321,10 @@ test("Navigation Phase 3 review regressions: yf approval disambiguation, stale s
   const disappearingAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
     .find((h) => h.label.startsWith("Allow "));
   expect(disappearingAllowHint).toBeDefined();
-  state.conversations["conv-task-1"].pendingRequests = [];
+  state.conversations["conv-session-1"].pendingRequests = [];
   await app.host.send("devcroft:event", {
     seq: 99,
-    scope: "conversation:conv-task-1",
+    scope: "conversation:conv-session-1",
     kind: "conversation_updated",
     payloadJson: "{}",
     resnapshotRequired: true,
@@ -7962,7 +7375,7 @@ test("Navigation Phase 3 follow-up regressions: slow yf does not approve, scroll
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
 
   // Seed a long task transcript so scrolling to the top clips the pending approval card at the bottom.
-  const taskConv = state.conversations["conv-task-1"];
+  const taskConv = state.conversations["conv-session-1"];
   const baseUser = taskConv.items[0];
   const baseAssistant = taskConv.items[1];
   const longItems: TimelineItemDto[] = [];
@@ -8120,7 +7533,7 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
 
   // 2. Live <Editor> Vim integration in Neovim preset (Repository editor: unlocked writable buffer)
   const state = createFixtureState();
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: [
       "const first = \"alpha\";",
       "const second = \"beta\";",
@@ -8130,7 +7543,7 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
     readOnly: false,
     lockedByAttemptId: "",
   };
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
 
   const app = await open("./App.tsx", {
@@ -8150,7 +7563,7 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Open Task Editor via <Space>e, open src/limiter.rs, and focus the editor pane via Ctrl-l.
+  // Open Session Editor via <Space>e, open src/limiter.rs, and focus the editor pane via Ctrl-l.
   await app.keyboard.press("space");
   await app.keyboard.press("e");
   await app.waitFor("label:Editor explorer");
@@ -8289,7 +7702,7 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // --- Part 1: TaskDiff <DiffView> Vim navigation ---
+  // --- Part 1: SessionDiff <DiffView> Vim navigation ---
   await app.keyboard.press("space");
   await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
@@ -8462,7 +7875,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   // --- Findings 1, 2, 3, 4, 10: Live <Editor> Vim regressions ---
   const state = createFixtureState();
   const words30 = Array.from({ length: 30 }, (_, i) => `word${i + 1}`).join(" ");
-  state.files["task_repo:task-1:repo-api:src/limiter.rs"] = {
+  state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
     content: [
       "one",
       "two",
@@ -8473,21 +7886,21 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     readOnly: false,
     lockedByAttemptId: "",
   };
-  state.files["task_repo:task-1:repo-api:src/words.txt"] = {
+  state.files["session_repo:session-1:repo-api:src/words.txt"] = {
     content: `${words30}\nabcdef`,
     sha: "sha-words",
     readOnly: false,
     lockedByAttemptId: "",
   };
-  state.files["task_repo:task-1:repo-api:src/blank.txt"] = {
+  state.files["session_repo:session-1:repo-api:src/blank.txt"] = {
     content: "\nalpha",
     sha: "sha-blank",
     readOnly: false,
     lockedByAttemptId: "",
   };
-  state.tasks["task-1"].repos[0].writeLockAttemptId = "";
+  state.sessions["session-1"].repos[0].writeLockAttemptId = "";
 
-  // Seed a TaskDiff whose hunk starts at file line 100 (for Finding 5) and has multiple lines (for Finding 9).
+  // Seed a SessionDiff whose hunk starts at file line 100 (for Finding 5) and has multiple lines (for Finding 9).
   state.diffs["against_base:"] = {
     ...state.diffs["against_base:"],
     repos: [
@@ -8508,6 +7921,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   };
 
   const prMultiHunk: PullRequestDto = {
+    taskIds: [],
     pullRequestId: "pr-hunk-1",
     workspaceId: "ws-1",
     workspaceRepoId: "repo-api",
@@ -8520,7 +7934,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     baseOid: "aaaa1111",
     headOid: "bbbb2222",
     watched: false,
-    taskId: "task-1",
+    sessionId: "session-1",
     checksJson: "[]",
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/77",
@@ -8595,7 +8009,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Open Task Editor -> src/limiter.rs ("one\ntwo\nthree\nfour")
+  // Open Session Editor -> src/limiter.rs ("one\ntwo\nthree\nfour")
   await app.keyboard.press("space");
   await app.keyboard.press("e");
   await app.waitFor("label:Editor explorer");
@@ -8685,11 +8099,11 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.keyboard.press("p");
   await app.waitUntil(() => String(app.value(blankSel)) === "\nalpha\n\nalpha");
 
-  // Leave editor cleanly via Ctrl-h before testing TaskDiff findings.
+  // Leave editor cleanly via Ctrl-h before testing SessionDiff findings.
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // --- Findings 5, 7, 9: TaskDiff file line mapping, gg in diff visual, and V-LINE pane ownership ---
+  // --- Findings 5, 7, 9: SessionDiff file line mapping, gg in diff visual, and V-LINE pane ownership ---
   await app.keyboard.press("space");
   await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
@@ -8710,7 +8124,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.waitFor("label:Navigation mode: NORMAL");
   await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs:L100-L101"));
 
-  // Finding 7 (P2): Navigating away from TaskDiff via pointer click while V-LINE is active clears V-LINE back to NORMAL!
+  // Finding 7 (P2): Navigating away from SessionDiff via pointer click while V-LINE is active clears V-LINE back to NORMAL!
   await app.keyboard.press("space");
   await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
@@ -8896,7 +8310,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.press("label:Open Keybindings Settings");
   await app.waitFor("label:Record leader key");
 
-  // Record a modifier Leader ('ctrl+space') and verify it opens LEADER inside Task Editor E-NORMAL!
+  // Record a modifier Leader ('ctrl+space') and verify it opens LEADER inside Session Editor E-NORMAL!
   await app.press("label:Record leader key");
   await app.waitFor("label:Recording leader key");
   await app.keyboard.press("ctrl+space");
@@ -8982,97 +8396,6 @@ test("shows DEV badge, stale host update banner, and one-click host restart reco
   expect(stopCount).toBe(2);
 });
 
-test("separates Tasks and Workspace Chats into dedicated tabs with status-grouped compact task cards", async () => {
-  const state = createFixtureState();
-  const baseTask = state.workspaces[0].tasks[0];
-  state.workspaces[0].tasks.push(
-    {
-      ...baseTask,
-      taskId: "task-plain",
-      title: "Add Prometheus metrics",
-      userState: "in_progress",
-      pendingApprovalCount: 0,
-      uncertainCount: 0,
-      blockerCount: 0,
-      checkoutFailedCount: 0,
-      runningThreadCount: 0,
-      updatedAtMs: baseTask.updatedAtMs - 1000,
-    },
-    {
-      ...baseTask,
-      taskId: "task-todo",
-      title: "Support keyring rotation",
-      userState: "todo",
-      pendingApprovalCount: 0,
-      uncertainCount: 0,
-      blockerCount: 0,
-      checkoutFailedCount: 0,
-      runningThreadCount: 0,
-      updatedAtMs: baseTask.updatedAtMs - 2000,
-    },
-    {
-      ...baseTask,
-      taskId: "task-done",
-      title: "Implement share links",
-      userState: "done",
-      pendingApprovalCount: 0,
-      uncertainCount: 0,
-      blockerCount: 0,
-      checkoutFailedCount: 0,
-      runningThreadCount: 0,
-      updatedAtMs: baseTask.updatedAtMs - 3000,
-    },
-  );
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
-  });
-
-  // Tasks tab is active by default: tasks are grouped by status and chats are hidden.
-  await app.waitFor("Add rate limiting");
-  expect(app.shows("label:Filter tasks")).toBe(true);
-  expect(app.shows("label:New Task")).toBe(true);
-  expect(app.shows("Architecture exploration")).toBe(false);
-  expect(app.shows("In Progress")).toBe(true);
-  expect(app.shows("To Do")).toBe(true);
-  expect(app.shows("Done")).toBe(true);
-  expect(app.shows("Add Prometheus metrics")).toBe(true);
-  expect(app.shows("Support keyring rotation")).toBe(true);
-  expect(app.shows("Implement share links")).toBe(true);
-
-  // On-demand second row: shown for task with pending approval, omitted for plain tasks.
-  expect(app.shows("1 approval")).toBe(true);
-  expect(app.shows("label:Open Add rate limiting")).toBe(true);
-  expect(app.shows("label:Open Add Prometheus metrics")).toBe(false);
-
-  // Status group headers collapse and expand cleanly.
-  await app.press("label:Collapse To Do tasks");
-  expect(app.shows("Support keyring rotation")).toBe(false);
-  await app.press("label:Expand To Do tasks");
-  expect(app.shows("Support keyring rotation")).toBe(true);
-
-  // '+' on Tasks tab opens New Task dialog directly.
-  await app.press("label:New Task");
-  await app.waitFor("label:Task Name");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Task Name"));
-
-  // Switching to Workspace Chats tab shows chats, updates filter placeholder, and '+' opens New Chat dialog directly.
-  await app.press("label:Workspace Chats");
-  await app.waitFor("Architecture exploration");
-  expect(app.shows("label:Filter chats")).toBe(true);
-  expect(app.shows("label:New Chat")).toBe(true);
-  expect(app.shows("Support keyring rotation")).toBe(false);
-
-  await app.press("label:New Chat");
-  await app.waitFor("label:Chat Title");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Chat Title"));
-});
-
 test("Global UI font size uses crisp integer presets and updates settings readout", async () => {
   const {
     FONT_SCALE_PRESETS,
@@ -9139,7 +8462,7 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
     defaultEffort: "medium",
     configJson: JSON.stringify({ approval_policy: "on-request", network_access: true }),
   };
-  state.workspaces[0].routingDefaultsJson = JSON.stringify({
+  state.workspaces[0].routingRulesJson = JSON.stringify({
     defaultProviderInstanceId: "pi-antigravity-1",
     defaultModel: "gemini-4-neon",
     defaultEffort: "Medium",

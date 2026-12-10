@@ -3,7 +3,7 @@ import type { GhosttyTerminalRef } from "devcroft-next/native";
 
 export type KeybindingPreset = "default" | "neovim";
 
-export const taskTerminalShortcut = "mod+/";
+export const sessionTerminalShortcut = "mod+/";
 export const keybindingsHelpShortcut = "mod+shift+/";
 
 export type NavigationMode =
@@ -148,7 +148,7 @@ const CONFLICTING_LEADER_KEYS = new Set([
 const ACTIVE_APP_SHORTCUTS = new Set([
   "mod+k",
   "mod+shift+p",
-  taskTerminalShortcut,
+  sessionTerminalShortcut,
   keybindingsHelpShortcut,
   "mod+p",
   "mod+shift+f",

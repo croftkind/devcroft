@@ -881,8 +881,6 @@ export function GeneralChatsView(props: {
             onRetryRequest={(requestId) => void retryRequest(requestId)}
             onResolveUncertain={(attemptId, res) => void resolveUncertain(attemptId, res)}
             onAnswerRequest={(rrId, decision, answerJson) => void answerRequest(rrId, decision, answerJson)}
-            onCreateTaskFromDraft={async () => ""}
-            onOpenDraftTask={async () => {}}
           />
         ) : (
           <View class="flex-1 items-center justify-center gap-3 p-6">

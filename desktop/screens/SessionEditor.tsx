@@ -1,7 +1,7 @@
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
-import { Button, DiffView, Menu, MenuItem, type EditorRef } from "nsh/base";
-import { HostBridge, type TaskDto, type TaskRepoDto } from "devcroft-next/native";
+import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
+import { HostBridge, type SessionDto, type SessionRepoDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import {
   bufferKeyFor,
   repoKeyFor,
@@ -16,11 +16,13 @@ import { Icon, StatusDot } from "./workspaceUI";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
-export function TaskEditor(props: {
+export function SessionEditor(props: {
   workspaceId: string;
-  task: TaskDto;
+  session: SessionDto;
   initialRepoId?: string;
   store: EditorStore;
+  workspaceRepos: readonly WorkspaceRepoDto[];
+  onCheckoutRepo: (repoId: string) => Promise<void>;
   onBack: () => void;
 }) {
   const externalStatus = signal("");
@@ -28,7 +30,7 @@ export function TaskEditor(props: {
   const treeAction = signal<null | {
     kind: "create-file" | "create-folder" | "rename" | "delete";
     workspaceId: string;
-    taskId: string;
+    sessionId: string;
     repoId: string;
     targetPath: string;
     isDir: boolean;
@@ -37,28 +39,45 @@ export function TaskEditor(props: {
   const treeError = signal("");
   const treeBusy = signal(false);
 
-  const taskScopeId = computed(() =>
-    scopeIdFor("task_repo", props.workspaceId, props.task.summary.taskId),
+  const sessionScopeId = computed(() =>
+    scopeIdFor("session_repo", props.workspaceId, props.session.summary.sessionId),
   );
-  const readyRepos = computed(() => props.task.repos.filter((repo) => repo.checkoutPhase === "ready"));
-  const repositories = computed(() => (readyRepos().length > 0 ? readyRepos() : props.task.repos));
+  const repositories = computed(() => props.session.repos.filter((repo) => repo.checkoutPhase === "ready"));
+  const availableRepos = computed(() => props.workspaceRepos.filter((repo) =>
+    !repositories().some((entry) => entry.workspaceRepoId === repo.workspaceRepoId)));
+  const checkingOut = signal(false);
+  const checkoutError = signal("");
+  const checkoutForEditor = async (repoId: string) => {
+    if (checkingOut()) return;
+    const scope = sessionScopeId();
+    checkingOut.set(true);
+    checkoutError.set("");
+    try {
+      await props.onCheckoutRepo(repoId);
+      if (scope === sessionScopeId()) props.store.setSelectedRepo(scope, repoId);
+    } catch (error) {
+      checkoutError.set(String(error));
+    } finally {
+      checkingOut.set(false);
+    }
+  };
 
   effect(() => {
     const initial = props.initialRepoId;
     if (initial && repositories().some((r) => r.workspaceRepoId === initial)) {
-      props.store.setSelectedRepo(taskScopeId(), initial);
+      props.store.setSelectedRepo(sessionScopeId(), initial);
     }
   });
 
-  const activeRepo = computed<TaskRepoDto | undefined>(() => {
-    const chosenId = props.store.selectedRepoByScope()[taskScopeId()];
+  const activeRepo = computed<SessionRepoDto | undefined>(() => {
+    const chosenId = props.store.selectedRepoByScope()[sessionScopeId()];
     return repositories().find((r) => r.workspaceRepoId === chosenId) ?? repositories()[0];
   });
 
   const activeRepoKey = computed(() => {
     const repo = activeRepo();
     return repo
-      ? repoKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId)
+      ? repoKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId)
       : "";
   });
 
@@ -70,7 +89,7 @@ export function TaskEditor(props: {
     treeError.set("");
     if (!repo) return;
     if (!props.store.fileListsByRepo()[key]) {
-      void props.store.loadFiles("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId);
+      void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
     }
   });
 
@@ -88,7 +107,7 @@ export function TaskEditor(props: {
     const repo = activeRepo();
     const path = activePath();
     if (!repo || !path) return "";
-    return bufferKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
+    return bufferKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
   });
   const activeBuffer = computed(() => {
     const key = activeBufferKey();
@@ -121,7 +140,7 @@ export function TaskEditor(props: {
     const repo = activeRepo();
     const path = activePath();
     if (repo && path) {
-      props.store.closeTab("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
+      props.store.closeTab("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
     }
   };
 
@@ -159,7 +178,7 @@ export function TaskEditor(props: {
         const repo = activeRepo();
         const target = treeCursorPath() || activePath() || treeFileEntries()[0]?.relPath;
         if (repo && target) {
-          void props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, target);
+          void props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, target);
           focusPane("editor-code");
         }
       },
@@ -220,7 +239,7 @@ export function TaskEditor(props: {
     treeAction.set({
       kind,
       workspaceId: props.workspaceId,
-      taskId: props.task.summary.taskId,
+      sessionId: props.session.summary.sessionId,
       repoId: repo.workspaceRepoId,
       targetPath: target?.path ?? "",
       isDir: target?.isDir ?? false,
@@ -249,7 +268,7 @@ export function TaskEditor(props: {
       || !repo
       || repo.workspaceRepoId !== action.repoId
       || props.workspaceId !== action.workspaceId
-      || props.task.summary.taskId !== action.taskId
+      || props.session.summary.sessionId !== action.sessionId
       || isLocked()
       || treeBusy()
     ) {
@@ -258,7 +277,7 @@ export function TaskEditor(props: {
     const stillSameContext = () =>
       activeRepo()?.workspaceRepoId === action.repoId
       && props.workspaceId === action.workspaceId
-      && props.task.summary.taskId === action.taskId;
+      && props.session.summary.sessionId === action.sessionId;
 
     treeBusy.set(true);
     treeError.set("");
@@ -270,9 +289,9 @@ export function TaskEditor(props: {
           return;
         }
         await props.store.createEntry(
-          "task_repo",
+          "session_repo",
           action.workspaceId,
-          action.taskId,
+          action.sessionId,
           action.repoId,
           path,
           action.kind === "create-folder",
@@ -291,9 +310,9 @@ export function TaskEditor(props: {
           return;
         }
         await props.store.renameEntry(
-          "task_repo",
+          "session_repo",
           action.workspaceId,
-          action.taskId,
+          action.sessionId,
           action.repoId,
           action.targetPath,
           nextPath,
@@ -304,9 +323,9 @@ export function TaskEditor(props: {
         }
       } else if (action.kind === "delete") {
         await props.store.deleteEntry(
-          "task_repo",
+          "session_repo",
           action.workspaceId,
-          action.taskId,
+          action.sessionId,
           action.repoId,
           action.targetPath,
           action.isDir,
@@ -331,7 +350,7 @@ export function TaskEditor(props: {
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
-    <View accessibilityLabel="Task editor" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
+    <View accessibilityLabel="Session editor" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
       <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
         <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
           <Button
@@ -345,14 +364,14 @@ export function TaskEditor(props: {
           <Icon name="file" size={13} color="#7aa2f7" />
           <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Editor</Text>
           <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">{props.task.summary.title}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">{props.session.summary.title}</Text>
           <Button
             accessibilityLabel="Refresh file list"
             onPress={() => {
               const repo = activeRepo();
               if (repo) {
-                void props.store.loadFiles("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId);
-                void props.store.refreshOpenBuffersForTask(props.workspaceId, props.task.summary.taskId);
+                void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
+                void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
               }
             }}
             class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
@@ -487,7 +506,7 @@ export function TaskEditor(props: {
                             )}
                           </View>
                         }
-                        onSelect={() => props.store.setSelectedRepo(taskScopeId(), repo.workspaceRepoId)}
+                        onSelect={() => props.store.setSelectedRepo(sessionScopeId(), repo.workspaceRepoId)}
                       >
                         <Icon
                           name={repo.writeLockAttemptId ? "lock" : "folder"}
@@ -501,8 +520,21 @@ export function TaskEditor(props: {
                     ))}
                   </Menu>
                 ) : (
-                  <Text class="text-[11px] text-[#7c7c8a]">No task repos</Text>
+                  <Text class="text-[11px] text-[#8a8a9a]">No repositories checked out.</Text>
                 )}
+                {props.session.summary.cleanupPhase === "active" && availableRepos().length > 0 && (
+                  <MenuButton
+                    accessibilityLabel="Check out to edit"
+                    disabled={checkingOut()}
+                    class="h-7 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]"
+                    items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+                    onSelect={({ id }) => void checkoutForEditor(id)}
+                  >
+                    <Icon name="plus" size={10} />
+                    <Text class="text-[11px] text-[#a4baf0]">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
+                  </MenuButton>
+                )}
+                {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
               </View>
 
               <View class="flex-row items-center justify-between gap-1 px-2.5 pb-1.5 pt-2">
@@ -611,7 +643,7 @@ export function TaskEditor(props: {
                   const repo = activeRepo();
                   if (!repo) return false;
                   const buffer = props.store.buffers()[bufferKeyFor(
-                    "task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path,
+                    "session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path,
                   )];
                   return !!buffer && buffer.content !== buffer.savedContent;
                 }}
@@ -619,7 +651,7 @@ export function TaskEditor(props: {
                   selectedFolder.set("");
                   setActivePane("editor-tree");
                   const repo = activeRepo();
-                  if (repo) props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, repo.workspaceRepoId, path);
+                  if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
                 }}
               />
             </View>
@@ -637,7 +669,7 @@ export function TaskEditor(props: {
                 const name = fileName(path);
                 const active = () => activePath() === path;
                 const bKey = activeRepo()
-                  ? bufferKeyFor("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path)
+                  ? bufferKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path)
                   : "";
                 const buf = () => props.store.buffers()[bKey];
                 const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
@@ -654,7 +686,7 @@ export function TaskEditor(props: {
                       selected={active()}
                       onPress={() => {
                         if (activeRepo()) {
-                          props.store.openFile("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path);
+                          props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
                         }
                       }}
                       class="h-full flex-row items-center gap-1.5 pl-3 pr-1.5"
@@ -670,7 +702,7 @@ export function TaskEditor(props: {
                       accessibilityLabel={`Close tab ${name}`}
                       onPress={() => {
                         if (activeRepo()) {
-                          props.store.closeTab("task_repo", props.workspaceId, props.task.summary.taskId, activeRepo()!.workspaceRepoId, path);
+                          props.store.closeTab("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
                         }
                       }}
                       class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}

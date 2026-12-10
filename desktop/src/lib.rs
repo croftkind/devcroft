@@ -23,10 +23,10 @@ pub use bridge::{
 };
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};
 pub use workspaces::{
-    CleanupArtifactDto, CleanupDirtyRepoWarningDto, CleanupTaskResultDto, RepoBasePinInputDto,
-    RepoDiffDto, RepoDriftDisclosureDto, TaskArtifactLinkDto, TaskDiffResultDto, TaskDto,
-    TaskPullRequestSummaryDto, TaskRepoDto, TaskSummaryDto, WorkspaceChatDriftResultDto,
-    WorkspaceChatRepoRefDto, WorkspaceDto, WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
+    CheckoutRepoInputDto, CleanupArtifactDto, CleanupDirtyRepoWarningDto, CleanupSessionResultDto,
+    RepoDiffDto, SessionDiffResultDto, SessionDto, SessionLinkedTaskDto, SessionRepoDto,
+    SessionSummaryDto, TaskHost, TaskPullRequestLinkDto, TaskSummaryDto, WorkspaceDto,
+    WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
 };
 
 #[native_module("devcroft-next/native")]
@@ -34,6 +34,7 @@ fn native(registry: &mut Registry) {
     registry.module::<HostBridge>();
     registry.module::<InboxHost>();
     registry.module::<WorkspaceHost>();
+    registry.module::<TaskHost>();
     registry.module::<ThreadHost>();
     registry.module::<ContentHost>();
     registry.module::<TerminalHost>();

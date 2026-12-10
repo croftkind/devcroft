@@ -230,7 +230,7 @@ export function ArtifactView(props: {
         {selected() && (
           <Button class={controlClass} onPress={attach}>
             <Text class="text-[11px] font-semibold text-[#c8d7ff]">
-              {props.attachesToConversation() ? "Attach selection" : "New chat with selection"}
+              {props.attachesToConversation() ? "Attach selection" : "New session with selection"}
             </Text>
           </Button>
         )}

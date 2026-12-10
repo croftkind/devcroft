@@ -11,10 +11,8 @@ import {
   type ConversationSummaryDto,
   type InboxItemDto,
   type ProviderInstanceDto,
-  type RepoBasePinInputDto,
-  type RepoDriftDisclosureDto,
   type RuntimeRequestDto,
-  type TaskRepoDto,
+  type SessionRepoDto,
   type TimelineItemDto,
   type WorkRequestDto,
 } from "devcroft-next/native";
@@ -102,171 +100,6 @@ export type AddressReviewRequest = {
   fullFindings?: string;
   fallbackSummary?: string;
 };
-
-export type TaskDraft = {
-  id: string;
-  title: string;
-  description: string;
-  attemptId: string;
-  basePins: RepoBasePinInputDto[];
-  artifactIds: string[];
-  taskId?: string;
-};
-
-function parseTaskDraft(item: TimelineItemDto): TaskDraft | undefined {
-  if (item.kind !== "task_draft") return;
-  try {
-    const draft = JSON.parse(item.metadataJson) as {
-      draft_id: string;
-      description: string;
-      base_pins: { workspace_repo_id: string; base_ref: string }[];
-      artifact_ids: string[];
-      task_id?: string;
-    };
-    if (!draft.draft_id || !item.attemptId) return;
-    return {
-      id: draft.draft_id,
-      title: item.content,
-      description: draft.description,
-      attemptId: item.attemptId,
-      basePins: draft.base_pins.map((pin) => ({ workspaceRepoId: pin.workspace_repo_id, baseRef: pin.base_ref })),
-      artifactIds: draft.artifact_ids,
-      taskId: draft.task_id,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function TaskDraftCard(props: {
-  draft: TaskDraft;
-  onCreate: () => Promise<string>;
-  onOpen: (taskId: string) => Promise<void>;
-}) {
-  const createdTaskId = signal("");
-  const busy = signal(false);
-  const error = signal("");
-  const taskId = () => props.draft.taskId || createdTaskId();
-  const activate = async () => {
-    if (busy()) return;
-    busy.set(true);
-    error.set("");
-    try {
-      const existing = taskId();
-      if (existing) await props.onOpen(existing);
-      else createdTaskId.set(await props.onCreate());
-    } catch (err) {
-      error.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy.set(false);
-    }
-  };
-  return (
-    <View class={`my-1.5 gap-2 rounded-xl border p-3 ${taskId() ? "border-[#2f5144] bg-[#111a17]" : "border-[#2d3333] bg-[#151719]"}`}>
-      <View class="flex-row items-center gap-2">
-        <Icon name="checkCircle" size={14} color="#82c9a9" />
-        <Text class="min-w-0 flex-1 text-[13px] font-semibold text-[#ededf1]">{props.draft.title}</Text>
-        <Button
-          ref={hintRef({
-            id: `conv-draft:${props.draft.title}`,
-            label: `${taskId() ? "Open task" : "Create task"} ${props.draft.title}`,
-            paneId: "center",
-            priority: 12,
-            onActivate: () => void activate(),
-            getYankText: () => props.draft.title,
-          })}
-          accessibilityLabel={`${taskId() ? "Open task" : "Create task"}: ${props.draft.title}`}
-          class={`h-6 shrink-0 items-center justify-center rounded-md px-2.5 ${taskId() ? "border border-[#383f3d] bg-[#202624] hover:bg-[#2d3531]" : "bg-[#e3ebe6] hover:bg-white"}`}
-          disabled={busy()}
-          onPress={() => void activate()}
-        >
-          <Text class={`text-[11px] font-semibold ${taskId() ? "text-[#dce9e1]" : "text-[#17211b]"}`}>
-            {busy() ? (taskId() ? "Opening…" : "Creating…") : taskId() ? "Open Task" : "Create Task"}
-          </Text>
-        </Button>
-      </View>
-      {!!props.draft.description && <Text class="pl-5 text-[12px] leading-[19px] text-[#c5c7cb]">{props.draft.description}</Text>}
-      {!!error() && <Text role="alert" class="pl-5 text-[12px] text-[#f2a8ac]">{error()}</Text>}
-    </View>
-  );
-}
-
-function TaskDescription(props: {
-  conversationId: string;
-  description: string;
-  onSave?: (description: string) => Promise<void>;
-  onStart?: () => void;
-  starting: boolean;
-}) {
-  const editingFor = signal("");
-  const editing = () => editingFor() === props.conversationId;
-  const draft = signal("");
-  const saving = signal(false);
-  const error = signal("");
-  const save = async () => {
-    const description = draft();
-    if (!props.onSave || saving()) return;
-    saving.set(true);
-    error.set("");
-    try {
-      await props.onSave(description);
-      editingFor.set("");
-    } catch (err) {
-      error.set(String(err));
-    } finally {
-      saving.set(false);
-    }
-  };
-  return (
-    <View accessibilityLabel="Task brief" class="min-h-0 shrink gap-2 border-b border-[#242428] py-2.5">
-      <View class="shrink-0 flex-row items-center gap-2">
-        <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#dedee7]">Description</Text>
-        {props.onSave && !editing() && (
-          <Button accessibilityLabel="Edit task description" class="h-6 items-center justify-center rounded-md px-2 hover:bg-[#222229]"
-            onPress={() => { draft.set(props.description); error.set(""); editingFor.set(props.conversationId); }}>
-            <Text class="text-[11px] text-[#b6b6c4]">Edit</Text>
-          </Button>
-        )}
-        {props.onStart && (
-          <Button accessibilityLabel="Start task" class="h-6 flex-row items-center justify-center gap-1.5 rounded-md bg-[#dfece3] px-2.5 hover:bg-white disabled:opacity-45"
-            disabled={props.starting || editing()} onPress={props.onStart}>
-            <Text class="text-[11px] font-semibold text-[#17251d]">{props.starting ? "Starting…" : "Start"}</Text>
-          </Button>
-        )}
-      </View>
-      {!editing() ? (
-        <Scroll class="min-h-0 shrink">
-          <TextView
-            markdown={props.description || "No description provided."}
-            options={{ html: false, math: false }}
-            selectable
-            class="text-[#d5d5dd]"
-            classes={messageMarkdownClasses}
-          />
-        </Scroll>
-      ) : (
-        <>
-          <Input
-            accessibilityLabel="Task description editor"
-            multiline autoFocus readonly={saving()}
-            value={draft()}
-            onChange={({ value }) => draft.set(value)}
-            class="h-[104px] min-h-0 shrink rounded-lg border border-[#33333d] bg-[#0b0b0e] p-2 text-[12px] leading-[18px] text-[#ededf2]"
-          />
-          {error() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>}
-          <View class="shrink-0 flex-row justify-end gap-2">
-            <Button disabled={saving()} onPress={() => editingFor.set("")} class="rounded-md px-2 py-1 hover:bg-[#222229]">
-              <Text class="text-[11px] text-[#c2c2cd]">Cancel</Text>
-            </Button>
-            <Button accessibilityLabel="Save task description" disabled={saving()} onPress={() => void save()} class="rounded-md bg-[#dedee7] px-2 py-1 hover:bg-white">
-              <Text class="text-[11px] font-semibold text-[#16161c]">{saving() ? "Saving…" : "Save"}</Text>
-            </Button>
-          </View>
-        </>
-      )}
-    </View>
-  );
-}
 
 function RuntimeRequestCard(props: {
   request: RuntimeRequestDto;
@@ -429,7 +262,7 @@ function CoordinationCard(props: {
   instances: readonly ProviderInstanceDto[];
   childConversations: readonly ConversationSummaryDto[];
   reviewConversations: readonly ConversationSummaryDto[];
-  taskRepos: readonly TaskRepoDto[];
+  sessionRepos: readonly SessionRepoDto[];
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
@@ -643,7 +476,7 @@ function CoordinationCard(props: {
   if (card.type === "review_started" || card.type === "review_completed" || card.type === "review_failed") {
     const pills = computed(() => buildReviewRepoPills(
       card.pinnedRefsRaw ?? props.reviewConversations.find((r) => r.conversationId === card.reviewConversationId)?.pinnedRefsJson,
-      props.taskRepos,
+      props.sessionRepos,
       true,
     ));
     const isFailed = card.type === "review_failed";
@@ -763,7 +596,7 @@ function TimelineEntry(props: {
   instances: readonly ProviderInstanceDto[];
   childConversations: readonly ConversationSummaryDto[];
   reviewConversations: readonly ConversationSummaryDto[];
-  taskRepos: readonly TaskRepoDto[];
+  sessionRepos: readonly SessionRepoDto[];
   onRetry?: (requestId: string) => void;
   onOpenArtifactAnchor: (anchor: MessageAnchor) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
@@ -781,7 +614,7 @@ function TimelineEntry(props: {
         instances={props.instances}
         childConversations={props.childConversations}
         reviewConversations={props.reviewConversations}
-        taskRepos={props.taskRepos}
+        sessionRepos={props.sessionRepos}
         onOpenThread={props.onOpenThread}
         onOpenCheckpointDiff={props.onOpenCheckpointDiff}
         onAddressReviewInMain={props.onAddressReviewInMain}
@@ -1083,7 +916,7 @@ function TimelineEntry(props: {
 }
 
 export function WorkspaceConversation(props: {
-  snapshot: ConversationSnapshotDto;
+  snapshot?: ConversationSnapshotDto;
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
@@ -1112,13 +945,9 @@ export function WorkspaceConversation(props: {
   toolActivity: string;
   actionBusy: boolean;
   actionError: string;
-  taskRepos?: TaskRepoDto[];
-  taskDescription?: string;
-  onSaveTaskDescription?: (description: string) => Promise<void>;
-  onStartTask?: () => void;
+  sessionRepos?: SessionRepoDto[];
   childConversations?: ConversationSummaryDto[];
   reviewConversations?: ConversationSummaryDto[];
-  driftDisclosures?: RepoDriftDisclosureDto[];
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
   onCompact: () => void;
@@ -1127,8 +956,6 @@ export function WorkspaceConversation(props: {
   onRetryRequest: (requestId: string) => void;
   onResolveUncertain: (attemptId: string, resolution: string) => void;
   onAnswerRequest: (requestId: string, decision: string, answerJson: string) => void;
-  onCreateTaskFromDraft: (draft: TaskDraft) => Promise<string>;
-  onOpenDraftTask: (taskId: string) => Promise<void>;
   onRetryCheckouts?: () => void;
   onBackToMain?: () => void;
   onOpenThread?: (conversationId: string) => void;
@@ -1187,8 +1014,7 @@ export function WorkspaceConversation(props: {
     }
   };
 
-  const kind = () => props.snapshot?.summary.kind ?? "workspace_chat";
-  const isWorkspaceChat = () => kind() === "workspace_chat";
+  const kind = () => props.snapshot?.summary.kind ?? "session_main";
   const isGeneralChat = () => kind() === "general";
   const transcript = computed(() => {
     const snap = props.snapshot;
@@ -1209,8 +1035,8 @@ export function WorkspaceConversation(props: {
     }
     return entries.concat(publications.slice(next));
   });
-  const isTaskChild = () => kind() === "task_child";
-  const isTaskReview = () => kind() === "task_review";
+  const isSessionChild = () => kind() === "session_child";
+  const isSessionReview = () => kind() === "session_review";
   const isPrReview = () => kind() === "pr_review";
   const activeAttempt = computed(() =>
     [...(props.snapshot?.attempts ?? [])]
@@ -1220,11 +1046,11 @@ export function WorkspaceConversation(props: {
   const insertMenuOpen = signal(false);
   const approvalMenuOpen = signal(false);
   const composerProvider = computed(() => {
-    const id = props.selection.providerInstanceId || props.snapshot.summary.providerInstanceId;
+    const id = props.selection.providerInstanceId || props.snapshot?.summary.providerInstanceId;
     return props.instances.find((instance) => instance.providerInstanceId === id);
   });
   const isSwitchingProvider = computed(() => {
-    const current = props.snapshot.summary.providerInstanceId;
+    const current = props.snapshot?.summary.providerInstanceId;
     const next = props.selection.providerInstanceId;
     return !!current && !!next && current !== next;
   });
@@ -1233,7 +1059,7 @@ export function WorkspaceConversation(props: {
     isGeneralChat() || providerRequiresNetworkAccess(composerProvider()?.provider),
   );
   const approvalScopeLabel = computed(() =>
-    isGeneralChat() ? "Host" : isWorkspaceChat() ? "Read-only" : "Worktree",
+    isGeneralChat() ? "Host" : "Session",
   );
   const activeApprovalOptions = computed(() => {
     const hostMode = isGeneralChat();
@@ -1285,7 +1111,7 @@ export function WorkspaceConversation(props: {
   };
 
   const composerContext = computed(() => {
-    const attempts = props.snapshot.attempts;
+    const attempts = props.snapshot?.attempts ?? [];
     const latest = attempts.findLast((attempt) => !!attempt.nativeConversationId);
     if (!latest) return;
     const latestRequest = requestById().get(latest.requestId);
@@ -1318,7 +1144,7 @@ export function WorkspaceConversation(props: {
     (props.snapshot?.workRequests ?? []).filter((req) => ["failed", "interrupted", "cancelled"].includes(req.status)),
   );
   const failedRepos = computed(() =>
-    (props.taskRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
+    (props.sessionRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
   );
 
   // Child header write-lock and queued-repo derivation
@@ -1350,8 +1176,8 @@ export function WorkspaceConversation(props: {
 
   // Review header pinned repo pills (comparing reviewed pinned_oid vs canonical latestCheckpointOid)
   const reviewPills = computed(() =>
-    isTaskReview() && props.snapshot
-      ? buildReviewRepoPills(props.snapshot.summary.pinnedRefsJson, props.taskRepos ?? [], true)
+    isSessionReview() && props.snapshot
+      ? buildReviewRepoPills(props.snapshot?.summary.pinnedRefsJson, props.sessionRepos ?? [], true)
       : [],
   );
   const latestReviewFindings = computed(() => props.snapshot ? extractFullReviewFindings(props.snapshot) : "");
@@ -1386,7 +1212,7 @@ export function WorkspaceConversation(props: {
   const revealInboxTarget = (matches: boolean, content: JSX.Element) =>
     matches && props.inboxFocus ? <InboxTargetView target={props.inboxFocus}>{content}</InboxTargetView> : content;
 
-  const providerDisplayName = (providerInstanceId: string) => {
+  const providerDisplayName = (providerInstanceId?: string) => {
     const inst = props.instances.find((i) => i.providerInstanceId === providerInstanceId);
     if (!inst) return undefined;
     return inst.displayName || providerMeta(inst.provider).name;
@@ -1394,10 +1220,10 @@ export function WorkspaceConversation(props: {
   const activeProviderName = () => {
     const attempt = activeAttempt();
     const request = attempt && requestById().get(attempt.requestId);
-    return providerDisplayName(request?.providerInstanceId || props.snapshot.summary.providerInstanceId) || "Devcroft";
+    return providerDisplayName(request?.providerInstanceId || props.snapshot?.summary.providerInstanceId) || "Devcroft";
   };
   const threadProviderBadge = computed(() =>
-    providerBadgeLabel(props.snapshot.summary.providerInstanceId, props.instances),
+    providerBadgeLabel(props.snapshot?.summary.providerInstanceId, props.instances),
   );
 
   const mentionFiles = signal<string[]>([]);
@@ -1452,13 +1278,13 @@ export function WorkspaceConversation(props: {
   const activeTrigger = computed(() => detectAutocompleteTrigger(props.draft));
 
   effect(() => {
-    void props.snapshot.summary.conversationId;
+    void props.snapshot?.summary.conversationId;
     attachError.set("");
   });
 
   effect(() => {
     const trig = activeTrigger();
-    const key = `${props.workspaceId}:${props.snapshot.summary.taskId}`;
+    const key = `${props.workspaceId}:${props.snapshot?.summary.sessionId}`;
     if (trig?.kind !== "file" || !props.onLoadMentionFiles) return;
     if (mentionFilesLoadedFor() !== key) {
       mentionFilesLoadedFor.set(key);
@@ -1522,13 +1348,13 @@ export function WorkspaceConversation(props: {
 
   const attachFiles = async () => {
     if (!props.onAddDraftAnchor) return;
-    const originConvId = props.snapshot.summary.conversationId;
+    const originConvId = props.snapshot?.summary.conversationId;
     const originWorkspaceId = props.workspaceId;
     attachError.set("");
     try {
       const picked = await HostBridge.pickFiles("Attach Files or Images", "");
       if (
-        props.snapshot.summary.conversationId !== originConvId
+        props.snapshot?.summary.conversationId !== originConvId
         || props.workspaceId !== originWorkspaceId
       ) {
         return;
@@ -1538,7 +1364,7 @@ export function WorkspaceConversation(props: {
       }
     } catch (err) {
       if (
-        props.snapshot.summary.conversationId === originConvId
+        props.snapshot?.summary.conversationId === originConvId
         && props.workspaceId === originWorkspaceId
       ) {
         attachError.set(err instanceof Error ? err.message : String(err));
@@ -1548,13 +1374,13 @@ export function WorkspaceConversation(props: {
 
   const pasteImage = async () => {
     if (!props.onAddDraftAnchor) return;
-    const originConvId = props.snapshot.summary.conversationId;
+    const originConvId = props.snapshot?.summary.conversationId;
     const originWorkspaceId = props.workspaceId;
     attachError.set("");
     try {
       const path = await HostBridge.pasteClipboardImage();
       if (
-        props.snapshot.summary.conversationId !== originConvId
+        props.snapshot?.summary.conversationId !== originConvId
         || props.workspaceId !== originWorkspaceId
       ) {
         return;
@@ -1566,7 +1392,7 @@ export function WorkspaceConversation(props: {
       }
     } catch (err) {
       if (
-        props.snapshot.summary.conversationId === originConvId
+        props.snapshot?.summary.conversationId === originConvId
         && props.workspaceId === originWorkspaceId
       ) {
         attachError.set(err instanceof Error ? err.message : String(err));
@@ -1702,14 +1528,11 @@ export function WorkspaceConversation(props: {
     if (isGeneralChat()) {
       return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
     }
-    if (isWorkspaceChat()) {
-      return "Ask anything across workspace repositories (read-only)...";
+    if (isSessionReview()) {
+      return `Follow up on ${props.snapshot?.summary.title || "Independent Review"}...`;
     }
-    if (isTaskReview()) {
-      return `Follow up on ${props.snapshot.summary.title || "Independent Review"}...`;
-    }
-    if (isTaskChild()) {
-      return `Steer "${props.snapshot.summary.title || "Child thread"}"...`;
+    if (isSessionChild()) {
+      return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
@@ -1821,7 +1644,7 @@ export function WorkspaceConversation(props: {
       style={paneBorderStyle(paneId())}
       onFocusIn={() => setActivePane(paneId())}
     >
-      {isTaskChild() && (
+      {isSessionChild() && (
         <View
           accessibilityLabel="Pinned child thread header"
           class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#22222a] bg-[#0e0f14] px-3 py-2"
@@ -1838,7 +1661,7 @@ export function WorkspaceConversation(props: {
             </Button>
           )}
           <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-[#ececf4]">
-            {props.snapshot.summary.title || "Child Thread"}
+            {props.snapshot?.summary.title || "Child Thread"}
           </Text>
           {threadProviderBadge() && (
             <View class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b36] bg-[#15151d] px-2">
@@ -1878,7 +1701,7 @@ export function WorkspaceConversation(props: {
         </View>
       )}
 
-      {isTaskReview() && (
+      {isSessionReview() && (
         <View
           accessibilityLabel="Pinned review thread header"
           class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#342a4d] bg-[#110f1a] px-3 py-2"
@@ -1918,8 +1741,8 @@ export function WorkspaceConversation(props: {
               accessibilityLabel="Address findings in Main"
               onPress={() =>
                 props.onAddressReviewInMain?.({
-                  reviewConversationId: props.snapshot.summary.conversationId,
-                  reviewTitle: props.snapshot.summary.title || "Independent Review",
+                  reviewConversationId: props.snapshot?.summary.conversationId ?? "",
+                  reviewTitle: props.snapshot?.summary.title || "Independent Review",
                   pills: reviewPills(),
                   fullFindings: latestReviewFindings(),
                 })
@@ -1932,19 +1755,7 @@ export function WorkspaceConversation(props: {
         </View>
       )}
 
-      {!isTaskReview() && (props.driftDisclosures?.length ?? 0) > 0 && (
-        <View accessibilityLabel="Task drift disclosure" class="shrink-0 gap-1 border-b border-[#63481c] bg-[#21180c] px-4 py-2">
-          <View class="flex-row items-center gap-1.5">
-            <Icon name="alert" size={12} color="#f0b649" />
-            <Text class="text-[11.5px] font-semibold text-[#f5cb78]">Pinned to discussed commits (live workspace drifted)</Text>
-          </View>
-          {props.driftDisclosures!.map((d) => (
-            <Text class="text-[11px] text-[#dfc28a]">{d.summary}</Text>
-          ))}
-        </View>
-      )}
-
-      {!isTaskReview() && failedRepos().length > 0 && (
+      {!isSessionReview() && failedRepos().length > 0 && (
         <View class="shrink-0 flex-row items-center justify-between gap-2 border-b border-[#5f3134] bg-[#241315] px-4 py-2">
           <Text class="min-w-0 flex-1 text-[11.5px] text-[#f2a8ac]">
             Checkout preparation failed for {failedRepos().map((r) => r.repoName).join(", ")}.
@@ -1997,17 +1808,6 @@ export function WorkspaceConversation(props: {
         </View>
       )))}
 
-      {props.taskDescription !== undefined && (
-        <View class={`${chatColumnClass} ${chatGutterClass()} max-h-[40%] shrink-0`}>
-          <TaskDescription
-            conversationId={conversationId()}
-            description={props.taskDescription}
-            onSave={props.onSaveTaskDescription}
-            onStart={props.onStartTask}
-            starting={props.actionBusy}
-          />
-        </View>
-      )}
       <Scroll
         ref={(node) => { timeline = node; }}
         accessibilityLabel="Conversation messages"
@@ -2063,16 +1863,6 @@ export function WorkspaceConversation(props: {
                 return <ArtifactPublicationCard artifact={artifact()} onOpen={() => props.onOpenArtifact(artifact())} />;
               }
               const timelineItem = () => entry() as TimelineItemDto;
-              if (item.kind === "task_draft" && parseTaskDraft(item)) {
-                const draft = () => parseTaskDraft(timelineItem())!;
-                return (
-                  <TaskDraftCard
-                    draft={draft()}
-                    onCreate={() => props.onCreateTaskFromDraft(draft())}
-                    onOpen={props.onOpenDraftTask}
-                  />
-                );
-              }
               const attempt = () => attemptById().get(timelineItem().attemptId);
               const request = () => requestById().get(attempt()?.requestId ?? "");
               const focus = computed(() => item.itemId === focusedTimelineId() ? props.inboxFocus : undefined);
@@ -2085,11 +1875,11 @@ export function WorkspaceConversation(props: {
                     compact={props.compact}
                     attempt={attempt()}
                     request={request()}
-                    providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot.summary.providerInstanceId)}
+                    providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot?.summary.providerInstanceId)}
                     instances={props.instances}
                     childConversations={props.childConversations ?? []}
                     reviewConversations={props.reviewConversations ?? []}
-                    taskRepos={props.taskRepos ?? []}
+                    sessionRepos={props.sessionRepos ?? []}
                     onRetry={props.onRetryRequest}
                     onOpenArtifactAnchor={props.onOpenArtifactAnchor}
                     onOpenWiki={props.onOpenWiki}
@@ -2106,13 +1896,12 @@ export function WorkspaceConversation(props: {
             <Text class="py-5 text-[13px] text-[#9696a1]">
               {isGeneralChat()
                 ? "Start a general chat with full host access (no workspace repository context; actions require approval)."
-                : isWorkspaceChat()
-                  ? "Ask across workspace repositories (read-only exploration) or spawn tasks from here."
-                  : isTaskReview()
+
+                  : isSessionReview()
                     ? "This independent review runs in a disposable snapshot with no implementation history."
-                    : isTaskChild()
+                    : isSessionChild()
                       ? "Send a focused prompt to run this child thread asynchronously."
-                      : "Write a prompt to start working in this task's isolated checkouts."}
+                      : "Send a message to start the session."}
             </Text>
           )}
 
@@ -2124,7 +1913,7 @@ export function WorkspaceConversation(props: {
                 <Text class="text-[11.5px] text-[#5e5e6c]">·</Text>
                 <Text class="min-w-0 flex-1 text-[11.5px] text-[#8ea8d4]">
                   {activeRunStatus()}
-                  {props.snapshot.summary.queuedCount > 0 ? ` · ${props.snapshot.summary.queuedCount} queued` : ""}
+                  {(props.snapshot?.summary.queuedCount ?? 0) > 0 ? ` · ${props.snapshot?.summary.queuedCount} queued` : ""}
                 </Text>
                 {activeAttempt() && (
                   <Button
@@ -2170,7 +1959,7 @@ export function WorkspaceConversation(props: {
             </View>
           )}
 
-          {props.snapshot.pendingRequests.map((req) => revealInboxTarget(req.runtimeRequestId === focusedRequestId(), (
+          {(props.snapshot?.pendingRequests ?? []).map((req) => revealInboxTarget(req.runtimeRequestId === focusedRequestId(), (
             <RuntimeRequestCard
               request={req}
               busy={props.actionBusy}
@@ -2213,6 +2002,7 @@ export function WorkspaceConversation(props: {
           )}
           <Input
             ref={(node) => { input = node; }}
+            autoFocus={Boolean(props.composerFocusRequest)}
             class="h-11 text-[16px] leading-[23px] text-[#ededf1] placeholder:text-[#6f6f7d]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}

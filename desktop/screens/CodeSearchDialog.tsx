@@ -18,7 +18,7 @@ type QuickOpenCandidate = {
 export function CodeSearchDialog(props: {
   mode: CodeSearchMode;
   workspaceId: string;
-  taskId: string;
+  sessionId: string;
   repos: { workspaceRepoId: string; repoName: string }[];
   onOpenFile: (workspaceRepoId: string, relPath: string) => void;
   onClose: () => void;
@@ -33,14 +33,14 @@ export function CodeSearchDialog(props: {
   const truncated = signal(false);
   let input: InputRef | undefined;
 
-  const scope = () => (props.taskId ? "task_repo" : "workspace_root");
+  const scope = () => (props.sessionId ? "session_repo" : "workspace_root");
 
   effect(() => {
     const q = query().trim();
     const cs = caseSensitive();
     const mode = props.mode;
     const wsId = props.workspaceId;
-    const taskId = props.taskId;
+    const sessionId = props.sessionId;
     const repos = props.repos;
     if (!wsId || repos.length === 0) {
       fileResults.set([]);
@@ -71,7 +71,7 @@ export function CodeSearchDialog(props: {
               const res = await ContentHost.listFiles(
                 wsId,
                 scope(),
-                taskId,
+                sessionId,
                 repo.workspaceRepoId,
                 "",
                 200,
@@ -100,7 +100,7 @@ export function CodeSearchDialog(props: {
           });
         })();
       } else {
-        void ContentHost.searchFiles(wsId, scope(), taskId, "", q, cs, 200)
+        void ContentHost.searchFiles(wsId, scope(), sessionId, "", q, cs, 200)
           .then((res) => {
             if (cancelled) return;
             batch(() => {
@@ -208,7 +208,7 @@ export function CodeSearchDialog(props: {
           </Button>
         )}
         <Text class="font-mono text-[10px] text-[#6d6d7b]">
-          {props.taskId ? "Task" : "Workspace"}
+          {props.sessionId ? "Session" : "Workspace"}
         </Text>
       </View>
 

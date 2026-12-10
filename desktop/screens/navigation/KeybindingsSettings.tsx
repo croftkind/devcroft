@@ -16,7 +16,7 @@ import {
   setNavigationPreset,
   setRecordingShortcut,
   setTerminalEscapeKey,
-  taskTerminalShortcut,
+  sessionTerminalShortcut,
   terminalEscapeKey,
   type KeybindingPreset,
 } from "./navigationStore";
@@ -58,7 +58,7 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
       { action: "Quick Open / Search", binding: `${leaderBadge}ff · ${leaderBadge}/` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Go to Surface", binding: `${leaderBadge}g → t/r/a/p/w/g/o/,` },
-      { action: "Task Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(taskTerminalShortcut)}` },
+      { action: "Session Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(sessionTerminalShortcut)}` },
       { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}wi · ${leaderBadge}wz` },
       { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
@@ -71,9 +71,9 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Task / Workspace Terminal", binding: `${keymap.label(taskTerminalShortcut)} · ${keymap.label("mod+shift+`")}` },
+    { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+shift+`")}` },
     { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
-    { action: "New Task / Chat", binding: `${keymap.label("mod+n")} · ${keymap.label("mod+shift+n")}` },
+    { action: "New Session", binding: keymap.label("mod+n") },
   ];
 }
 

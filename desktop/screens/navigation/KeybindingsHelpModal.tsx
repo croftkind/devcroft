@@ -28,7 +28,7 @@ const CATEGORY_ORDER: ActionCategory[] = [
   "Navigation",
   "Search",
   "Surface",
-  "Task",
+  "Session",
   "Thread",
   "View",
   "Create",
