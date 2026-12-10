@@ -61,7 +61,8 @@ impl WorkspaceDb {
         let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
         let has_session_schema = migration.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions')",
+            "SELECT COUNT(*) = 2 FROM sqlite_schema
+             WHERE type = 'table' AND name IN ('sessions', 'session_artifacts')",
             [],
             |row| row.get::<_, bool>(0),
         )?;

@@ -257,6 +257,7 @@ fn run_checkout_benchmark() -> Result<CheckoutBenchSummary> {
             discovery_path: discovery,
             default_branch: "main".to_owned(),
             requested_base_ref: None,
+            requested_branch: None,
         });
     }
 
@@ -304,21 +305,29 @@ fn benchmark_strategy(
     let mut physical_blocks = Vec::with_capacity(iterations);
 
     for i in 0..iterations {
-        let task_id = format!("bench-{tag}-{i}");
+        let session_id = format!("bench-{tag}-{i}");
         let task_root = root.join(format!("task-{tag}-{i}"));
-        let rel = format!("tasks/{task_id}");
+        let rel = format!("sessions/{session_id}");
         ws_db.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES (?1, ?1, ?2, 1, 1)",
-                rusqlite::params![task_id, rel],
+                rusqlite::params![session_id, rel],
             )?;
             Ok(())
         })?;
         let start = Instant::now();
-        let outcome =
-            manager.prepare_task_checkouts(&task_id, &task_root, selections, strategy, None)?;
-        ensure!(outcome.ready, "checkout preparation failed for {task_id}");
+        let outcome = manager.prepare_session_checkouts(
+            &session_id,
+            &task_root,
+            selections,
+            strategy,
+            None,
+        )?;
+        ensure!(
+            outcome.ready,
+            "checkout preparation failed for {session_id}"
+        );
         latencies.push(start.elapsed().as_millis());
 
         let repos_dir = task_root.join("repos");
@@ -446,7 +455,7 @@ impl ProviderSandboxFixture {
                 rusqlite::params![bare_url],
             )?;
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-wt', 'wt', 'tasks/task-wt', 1, 1),
                         ('task-cow', 'cow', 'tasks/task-cow', 1, 1)",
                 [],
@@ -461,13 +470,14 @@ impl ProviderSandboxFixture {
             discovery_path: discovery_path.clone(),
             default_branch: "main".into(),
             requested_base_ref: None,
+            requested_branch: None,
         }];
 
         let outside_secret = root.join("outside_secret.txt");
         fs::write(&outside_secret, "OUTSIDE_UNTOUCHED\n")?;
 
         let wt_root = root.join("task-worktree");
-        manager.prepare_task_checkouts(
+        manager.prepare_session_checkouts(
             "task-wt",
             &wt_root,
             &selections,
@@ -478,7 +488,7 @@ impl ProviderSandboxFixture {
         create_escape_symlink(&worktree_checkout, &outside_secret)?;
 
         let cow_root = root.join("task-cow");
-        manager.prepare_task_checkouts(
+        manager.prepare_session_checkouts(
             "task-cow",
             &cow_root,
             &selections,

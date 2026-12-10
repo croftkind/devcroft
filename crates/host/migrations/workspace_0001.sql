@@ -348,6 +348,15 @@ CREATE TABLE IF NOT EXISTS artifact_revision_assets (
     FOREIGN KEY (artifact_id, rev) REFERENCES artifact_revisions (artifact_id, rev) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS session_artifacts (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+    relation TEXT NOT NULL CHECK(relation IN ('produced', 'consumed')),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, artifact_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_session_artifacts_artifact ON session_artifacts(artifact_id);
+
 CREATE TABLE IF NOT EXISTS task_artifacts (
     task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
     artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,

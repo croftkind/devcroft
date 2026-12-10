@@ -108,6 +108,7 @@ impl MultiRepoFixture {
             discovery_path: seed.discovery_path.clone(),
             default_branch: "main".to_owned(),
             requested_base_ref: None,
+            requested_branch: None,
         }
     }
 }
@@ -158,9 +159,9 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
                 )?;
             }
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
-                 VALUES ('task-a', 'Task A', 'tasks/task-a', 1, 1),
-                        ('task-b', 'Task B', 'tasks/task-b', 1, 1)",
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                 VALUES ('task-a', 'Session A', 'tasks/task-a', 1, 1),
+                        ('task-b', 'Session B', 'tasks/task-b', 1, 1)",
                 [],
             )?;
             Ok(())
@@ -168,32 +169,32 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
         .unwrap();
 
     let manager = CheckoutManager::new(&ws_db);
-    let task_a_root = fixture.workspace_root.join("tasks/task-a");
-    let task_b_root = fixture.workspace_root.join("tasks/task-b");
+    let task_a_root = fixture.workspace_root.join("sessions/task-a");
+    let task_b_root = fixture.workspace_root.join("sessions/task-b");
 
-    // 1. Task A selects api + client and fails on client; api succeeds.
+    // 1. Session A selects api + client and fails on client; api succeeds.
     let initial_a = [fixture.selection("api"), fixture.selection("client")];
     let failed_outcome = manager
-        .prepare_task_checkouts("task-a", &task_a_root, &initial_a, strategy, Some("client"))
+        .prepare_session_checkouts("task-a", &task_a_root, &initial_a, strategy, Some("client"))
         .unwrap();
     assert!(!failed_outcome.ready);
     assert_eq!(failed_outcome.materialized_repos, vec!["api"]);
     assert_eq!(failed_outcome.failed_repos, vec!["client"]);
 
-    // Untouched `shared` must NOT exist or be symlinked inside Task A's repos directory yet.
+    // Untouched `shared` must NOT exist or be symlinked inside Session A's repos directory yet.
     assert!(!task_a_root.join("repos/shared").exists());
     assert!(fs::symlink_metadata(task_a_root.join("repos/shared")).is_err());
 
-    // 2. Retry Task A: `api` must be reused without re-cloning, `client` recovered.
+    // 2. Retry Session A: `api` must be reused without re-cloning, `client` recovered.
     let retry_outcome = manager
-        .prepare_task_checkouts("task-a", &task_a_root, &initial_a, strategy, None)
+        .prepare_session_checkouts("task-a", &task_a_root, &initial_a, strategy, None)
         .unwrap();
     assert!(retry_outcome.ready);
     assert_eq!(retry_outcome.reused_repos, vec!["api"]);
     assert_eq!(retry_outcome.materialized_repos, vec!["client"]);
     assert!(retry_outcome.failed_repos.is_empty());
 
-    // 3. Discovery dirty file must NOT leak into Task A's `api` checkout.
+    // 3. Discovery dirty file must NOT leak into Session A's `api` checkout.
     assert!(!task_a_root.join("repos/api/DISCOVERY_DIRTY.txt").exists());
     assert!(
         fixture.repos[0]
@@ -202,22 +203,23 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
             .exists()
     );
 
-    // 4. Lazily add `shared` to Task A.
+    // 4. Lazily add `shared` to Session A.
     let add_outcome = manager
-        .add_repo_to_task(
+        .prepare_session_checkouts(
             "task-a",
             &task_a_root,
-            fixture.selection("shared"),
+            &[fixture.selection("shared")],
             strategy,
+            None,
         )
         .unwrap();
     assert!(add_outcome.ready);
     assert_eq!(add_outcome.materialized_repos, vec!["shared"]);
     assert!(task_a_root.join("repos/shared").is_dir());
 
-    // 5. Task B concurrently checks out overlapping `api`.
+    // 5. Session B concurrently checks out overlapping `api`.
     let b_outcome = manager
-        .prepare_task_checkouts(
+        .prepare_session_checkouts(
             "task-b",
             &task_b_root,
             &[fixture.selection("api")],
@@ -228,14 +230,14 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
     assert!(b_outcome.ready);
 
     // Verify persisted workspace-relative paths, base OIDs, and branch isolation.
-    let checkouts_a = ws_db.list_task_repos("task-a").unwrap();
+    let checkouts_a = ws_db.list_session_repos("task-a").unwrap();
     assert_eq!(checkouts_a.len(), 3);
     for row in &checkouts_a {
         assert_eq!(row.checkout_phase, "ready");
-        assert_eq!(row.branch_name, "devcroft-next/task-a");
+        assert_eq!(row.branch_name, "devcroft/task-a");
         assert_eq!(
             row.canonical_rel_path,
-            format!("tasks/task-a/repos/{}", row.repo_name)
+            format!("sessions/task-a/repos/{}", row.repo_name)
         );
         let seed = fixture
             .repos
@@ -251,8 +253,8 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, task_id, title, created_at_ms, updated_at_ms)
-                 VALUES ('conv-main-a', 'task_main', 'task-a', 'Main', 1, 1)",
+                "INSERT INTO conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
+                 VALUES ('conv-main-a', 'session_main', 'task-a', 'Main', 1, 1)",
                 [],
             )?;
             tx.execute(
@@ -279,7 +281,7 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
     let (before_ref, before_oid) = manager
         .capture_checkpoint(
             &api_a,
-            "tasks/task-a/repos/api",
+            "sessions/task-a/repos/api",
             attempt_id,
             "repo-api",
             "before",
@@ -301,20 +303,20 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
         fixture.repos[0].base_oid
     );
 
-    // Create staged + unstaged + untracked changes in Task A's `api`
+    // Create staged + unstaged + untracked changes in Session A's `api`
     fs::write(api_a.join("README.md"), "# api\nline from task A\n").unwrap();
     run_git(&api_a, ["add", "README.md"]);
     fs::write(api_a.join("lib.txt"), "task A unstaged change\n").unwrap();
     fs::write(api_a.join("UNTRACKED_A.txt"), "untracked file A\n").unwrap();
 
-    // Modify Task B's `api` independently
+    // Modify Session B's `api` independently
     fs::write(api_b.join("lib.txt"), "task B conflicting edit\n").unwrap();
 
     // Capture `after` checkpoint and verify `.git/index` preserved ONLY `README.md` staged.
     let (after_ref, after_oid) = manager
         .capture_checkpoint(
             &api_a,
-            "tasks/task-a/repos/api",
+            "sessions/task-a/repos/api",
             attempt_id,
             "repo-api",
             "after",
@@ -337,7 +339,7 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
     assert!(base_diff.contains("task A unstaged change"));
     assert!(base_diff.contains("untracked file A"));
 
-    // Task B must not see Task A's changes, and discovery `api` + `shared` stay untouched.
+    // Session B must not see Session A's changes, and discovery `api` + `shared` stay untouched.
     let porcelain_b = repo_status_porcelain(&api_b).unwrap();
     assert!(!porcelain_b.contains("UNTRACKED_A.txt"));
     assert!(
@@ -398,7 +400,7 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
                 rusqlite::params![api_discovery.to_string_lossy()],
             )?;
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
                         ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1)",
                 [],
@@ -410,15 +412,15 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
     let manager = CheckoutManager::new(&ws_db);
     let sel = [fixture.selection("api")];
 
-    let cow_root = fixture.workspace_root.join("tasks/task-cow");
+    let cow_root = fixture.workspace_root.join("sessions/task-cow");
     let cow_out = manager
-        .prepare_task_checkouts("task-cow", &cow_root, &sel, &CopyOnWriteCloneStrategy, None)
+        .prepare_session_checkouts("task-cow", &cow_root, &sel, &CopyOnWriteCloneStrategy, None)
         .unwrap();
     assert!(cow_out.ready);
 
-    let hl_root = fixture.workspace_root.join("tasks/task-hl");
+    let hl_root = fixture.workspace_root.join("sessions/task-hl");
     let hl_out = manager
-        .prepare_task_checkouts("task-hl", &hl_root, &sel, &HardlinkCloneStrategy, None)
+        .prepare_session_checkouts("task-hl", &hl_root, &sel, &HardlinkCloneStrategy, None)
         .unwrap();
     assert!(hl_out.ready);
 
@@ -521,37 +523,37 @@ fn strict_explicit_base_ref_resolution_order_and_invalid_argument() {
     assert_ne!(local_main_oid, initial_oid);
 
     // 1. Exact OID (full & short) and HEAD.
-    let (_, oid_full) = resolve_explicit_base_ref(repo, &initial_oid, None).unwrap();
+    let (_, oid_full) = resolve_explicit_base_ref(repo, &initial_oid).unwrap();
     assert_eq!(oid_full, initial_oid);
-    let (_, oid_short) = resolve_explicit_base_ref(repo, &initial_oid[..8], None).unwrap();
+    let (_, oid_short) = resolve_explicit_base_ref(repo, &initial_oid[..8]).unwrap();
     assert_eq!(oid_short, initial_oid);
-    let (head_ref, head_oid) = resolve_explicit_base_ref(repo, "HEAD", None).unwrap();
+    let (head_ref, head_oid) = resolve_explicit_base_ref(repo, "HEAD").unwrap();
     assert_eq!(head_ref, "HEAD");
     assert_eq!(head_oid, local_main_oid);
 
     // 2. Local branch beats origin/<branch>.
-    let (local_ref, local_oid) = resolve_explicit_base_ref(repo, "main", None).unwrap();
+    let (local_ref, local_oid) = resolve_explicit_base_ref(repo, "main").unwrap();
     assert_eq!(local_ref, "main");
     assert_eq!(local_oid, local_main_oid);
 
     // Explicit `origin/main` resolves remote tracking ref.
-    let (origin_ref, origin_oid) = resolve_explicit_base_ref(repo, "origin/main", None).unwrap();
+    let (origin_ref, origin_oid) = resolve_explicit_base_ref(repo, "origin/main").unwrap();
     assert_eq!(origin_ref, "origin/main");
     assert_eq!(origin_oid, initial_oid);
 
     // 3. Remote-only branch resolves via refs/remotes/origin/<ref>.
-    let (rem_ref, rem_oid) = resolve_explicit_base_ref(repo, "remote-feat", None).unwrap();
+    let (rem_ref, rem_oid) = resolve_explicit_base_ref(repo, "remote-feat").unwrap();
     assert_eq!(rem_ref, "origin/remote-feat");
     assert_eq!(rem_oid, remote_only_oid);
 
     // 4. Unresolvable explicit ref MUST fail with InvalidArgument (never fall back!).
-    let missing = resolve_explicit_base_ref(repo, "nonexistent-branch-xyz", None).unwrap_err();
+    let missing = resolve_explicit_base_ref(repo, "nonexistent-branch-xyz").unwrap_err();
     assert!(matches!(missing, HostError::InvalidArgument(_)));
-    let bad_oid = resolve_explicit_base_ref(repo, "deadbeefdeadbeef", None).unwrap_err();
+    let bad_oid = resolve_explicit_base_ref(repo, "deadbeefdeadbeef").unwrap_err();
     assert!(matches!(bad_oid, HostError::InvalidArgument(_)));
 
     // Default resolution (no explicit ref) still prefers origin/<default_branch>.
-    let (def_ref, def_oid) = resolve_default_base_ref(repo, "main", None).unwrap();
+    let (def_ref, def_oid) = resolve_default_base_ref(repo, "main").unwrap();
     assert_eq!(def_ref, "origin/main");
     assert_eq!(def_oid, initial_oid);
 }
@@ -587,7 +589,7 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
                 rusqlite::params![api_discovery.to_string_lossy()],
             )?;
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
                         ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1),
                         ('task-wt', 'Worktree', 'tasks/task-wt', 1, 1)",
@@ -605,10 +607,10 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
         ("task-wt", &LinkedWorktreeStrategy),
     ];
 
-    for (task_id, strategy) in cases {
-        let root = fixture.workspace_root.join("tasks").join(task_id);
+    for (session_id, strategy) in cases {
+        let root = fixture.workspace_root.join("sessions").join(session_id);
         let outcome = manager
-            .prepare_task_checkouts(task_id, &root, &sel, strategy, None)
+            .prepare_session_checkouts(session_id, &root, &sel, strategy, None)
             .unwrap();
         assert!(outcome.ready, "strategy {} failed", strategy.id());
 

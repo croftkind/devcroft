@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use devcroft_next_agent_runtime::McpServerSpec;
 use devcroft_next_protocol::v1::{
-    CreateTaskRequest, RefreshRepoIndexRequest, RepoBasePin, RepoDriftDisclosure,
+    CheckoutRepoSpec, CheckoutSessionReposRequest, GetSessionRequest, RefreshRepoIndexRequest,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -24,13 +24,15 @@ use crate::{
     error::HostError,
     orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
     pull_requests::PullRequestManager,
+    tasks::TaskManager,
     wiki::WikiManager,
-    workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
+    workspaces::WorkspaceManager,
 };
 
 mod artifacts;
 mod pull_requests;
 mod stdio;
+mod tasks;
 mod wiki;
 
 pub use stdio::{run_stdio_bridge, stdio_bridge};
@@ -51,7 +53,7 @@ pub struct McpAttemptContext {
     pub pull_request_id: Option<String>,
     pub conversation_id: String,
     pub conversation_kind: String,
-    pub task_id: Option<String>,
+    pub session_id: Option<String>,
     pub attempt_id: String,
 }
 
@@ -108,7 +110,7 @@ enum TokenScope {
         workspace_id: String,
         conversation_id: String,
         conversation_kind: String,
-        task_id: Option<String>,
+        session_id: Option<String>,
     },
 }
 
@@ -163,7 +165,7 @@ impl McpState {
 struct RunningListener {
     addr: SocketAddr,
     shutdown: Arc<Notify>,
-    accept_task: JoinHandle<()>,
+    accept_session: JoinHandle<()>,
 }
 
 #[derive(Debug)]
@@ -194,6 +196,7 @@ pub struct McpServer {
     content: Arc<ContentManager>,
     wiki: Arc<WikiManager>,
     pull_requests: Arc<PullRequestManager>,
+    tasks: Arc<TaskManager>,
     orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
@@ -207,12 +210,14 @@ impl McpServer {
         content: Arc<ContentManager>,
         wiki: Arc<WikiManager>,
         pull_requests: Arc<PullRequestManager>,
+        tasks: Arc<TaskManager>,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
             content,
             wiki,
             pull_requests,
+            tasks,
             orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
@@ -263,7 +268,7 @@ impl McpServer {
 
         let server = Arc::clone(self);
         let loop_shutdown = Arc::clone(&shutdown);
-        let accept_task = tokio::spawn(async move {
+        let accept_session = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = loop_shutdown.notified() => break,
@@ -290,7 +295,7 @@ impl McpServer {
         *guard = Some(RunningListener {
             addr,
             shutdown,
-            accept_task,
+            accept_session,
         });
         Ok(addr)
     }
@@ -322,7 +327,7 @@ impl McpServer {
             && let Some(running) = guard.take()
         {
             running.shutdown.notify_waiters();
-            running.accept_task.abort();
+            running.accept_session.abort();
         }
     }
 
@@ -389,7 +394,7 @@ impl McpServer {
         workspace_id: impl Into<String>,
         conversation_id: impl Into<String>,
         conversation_kind: impl Into<String>,
-        task_id: Option<String>,
+        session_id: Option<String>,
     ) -> McpSessionLease {
         let workspace_id = workspace_id.into();
         let conversation_id = conversation_id.into();
@@ -412,7 +417,7 @@ impl McpServer {
                     workspace_id,
                     conversation_id: conversation_id.clone(),
                     conversation_kind,
-                    task_id,
+                    session_id,
                 },
             );
         }
@@ -588,7 +593,7 @@ impl McpServer {
                 workspace_id,
                 conversation_id,
                 conversation_kind,
-                task_id,
+                session_id,
             } => {
                 let conv = state
                     .conversations
@@ -615,7 +620,7 @@ impl McpServer {
                         pull_request_id: None,
                         conversation_id,
                         conversation_kind,
-                        task_id,
+                        session_id,
                         attempt_id: active_attempt_id,
                     },
                     attempt_scoped: false,
@@ -845,6 +850,7 @@ impl McpServer {
                 let workspaces = Arc::clone(&self.workspaces);
                 let content = Arc::clone(&self.content);
                 let wiki = Arc::clone(&self.wiki);
+                let tasks = Arc::clone(&self.tasks);
                 let pull_requests_mgr = Arc::clone(&self.pull_requests);
                 let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
@@ -909,6 +915,7 @@ impl McpServer {
                             &workspaces,
                             &content,
                             &wiki,
+                            &tasks,
                             orchestrator.as_deref(),
                             &ctx,
                             &tool_name_owned,
@@ -1034,24 +1041,25 @@ fn host_error_code_and_message(err: &HostError) -> (&'static str, String) {
 
 pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
     macro_rules! tools {
-        ($($tool:literal),* $(,)?) => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE, $($tool),*] }
+        (write_task, $($tool:literal),* $(,)?) => { &[
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            "list_tasks", "get_task", "create_task", "update_task", "add_task_comment", "update_task_comment",
+            "link_session_task", "unlink_session_task", "link_task_artifact", "unlink_task_artifact",
+            "link_task_pull_request", "unlink_task_pull_request", $($tool),*
+        ] };
+        (review_task, $($tool:literal),* $(,)?) => { &[
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            "list_tasks", "get_task", "add_task_comment", $($tool),*
+        ] };
+        () => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE] };
     }
     match conversation_kind {
-        "workspace_chat" => tools![
+        "session_main" => tools![
+            write_task,
             "query_repo_index",
             "refresh_repo_index",
-            "git_status",
-            "sync_repo",
-            "checkout_ref",
-            "draft_task",
-            "create_task",
-            "list_artifacts",
-            "read_artifact",
-            "read_artifact_asset",
-            "publish_artifact",
-        ],
-        "task_main" => tools![
-            "query_repo_index",
+            "checkout_repo",
+            "list_session_repos",
             "acquire_repo_write_lock",
             "delegate_child",
             "start_review",
@@ -1060,25 +1068,33 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
-            "publish_artifact",
+            "create_artifact",
+            "update_artifact",
         ],
-        "task_child" => tools![
+        "session_child" => tools![
+            write_task,
             "query_repo_index",
+            "refresh_repo_index",
+            "checkout_repo",
+            "list_session_repos",
             "acquire_repo_write_lock",
             "report_progress",
             "report_blocker",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
-            "publish_artifact",
+            "create_artifact",
+            "update_artifact",
         ],
-        "task_review" => tools![
-            "read_task_diff",
+        "session_review" => tools![
+            review_task,
+            "read_session_diff",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
         ],
         "pr_review" => tools![
+            review_task,
             "read_pr_diff",
             "read_pr_comments",
             "draft_pr_comment",
@@ -1086,7 +1102,8 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
-            "publish_artifact",
+            "create_artifact",
+            "update_artifact",
         ],
         "general" => tools![],
         _ => &[],
@@ -1100,7 +1117,24 @@ fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool {
 fn requires_attempt(name: &str) -> bool {
     matches!(
         name,
-        "publish_artifact" | wiki::UPSERT | wiki::DELETE | pull_requests::DRAFT_COMMENT
+        "create_artifact"
+            | "update_artifact"
+            | wiki::UPSERT
+            | wiki::DELETE
+            | pull_requests::DRAFT_COMMENT
+            | "checkout_repo"
+            | "acquire_repo_write_lock"
+            | "refresh_repo_index"
+            | "create_task"
+            | "update_task"
+            | "add_task_comment"
+            | "update_task_comment"
+            | "link_session_task"
+            | "unlink_session_task"
+            | "link_task_artifact"
+            | "unlink_task_artifact"
+            | "link_task_pull_request"
+            | "unlink_task_pull_request"
     )
 }
 
@@ -1113,15 +1147,20 @@ fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) ->
 }
 
 fn tool_schema(name: &str) -> Value {
+    if let Some(schema) = tasks::schema(name) {
+        return schema;
+    }
     match name {
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
         pull_requests::READ_DIFF
         | pull_requests::READ_COMMENTS
         | pull_requests::DRAFT_COMMENT
         | pull_requests::MATERIALIZE_CHECKOUT => pull_requests::tool_schema(name),
-        "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
-            artifacts::tool_schema(name)
-        }
+        "list_artifacts"
+        | "read_artifact"
+        | "read_artifact_asset"
+        | "create_artifact"
+        | "update_artifact" => artifacts::tool_schema(name),
         "query_repo_index" => json!({
             "name": "query_repo_index",
             "description": "Read the workspace Repository Index markdown, staleness status, and live branch/commit head for each active workspace repository.",
@@ -1139,7 +1178,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "refresh_repo_index" => json!({
             "name": "refresh_repo_index",
-            "description": "Rebuild and persist the workspace Repository Index from the workspace discovery clones.",
+            "description": "Fetch current remote refs and rebuild the Repository Index. Workspace mirror branches and files stay in place.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1157,151 +1196,34 @@ fn tool_schema(name: &str) -> Value {
                 "openWorldHint": false
             }
         }),
-        "git_status" => json!({
-            "name": "git_status",
-            "description": "Inspect branch, HEAD commit OID, upstream ahead/behind counts, and working-tree status for a workspace repository.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repo": {
-                        "type": "string",
-                        "description": "Workspace repository name or workspace_repo_id."
-                    }
-                },
-                "required": ["repo"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }
-        }),
-        "sync_repo" => json!({
-            "name": "sync_repo",
-            "description": "Fetch from origin (--prune) and fast-forward the current branch of a workspace repository under a per-repo lock without disturbing active tasks. Fails cleanly if the working tree has uncommitted edits or has diverged.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repo": {
-                        "type": "string",
-                        "description": "Workspace repository name or workspace_repo_id."
-                    },
-                    "tool_call_id": {
-                        "type": "string",
-                        "description": "Optional deterministic idempotency key within this attempt."
-                    }
-                },
-                "required": ["repo"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }
-        }),
-        "checkout_ref" => json!({
-            "name": "checkout_ref",
-            "description": "Switch a workspace repository discovery clone to a specific branch or commit ref using strict ref resolution (exact OID/HEAD, local branch, or origin/<branch>) without disturbing active tasks. Refuses to clobber uncommitted changes and records the checked-out commit for this turn.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repo": {
-                        "type": "string",
-                        "description": "Workspace repository name or workspace_repo_id."
-                    },
-                    "ref": {
-                        "type": "string",
-                        "description": "Target branch name, remote branch, full ref, or commit OID."
-                    },
-                    "tool_call_id": {
-                        "type": "string",
-                        "description": "Optional deterministic idempotency key within this attempt."
-                    }
-                },
-                "required": ["repo", "ref"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }
-        }),
-        "draft_task" | "create_task" => json!({
+        "checkout_repo" => json!({
             "name": name,
-            "description": if name == "draft_task" {
-                "Post a task proposal card to this Workspace Chat. The user can review its title and description, then create the isolated task from the card. Use once per suggested task."
-            } else {
-                "Create a new isolated Task immediately when explicitly requested. Pins each repo to this turn's discussed commit unless overridden in base_pins, and returns live drift disclosures."
-            },
+            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "Concise task title."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Editable task description used when the user starts the task."
-                    },
-                    "base_pins": {
-                        "type": "array",
-                        "description": "Optional per-repo explicit base ref overrides.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "repo": {
-                                    "type": "string",
-                                    "description": "Repository name or workspace_repo_id."
-                                },
-                                "workspace_repo_id": {
-                                    "type": "string",
-                                    "description": "Repository workspace_repo_id (alias for repo)."
-                                },
-                                "base_ref": {
-                                    "type": "string",
-                                    "description": "Explicit branch, ref, or commit OID."
-                                }
-                            },
-                            "required": ["base_ref"],
-                            "additionalProperties": false
-                        }
-                    },
-                    "artifact_ids": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional workspace artifact IDs linked to the new task."
-                    },
-                    "tool_call_id": {
-                        "type": "string",
-                        "description": "Optional deterministic idempotency key within this attempt."
-                    }
+                    "repos": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "base_ref": { "type": "string" },
+                    "branch_name": { "type": "string" }
                 },
-                "required": ["title"],
+                "required": ["repos"],
                 "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
             }
+        }),
+        "list_session_repos" => json!({
+            "name": name,
+            "description": "List checked-out repositories, their branches, and write-lock holders.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         "acquire_repo_write_lock" => json!({
             "name": "acquire_repo_write_lock",
-            "description": "Strictly non-blocking per-repo write-lock acquisition for the current task attempt. Returns status='acquired' (with baseline before checkpoint) if unlocked or already held, status='locked_by' naming the holding thread if another attempt owns the lock, or status='busy' if checkout I/O is currently in progress.",
+            "description": "Strictly non-blocking per-repo write-lock acquisition for the current session attempt. Returns status='acquired' (with baseline before checkpoint) if unlocked or already held, status='locked_by' naming the holding thread if another attempt owns the lock, or status='busy' if checkout I/O is currently in progress.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": {
                         "type": "string",
-                        "description": "Task repository name or workspace_repo_id."
+                        "description": "Session repository name or workspace_repo_id."
                     },
                     "tool_call_id": {
                         "type": "string",
@@ -1320,7 +1242,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "delegate_child" => json!({
             "name": "delegate_child",
-            "description": "Spawn an interactive task_child thread for parallel or cross-provider work within the task. Persists a durable delegation and queues the child until this task_main turn stops (never handing off locks mid-turn); disjoint target_repos execute in parallel once admitted while same-repo writers serialize.",
+            "description": "Spawn an interactive session_child thread for parallel or cross-provider work within the session. Persists a durable delegation and queues the child until this session_main turn stops (never handing off locks mid-turn); disjoint target_repos execute in parallel once admitted while same-repo writers serialize.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1335,19 +1257,19 @@ fn tool_schema(name: &str) -> Value {
                     "target_repos": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional list of task repository names or workspace_repo_ids to write-lock exclusively for this child (empty = read-only exploration)."
+                        "description": "Optional list of session repository names or workspace_repo_ids to write-lock exclusively for this child (empty = read-only exploration)."
                     },
                     "provider_instance_id": {
                         "type": "string",
-                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on task_main's current provider."
+                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on session_main's current provider."
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on task_main's current provider."
+                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on session_main's current provider."
                     },
                     "role": {
                         "type": "string",
-                        "description": "Optional agent role preset (e.g. 'worker', 'expert-worker', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to task_main's model/effort (same provider) or the target provider's default (cross-provider)."
+                        "description": "Optional agent role preset (e.g. 'worker', 'expert-worker', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to session_main's model/effort (same provider) or the target provider's default (cross-provider)."
                     },
                     "model": {
                         "type": "string",
@@ -1367,7 +1289,7 @@ fn tool_schema(name: &str) -> Value {
                     },
                     "wake_parent": {
                         "type": "boolean",
-                        "description": "Automatically wake task_main once all delegations in batch_id succeed cleanly (default: true; bounded to wake_depth <= 3)."
+                        "description": "Automatically wake session_main once all delegations in batch_id succeed cleanly (default: true; bounded to wake_depth <= 3)."
                     },
                     "tool_call_id": {
                         "type": "string",
@@ -1386,7 +1308,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "start_review" => json!({
             "name": "start_review",
-            "description": "Start an independent fresh-context code review (`task_review`) in a full-layout disposable CoW snapshot of every task repository (zero implementation chat history). Locked repos pin strictly to their latest completed checkpoint (or base_oid) without reading live working trees; idle repos pin clean HEAD (with a protective review ref) or dirty working trees under refs/devcroft/reviews/<conversation-id>/<repo>. Runs in parallel with implementation.",
+            "description": "Start an independent fresh-context code review (`session_review`) in a full-layout disposable CoW snapshot of every session repository (zero implementation chat history). Locked repos pin strictly to their latest completed checkpoint (or base_oid) without reading live working trees; idle repos pin clean HEAD (with a protective review ref) or dirty working trees under refs/devcroft/reviews/<conversation-id>/<repo>. Runs in parallel with implementation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1401,19 +1323,19 @@ fn tool_schema(name: &str) -> Value {
                     "target_repos": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional subset of task repository names or workspace_repo_ids to focus the review on (all sibling repos remain materialized for cross-repo builds/tests)."
+                        "description": "Optional subset of session repository names or workspace_repo_ids to focus the review on (all sibling repos remain materialized for cross-repo builds/tests)."
                     },
                     "provider_instance_id": {
                         "type": "string",
-                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on task_main's current provider."
+                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on session_main's current provider."
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on task_main's current provider."
+                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on session_main's current provider."
                     },
                     "role": {
                         "type": "string",
-                        "description": "Optional agent role preset (e.g. 'reviewer', 'expert-reviewer', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to task_main's model/effort (same provider) or the target provider's default (cross-provider)."
+                        "description": "Optional agent role preset (e.g. 'reviewer', 'expert-reviewer', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to session_main's model/effort (same provider) or the target provider's default (cross-provider)."
                     },
                     "model": {
                         "type": "string",
@@ -1441,15 +1363,15 @@ fn tool_schema(name: &str) -> Value {
                 "openWorldHint": false
             }
         }),
-        "read_task_diff" => json!({
-            "name": "read_task_diff",
-            "description": "Read the pinned repository diffs (`base_oid..pinned_oid`) for this `task_review` snapshot without inspecting live canonical working trees.",
+        "read_session_diff" => json!({
+            "name": "read_session_diff",
+            "description": "Read the pinned repository diffs (`base_oid..pinned_oid`) for this `session_review` snapshot without inspecting live canonical working trees.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": {
                         "type": "string",
-                        "description": "Optional task repository name or workspace_repo_id filter."
+                        "description": "Optional session repository name or workspace_repo_id filter."
                     },
                     "include_patch": {
                         "type": "boolean",
@@ -1471,7 +1393,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "list_child_threads" => json!({
             "name": "list_child_threads",
-            "description": "List child threads (task_child) in the current task along with their delegation status, active repo locks, queue counts, blockers, and summaries.",
+            "description": "List child threads (session_child) in the current session along with their delegation status, active repo locks, queue counts, blockers, and summaries.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1495,13 +1417,13 @@ fn tool_schema(name: &str) -> Value {
         }),
         "read_child_result" => json!({
             "name": "read_child_result",
-            "description": "Read detailed execution state, final assistant output, progress notes, blockers, pending approvals, and checkpoint diff stats for a child thread in this task.",
+            "description": "Read detailed execution state, final assistant output, progress notes, blockers, pending approvals, and checkpoint diff stats for a child thread in this session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "child_conversation_id": {
                         "type": "string",
-                        "description": "Target task_child conversation_id."
+                        "description": "Target session_child conversation_id."
                     },
                     "delegation_id": {
                         "type": "string",
@@ -1554,7 +1476,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "report_blocker" => json!({
             "name": "report_blocker",
-            "description": "Report an explicit blocker requiring human input or decision. Surfaces immediately in task_main and the Inbox, marks a delegated child as blocked, and pauses automatic parent wake-up.",
+            "description": "Report an explicit blocker requiring human input or decision. Surfaces immediately in session_main and the Inbox, marks a delegated child as blocked, and pauses automatic parent wake-up.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1591,6 +1513,7 @@ fn execute_mcp_tool(
     workspaces: &WorkspaceManager,
     content: &ContentManager,
     wiki: &WikiManager,
+    tasks: &TaskManager,
     orchestrator: Option<&Orchestrator>,
     ctx: &McpAttemptContext,
     tool_name: &str,
@@ -1604,9 +1527,11 @@ fn execute_mcp_tool(
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
             wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
         }
-        "list_artifacts" | "read_artifact" | "read_artifact_asset" | "publish_artifact" => {
-            artifacts::execute(content, ctx, tool_name, args, shared_command_id)
-        }
+        "list_artifacts"
+        | "read_artifact"
+        | "read_artifact_asset"
+        | "create_artifact"
+        | "update_artifact" => artifacts::execute(content, ctx, tool_name, args, shared_command_id),
         "query_repo_index" => {
             let result = workspaces.query_repo_index(&ctx.workspace_id)?;
             serde_json::to_value(result).map_err(|err| HostError::Internal(err.into()))
@@ -1643,157 +1568,66 @@ fn execute_mcp_tool(
                 "deduplicated": deduplicated,
             }))
         }
-        "git_status" => {
-            let repo = require_string_arg(args, "repo")?;
-            let status = workspaces.workspace_repo_git_status(&ctx.workspace_id, repo)?;
-            serde_json::to_value(status).map_err(|err| HostError::Internal(err.into()))
-        }
-        "sync_repo" => {
-            let repo = require_string_arg(args, "repo")?;
-            let turn_ctx = WorkspaceChatTurnContext {
-                conversation_id: ctx.conversation_id.clone(),
-                attempt_id: ctx.attempt_id.clone(),
-            };
-            let synced = workspaces.workspace_chat_sync_repo(
-                &ctx.workspace_id,
-                repo,
-                &shared_command_id,
-                &turn_ctx,
-            )?;
-            serde_json::to_value(synced).map_err(|err| HostError::Internal(err.into()))
-        }
-        "checkout_ref" => {
-            let repo = require_string_arg(args, "repo")?;
-            let target_ref = require_string_arg(args, "ref")?;
-            let turn_ctx = WorkspaceChatTurnContext {
-                conversation_id: ctx.conversation_id.clone(),
-                attempt_id: ctx.attempt_id.clone(),
-            };
-            let checked = workspaces.workspace_chat_checkout_ref(
-                &ctx.workspace_id,
-                repo,
-                target_ref,
-                &shared_command_id,
-                &turn_ctx,
-            )?;
-            serde_json::to_value(checked).map_err(|err| HostError::Internal(err.into()))
-        }
-        "draft_task" | "create_task" => {
-            let title = require_string_arg(args, "title")?;
-            let description = args
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let artifact_ids: Vec<String> = match args.get("artifact_ids") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|item| {
-                        item.as_str().map(str::to_owned).ok_or_else(|| {
-                            HostError::InvalidArgument(
-                                "artifact_ids entries must be strings".to_owned(),
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => {
-                    return Err(HostError::InvalidArgument(
-                        "artifact_ids must be an array of strings".to_owned(),
-                    ));
-                }
-            };
-
-            let mut base_pins = Vec::new();
-            if let Some(pins_val) = args.get("base_pins")
-                && !pins_val.is_null()
-            {
-                let Some(arr) = pins_val.as_array() else {
-                    return Err(HostError::InvalidArgument(
-                        "base_pins must be an array of objects".to_owned(),
-                    ));
-                };
-                for pin_val in arr {
-                    let Some(obj) = pin_val.as_object() else {
-                        return Err(HostError::InvalidArgument(
-                            "each base_pin must be an object".to_owned(),
-                        ));
-                    };
-                    let selector = obj
-                        .get("workspace_repo_id")
-                        .or_else(|| obj.get("repo"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            HostError::InvalidArgument(
-                                "base_pin requires 'repo' or 'workspace_repo_id'".to_owned(),
-                            )
-                        })?;
-                    let base_ref = obj
-                        .get("base_ref")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            HostError::InvalidArgument("base_pin requires 'base_ref'".to_owned())
-                        })?;
-                    let resolved_repo =
-                        workspaces.resolve_active_repo(&ctx.workspace_id, selector)?;
-                    base_pins.push(RepoBasePin {
-                        workspace_repo_id: resolved_repo.workspace_repo_id,
-                        base_ref: base_ref.to_owned(),
-                    });
-                }
-            }
-
-            let request = CreateTaskRequest {
-                command_id: shared_command_id,
-                workspace_id: ctx.workspace_id.clone(),
-                title: title.to_owned(),
-                source_chat_id: ctx.conversation_id.clone(),
-                source_attempt_id: ctx.attempt_id.clone(),
-                base_pins,
-                artifact_ids,
-                description,
-            };
-            if tool_name == "draft_task" {
-                return workspaces.draft_task(request);
-            }
-            let (task, deduplicated) = workspaces.create_task_with_meta(request)?;
-
-            let summary = task.summary.as_ref();
-            let repos: Vec<Value> = task
-                .repos
+        "checkout_repo" => {
+            let session_id = ctx.session_id.clone().ok_or_else(|| {
+                HostError::FailedPrecondition("checkout_repo requires a session".to_owned())
+            })?;
+            let orchestrator = require_orchestrator(orchestrator)?;
+            let repos = optional_string_array_arg(args, "repos")?;
+            let base_ref = optional_string_arg(args, "base_ref")?.unwrap_or_default();
+            let branch_name = optional_string_arg(args, "branch_name")?.unwrap_or_default();
+            let specs = repos
                 .iter()
-                .map(|r| {
-                    json!({
-                        "workspace_repo_id": r.workspace_repo_id,
-                        "repo_name": r.repo_name,
-                        "branch_name": r.branch_name,
-                        "base_ref": r.base_ref,
-                        "base_oid": r.base_oid,
-                        "checkout_phase": r.checkout_phase,
+                .map(|repo| {
+                    let resolved = workspaces.resolve_active_repo(&ctx.workspace_id, repo)?;
+                    Ok(CheckoutRepoSpec {
+                        workspace_repo_id: resolved.workspace_repo_id,
+                        base_ref: base_ref.clone(),
+                        branch_name: branch_name.clone(),
                     })
                 })
-                .collect();
-            let disclosures: Vec<Value> = task
-                .drift_disclosures
-                .iter()
-                .map(drift_disclosure_to_json)
-                .collect();
-
-            Ok(json!({
-                "task_id": summary.map(|s| s.task_id.as_str()).unwrap_or(""),
-                "title": summary.map(|s| s.title.as_str()).unwrap_or(title),
-                "source_chat_id": ctx.conversation_id,
-                "source_attempt_id": ctx.attempt_id,
-                "main_conversation_id": task.main_conversation_id,
-                "task_rel_path": task.task_rel_path,
-                "repos": repos,
-                "drift_disclosures": disclosures,
-                "deduplicated": deduplicated,
-            }))
+                .collect::<Result<Vec<_>, HostError>>()?;
+            let session = workspaces.checkout_session_repos(CheckoutSessionReposRequest {
+                command_id: shared_command_id.clone(),
+                workspace_id: ctx.workspace_id.clone(),
+                session_id,
+                repos: specs.clone(),
+            })?;
+            let ws_root = workspaces.workspace_dir(&ctx.workspace_id)?;
+            let mut checked_out = Vec::new();
+            for spec in specs {
+                let repo = session
+                    .repos
+                    .iter()
+                    .find(|r| r.workspace_repo_id == spec.workspace_repo_id)
+                    .ok_or_else(|| {
+                        HostError::FailedPrecondition("checkout is missing".to_owned())
+                    })?;
+                let lock = orchestrator.mcp_acquire_repo_write_lock(
+                    ctx,
+                    &repo.workspace_repo_id,
+                    &format!("{shared_command_id}:lock:{}", repo.workspace_repo_id),
+                )?;
+                checked_out.push(json!({
+                    "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                    "path": ws_root.join(&repo.canonical_rel_path), "branch_name": repo.branch_name,
+                    "base_ref": repo.base_ref, "base_oid": repo.base_oid, "write_lock": lock,
+                }));
+            }
+            Ok(json!({ "repos": checked_out }))
+        }
+        "list_session_repos" => {
+            let session = workspaces.get_session(&GetSessionRequest {
+                workspace_id: ctx.workspace_id.clone(),
+                session_id: ctx.session_id.clone().unwrap_or_default(),
+            })?;
+            let repos: Vec<_> = session.repos.iter().map(|repo| json!({
+                "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                "branch_name": repo.branch_name, "base_ref": repo.base_ref, "base_oid": repo.base_oid,
+                "checkout_phase": repo.checkout_phase, "write_lock_attempt_id": repo.write_lock_attempt_id,
+                "canonical_rel_path": repo.canonical_rel_path,
+            })).collect();
+            Ok(json!({ "repos": repos }))
         }
         "acquire_repo_write_lock" => {
             let orch = require_orchestrator(orchestrator)?;
@@ -1848,7 +1682,7 @@ fn execute_mcp_tool(
                 &shared_command_id,
             )
         }
-        "read_task_diff" => {
+        "read_session_diff" => {
             let orch = require_orchestrator(orchestrator)?;
             let repo = optional_string_arg(args, "repo")?;
             let include_patch = match args.get("include_patch") {
@@ -1869,7 +1703,7 @@ fn execute_mcp_tool(
                     ));
                 }
             };
-            orch.mcp_read_task_diff(ctx, repo.as_deref(), include_patch, include_unchanged)
+            orch.mcp_read_session_diff(ctx, repo.as_deref(), include_patch, include_unchanged)
         }
         "list_child_threads" => {
             let orch = require_orchestrator(orchestrator)?;
@@ -1917,6 +1751,9 @@ fn execute_mcp_tool(
             let reason = require_string_arg(args, "reason")?;
             let suggested_options = optional_string_array_arg(args, "suggested_options")?;
             orch.mcp_report_blocker(ctx, reason, &suggested_options, &shared_command_id)
+        }
+        other if tasks::schema(other).is_some() => {
+            tasks::execute(tasks, ctx, other, args, shared_command_id)
         }
         other => Err(HostError::InvalidArgument(format!(
             "unknown MCP tool '{other}'"
@@ -1989,20 +1826,6 @@ fn optional_string_array_arg(args: &Value, field: &str) -> Result<Vec<String>, H
             "{field} must be an array of strings"
         ))),
     }
-}
-
-fn drift_disclosure_to_json(d: &RepoDriftDisclosure) -> Value {
-    json!({
-        "workspace_repo_id": d.workspace_repo_id,
-        "repo_name": d.repo_name,
-        "discussed_ref_name": d.discussed_ref_name,
-        "discussed_oid": d.discussed_oid,
-        "live_ref_name": d.live_ref_name,
-        "live_oid": d.live_oid,
-        "head_moved": d.head_moved,
-        "has_uncommitted_changes": d.has_uncommitted_changes,
-        "summary": d.summary,
-    })
 }
 
 fn require_string_arg<'a>(args: &'a Value, field: &str) -> Result<&'a str, HostError> {

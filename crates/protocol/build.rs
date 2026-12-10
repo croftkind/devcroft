@@ -23,7 +23,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let encoded = file_descriptors.encode_to_vec();
     let decoded = prost_types::FileDescriptorSet::decode(&encoded[..])?;
 
-    tonic_prost_build::configure()
+    let mut config = tonic_prost_build::configure();
+    for message in [
+        "TaskProgress",
+        "TaskSummary",
+        "TaskComment",
+        "TaskArtifactLink",
+        "TaskPullRequestLink",
+        "TaskSessionLink",
+        "TaskDetail",
+        "ListTasksResponse",
+        "LinkSessionTaskResponse",
+        "UnlinkSessionTaskResponse",
+        "LinkTaskArtifactResponse",
+        "UnlinkTaskArtifactResponse",
+        "LinkTaskPullRequestResponse",
+        "UnlinkTaskPullRequestResponse",
+    ] {
+        config = config.type_attribute(
+            format!(".devcroft.v1.{message}"),
+            "#[derive(serde::Serialize)]",
+        );
+    }
+    config
         .build_server(true)
         .build_client(true)
         .compile_fds(decoded)?;

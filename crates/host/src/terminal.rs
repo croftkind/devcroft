@@ -176,7 +176,7 @@ pub struct TerminalManager {
     default_cwd: PathBuf,
     workspaces: Arc<WorkspaceRegistry>,
     sessions: Mutex<HashMap<String, Arc<ManagedTerminal>>>,
-    task_cleanup_fence: Mutex<()>,
+    session_cleanup_fence: Mutex<()>,
     repo_removal_fence: Mutex<()>,
     next_seq: AtomicU64,
 }
@@ -187,18 +187,18 @@ impl TerminalManager {
             default_cwd,
             workspaces,
             sessions: Mutex::new(HashMap::new()),
-            task_cleanup_fence: Mutex::new(()),
+            session_cleanup_fence: Mutex::new(()),
             repo_removal_fence: Mutex::new(()),
             next_seq: AtomicU64::new(1),
         })
     }
 
-    /// Serializes task-scoped terminal admission against task archive/delete cleanup transitions
-    /// so no new task terminal can slip past cleanup confirmation or deletion.
-    pub fn lock_task_cleanup_fence(&self) -> MutexGuard<'_, ()> {
-        self.task_cleanup_fence
+    /// Serializes session-scoped terminal admission against session archive/delete cleanup transitions
+    /// so no new session terminal can slip past cleanup confirmation or deletion.
+    pub fn lock_session_cleanup_fence(&self) -> MutexGuard<'_, ()> {
+        self.session_cleanup_fence
             .lock()
-            .expect("task cleanup fence lock")
+            .expect("session cleanup fence lock")
     }
 
     /// Serializes workspace-root terminal admission against `RemoveWorkspaceRepo` so a repository
@@ -251,13 +251,18 @@ impl TerminalManager {
         let requested_scope = TerminalScope::try_from(req.scope).map_err(|_| {
             HostError::InvalidArgument(format!("invalid TerminalScope value {}", req.scope))
         })?;
-        let (effective_scope, effective_workspace_id, effective_task_id, effective_repo_name, cwd) =
-            self.resolve_target(req, requested_scope)?;
-        let is_task_terminal =
-            effective_scope == TerminalScope::TaskScoped || !effective_task_id.is_empty();
+        let (
+            effective_scope,
+            effective_workspace_id,
+            effective_session_id,
+            effective_repo_name,
+            cwd,
+        ) = self.resolve_target(req, requested_scope)?;
+        let is_session_terminal =
+            effective_scope == TerminalScope::SessionScoped || !effective_session_id.is_empty();
         let is_workspace_root_terminal =
             effective_scope == TerminalScope::WorkspaceRoot && !effective_workspace_id.is_empty();
-        let _cleanup_fence = is_task_terminal.then(|| self.lock_task_cleanup_fence());
+        let _cleanup_fence = is_session_terminal.then(|| self.lock_session_cleanup_fence());
         let _repo_fence = is_workspace_root_terminal.then(|| self.lock_repo_removal_fence());
 
         let mut derived_env: Option<ScrubbedEnv> = None;
@@ -270,27 +275,28 @@ impl TerminalManager {
                 let profile = profiles.get(&profile_id)?;
                 derived_env = Some(profile_terminal_env(self.workspaces.data_root(), &profile)?);
             }
-            if is_task_terminal {
-                if effective_task_id.is_empty() {
+            if is_session_terminal {
+                if effective_session_id.is_empty() {
                     return Err(HostError::InvalidArgument(
-                        "workspace_id and task_id are required for task_scoped terminal".to_owned(),
+                        "workspace_id and session_id are required for session_scoped terminal"
+                            .to_owned(),
                     ));
                 }
                 ws_db.with_conn(|conn| {
                     let phase: Option<String> = conn
                         .query_row(
-                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                            params![effective_task_id],
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![effective_session_id],
                             |row| row.get(0),
                         )
                         .optional()?;
                     match phase.as_deref() {
                         Some("active") => Ok(()),
                         Some(other) => Err(HostError::FailedPrecondition(format!(
-                            "cannot open terminal for task '{effective_task_id}' while cleanup_phase is '{other}'"
+                            "cannot open terminal for session '{effective_session_id}' while cleanup_phase is '{other}'"
                         ))),
                         None => Err(HostError::NotFound(format!(
-                            "task '{effective_task_id}' was not found"
+                            "session '{effective_session_id}' was not found"
                         ))),
                     }
                 })?;
@@ -312,9 +318,9 @@ impl TerminalManager {
                     Ok(())
                 })?;
             }
-        } else if is_task_terminal {
+        } else if is_session_terminal {
             return Err(HostError::InvalidArgument(
-                "workspace_id and task_id are required for task_scoped terminal".to_owned(),
+                "workspace_id and session_id are required for session_scoped terminal".to_owned(),
             ));
         }
 
@@ -322,7 +328,7 @@ impl TerminalManager {
         let cwd = self.validate_and_canonicalize_cwd(
             effective_scope,
             &effective_workspace_id,
-            &effective_task_id,
+            &effective_session_id,
             &cwd,
         )?;
 
@@ -387,7 +393,7 @@ impl TerminalManager {
             terminal_id: terminal_id.clone(),
             scope: effective_scope as i32,
             workspace_id: effective_workspace_id,
-            task_id: effective_task_id,
+            session_id: effective_session_id,
             repo_name: effective_repo_name,
             cwd: cwd.to_string_lossy().into_owned(),
             cols: cols as u32,
@@ -454,18 +460,18 @@ impl TerminalManager {
     ) -> Result<(TerminalScope, String, String, String, PathBuf), HostError> {
         let mut scope = requested_scope;
         let mut workspace_id = req.workspace_id.trim().to_owned();
-        let mut task_id = req.task_id.trim().to_owned();
+        let mut session_id = req.session_id.trim().to_owned();
         let mut repo_name = req.repo_name.trim().to_owned();
 
         if !repo_name.is_empty() {
             validate_single_path_segment(&repo_name, "repo_name")?;
         }
-        if !task_id.is_empty() {
-            validate_single_path_segment(&task_id, "task_id")?;
+        if !session_id.is_empty() {
+            validate_single_path_segment(&session_id, "session_id")?;
         }
-        if requested_scope == TerminalScope::WorkspaceRoot && !task_id.is_empty() {
+        if requested_scope == TerminalScope::WorkspaceRoot && !session_id.is_empty() {
             return Err(HostError::InvalidArgument(
-                "task_id must be empty for workspace_root terminal".to_owned(),
+                "session_id must be empty for workspace_root terminal".to_owned(),
             ));
         }
 
@@ -480,24 +486,25 @@ impl TerminalManager {
                 }
                 workspace_id = inferred.workspace_id;
 
-                if let Some(inferred_task) = inferred.task_id {
+                if let Some(inferred_session) = inferred.session_id {
                     if requested_scope == TerminalScope::WorkspaceRoot {
                         return Err(HostError::InvalidArgument(
-                            "workspace_root terminal cwd cannot target a task directory".to_owned(),
+                            "workspace_root terminal cwd cannot target a session directory"
+                                .to_owned(),
                         ));
                     }
-                    if !task_id.is_empty() && task_id != inferred_task {
+                    if !session_id.is_empty() && session_id != inferred_session {
                         return Err(HostError::InvalidArgument(format!(
-                            "terminal cwd belongs to task '{}' rather than '{}'",
-                            inferred_task, task_id
+                            "terminal cwd belongs to session '{}' rather than '{}'",
+                            inferred_session, session_id
                         )));
                     }
-                    task_id = inferred_task;
-                    scope = TerminalScope::TaskScoped;
+                    session_id = inferred_session;
+                    scope = TerminalScope::SessionScoped;
                 } else {
-                    if requested_scope == TerminalScope::TaskScoped {
+                    if requested_scope == TerminalScope::SessionScoped {
                         return Err(HostError::InvalidArgument(
-                            "task_scoped terminal cwd must stay inside the task directory"
+                            "session_scoped terminal cwd must stay inside the session directory"
                                 .to_owned(),
                         ));
                     }
@@ -524,16 +531,16 @@ impl TerminalManager {
                         inferred.repo_name
                     )));
                 }
-            } else if requested_scope == TerminalScope::TaskScoped {
+            } else if requested_scope == TerminalScope::SessionScoped {
                 return Err(HostError::InvalidArgument(
-                    "task_scoped terminal cwd must stay inside the task directory".to_owned(),
+                    "session_scoped terminal cwd must stay inside the session directory".to_owned(),
                 ));
             } else if requested_scope == TerminalScope::WorkspaceRoot {
                 return Err(HostError::InvalidArgument(
                     "workspace_root terminal cwd must stay inside <workspace>/repos".to_owned(),
                 ));
             }
-            return Ok((scope, workspace_id, task_id, repo_name, cwd));
+            return Ok((scope, workspace_id, session_id, repo_name, cwd));
         }
 
         let cwd = match scope {
@@ -551,30 +558,43 @@ impl TerminalManager {
                     repos_dir.join(&repo_name)
                 }
             }
-            TerminalScope::TaskScoped => {
-                if workspace_id.is_empty() || task_id.is_empty() {
+            TerminalScope::SessionScoped => {
+                if workspace_id.is_empty() || session_id.is_empty() {
                     return Err(HostError::InvalidArgument(
-                        "workspace_id and task_id are required for task_scoped terminal".to_owned(),
+                        "workspace_id and session_id are required for session_scoped terminal"
+                            .to_owned(),
                     ));
                 }
                 let ws_dir = self.workspaces.workspace_dir(&workspace_id)?;
-                let task_repos_dir = ws_dir.join("tasks").join(&task_id).join("repos");
-                if repo_name.is_empty() {
-                    task_repos_dir
+                if repo_name.is_empty()
+                    && !self
+                        .workspaces
+                        .open(&workspace_id)?
+                        .list_session_repos(&session_id)?
+                        .iter()
+                        .any(|repo| repo.checkout_phase == "ready")
+                {
+                    scope = TerminalScope::WorkspaceRoot;
+                    ws_dir.join("repos")
                 } else {
-                    task_repos_dir.join(&repo_name)
+                    let session_repos_dir = ws_dir.join("sessions").join(&session_id).join("repos");
+                    if repo_name.is_empty() {
+                        session_repos_dir
+                    } else {
+                        session_repos_dir.join(&repo_name)
+                    }
                 }
             }
             TerminalScope::Unspecified => self.default_cwd.clone(),
         };
-        Ok((scope, workspace_id, task_id, repo_name, cwd))
+        Ok((scope, workspace_id, session_id, repo_name, cwd))
     }
 
     fn validate_and_canonicalize_cwd(
         &self,
         scope: TerminalScope,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         cwd: &Path,
     ) -> Result<PathBuf, HostError> {
         let meta = std::fs::symlink_metadata(cwd).map_err(|_| {
@@ -615,15 +635,15 @@ impl TerminalManager {
                     ));
                 }
             }
-            TerminalScope::TaskScoped if !workspace_id.is_empty() && !task_id.is_empty() => {
+            TerminalScope::SessionScoped if !workspace_id.is_empty() && !session_id.is_empty() => {
                 let ws_dir = self.workspaces.workspace_dir(workspace_id)?;
-                let task_root =
-                    std::fs::canonicalize(ws_dir.join("tasks").join(task_id)).map_err(|_| {
-                        HostError::InvalidArgument("task directory does not exist".to_owned())
+                let session_root = std::fs::canonicalize(ws_dir.join("sessions").join(session_id))
+                    .map_err(|_| {
+                        HostError::InvalidArgument("session directory does not exist".to_owned())
                     })?;
-                if !canon.starts_with(&task_root) {
+                if !canon.starts_with(&session_root) {
                     return Err(HostError::InvalidArgument(
-                        "task_scoped terminal cwd escapes task directory".to_owned(),
+                        "session_scoped terminal cwd escapes session directory".to_owned(),
                     ));
                 }
             }
@@ -645,8 +665,8 @@ impl TerminalManager {
             .collect();
         let workspace_id = parts.first()?.clone();
         match parts.get(1).map(String::as_str) {
-            Some("tasks") => {
-                let task_id = parts.get(2).cloned();
+            Some("sessions") => {
+                let session_id = parts.get(2).cloned();
                 let repo_name = if parts.get(3).map(String::as_str) == Some("repos") {
                     parts.get(4).cloned()
                 } else {
@@ -654,29 +674,29 @@ impl TerminalManager {
                 };
                 Some(InferredTerminalTarget {
                     workspace_id,
-                    task_id,
+                    session_id,
                     repo_name,
                     in_workspace_repos: false,
                 })
             }
             Some("repos") => Some(InferredTerminalTarget {
                 workspace_id,
-                task_id: None,
+                session_id: None,
                 repo_name: parts.get(2).cloned(),
                 in_workspace_repos: true,
             }),
             _ => Some(InferredTerminalTarget {
                 workspace_id,
-                task_id: None,
+                session_id: None,
                 repo_name: None,
                 in_workspace_repos: false,
             }),
         }
     }
 
-    pub fn list(&self, workspace_id: &str, task_id: &str) -> Vec<TerminalInfo> {
+    pub fn list(&self, workspace_id: &str, session_id: &str) -> Vec<TerminalInfo> {
         let ws_filter = workspace_id.trim();
-        let task_filter = task_id.trim();
+        let session_filter = session_id.trim();
         let mut items: Vec<(u64, TerminalInfo)> = self
             .sessions
             .lock()
@@ -688,7 +708,7 @@ impl TerminalManager {
                 if !ws_filter.is_empty() && info.workspace_id != ws_filter {
                     return None;
                 }
-                if !task_filter.is_empty() && info.task_id != task_filter {
+                if !session_filter.is_empty() && info.session_id != session_filter {
                     return None;
                 }
                 Some((sess.created_seq, info))
@@ -715,7 +735,7 @@ impl TerminalManager {
             })
     }
 
-    pub fn has_active_for_task(&self, workspace_id: &str, task_id: &str) -> bool {
+    pub fn has_active_for_session(&self, workspace_id: &str, session_id: &str) -> bool {
         self.sessions
             .lock()
             .expect("terminal sessions lock")
@@ -725,7 +745,7 @@ impl TerminalManager {
                     return false;
                 }
                 let info = sess.info.lock().expect("info lock");
-                info.workspace_id == workspace_id && info.task_id == task_id
+                info.workspace_id == workspace_id && info.session_id == session_id
             })
     }
 
@@ -762,7 +782,7 @@ impl TerminalManager {
             return false;
         };
         // Confirm child process termination BEFORE removing from `sessions` so cleanup checks
-        // never observe the task as idle while a closing shell is still writing.
+        // never observe the session as idle while a closing shell is still writing.
         session.terminate();
         self.sessions
             .lock()
@@ -1041,7 +1061,7 @@ pub fn broadcast_to_output(evt: TerminalBroadcast, min_offset: u64) -> Option<Te
 
 struct InferredTerminalTarget {
     workspace_id: String,
-    task_id: Option<String>,
+    session_id: Option<String>,
     repo_name: Option<String>,
     in_workspace_repos: bool,
 }

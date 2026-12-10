@@ -636,13 +636,13 @@ impl ProfileManager {
                 for rel in repo_stmt.query_map([], |row| row.get::<_, String>(0))? {
                     paths.push(ws_dir.join(rel?));
                 }
-                let mut task_stmt = conn.prepare(
+                let mut session_stmt = conn.prepare(
                     "SELECT tr.canonical_rel_path
-                     FROM task_repos tr
-                     JOIN tasks t USING (task_id)
+                     FROM session_repos tr
+                     JOIN sessions t USING (session_id)
                      WHERE t.cleanup_phase = 'active' AND tr.checkout_phase = 'ready'",
                 )?;
-                for rel in task_stmt.query_map([], |row| row.get::<_, String>(0))? {
+                for rel in session_stmt.query_map([], |row| row.get::<_, String>(0))? {
                     paths.push(ws_dir.join(rel?));
                 }
                 let mut pr_stmt = conn.prepare(

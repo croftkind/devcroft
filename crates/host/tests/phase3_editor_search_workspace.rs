@@ -1,3 +1,5 @@
+mod support;
+
 use std::{process::Command, sync::Arc};
 
 use devcroft_next_host::{
@@ -9,9 +11,10 @@ use devcroft_next_host::{
     workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
-    CreateEntryRequest, CreateTaskRequest, CreateWorkspaceRequest, DeleteEntryRequest, FileScope,
-    ListFilesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest, RenameEntryRequest,
-    SearchFilesRequest, UpdateWorkspaceRequest, UpsertProfileRequest, WorkspaceFileRef,
+    CheckoutSessionReposRequest, CreateEntryRequest, CreateWorkspaceRequest, DeleteEntryRequest,
+    FileScope, ListFilesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    RenameEntryRequest, SearchFilesRequest, UpdateWorkspaceRequest, UpsertProfileRequest,
+    WorkspaceFileRef,
 };
 use tempfile::TempDir;
 
@@ -200,26 +203,28 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     let ws_id = ws.summary.as_ref().unwrap().workspace_id.clone();
     let repo_id = ws.repos[0].workspace_repo_id.clone();
 
-    let task = workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "task-1".into(),
+    let session_id = "editor-session".to_owned();
+    let repos = support::seed_idle_session(
+        &registry.workspace_dir(&ws_id).unwrap(),
+        &ws_id,
+        &session_id,
+        "Editor session",
+    );
+    workspaces
+        .checkout_session_repos(CheckoutSessionReposRequest {
+            command_id: "checkout-editor-session".into(),
             workspace_id: ws_id.clone(),
-            title: "Phase 3 Task".into(),
-            description: String::new(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            artifact_ids: Vec::new(),
-            base_pins: Vec::new(),
+            session_id: session_id.clone(),
+            repos,
         })
         .unwrap();
-    let task_id = task.summary.as_ref().unwrap().task_id.clone();
 
     // 1. SearchFiles: case-insensitive finds README.md; case-sensitive finds src/limiter.rs.
     let search_ci = content
         .search_files(&SearchFilesRequest {
             workspace_id: ws_id.clone(),
-            scope: FileScope::TaskRepo as i32,
-            task_id: task_id.clone(),
+            scope: FileScope::SessionRepo as i32,
+            session_id: session_id.clone(),
             workspace_repo_id: String::new(),
             query: "ratelimit".into(),
             case_sensitive: false,
@@ -232,8 +237,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     let search_cs = content
         .search_files(&SearchFilesRequest {
             workspace_id: ws_id.clone(),
-            scope: FileScope::TaskRepo as i32,
-            task_id: task_id.clone(),
+            scope: FileScope::SessionRepo as i32,
+            session_id: session_id.clone(),
             workspace_repo_id: String::new(),
             query: "check_rate_limit".into(),
             case_sensitive: true,
@@ -250,8 +255,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             command_id: "ce-dir".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: repo_id.clone(),
                 rel_path: "src/utils".into(),
             }),
@@ -264,8 +269,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     let listed = content
         .list_files(&ListFilesRequest {
             workspace_id: ws_id.clone(),
-            scope: FileScope::TaskRepo as i32,
-            task_id: task_id.clone(),
+            scope: FileScope::SessionRepo as i32,
+            session_id: session_id.clone(),
             workspace_repo_id: repo_id.clone(),
             rel_prefix: String::new(),
             max_entries: 100,
@@ -286,7 +291,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::WorkspaceRoot as i32,
-                task_id: String::new(),
+                session_id: String::new(),
                 workspace_repo_id: String::new(),
                 rel_path: "notes.md".into(),
             }),
@@ -299,7 +304,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         from_ref: Some(WorkspaceFileRef {
             workspace_id: ws_id.clone(),
             scope: FileScope::WorkspaceRoot as i32,
-            task_id: String::new(),
+            session_id: String::new(),
             workspace_repo_id: String::new(),
             rel_path: "notes.md".into(),
         }),
@@ -312,8 +317,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             command_id: "ce-file".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: repo_id.clone(),
                 rel_path: "src/utils/helper.rs".into(),
             }),
@@ -327,8 +332,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             command_id: "re-file".into(),
             from_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: repo_id.clone(),
                 rel_path: "src/utils/helper.rs".into(),
             }),
@@ -340,8 +345,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         .read_file(&ReadFileRequest {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: repo_id.clone(),
                 rel_path: "src/utils/greet.rs".into(),
             }),
@@ -354,8 +359,8 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             command_id: "de-dir".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: repo_id.clone(),
                 rel_path: "src/utils".into(),
             }),
@@ -372,7 +377,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         .with_tx(|tx| {
             tx.execute(
                 "UPDATE conversations SET provider_instance_id = ?1 WHERE conversation_id = ?2",
-                rusqlite::params![personal_pi, task.main_conversation_id],
+                rusqlite::params![personal_pi, format!("conv-{session_id}")],
             )?;
             for (req_id, status) in [("wr-queued", "queued"), ("wr-failed", "failed")] {
                 tx.execute(
@@ -382,7 +387,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
                          target_repos_json, anchors_json, prompt, wake_depth,
                          status, created_at_ms, updated_at_ms
                      ) VALUES (?1, ?1, ?2, 'user', ?3, 'default', '', '{}', '[]', '[]', 'hi', 0, ?4, 1, 1)",
-                    rusqlite::params![req_id, task.main_conversation_id, personal_pi, status],
+                    rusqlite::params![req_id, format!("conv-{session_id}"), personal_pi, status],
                 )?;
             }
             Ok(())
@@ -411,7 +416,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         .with_conn(|conn| {
             Ok(conn.query_row(
                 "SELECT provider_instance_id FROM conversations WHERE conversation_id = ?1",
-                rusqlite::params![task.main_conversation_id],
+                rusqlite::params![format!("conv-{session_id}")],
                 |row| row.get(0),
             )?)
         })

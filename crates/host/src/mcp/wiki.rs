@@ -118,7 +118,7 @@ pub(super) fn execute(
     let author = WikiAgent {
         provider: ctx.provider.clone(),
         workspace_id: ctx.workspace_id.clone(),
-        task_id: ctx.task_id.clone().unwrap_or_default(),
+        session_id: ctx.session_id.clone().unwrap_or_default(),
         conversation_id: ctx.conversation_id.clone(),
         attempt_id: ctx.attempt_id.clone(),
     };

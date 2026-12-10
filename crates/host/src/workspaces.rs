@@ -8,15 +8,13 @@ use std::{
 
 use anyhow::{Context, ensure};
 use devcroft_next_protocol::v1::{
-    AddWorkspaceRepoRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupTaskRequest,
-    CleanupTaskResponse, CreateTaskRequest, CreateWorkspaceRequest, DeleteWorkspaceRequest,
-    DeleteWorkspaceResponse, DiscardTaskChangesRequest, DiscardTaskChangesResponse, EventEnvelope,
-    GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest, GetWorkspaceChatDriftRequest,
-    GetWorkspaceChatDriftResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
-    RepoBasePin, RepoDiff, RepoDriftDisclosure, Task, TaskArtifactLink, TaskDiffMode,
-    TaskPullRequestSummary, TaskRepo, TaskSummary, UpdateTaskDescriptionRequest,
-    UpdateTaskStateRequest, UpdateTaskTitleRequest, UpdateWorkspaceRequest, Workspace,
-    WorkspaceChatRepoRef, WorkspaceRepo, WorkspaceSummary,
+    AddWorkspaceRepoRequest, CheckoutRepoSpec, CheckoutSessionReposRequest, CleanupArtifact,
+    CleanupDirtyRepoWarning, CleanupSessionRequest, CleanupSessionResponse, CreateWorkspaceRequest,
+    DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardSessionChangesRequest,
+    DiscardSessionChangesResponse, EventEnvelope, GetSessionDiffRequest, GetSessionDiffResponse,
+    GetSessionRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameSessionRequest,
+    RepoDiff, Session, SessionDiffMode, SessionRepo, SessionSummary, UpdateWorkspaceRequest,
+    Workspace, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -26,29 +24,23 @@ use uuid::Uuid;
 use crate::{
     checkouts::{
         CheckoutIoLocks, CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry,
-        RepoSelection, checkout_discovery_repo_ref, compute_repo_diff_against_base,
-        compute_repo_diff_commits, compute_repo_diff_uncommitted,
-        compute_repo_diff_worktree_against_oid, compute_repo_stat_against_base,
-        discard_file_changes, discard_hunk_changes, inspect_repo_cleanup_warnings,
-        inspect_repo_git_status, inspect_repo_head, inspect_repo_index_entry, repo_head_oid,
-        repo_status_porcelain, resolve_explicit_base_ref, strategy_by_id, sync_discovery_repo,
+        RepoSelection, compute_repo_diff_against_base, compute_repo_diff_commits,
+        compute_repo_diff_uncommitted, compute_repo_diff_worktree_against_oid,
+        compute_repo_stat_against_base, discard_file_changes, discard_hunk_changes,
+        fetch_discovery_repo, inspect_repo_cleanup_warnings, inspect_repo_head,
+        inspect_repo_index_entry, repo_head_oid, resolve_explicit_base_ref, strategy_by_id,
     },
-    content::{
-        TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx, link_task_artifact_in_tx,
-        remove_deleted_artifact_storage,
-    },
+    content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
         EventBus, HostDb, WORKSPACE_CREATION_MARKER, WORKSPACE_DB_FILE, WorkspaceDb,
         WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt,
-        workspace_db::{
-            has_active_attempts_for_task_conn, has_root_writable_attempt_for_task_conn,
-        },
+        workspace_db::has_active_attempts_for_session_conn,
     },
     error::{HostError, hash_payload, now_ms, require_text},
-    inbox::{resolve_for_task_in_tx, resolve_for_workspace_in_tx},
+    inbox::{resolve_for_session_in_tx, resolve_for_workspace_in_tx},
     profiles::{ProfileGitIdentity, ProfileManager},
     terminal::TerminalManager,
-    threads::{append_system_timeline_item_in_tx, load_workspace_conversation_summaries},
+    threads::load_workspace_conversation_summaries,
 };
 
 struct WorkspaceDirGuard {
@@ -135,7 +127,7 @@ struct CreationMarker {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredCleanupReceipt {
-    task_id: String,
+    session_id: String,
     cleanup_op: String,
     cleanup_phase: String,
     deleted: bool,
@@ -151,10 +143,10 @@ struct StoredCleanupWarning {
     local_only_commit_count: i32,
 }
 
-impl From<&CleanupTaskResponse> for StoredCleanupReceipt {
-    fn from(resp: &CleanupTaskResponse) -> Self {
+impl From<&CleanupSessionResponse> for StoredCleanupReceipt {
+    fn from(resp: &CleanupSessionResponse) -> Self {
         Self {
-            task_id: resp.task_id.clone(),
+            session_id: resp.session_id.clone(),
             cleanup_op: resp.cleanup_op.clone(),
             cleanup_phase: resp.cleanup_phase.clone(),
             deleted: resp.deleted,
@@ -177,10 +169,10 @@ impl From<&CleanupTaskResponse> for StoredCleanupReceipt {
     }
 }
 
-impl From<StoredCleanupReceipt> for CleanupTaskResponse {
+impl From<StoredCleanupReceipt> for CleanupSessionResponse {
     fn from(stored: StoredCleanupReceipt) -> Self {
         Self {
-            task_id: stored.task_id,
+            session_id: stored.session_id,
             cleanup_op: stored.cleanup_op,
             cleanup_phase: stored.cleanup_phase,
             deleted: stored.deleted,
@@ -201,58 +193,6 @@ impl From<StoredCleanupReceipt> for CleanupTaskResponse {
                 .collect(),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredRepoDriftDisclosure {
-    workspace_repo_id: String,
-    repo_name: String,
-    discussed_ref_name: String,
-    discussed_oid: String,
-    live_ref_name: String,
-    live_oid: String,
-    head_moved: bool,
-    has_uncommitted_changes: bool,
-    summary: String,
-}
-
-impl From<&RepoDriftDisclosure> for StoredRepoDriftDisclosure {
-    fn from(d: &RepoDriftDisclosure) -> Self {
-        Self {
-            workspace_repo_id: d.workspace_repo_id.clone(),
-            repo_name: d.repo_name.clone(),
-            discussed_ref_name: d.discussed_ref_name.clone(),
-            discussed_oid: d.discussed_oid.clone(),
-            live_ref_name: d.live_ref_name.clone(),
-            live_oid: d.live_oid.clone(),
-            head_moved: d.head_moved,
-            has_uncommitted_changes: d.has_uncommitted_changes,
-            summary: d.summary.clone(),
-        }
-    }
-}
-
-impl From<StoredRepoDriftDisclosure> for RepoDriftDisclosure {
-    fn from(d: StoredRepoDriftDisclosure) -> Self {
-        Self {
-            workspace_repo_id: d.workspace_repo_id,
-            repo_name: d.repo_name,
-            discussed_ref_name: d.discussed_ref_name,
-            discussed_oid: d.discussed_oid,
-            live_ref_name: d.live_ref_name,
-            live_oid: d.live_oid,
-            head_moved: d.head_moved,
-            has_uncommitted_changes: d.has_uncommitted_changes,
-            summary: d.summary,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredCreateTaskReceipt {
-    task_id: String,
-    #[serde(default)]
-    drift_disclosures: Vec<StoredRepoDriftDisclosure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,50 +220,6 @@ pub struct RepoIndexQueryResult {
     pub repo_index_updated_at_ms: i64,
     pub stale: bool,
     pub repos: Vec<RepoIndexRepoSummary>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRepoGitStatus {
-    pub workspace_repo_id: String,
-    pub repo_name: String,
-    pub branch: String,
-    pub detached: bool,
-    pub head_oid: String,
-    pub upstream: Option<String>,
-    pub ahead: i32,
-    pub behind: i32,
-    pub dirty: bool,
-    pub entries: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct WorkspaceChatTurnContext {
-    pub conversation_id: String,
-    pub attempt_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRepoSyncOutput {
-    pub workspace_repo_id: String,
-    pub repo_name: String,
-    pub ref_name: String,
-    pub previous_oid: String,
-    pub head_oid: String,
-    pub updated: bool,
-    pub fetched: bool,
-    pub deduplicated: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRepoCheckoutOutput {
-    pub workspace_repo_id: String,
-    pub repo_name: String,
-    pub ref_name: String,
-    pub previous_ref_name: String,
-    pub previous_oid: String,
-    pub head_oid: String,
-    pub detached: bool,
-    pub deduplicated: bool,
 }
 
 pub struct WorkspaceManager {
@@ -438,11 +334,11 @@ impl WorkspaceManager {
 
     /// Recovers interrupted workspace deletions (persisted in `host.db.workspace_deletions`,
     /// outside the directory being removed), interrupted workspace creations (reconciled
-    /// strictly against `host.db.command_receipts`), and interrupted task archive/delete cleanups
+    /// strictly against `host.db.command_receipts`), and interrupted session archive/delete cleanups
     /// (rolling back `'confirming'` to `'active'` and resuming `'deleting_files'` to `'archived'`
     /// or deletion).
     ///
-    /// Continues recovering independent workspaces and tasks even if one fails, reporting any
+    /// Continues recovering independent workspaces and sessions even if one fails, reporting any
     /// accumulated recovery errors at the end.
     pub fn recover_interrupted_operations(&self) -> anyhow::Result<()> {
         let mut errors: Vec<String> = Vec::new();
@@ -522,24 +418,24 @@ impl WorkspaceManager {
             }
         }
 
-        // 3. Reconcile interrupted task archive/delete cleanups across all healthy workspaces.
+        // 3. Reconcile interrupted session archive/delete cleanups across all healthy workspaces.
         match self.registry.scan_workspaces() {
             Ok(scan) => {
                 for (ws_id, error) in scan.failed {
                     errors.push(format!(
-                        "scan workspace '{ws_id}' for task cleanup: {error}"
+                        "scan workspace '{ws_id}' for session cleanup: {error}"
                     ));
                 }
                 for ws_db in scan.opened {
-                    if let Err(error) = self.recover_workspace_task_cleanups(&ws_db) {
+                    if let Err(error) = self.recover_workspace_session_cleanups(&ws_db) {
                         errors.push(format!(
-                            "recover task cleanups in workspace '{}': {error:#}",
+                            "recover session cleanups in workspace '{}': {error:#}",
                             ws_db.workspace_id()
                         ));
                     }
                 }
             }
-            Err(error) => errors.push(format!("scan workspaces for task cleanup: {error}")),
+            Err(error) => errors.push(format!("scan workspaces for session cleanup: {error}")),
         }
 
         if !errors.is_empty() {
@@ -548,46 +444,47 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    fn recover_workspace_task_cleanups(&self, ws_db: &WorkspaceDb) -> anyhow::Result<()> {
+    fn recover_workspace_session_cleanups(&self, ws_db: &WorkspaceDb) -> anyhow::Result<()> {
         let workspace_id = ws_db.workspace_id().to_owned();
         let mut errors = Vec::new();
 
-        // Roll back `'confirming'` tasks to `'active'` so user confirmation is never stuck across restart.
+        // Roll back `'confirming'` sessions to `'active'` so user confirmation is never stuck across restart.
         let rolled_back_events = ws_db.with_tx_post_commit(
             |tx| {
-                let mut stmt =
-                    tx.prepare("SELECT task_id FROM tasks WHERE cleanup_phase = 'confirming'")?;
-                let task_ids: Vec<String> = stmt
+                let mut stmt = tx.prepare(
+                    "SELECT session_id FROM sessions WHERE cleanup_phase = 'confirming'",
+                )?;
+                let session_ids: Vec<String> = stmt
                     .query_map([], |row| row.get(0))?
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(stmt);
 
                 let now = now_ms();
                 let mut evts = Vec::new();
-                for task_id in task_ids {
+                for session_id in session_ids {
                     tx.execute(
-                        "UPDATE tasks
+                        "UPDATE sessions
                          SET cleanup_op = NULL, cleanup_phase = 'active',
                              cleanup_command_id = NULL, cleanup_payload_hash = NULL,
                              updated_at_ms = ?1
-                         WHERE task_id = ?2",
-                        params![now, task_id],
+                         WHERE session_id = ?2",
+                        params![now, session_id],
                     )?;
                     // Reconcile abandoned confirmation preview receipts so retrying the same
                     // command_id after rollback re-enters confirmation accurately instead of
-                    // returning a stale `confirming` response for an `active` task.
+                    // returning a stale `confirming` response for an `active` session.
                     tx.execute(
                         "DELETE FROM command_receipts
-                         WHERE command_kind IN ('archive_task', 'delete_task')
-                           AND json_extract(response_json, '$.task_id') = ?1
+                         WHERE command_kind IN ('archive_session', 'delete_session')
+                           AND json_extract(response_json, '$.session_id') = ?1
                            AND json_extract(response_json, '$.cleanup_phase') = 'confirming'",
-                        params![task_id],
+                        params![session_id],
                     )?;
                     evts.push(append_stream_event(
                         tx,
                         &format!("workspace:{workspace_id}"),
-                        "task_cleanup_rolled_back",
-                        &json!({ "task_id": task_id }),
+                        "session_cleanup_rolled_back",
+                        &json!({ "session_id": session_id }),
                     )?);
                 }
                 Ok(evts)
@@ -601,12 +498,12 @@ impl WorkspaceManager {
         )?;
         let _ = rolled_back_events;
 
-        // Resume `'deleting_files'` tasks cleanly to `'archived'` or deleted.
+        // Resume `'deleting_files'` sessions cleanly to `'archived'` or deleted.
         let pending_cleanups: Vec<(String, String, Option<String>, Option<String>)> = ws_db
             .with_conn(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT task_id, cleanup_op, cleanup_command_id, cleanup_payload_hash
-                     FROM tasks
+                    "SELECT session_id, cleanup_op, cleanup_command_id, cleanup_payload_hash
+                     FROM sessions
                      WHERE cleanup_phase = 'deleting_files'",
                 )?;
                 let rows = stmt
@@ -617,15 +514,21 @@ impl WorkspaceManager {
                 Ok(rows)
             })?;
 
-        for (task_id, cleanup_op, cmd_id, payload_hash) in pending_cleanups {
+        for (session_id, cleanup_op, cmd_id, payload_hash) in pending_cleanups {
             let receipt_meta = match (cmd_id.as_deref(), payload_hash.as_deref()) {
                 (Some(c), Some(h)) if !c.is_empty() && !h.is_empty() => Some((c, h)),
                 _ => None,
             };
-            if let Err(error) =
-                self.finish_task_cleanup(ws_db, &workspace_id, &task_id, &cleanup_op, receipt_meta)
-            {
-                errors.push(format!("resume {cleanup_op} for task '{task_id}': {error}"));
+            if let Err(error) = self.finish_session_cleanup(
+                ws_db,
+                &workspace_id,
+                &session_id,
+                &cleanup_op,
+                receipt_meta,
+            ) {
+                errors.push(format!(
+                    "resume {cleanup_op} for session '{session_id}': {error}"
+                ));
             }
         }
 
@@ -808,6 +711,14 @@ impl WorkspaceManager {
                 .then_with(|| a.name.cmp(&b.name))
         });
         Ok(summaries)
+    }
+
+    pub(crate) fn workspace_dir(&self, workspace_id: &str) -> Result<PathBuf, HostError> {
+        Ok(self
+            .registry
+            .open(workspace_id)?
+            .workspace_dir()
+            .to_path_buf())
     }
 
     pub fn get(&self, workspace_id: &str) -> Result<Workspace, HostError> {
@@ -1373,12 +1284,11 @@ impl WorkspaceManager {
 
         let repo_id = format!("repo-{}", Uuid::new_v4());
         let discovery_rel_path = format!("repos/{repo_name}");
-        let ws_dir = ws_db.workspace_dir().to_path_buf();
 
         let insert_res = ws_db.with_tx_post_commit(
             |tx| {
                 if lookup_receipt(tx, command_id, "add_workspace_repo", &payload_hash)?.is_some() {
-                    return Ok((None, Vec::new()));
+                    return Ok(None);
                 }
                 let now = now_ms();
                 tx.execute(
@@ -1397,58 +1307,6 @@ impl WorkspaceManager {
                 )?;
                 tx.execute("UPDATE workspace_meta SET updated_at_ms = ?1", params![now])?;
 
-                // Add `task_repos` rows (`pending`) for active tasks that do NOT already hold
-                // a checkout at `tasks/<task-id>/repos/<repo_name>` (preserving remove/re-add
-                // isolation). Materialize immediately unless the task has a live root-writable
-                // attempt, in which case materialization is deferred until settlement.
-                let mut tasks_stmt = tx.prepare(
-                    "SELECT task_id, task_rel_path FROM tasks WHERE cleanup_phase = 'active'",
-                )?;
-                let active_tasks: Vec<(String, String)> = tasks_stmt
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(tasks_stmt);
-
-                let mut tasks_to_materialize = Vec::new();
-                for (task_id, task_rel_path) in active_tasks {
-                    let canonical_rel = format!("tasks/{task_id}/repos/{repo_name}");
-                    let occupied_in_db: Option<i64> = tx
-                        .query_row(
-                            "SELECT 1 FROM task_repos
-                             WHERE task_id = ?1 AND canonical_rel_path = ?2 COLLATE NOCASE
-                             LIMIT 1",
-                            params![task_id, canonical_rel],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    let occupied_on_disk =
-                        fs::symlink_metadata(ws_dir.join(&canonical_rel)).is_ok();
-                    if occupied_in_db.is_some() || occupied_on_disk {
-                        continue;
-                    }
-
-                    tx.execute(
-                        "INSERT INTO task_repos (
-                             task_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
-                             base_ref, base_oid, checkout_phase, checkout_error,
-                             write_lock_attempt_id, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, '', '', 'pending', NULL, NULL, ?6)",
-                        params![
-                            task_id,
-                            repo_id,
-                            DEFAULT_CHECKOUT_STRATEGY_ID,
-                            canonical_rel,
-                            format!("devcroft-next/{task_id}"),
-                            now
-                        ],
-                    )?;
-
-                    let task_repos_dir = ws_dir.join(&task_rel_path).join("repos");
-                    if !has_root_writable_attempt_for_task_conn(tx, &task_id, &task_repos_dir)? {
-                        tasks_to_materialize.push((task_id, task_rel_path));
-                    }
-                }
-
                 let evt = append_stream_event(
                     tx,
                     &format!("workspace:{workspace_id}"),
@@ -1462,9 +1320,9 @@ impl WorkspaceManager {
                     &payload_hash,
                     &json!({ "workspace_repo_id": repo_id }).to_string(),
                 )?;
-                Ok((Some(evt), tasks_to_materialize))
+                Ok(Some(evt))
             },
-            |(evt, _)| {
+            |evt| {
                 if let Some(evt) = evt {
                     self.events.publish_workspace(workspace_id, evt.clone());
                 }
@@ -1472,65 +1330,10 @@ impl WorkspaceManager {
             },
         );
 
-        let tasks_to_materialize = match insert_res {
-            Ok((_, tasks)) => tasks,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&destination);
-                return Err(error);
-            }
-        };
-
-        if !tasks_to_materialize.is_empty() {
-            let selection = RepoSelection {
-                workspace_repo_id: repo_id.clone(),
-                repo_name,
-                discovery_path: destination,
-                default_branch,
-                requested_base_ref: None,
-            };
-            let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-            for (task_id, task_rel_path) in tasks_to_materialize {
-                self.checkout_io_locks.with_task_layout_lock(
-                    workspace_id,
-                    &task_id,
-                    || -> Result<(), HostError> {
-                        self.with_repo_locks(
-                            workspace_id,
-                            std::slice::from_ref(&repo_id),
-                            || -> Result<(), HostError> {
-                                let is_active = ws_db.with_conn(|conn| {
-                                    let phase: Option<String> = conn
-                                        .query_row(
-                                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                            params![task_id],
-                                            |row| row.get(0),
-                                        )
-                                        .optional()?;
-                                    Ok(phase.as_deref() == Some("active"))
-                                })?;
-                                if !is_active
-                                    || ws_db.has_root_writable_attempt_for_task(&task_id)?
-                                {
-                                    return Ok(());
-                                }
-                                let task_root = ws_db.workspace_dir().join(&task_rel_path);
-                                let _ = CheckoutManager::new(&ws_db)
-                                    .with_git_identity(git_identity.clone())
-                                    .prepare_task_checkouts(
-                                        &task_id,
-                                        &task_root,
-                                        std::slice::from_ref(&selection),
-                                        strategy.as_ref(),
-                                        None,
-                                    )?;
-                                Ok(())
-                            },
-                        )
-                    },
-                )?;
-            }
+        if let Err(error) = insert_res {
+            let _ = fs::remove_dir_all(destination);
+            return Err(error);
         }
-
         self.get(workspace_id)
     }
 
@@ -1671,6 +1474,7 @@ impl WorkspaceManager {
             return Ok((self.get(workspace_id)?, true));
         }
 
+        let identity = self.workspace_git_identity(&ws_db)?;
         let candidate_repo_ids: Vec<String> = ws_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT workspace_repo_id
@@ -1713,6 +1517,7 @@ impl WorkspaceManager {
                 for (repo_id, repo_name, rel_path) in &active_repos {
                     let repo_path = ws_db.workspace_dir().join(rel_path);
                     validate_directory_prefix(ws_db.workspace_dir(), &repo_path)?;
+                    fetch_discovery_repo(&repo_path, identity.ssh_command())?;
                     let entry = inspect_repo_index_entry(repo_name, &repo_path)?;
                     entries.push((repo_id.clone(), entry));
                 }
@@ -1899,355 +1704,6 @@ impl WorkspaceManager {
         })
     }
 
-    pub fn workspace_repo_git_status(
-        &self,
-        workspace_id: &str,
-        repo_selector: &str,
-    ) -> Result<WorkspaceRepoGitStatus, HostError> {
-        let workspace_id = require_text(workspace_id, "workspace_id is required")?;
-        let repo = self.resolve_active_repo(workspace_id, repo_selector)?;
-        let ws_db = self.registry.open(workspace_id)?;
-        let repo_id = repo.workspace_repo_id.clone();
-
-        self.with_repo_locks(workspace_id, std::slice::from_ref(&repo_id), || {
-            let discovery_path = ws_db.workspace_dir().join(&repo.discovery_rel_path);
-            validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-            let status = inspect_repo_git_status(&discovery_path)?;
-            Ok(WorkspaceRepoGitStatus {
-                workspace_repo_id: repo.workspace_repo_id,
-                repo_name: repo.repo_name,
-                branch: status.branch,
-                detached: status.detached,
-                head_oid: status.head_oid,
-                upstream: status.upstream,
-                ahead: status.ahead,
-                behind: status.behind,
-                dirty: status.dirty,
-                entries: status.entries,
-            })
-        })
-    }
-
-    pub fn workspace_chat_sync_repo(
-        &self,
-        workspace_id: &str,
-        repo_selector: &str,
-        command_id: &str,
-        chat_ctx: &WorkspaceChatTurnContext,
-    ) -> Result<WorkspaceRepoSyncOutput, HostError> {
-        self.with_command_lock(workspace_id, command_id, || {
-            self.workspace_chat_sync_repo_locked(workspace_id, repo_selector, command_id, chat_ctx)
-        })
-    }
-
-    fn workspace_chat_sync_repo_locked(
-        &self,
-        workspace_id: &str,
-        repo_selector: &str,
-        command_id: &str,
-        chat_ctx: &WorkspaceChatTurnContext,
-    ) -> Result<WorkspaceRepoSyncOutput, HostError> {
-        let workspace_id = require_text(workspace_id, "workspace_id is required")?;
-        let command_id = require_text(command_id, "command_id is required")?;
-        let selector = require_text(repo_selector, "repo is required")?;
-        let ws_db = self.registry.open(workspace_id)?;
-
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": workspace_id,
-            "repo": selector,
-            "conversation_id": chat_ctx.conversation_id,
-            "attempt_id": chat_ctx.attempt_id,
-        }));
-        if let Some(receipt_json) = ws_db
-            .with_conn(|conn| lookup_receipt(conn, command_id, "mcp_sync_repo", &payload_hash))?
-        {
-            let mut cached: WorkspaceRepoSyncOutput = serde_json::from_str(&receipt_json)?;
-            cached.deduplicated = true;
-            return Ok(cached);
-        }
-
-        let repo = self.resolve_active_repo(workspace_id, selector)?;
-        self.with_repo_locks(
-            workspace_id,
-            std::slice::from_ref(&repo.workspace_repo_id),
-            || {
-                if let Some(receipt_json) = ws_db.with_conn(|conn| {
-                    lookup_receipt(conn, command_id, "mcp_sync_repo", &payload_hash)
-                })? {
-                    let mut cached: WorkspaceRepoSyncOutput = serde_json::from_str(&receipt_json)?;
-                    cached.deduplicated = true;
-                    return Ok(cached);
-                }
-
-                // Re-verify repo is still active under the held repo lock.
-                let discovery_rel_path: String = ws_db.with_conn(|conn| {
-                    conn.query_row(
-                        "SELECT discovery_rel_path
-                         FROM workspace_repos
-                         WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
-                        params![repo.workspace_repo_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        HostError::NotFound(format!(
-                            "active workspace repository '{}' was not found",
-                            repo.repo_name
-                        ))
-                    })
-                })?;
-
-                let git_identity = self.workspace_git_identity(&ws_db)?;
-                let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
-                validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-                let synced = sync_discovery_repo(&discovery_path, git_identity.ssh_command())?;
-
-                let output = WorkspaceRepoSyncOutput {
-                    workspace_repo_id: repo.workspace_repo_id.clone(),
-                    repo_name: repo.repo_name.clone(),
-                    ref_name: synced.ref_name.clone(),
-                    previous_oid: synced.previous_oid.clone(),
-                    head_oid: synced.head_oid.clone(),
-                    updated: synced.updated,
-                    fetched: synced.fetched,
-                    deduplicated: false,
-                };
-
-                let (final_output, _) = ws_db.with_tx_post_commit(
-                    |tx| {
-                        if let Some(receipt_json) =
-                            lookup_receipt(tx, command_id, "mcp_sync_repo", &payload_hash)?
-                        {
-                            let mut cached: WorkspaceRepoSyncOutput =
-                                serde_json::from_str(&receipt_json)?;
-                            cached.deduplicated = true;
-                            return Ok((cached, None));
-                        }
-                        let now = now_ms();
-                        tx.execute(
-                            "INSERT INTO workspace_chat_repo_refs (
-                                 conversation_id, attempt_id, workspace_repo_id,
-                                 turn_start_oid, discussed_ref_name, discussed_oid, updated_at_ms
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                             ON CONFLICT(conversation_id, attempt_id, workspace_repo_id) DO UPDATE SET
-                                 discussed_ref_name = excluded.discussed_ref_name,
-                                 discussed_oid = excluded.discussed_oid,
-                                 updated_at_ms = excluded.updated_at_ms",
-                            params![
-                                chat_ctx.conversation_id,
-                                chat_ctx.attempt_id,
-                                repo.workspace_repo_id,
-                                synced.previous_oid,
-                                synced.ref_name,
-                                synced.head_oid,
-                                now
-                            ],
-                        )?;
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("workspace:{workspace_id}"),
-                            "workspace_repo_synced",
-                            &json!({
-                                "workspace_repo_id": repo.workspace_repo_id,
-                                "repo_name": repo.repo_name,
-                                "ref_name": synced.ref_name,
-                                "previous_oid": synced.previous_oid,
-                                "head_oid": synced.head_oid,
-                                "updated": synced.updated,
-                                "conversation_id": chat_ctx.conversation_id,
-                                "attempt_id": chat_ctx.attempt_id,
-                            }),
-                        )?;
-                        insert_receipt(
-                            tx,
-                            command_id,
-                            "mcp_sync_repo",
-                            &payload_hash,
-                            &serde_json::to_string(&output)?,
-                        )?;
-                        Ok((output.clone(), Some(evt)))
-                    },
-                    |(_, evt)| {
-                        if let Some(evt) = evt {
-                            self.events.publish_workspace(workspace_id, evt.clone());
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok(final_output)
-            },
-        )
-    }
-
-    pub fn workspace_chat_checkout_ref(
-        &self,
-        workspace_id: &str,
-        repo_selector: &str,
-        target_ref: &str,
-        command_id: &str,
-        chat_ctx: &WorkspaceChatTurnContext,
-    ) -> Result<WorkspaceRepoCheckoutOutput, HostError> {
-        self.with_command_lock(workspace_id, command_id, || {
-            self.workspace_chat_checkout_ref_locked(
-                workspace_id,
-                repo_selector,
-                target_ref,
-                command_id,
-                chat_ctx,
-            )
-        })
-    }
-
-    fn workspace_chat_checkout_ref_locked(
-        &self,
-        workspace_id: &str,
-        repo_selector: &str,
-        target_ref: &str,
-        command_id: &str,
-        chat_ctx: &WorkspaceChatTurnContext,
-    ) -> Result<WorkspaceRepoCheckoutOutput, HostError> {
-        let workspace_id = require_text(workspace_id, "workspace_id is required")?;
-        let command_id = require_text(command_id, "command_id is required")?;
-        let selector = require_text(repo_selector, "repo is required")?;
-        let target_ref = require_text(target_ref, "ref is required")?;
-        let ws_db = self.registry.open(workspace_id)?;
-
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": workspace_id,
-            "repo": selector,
-            "ref": target_ref,
-            "conversation_id": chat_ctx.conversation_id,
-            "attempt_id": chat_ctx.attempt_id,
-        }));
-        if let Some(receipt_json) = ws_db
-            .with_conn(|conn| lookup_receipt(conn, command_id, "mcp_checkout_ref", &payload_hash))?
-        {
-            let mut cached: WorkspaceRepoCheckoutOutput = serde_json::from_str(&receipt_json)?;
-            cached.deduplicated = true;
-            return Ok(cached);
-        }
-
-        let repo = self.resolve_active_repo(workspace_id, selector)?;
-        self.with_repo_locks(
-            workspace_id,
-            std::slice::from_ref(&repo.workspace_repo_id),
-            || {
-                if let Some(receipt_json) = ws_db.with_conn(|conn| {
-                    lookup_receipt(conn, command_id, "mcp_checkout_ref", &payload_hash)
-                })? {
-                    let mut cached: WorkspaceRepoCheckoutOutput =
-                        serde_json::from_str(&receipt_json)?;
-                    cached.deduplicated = true;
-                    return Ok(cached);
-                }
-
-                let discovery_rel_path: String = ws_db.with_conn(|conn| {
-                    conn.query_row(
-                        "SELECT discovery_rel_path
-                         FROM workspace_repos
-                         WHERE workspace_repo_id = ?1 AND removed_at_ms IS NULL",
-                        params![repo.workspace_repo_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        HostError::NotFound(format!(
-                            "active workspace repository '{}' was not found",
-                            repo.repo_name
-                        ))
-                    })
-                })?;
-
-                let git_identity = self.workspace_git_identity(&ws_db)?;
-                let discovery_path = ws_db.workspace_dir().join(&discovery_rel_path);
-                validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-                let checked = checkout_discovery_repo_ref(
-                    &discovery_path,
-                    target_ref,
-                    git_identity.ssh_command(),
-                )?;
-
-                let output = WorkspaceRepoCheckoutOutput {
-                    workspace_repo_id: repo.workspace_repo_id.clone(),
-                    repo_name: repo.repo_name.clone(),
-                    ref_name: checked.ref_name.clone(),
-                    previous_ref_name: checked.previous_ref_name.clone(),
-                    previous_oid: checked.previous_oid.clone(),
-                    head_oid: checked.head_oid.clone(),
-                    detached: checked.detached,
-                    deduplicated: false,
-                };
-
-                let (final_output, _) = ws_db.with_tx_post_commit(
-                    |tx| {
-                        if let Some(receipt_json) =
-                            lookup_receipt(tx, command_id, "mcp_checkout_ref", &payload_hash)?
-                        {
-                            let mut cached: WorkspaceRepoCheckoutOutput =
-                                serde_json::from_str(&receipt_json)?;
-                            cached.deduplicated = true;
-                            return Ok((cached, None));
-                        }
-                        let now = now_ms();
-                        tx.execute(
-                            "INSERT INTO workspace_chat_repo_refs (
-                                 conversation_id, attempt_id, workspace_repo_id,
-                                 turn_start_oid, discussed_ref_name, discussed_oid, updated_at_ms
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                             ON CONFLICT(conversation_id, attempt_id, workspace_repo_id) DO UPDATE SET
-                                 discussed_ref_name = excluded.discussed_ref_name,
-                                 discussed_oid = excluded.discussed_oid,
-                                 updated_at_ms = excluded.updated_at_ms",
-                            params![
-                                chat_ctx.conversation_id,
-                                chat_ctx.attempt_id,
-                                repo.workspace_repo_id,
-                                checked.previous_oid,
-                                checked.ref_name,
-                                checked.head_oid,
-                                now
-                            ],
-                        )?;
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("workspace:{workspace_id}"),
-                            "workspace_repo_checked_out",
-                            &json!({
-                                "workspace_repo_id": repo.workspace_repo_id,
-                                "repo_name": repo.repo_name,
-                                "ref_name": checked.ref_name,
-                                "previous_ref_name": checked.previous_ref_name,
-                                "previous_oid": checked.previous_oid,
-                                "head_oid": checked.head_oid,
-                                "detached": checked.detached,
-                                "conversation_id": chat_ctx.conversation_id,
-                                "attempt_id": chat_ctx.attempt_id,
-                            }),
-                        )?;
-                        insert_receipt(
-                            tx,
-                            command_id,
-                            "mcp_checkout_ref",
-                            &payload_hash,
-                            &serde_json::to_string(&output)?,
-                        )?;
-                        Ok((output.clone(), Some(evt)))
-                    },
-                    |(_, evt)| {
-                        if let Some(evt) = evt {
-                            self.events.publish_workspace(workspace_id, evt.clone());
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok(final_output)
-            },
-        )
-    }
-
-    /// Returns true if the workspace's Repository Index has never been built, if repository
-    /// membership changed (added unindexed repo or removed previously-indexed repo), or if
-    /// any active repository's live `HEAD` has moved since `indexed_commit_sha`.
     pub fn is_repo_index_stale(&self, workspace_id: &str) -> Result<bool, HostError> {
         let ws_db = self.registry.open(workspace_id)?;
         let (updated_at, has_stale_removed, repos): (
@@ -2293,516 +1749,210 @@ impl WorkspaceManager {
         Ok(false)
     }
 
-    pub(crate) fn draft_task(
+    pub fn checkout_session_repos(
         &self,
-        req: CreateTaskRequest,
-    ) -> Result<serde_json::Value, HostError> {
-        let ws_db = self.registry.open(&req.workspace_id)?;
-        let metadata = json!({
-            "draft_id": req.command_id,
-            "base_pins": req.base_pins.iter().map(|pin| json!({
-                "workspace_repo_id": pin.workspace_repo_id,
-                "base_ref": pin.base_ref,
-            })).collect::<Vec<_>>(),
-            "artifact_ids": req.artifact_ids,
-            "description": req.description,
-        });
+        req: CheckoutSessionReposRequest,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let command_id = require_text(&req.command_id, "command_id is required")?;
         let payload_hash = hash_payload(&json!({
-            "conversation_id": req.source_chat_id,
-            "attempt_id": req.source_attempt_id,
-            "title": req.title,
-            "draft": metadata,
+            "session_id": session_id,
+            "repos": req.repos.iter().map(|r| (&r.workspace_repo_id, &r.base_ref, &r.branch_name)).collect::<Vec<_>>(),
         }));
-        let reply = json!({ "draft_id": req.command_id, "title": req.title });
-        let (result, _) = ws_db.with_tx_post_commit(
-            |tx| {
-                if let Some(stored) = lookup_receipt(tx, &req.command_id, "draft_task", &payload_hash)? {
-                    return Ok((serde_json::from_str(&stored)?, None));
-                }
-                let belongs_to_chat: bool = tx.query_row(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM attempts a
-                        JOIN work_requests w ON w.request_id = a.request_id
-                        JOIN conversations c ON c.conversation_id = w.conversation_id
-                        WHERE a.attempt_id = ?1 AND c.conversation_id = ?2 AND c.kind = 'workspace_chat'
-                    )",
-                    params![req.source_attempt_id, req.source_chat_id],
-                    |row| row.get(0),
-                )?;
-                if !belongs_to_chat {
-                    return Err(invalid("Task drafts require a Workspace Chat attempt"));
-                }
-                let evt = append_system_timeline_item_in_tx(
-                    tx, &req.source_chat_id, "task_draft", &req.title, Some(&req.source_attempt_id),
-                    &metadata, now_ms(),
-                )?;
-                insert_receipt(tx, &req.command_id, "draft_task", &payload_hash, &reply.to_string())?;
-                Ok((reply, Some(evt)))
-            },
-            |(_, evt)| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(&req.workspace_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
-        Ok(result)
-    }
-
-    pub fn create_task(&self, req: CreateTaskRequest) -> Result<Task, HostError> {
-        self.create_task_with_meta(req).map(|(task, _)| task)
-    }
-
-    pub fn create_task_with_meta(&self, req: CreateTaskRequest) -> Result<(Task, bool), HostError> {
-        self.with_command_lock(&req.workspace_id, &req.command_id, || {
-            self.create_task_locked(&req)
+        let ws_db = self.registry.open(workspace_id)?;
+        self.with_command_lock(workspace_id, command_id, || {
+            if ws_db
+                .with_conn(|conn| {
+                    lookup_receipt(conn, command_id, "checkout_session_repos", &payload_hash)
+                })?
+                .is_none()
+            {
+                self.materialize_session_repos(workspace_id, session_id, &req.repos)?;
+                ws_db.with_tx(|tx| {
+                    insert_receipt(
+                        tx,
+                        command_id,
+                        "checkout_session_repos",
+                        &payload_hash,
+                        "{}",
+                    )
+                })?;
+            }
+            Ok::<_, HostError>(())
+        })?;
+        self.get_session(&GetSessionRequest {
+            workspace_id: workspace_id.to_owned(),
+            session_id: session_id.to_owned(),
         })
     }
 
-    fn create_task_locked(&self, req: &CreateTaskRequest) -> Result<(Task, bool), HostError> {
-        let command_id = require_text(&req.command_id, "A command ID is required")?;
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let title = require_text(&req.title, "Enter a task title")?;
-        let ws_db = self.registry.open(workspace_id)?;
-
-        let source_chat_id = non_empty(req.source_chat_id.trim()).map(str::to_owned);
-        let requested_source_attempt_id =
-            non_empty(req.source_attempt_id.trim()).map(str::to_owned);
-        if source_chat_id.is_none() && requested_source_attempt_id.is_some() {
-            return Err(invalid("source_attempt_id requires source_chat_id"));
+    pub fn retry_session_checkouts(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
+        let ws_db = self.registry.open(&req.workspace_id)?;
+        let selections = ws_db
+            .list_session_repos(&req.session_id)?
+            .into_iter()
+            .filter(|repo| repo.checkout_phase != "ready")
+            .map(|repo| CheckoutRepoSpec {
+                workspace_repo_id: repo.workspace_repo_id,
+                base_ref: repo.base_ref,
+                branch_name: repo.branch_name,
+            })
+            .collect::<Vec<_>>();
+        if !selections.is_empty() {
+            self.materialize_session_repos(&req.workspace_id, &req.session_id, &selections)?;
         }
-
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": workspace_id,
-            "title": title,
-            "source_chat_id": source_chat_id,
-            "source_attempt_id": requested_source_attempt_id.as_deref().unwrap_or(""),
-            "base_pins": req.base_pins.iter().map(|p| json!({
-                "workspace_repo_id": p.workspace_repo_id,
-                "base_ref": p.base_ref,
-            })).collect::<Vec<_>>(),
-            "artifact_ids": req.artifact_ids,
-            "description": req.description,
-        }));
-
-        // Fast-path idempotent replay before resolving refs.
-        if let Some(receipt_json) = ws_db
-            .with_conn(|conn| lookup_receipt(conn, command_id, "create_task", &payload_hash))?
-        {
-            let receipt: StoredCreateTaskReceipt = serde_json::from_str(&receipt_json)?;
-            let mut task = self.get_task(&GetTaskRequest {
-                workspace_id: workspace_id.to_owned(),
-                task_id: receipt.task_id,
-            })?;
-            task.drift_disclosures = receipt
-                .drift_disclosures
-                .into_iter()
-                .map(RepoDriftDisclosure::from)
-                .collect();
-            return Ok((task, true));
-        }
-
-        // Validate immutable `source_chat_id` / `source_attempt_id` membership and discover
-        // candidate active repos before acquiring `workspace_repo_locks`. Mutable turn-scoped
-        // `workspace_chat_repo_refs` are loaded strictly INSIDE `with_repo_locks` below so a
-        // concurrent same-attempt `checkout_ref`/`sync_repo` never leaves `create_task` pinning
-        // a stale commit or reporting its own new HEAD as external drift.
-        let active_repos: Vec<(String, String, String)> = ws_db.with_conn(|conn| {
-            if let Some(chat_id) = &source_chat_id {
-                let valid_chat: Option<String> = conn
-                    .query_row(
-                        "SELECT kind FROM conversations WHERE conversation_id = ?1",
-                        params![chat_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if valid_chat.as_deref() != Some("workspace_chat") {
-                    return Err(HostError::InvalidArgument(format!(
-                        "source_chat_id '{chat_id}' is not a valid workspace_chat"
-                    )));
-                }
-                if let Some(explicit_attempt_id) = &requested_source_attempt_id {
-                    let belongs: Option<i64> = conn
-                        .query_row(
-                            "SELECT 1
-                             FROM attempts a
-                             JOIN work_requests wr ON wr.request_id = a.request_id
-                             WHERE a.attempt_id = ?1 AND wr.conversation_id = ?2",
-                            params![explicit_attempt_id, chat_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    if belongs.is_none() {
-                        return Err(HostError::InvalidArgument(format!(
-                            "source_attempt_id '{explicit_attempt_id}' does not belong to workspace_chat '{chat_id}'"
-                        )));
-                    }
-                }
-            }
-
-            let mut stmt = conn.prepare(
-                "SELECT workspace_repo_id, repo_name, discovery_rel_path
-                 FROM workspace_repos
-                 WHERE removed_at_ms IS NULL
-                 ORDER BY repo_name ASC",
-            )?;
-            let rows = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })?;
-        if active_repos.is_empty() {
-            return Err(HostError::FailedPrecondition(
-                "workspace has no active repositories".to_owned(),
-            ));
-        }
-
-        let active_by_id: HashMap<&str, (&str, &str)> = active_repos
-            .iter()
-            .map(|(id, name, rel)| (id.as_str(), (name.as_str(), rel.as_str())))
-            .collect();
-
-        let mut explicit_pin_refs: HashMap<String, String> = HashMap::new();
-        for pin in &req.base_pins {
-            let repo_id = require_text(
-                &pin.workspace_repo_id,
-                "base_pin workspace_repo_id is required",
-            )?;
-            let base_ref = require_text(&pin.base_ref, "base_pin base_ref is required")?;
-            if explicit_pin_refs
-                .insert(repo_id.to_owned(), base_ref.to_owned())
-                .is_some()
-            {
-                return Err(invalid(format!(
-                    "duplicate base_pin for workspace_repo_id '{repo_id}'"
-                )));
-            }
-            if !active_by_id.contains_key(repo_id) {
-                return Err(invalid(format!(
-                    "base_pin references unknown or inactive workspace_repo_id '{repo_id}'"
-                )));
-            }
-        }
-
-        let all_active_repo_ids: Vec<String> =
-            active_repos.iter().map(|(id, _, _)| id.clone()).collect();
-        let locked_repo_set: HashSet<&str> =
-            all_active_repo_ids.iter().map(String::as_str).collect();
-
-        // Acquire `workspace_repo_locks` BEFORE `workspace.db` reads/writes of mutable discussed
-        // refs and live repository state so pin resolution, live drift inspection, and task DB
-        // creation observe a consistent repository snapshot (locks are released before
-        // `prepare_task`).
-        let (task_id, deduplicated, drift_disclosures) = self.with_repo_locks(
-            workspace_id,
-            &all_active_repo_ids,
-            || -> Result<(String, bool, Vec<RepoDriftDisclosure>), HostError> {
-                if let Some(receipt_json) = ws_db.with_conn(|conn| {
-                    lookup_receipt(conn, command_id, "create_task", &payload_hash)
-                })? {
-                    let receipt: StoredCreateTaskReceipt = serde_json::from_str(&receipt_json)?;
-                    let disclosures = receipt
-                        .drift_disclosures
-                        .into_iter()
-                        .map(RepoDriftDisclosure::from)
-                        .collect();
-                    return Ok((receipt.task_id, true, disclosures));
-                }
-
-                // Re-read active repos AND mutable turn-scoped `workspace_chat_repo_refs` under
-                // the held `workspace_repo_locks`.
-                let (live_active_repos, resolved_source_attempt_id, chat_repo_refs): (
-                    Vec<(String, String, String)>,
-                    Option<String>,
-                    HashMap<String, (String, String)>,
-                ) = ws_db.with_conn(|conn| {
-                    let mut resolved_attempt: Option<String> = None;
-                    let mut chat_refs: HashMap<String, (String, String)> = HashMap::new();
-
-                    if let Some(chat_id) = &source_chat_id {
-                        resolved_attempt = if let Some(explicit_attempt_id) =
-                            &requested_source_attempt_id
-                        {
-                            Some(explicit_attempt_id.clone())
-                        } else {
-                            let latest_completed: Option<String> = conn
-                                .query_row(
-                                    "SELECT a.attempt_id
-                                     FROM attempts a
-                                     JOIN work_requests wr ON wr.request_id = a.request_id
-                                     WHERE wr.conversation_id = ?1
-                                       AND a.status = 'completed'
-                                     ORDER BY COALESCE(a.completed_at_ms, a.created_at_ms) DESC, a.rowid DESC
-                                     LIMIT 1",
-                                    params![chat_id],
-                                    |row| row.get(0),
-                                )
-                                .optional()?;
-                            match latest_completed {
-                                Some(id) => Some(id),
-                                None => conn
-                                    .query_row(
-                                        "SELECT wcr.attempt_id
-                                         FROM workspace_chat_repo_refs wcr
-                                         JOIN attempts a ON a.attempt_id = wcr.attempt_id
-                                         WHERE wcr.conversation_id = ?1
-                                         ORDER BY a.created_at_ms DESC, a.rowid DESC
-                                         LIMIT 1",
-                                        params![chat_id],
-                                        |row| row.get(0),
-                                    )
-                                    .optional()?,
-                            }
-                        };
-
-                        if let Some(att_id) = &resolved_attempt {
-                            let mut ref_stmt = conn.prepare(
-                                "SELECT workspace_repo_id, discussed_ref_name, discussed_oid
-                                 FROM workspace_chat_repo_refs
-                                 WHERE conversation_id = ?1 AND attempt_id = ?2",
-                            )?;
-                            let mut rows = ref_stmt.query(params![chat_id, att_id])?;
-                            while let Some(row) = rows.next()? {
-                                chat_refs.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
-                            }
-                        }
-                    }
-
-                    let mut stmt = conn.prepare(
-                        "SELECT workspace_repo_id, repo_name, discovery_rel_path
-                         FROM workspace_repos
-                         WHERE removed_at_ms IS NULL
-                         ORDER BY repo_name ASC",
-                    )?;
-                    let rows: Vec<(String, String, String)> = stmt
-                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let filtered = rows
-                        .into_iter()
-                        .filter(|(id, _, _)| locked_repo_set.contains(id.as_str()))
-                        .collect();
-                    Ok((filtered, resolved_attempt, chat_refs))
-                })?;
-                if live_active_repos.is_empty() {
-                    return Err(HostError::FailedPrecondition(
-                        "workspace has no active repositories".to_owned(),
-                    ));
-                }
-
-                let git_identity = self.workspace_git_identity(&ws_db)?;
-                let mut resolved_pins: HashMap<String, (String, String)> = HashMap::new();
-                let mut disclosures: Vec<RepoDriftDisclosure> = Vec::new();
-
-                for (repo_id, repo_name, rel_path) in &live_active_repos {
-                    let discovery_path = ws_db.workspace_dir().join(rel_path);
-                    validate_directory_prefix(ws_db.workspace_dir(), &discovery_path)?;
-
-                    if let Some(explicit_ref) = explicit_pin_refs.get(repo_id) {
-                        let resolved = resolve_explicit_base_ref(
-                            &discovery_path,
-                            explicit_ref,
-                            git_identity.ssh_command(),
-                        )?;
-                        resolved_pins.insert(repo_id.clone(), resolved);
-                        continue;
-                    }
-
-                    if let Some((discussed_ref_name, discussed_oid)) = chat_repo_refs.get(repo_id) {
-                        // Verify the discussed commit still exists in the discovery clone and pin
-                        // the task checkout to `discussed_oid` (never silently picking live HEAD).
-                        let (_, verified_oid) = resolve_explicit_base_ref(
-                            &discovery_path,
-                            discussed_oid,
-                            git_identity.ssh_command(),
-                        )?;
-                        let display_ref = if discussed_ref_name.trim().is_empty() {
-                            verified_oid.clone()
-                        } else {
-                            discussed_ref_name.clone()
-                        };
-                        resolved_pins.insert(repo_id.clone(), (display_ref, verified_oid.clone()));
-
-                        let live_head = inspect_repo_head(&discovery_path)?;
-                        let has_uncommitted_changes =
-                            !repo_status_porcelain(&discovery_path)?.trim().is_empty();
-                        let head_moved = live_head.head_oid != verified_oid
-                            || (!discussed_ref_name.trim().is_empty()
-                                && live_head.ref_name != *discussed_ref_name);
-                        if head_moved || has_uncommitted_changes {
-                            let summary = format_drift_disclosure_summary(
-                                repo_name,
-                                discussed_ref_name,
-                                &verified_oid,
-                                &live_head.ref_name,
-                                &live_head.head_oid,
-                                head_moved,
-                                has_uncommitted_changes,
-                            );
-                            disclosures.push(RepoDriftDisclosure {
-                                workspace_repo_id: repo_id.clone(),
-                                repo_name: repo_name.clone(),
-                                discussed_ref_name: discussed_ref_name.clone(),
-                                discussed_oid: verified_oid,
-                                live_ref_name: live_head.ref_name,
-                                live_oid: live_head.head_oid,
-                                head_moved,
-                                has_uncommitted_changes,
-                                summary,
-                            });
-                        }
-                    }
-                }
-
-                let stored_disclosures: Vec<StoredRepoDriftDisclosure> = disclosures
-                    .iter()
-                    .map(StoredRepoDriftDisclosure::from)
-                    .collect();
-                let description = req.description.trim();
-
-                let (task_id, deduplicated, final_disclosures, _) = ws_db.with_tx_post_commit(
-                    |tx| {
-                        if let Some(receipt_json) =
-                            lookup_receipt(tx, command_id, "create_task", &payload_hash)?
-                        {
-                            let receipt: StoredCreateTaskReceipt =
-                                serde_json::from_str(&receipt_json)?;
-                            let cached_disclosures = receipt
-                                .drift_disclosures
-                                .into_iter()
-                                .map(RepoDriftDisclosure::from)
-                                .collect();
-                            return Ok((receipt.task_id, true, cached_disclosures, None));
-                        }
-
-                        if let Some(chat_id) = &source_chat_id {
-                            let valid_chat: Option<String> = tx
-                                .query_row(
-                                    "SELECT kind FROM conversations WHERE conversation_id = ?1",
-                                    params![chat_id],
-                                    |row| row.get(0),
-                                )
-                                .optional()?;
-                            if valid_chat.as_deref() != Some("workspace_chat") {
-                                return Err(HostError::InvalidArgument(format!(
-                                    "source_chat_id '{chat_id}' is not a valid workspace_chat"
-                                )));
-                            }
-                        }
-
-                        let task_id = format!("task-{}", Uuid::new_v4());
-                        let task_rel_path = format!("tasks/{task_id}");
-                        let main_conv_id = format!("conv-{}", Uuid::new_v4());
-                        let now = now_ms();
-
-                        tx.execute(
-                            "INSERT INTO tasks (
-                                 task_id, title, user_state, source_chat_id, task_rel_path,
-                                 cleanup_op, cleanup_phase, created_at_ms, updated_at_ms, description
-                             ) VALUES (?1, ?2, 'todo', ?3, ?4, NULL, 'active', ?5, ?5, ?6)",
-                            params![task_id, title, source_chat_id, task_rel_path, now, description],
-                        )?;
-
-                        tx.execute(
-                            "INSERT INTO conversations (
-                                 conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
-                                 title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
-                                 revision, created_at_ms, updated_at_ms
-                             ) VALUES (?1, 'task_main', ?2, NULL, NULL, ?3, '', '{}', NULL, 0, ?4, ?4)",
-                            params![main_conv_id, task_id, title, now],
-                        )?;
-
-                        for (repo_id, repo_name, _) in &live_active_repos {
-                            let (base_ref, base_oid) = resolved_pins
-                                .get(repo_id)
-                                .map(|(r, o)| (r.as_str(), o.as_str()))
-                                .unwrap_or(("", ""));
-                            tx.execute(
-                                "INSERT INTO task_repos (
-                                     task_id, workspace_repo_id, strategy, canonical_rel_path, branch_name,
-                                     base_ref, base_oid, checkout_phase, checkout_error, write_lock_attempt_id,
-                                     updated_at_ms
-                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, NULL, ?8)",
-                                params![
-                                    task_id,
-                                    repo_id,
-                                    DEFAULT_CHECKOUT_STRATEGY_ID,
-                                    format!("tasks/{task_id}/repos/{repo_name}"),
-                                    format!("devcroft-next/{task_id}"),
-                                    base_ref,
-                                    base_oid,
-                                    now
-                                ],
-                            )?;
-                        }
-
-                        for artifact_id in &req.artifact_ids {
-                            let artifact_id = require_text(artifact_id, "artifact_id is required")?;
-                            link_task_artifact_in_tx(tx, &task_id, artifact_id, TaskArtifactRelation::Consumed, now)?;
-                        }
-
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("workspace:{workspace_id}"),
-                            "task_created",
-                            &json!({
-                                "task_id": task_id,
-                                "title": title,
-                                "source_chat_id": source_chat_id,
-                                "source_attempt_id": resolved_source_attempt_id,
-                                "main_conversation_id": main_conv_id,
-                                "drift_disclosures": stored_disclosures,
-                            }),
-                        )?;
-                        let receipt = StoredCreateTaskReceipt {
-                            task_id: task_id.clone(),
-                            drift_disclosures: stored_disclosures.clone(),
-                        };
-                        insert_receipt(
-                            tx,
-                            command_id,
-                            "create_task",
-                            &payload_hash,
-                            &serde_json::to_string(&receipt)?,
-                        )?;
-
-                        Ok((task_id, false, disclosures.clone(), Some(evt)))
-                    },
-                    |(_, _, _, evt)| {
-                        if let Some(evt) = evt {
-                            self.events.publish_workspace(workspace_id, evt.clone());
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok((task_id, deduplicated, final_disclosures))
-            },
-        )?;
-
-        let get_req = GetTaskRequest {
-            workspace_id: workspace_id.to_owned(),
-            task_id,
-        };
-        let mut task = if deduplicated {
-            self.get_task(&get_req)?
-        } else {
-            self.prepare_task(&get_req, &req.base_pins)?
-        };
-        task.drift_disclosures = drift_disclosures;
-        Ok((task, deduplicated))
+        self.get_session(req)
     }
 
-    pub fn get_task(&self, req: &GetTaskRequest) -> Result<Task, HostError> {
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
+    pub(crate) fn materialize_delegation_targets(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        targets: &[String],
+    ) -> Result<(), HostError> {
+        let existing = self
+            .registry
+            .open(workspace_id)?
+            .list_session_repos(session_id)?;
+        let mut seen = HashSet::new();
+        let mut requested = Vec::new();
+        for target in targets
+            .iter()
+            .map(|target| target.trim())
+            .filter(|target| !target.is_empty())
+        {
+            if existing.iter().any(|repo| {
+                repo.checkout_phase == "ready"
+                    && (repo.repo_name == target || repo.workspace_repo_id == target)
+            }) {
+                continue;
+            }
+            let repo = self.resolve_active_repo(workspace_id, target)?;
+            if seen.insert(repo.workspace_repo_id.clone()) {
+                requested.push(CheckoutRepoSpec {
+                    workspace_repo_id: repo.workspace_repo_id,
+                    ..Default::default()
+                });
+            }
+        }
+        if !requested.is_empty() {
+            self.materialize_session_repos(workspace_id, session_id, &requested)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn materialize_session_repos(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        requested: &[CheckoutRepoSpec],
+    ) -> Result<(), HostError> {
+        if requested.is_empty() {
+            return Err(invalid("at least one repository is required"));
+        }
         let ws_db = self.registry.open(workspace_id)?;
-        let mut task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
-        let cleanup_phase = task
+        let identity = self.workspace_git_identity(&ws_db)?;
+        let selections = requested
+            .iter()
+            .map(|req| {
+                let repo = self.resolve_active_repo(workspace_id, &req.workspace_repo_id)?;
+                if let Some(branch) = non_empty(&req.branch_name) {
+                    let is_valid = !branch.starts_with('-')
+                        && Command::new("git")
+                            .args(["check-ref-format", "--branch", branch])
+                            .output()?
+                            .status
+                            .success()
+                        && !branch.starts_with("@{");
+                    if !is_valid {
+                        return Err(invalid(format!("invalid branch name '{branch}'")));
+                    }
+                }
+                Ok(RepoSelection {
+                    workspace_repo_id: repo.workspace_repo_id,
+                    repo_name: repo.repo_name,
+                    discovery_path: ws_db.workspace_dir().join(repo.discovery_rel_path),
+                    default_branch: repo.default_branch,
+                    requested_base_ref: non_empty(&req.base_ref).map(str::to_owned),
+                    requested_branch: non_empty(&req.branch_name).map(str::to_owned),
+                })
+            })
+            .collect::<Result<Vec<_>, HostError>>()?;
+        let ids = selections
+            .iter()
+            .map(|repo| repo.workspace_repo_id.clone())
+            .collect::<Vec<_>>();
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(invalid(
+                "each repository may only be checked out once per request",
+            ));
+        }
+        self.checkout_io_locks.with_session_layout_lock(workspace_id, session_id, || {
+            self.checkout_io_locks.with_repo_io_locks(workspace_id, session_id, &ids, || {
+                let (phase, rel_path): (String, String) = ws_db.with_conn(|conn| {
+                    conn.query_row("SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
+                        [session_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                        .optional()?.ok_or_else(|| HostError::NotFound(format!("session '{session_id}' was not found")))
+                })?;
+                if phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!("session '{session_id}' is {phase}")));
+                }
+                let existing = ws_db.list_session_repos(session_id)?;
+                let mut pending = Vec::new();
+                for selection in selections {
+                    if let Some(repo) = existing.iter().find(|repo| repo.repo_name.eq_ignore_ascii_case(&selection.repo_name)) {
+                        if repo.workspace_repo_id != selection.workspace_repo_id {
+                            return Err(HostError::FailedPrecondition(format!("a checkout named '{}' already belongs to this session", repo.repo_name)));
+                        }
+                        if repo.checkout_phase == "ready" {
+                            let branch_matches = selection.requested_branch.as_ref().is_none_or(|branch| *branch == repo.branch_name);
+                            let base_matches = selection.requested_base_ref.as_ref().is_none_or(|base| {
+                                *base == repo.base_ref || *base == repo.base_oid
+                                    || resolve_explicit_base_ref(&selection.discovery_path, base)
+                                        .is_ok_and(|(base_ref, oid)| base_ref == repo.base_ref || oid == repo.base_oid)
+                            });
+                            if !branch_matches || !base_matches {
+                                return Err(HostError::FailedPrecondition(format!("repository '{}' is already checked out on '{}' from '{}'", repo.repo_name, repo.branch_name, repo.base_ref)));
+                            }
+                            continue;
+                        }
+                    }
+                    pending.push(selection);
+                }
+                if pending.is_empty() {
+                    return Ok(());
+                }
+                let checkout = CheckoutManager::new(&ws_db).with_git_identity(identity);
+                let outcome = checkout.prepare_session_checkouts(
+                    session_id, &ws_db.workspace_dir().join(rel_path), &pending,
+                    strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID).as_ref(), None,
+                )?;
+                ws_db.with_tx_post_commit(
+                    |tx| append_stream_event(tx, &format!("workspace:{workspace_id}"), "session_checkout_changed",
+                        &json!({ "session_id": session_id, "materialized_repos": outcome.materialized_repos, "failed_repos": outcome.failed_repos })),
+                    |event| { self.events.publish_workspace(workspace_id, event.clone()); Ok(()) },
+                )?;
+                if !outcome.ready {
+                    return Err(HostError::FailedPrecondition(format!("checkout failed for {}", outcome.failed_repos.join(", "))));
+                }
+                Ok(())
+            })
+        })
+    }
+
+    pub fn get_session(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let mut session = ws_db.with_conn(|conn| load_session(conn, workspace_id, session_id))?;
+        let cleanup_phase = session
             .summary
             .as_ref()
             .map(|s| s.cleanup_phase.as_str())
             .unwrap_or("active");
         if matches!(cleanup_phase, "active" | "confirming") {
-            for repo in &mut task.repos {
+            for repo in &mut session.repos {
                 if repo.checkout_phase != "ready" || repo.base_oid.is_empty() {
                     continue;
                 }
@@ -2811,7 +1961,7 @@ impl WorkspaceManager {
                 let base_oid = repo.base_oid.clone();
                 if let Some(stat) = self.checkout_io_locks.with_repo_io_locks(
                     workspace_id,
-                    task_id,
+                    session_id,
                     std::slice::from_ref(&repo_id),
                     || {
                         if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
@@ -2826,48 +1976,48 @@ impl WorkspaceManager {
                 }
             }
         }
-        Ok(task)
+        Ok(session)
     }
 
-    pub fn get_task_diff(
+    pub fn get_session_diff(
         &self,
-        req: &GetTaskDiffRequest,
-    ) -> Result<GetTaskDiffResponse, HostError> {
+        req: &GetSessionDiffRequest,
+    ) -> Result<GetSessionDiffResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let requested_mode = TaskDiffMode::try_from(req.mode).map_err(|_| {
-            HostError::InvalidArgument(format!("invalid TaskDiffMode value {}", req.mode))
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let requested_mode = SessionDiffMode::try_from(req.mode).map_err(|_| {
+            HostError::InvalidArgument(format!("invalid SessionDiffMode value {}", req.mode))
         })?;
         let effective_mode = match requested_mode {
-            TaskDiffMode::Unspecified => TaskDiffMode::AgainstBase,
+            SessionDiffMode::Unspecified => SessionDiffMode::AgainstBase,
             other => other,
         };
         let repo_filter = non_empty(req.workspace_repo_id.trim());
 
         let ws_db = self.registry.open(workspace_id)?;
-        let (cleanup_phase, task_repos) = ws_db.with_conn(|conn| {
+        let (cleanup_phase, session_repos) = ws_db.with_conn(|conn| {
             let phase: Option<String> = conn
                 .query_row(
-                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                    params![task_id],
+                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                    params![session_id],
                     |row| row.get(0),
                 )
                 .optional()?;
             let Some(phase) = phase else {
                 return Err(HostError::NotFound(format!(
-                    "task '{task_id}' was not found"
+                    "session '{session_id}' was not found"
                 )));
             };
             let mut stmt = conn.prepare(
                 "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path,
                         tr.base_oid, tr.checkout_phase
-                 FROM task_repos tr
+                 FROM session_repos tr
                  JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                 WHERE tr.task_id = ?1
+                 WHERE tr.session_id = ?1
                  ORDER BY wr.repo_name ASC",
             )?;
             let repos: Vec<(String, String, String, String, String)> = stmt
-                .query_map(params![task_id], |row| {
+                .query_map(params![session_id], |row| {
                     Ok((
                         row.get(0)?,
                         row.get(1)?,
@@ -2882,22 +2032,23 @@ impl WorkspaceManager {
 
         if !matches!(cleanup_phase.as_str(), "active" | "confirming") {
             return Err(HostError::FailedPrecondition(format!(
-                "task '{task_id}' checkouts are unavailable while cleanup_phase is '{cleanup_phase}'"
+                "session '{session_id}' checkouts are unavailable while cleanup_phase is '{cleanup_phase}'"
             )));
         }
 
         if let Some(filter_id) = repo_filter {
-            if !task_repos.iter().any(|(id, ..)| id == filter_id) {
+            if !session_repos.iter().any(|(id, ..)| id == filter_id) {
                 return Err(HostError::NotFound(format!(
-                    "repository '{filter_id}' was not found in task '{task_id}'"
+                    "repository '{filter_id}' was not found in session '{session_id}'"
                 )));
             }
         }
 
         let mut diffs = Vec::new();
         match effective_mode {
-            TaskDiffMode::AgainstBase => {
-                for (repo_id, repo_name, canonical_rel, base_oid, checkout_phase) in &task_repos {
+            SessionDiffMode::AgainstBase => {
+                for (repo_id, repo_name, canonical_rel, base_oid, checkout_phase) in &session_repos
+                {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
                     }
@@ -2907,7 +2058,7 @@ impl WorkspaceManager {
                     let repo_path = ws_db.workspace_dir().join(canonical_rel);
                     let computed = self.checkout_io_locks.with_repo_io_locks(
                         workspace_id,
-                        task_id,
+                        session_id,
                         std::slice::from_ref(repo_id),
                         || -> Result<Option<RepoDiff>, HostError> {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
@@ -2937,8 +2088,8 @@ impl WorkspaceManager {
                     }
                 }
             }
-            TaskDiffMode::Uncommitted => {
-                for (repo_id, repo_name, canonical_rel, _, checkout_phase) in &task_repos {
+            SessionDiffMode::Uncommitted => {
+                for (repo_id, repo_name, canonical_rel, _, checkout_phase) in &session_repos {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
                     }
@@ -2948,7 +2099,7 @@ impl WorkspaceManager {
                     let repo_path = ws_db.workspace_dir().join(canonical_rel);
                     let computed = self.checkout_io_locks.with_repo_io_locks(
                         workspace_id,
-                        task_id,
+                        session_id,
                         std::slice::from_ref(repo_id),
                         || -> Result<Option<RepoDiff>, HostError> {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
@@ -2975,15 +2126,15 @@ impl WorkspaceManager {
                     }
                 }
             }
-            TaskDiffMode::AttemptCheckpoint => {
+            SessionDiffMode::AttemptCheckpoint => {
                 let attempt_id = require_text(
                     &req.attempt_id,
                     "attempt_id is required for attempt_checkpoint diff mode",
                 )?;
                 let checkpoints = ws_db.with_conn(|conn| {
-                    let owner_task: Option<Option<String>> = conn
+                    let owner_session: Option<Option<String>> = conn
                         .query_row(
-                            "SELECT c.task_id
+                            "SELECT c.session_id
                              FROM attempts a
                              JOIN work_requests wr ON wr.request_id = a.request_id
                              JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -2992,16 +2143,16 @@ impl WorkspaceManager {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    match owner_task {
+                    match owner_session {
                         None => {
                             return Err(HostError::NotFound(format!(
                                 "attempt '{attempt_id}' was not found"
                             )));
                         }
-                        Some(Some(ref owner)) if owner == task_id => {}
+                        Some(Some(ref owner)) if owner == session_id => {}
                         Some(_) => {
                             return Err(HostError::InvalidArgument(format!(
-                                "attempt '{attempt_id}' does not belong to task '{task_id}'"
+                                "attempt '{attempt_id}' does not belong to session '{session_id}'"
                             )));
                         }
                     }
@@ -3025,7 +2176,7 @@ impl WorkspaceManager {
                     }
                     let computed = self.checkout_io_locks.with_repo_io_locks(
                         workspace_id,
-                        task_id,
+                        session_id,
                         std::slice::from_ref(&repo_id),
                         || -> Result<Option<RepoDiff>, HostError> {
                             // Reload checkpoint state INSIDE `checkout_io_lock` so we never use a
@@ -3116,22 +2267,22 @@ impl WorkspaceManager {
                     }
                 }
             }
-            TaskDiffMode::Unspecified => unreachable!("normalized above"),
+            SessionDiffMode::Unspecified => unreachable!("normalized above"),
         }
 
-        Ok(GetTaskDiffResponse {
-            task_id: task_id.to_owned(),
+        Ok(GetSessionDiffResponse {
+            session_id: session_id.to_owned(),
             mode: effective_mode as i32,
             repos: diffs,
         })
     }
 
-    pub fn discard_task_changes(
+    pub fn discard_session_changes(
         &self,
-        req: &DiscardTaskChangesRequest,
-    ) -> Result<DiscardTaskChangesResponse, HostError> {
+        req: &DiscardSessionChangesRequest,
+    ) -> Result<DiscardSessionChangesResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
         let workspace_repo_id =
             require_text(&req.workspace_repo_id, "workspace_repo_id is required")?;
         // Preserve exact filenames (including leading/trailing spaces).
@@ -3149,7 +2300,7 @@ impl WorkspaceManager {
         let repo_ids = vec![workspace_repo_id.to_owned()];
 
         self.checkout_io_locks
-            .with_repo_io_locks(workspace_id, task_id, &repo_ids, || {
+            .with_repo_io_locks(workspace_id, session_id, &repo_ids, || {
                 let (cleanup_phase, canonical_rel, checkout_phase, write_lock_attempt_id): (
                     String,
                     String,
@@ -3158,28 +2309,28 @@ impl WorkspaceManager {
                 ) = ws_db.with_conn(|conn| {
                     let phase: Option<String> = conn
                         .query_row(
-                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                            params![task_id],
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![session_id],
                             |row| row.get(0),
                         )
                         .optional()?;
                     let Some(phase) = phase else {
                         return Err(HostError::NotFound(format!(
-                            "task '{task_id}' was not found"
+                            "session '{session_id}' was not found"
                         )));
                     };
                     let repo: Option<(String, String, Option<String>)> = conn
                         .query_row(
                             "SELECT canonical_rel_path, checkout_phase, write_lock_attempt_id
-                             FROM task_repos
-                             WHERE task_id = ?1 AND workspace_repo_id = ?2",
-                            params![task_id, workspace_repo_id],
+                             FROM session_repos
+                             WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                            params![session_id, workspace_repo_id],
                             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                         )
                         .optional()?;
                     let Some((rel, cphase, lock_id)) = repo else {
                         return Err(HostError::NotFound(format!(
-                            "repository '{workspace_repo_id}' was not found in task '{task_id}'"
+                            "repository '{workspace_repo_id}' was not found in session '{session_id}'"
                         )));
                     };
                     Ok((phase, rel, cphase, lock_id))
@@ -3187,7 +2338,7 @@ impl WorkspaceManager {
 
                 if cleanup_phase != "active" {
                     return Err(HostError::FailedPrecondition(format!(
-                        "task '{task_id}' is not active (cleanup_phase='{cleanup_phase}')"
+                        "session '{session_id}' is not active (cleanup_phase='{cleanup_phase}')"
                     )));
                 }
                 if checkout_phase != "ready" {
@@ -3210,489 +2361,39 @@ impl WorkspaceManager {
                 result.map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))
             })?;
 
-        Ok(DiscardTaskChangesResponse { reverted: true })
+        Ok(DiscardSessionChangesResponse { reverted: true })
     }
 
-    pub fn get_workspace_chat_drift(
-        &self,
-        req: &GetWorkspaceChatDriftRequest,
-    ) -> Result<GetWorkspaceChatDriftResponse, HostError> {
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let conversation_id = require_text(&req.conversation_id, "conversation_id is required")?;
-        let explicit_attempt_id = non_empty(req.attempt_id.trim());
-        let ws_db = self.registry.open(workspace_id)?;
-
-        let active_repo_ids = ws_db.with_conn(|conn| {
-            let conv_kind: Option<String> = conn
-                .query_row(
-                    "SELECT kind FROM conversations WHERE conversation_id = ?1",
-                    params![conversation_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match conv_kind.as_deref() {
-                None => {
-                    return Err(HostError::NotFound(format!(
-                        "conversation '{conversation_id}' was not found"
-                    )));
-                }
-                Some("workspace_chat") => {}
-                Some(other) => {
-                    return Err(HostError::InvalidArgument(format!(
-                        "conversation '{conversation_id}' has kind '{other}', expected 'workspace_chat'"
-                    )));
-                }
-            }
-            let mut stmt = conn.prepare(
-                "SELECT workspace_repo_id
-                 FROM workspace_repos
-                 WHERE removed_at_ms IS NULL
-                 ORDER BY repo_name ASC",
-            )?;
-            let ids = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ids)
-        })?;
-
-        self.with_repo_locks(workspace_id, &active_repo_ids, || {
-            let (resolved_attempt, active_repos, chat_refs) = ws_db.with_conn(|conn| {
-                let resolved_attempt: Option<String> = if let Some(explicit) = explicit_attempt_id {
-                    Some(explicit.to_owned())
-                } else {
-                    let latest_completed: Option<String> = conn
-                        .query_row(
-                            "SELECT a.attempt_id
-                             FROM attempts a
-                             JOIN work_requests wr ON wr.request_id = a.request_id
-                             WHERE wr.conversation_id = ?1
-                               AND a.status = 'completed'
-                             ORDER BY COALESCE(a.completed_at_ms, a.created_at_ms) DESC, a.rowid DESC
-                             LIMIT 1",
-                            params![conversation_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    match latest_completed {
-                        Some(id) => Some(id),
-                        None => conn
-                            .query_row(
-                                "SELECT wcr.attempt_id
-                                 FROM workspace_chat_repo_refs wcr
-                                 JOIN attempts a ON a.attempt_id = wcr.attempt_id
-                                 WHERE wcr.conversation_id = ?1
-                                 ORDER BY a.created_at_ms DESC, a.rowid DESC
-                                 LIMIT 1",
-                                params![conversation_id],
-                                |row| row.get(0),
-                            )
-                            .optional()?,
-                    }
-                };
-
-                let mut chat_refs: HashMap<String, (String, String, String)> = HashMap::new();
-                if let Some(att_id) = &resolved_attempt {
-                    let mut stmt = conn.prepare(
-                        "SELECT workspace_repo_id, turn_start_oid, discussed_ref_name, discussed_oid
-                         FROM workspace_chat_repo_refs
-                         WHERE conversation_id = ?1 AND attempt_id = ?2",
-                    )?;
-                    let mut rows = stmt.query(params![conversation_id, att_id])?;
-                    while let Some(row) = rows.next()? {
-                        chat_refs.insert(row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?));
-                    }
-                }
-
-                let mut stmt = conn.prepare(
-                    "SELECT workspace_repo_id, repo_name, discovery_rel_path
-                     FROM workspace_repos
-                     WHERE removed_at_ms IS NULL
-                     ORDER BY repo_name ASC",
-                )?;
-                let active_repos: Vec<(String, String, String)> = stmt
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((resolved_attempt, active_repos, chat_refs))
-            })?;
-
-            let mut repos = Vec::with_capacity(active_repos.len());
-            for (repo_id, repo_name, rel_path) in active_repos {
-                let discovery_path = ws_db.workspace_dir().join(&rel_path);
-                if !fs::symlink_metadata(&discovery_path).is_ok_and(|m| m.is_dir()) {
-                    continue;
-                }
-                let live_head = inspect_repo_head(&discovery_path)?;
-                let has_uncommitted_changes =
-                    !repo_status_porcelain(&discovery_path)?.trim().is_empty();
-                let (turn_start_oid, discussed_ref_name, discussed_oid, head_moved, summary) =
-                    if let Some((turn_start, discussed_ref, discussed_sha)) = chat_refs.get(&repo_id)
-                    {
-                        let moved = live_head.head_oid != *discussed_sha
-                            || (!discussed_ref.trim().is_empty()
-                                && live_head.ref_name != *discussed_ref);
-                        let summary = if moved || has_uncommitted_changes {
-                            format_drift_disclosure_summary(
-                                &repo_name,
-                                discussed_ref,
-                                discussed_sha,
-                                &live_head.ref_name,
-                                &live_head.head_oid,
-                                moved,
-                                has_uncommitted_changes,
-                            )
-                        } else {
-                            String::new()
-                        };
-                        (
-                            turn_start.clone(),
-                            discussed_ref.clone(),
-                            discussed_sha.clone(),
-                            moved,
-                            summary,
-                        )
-                    } else {
-                        (
-                            String::new(),
-                            live_head.ref_name.clone(),
-                            live_head.head_oid.clone(),
-                            false,
-                            if has_uncommitted_changes {
-                                format!(
-                                    "Repository '{repo_name}' has uncommitted changes in the workspace clone."
-                                )
-                            } else {
-                                String::new()
-                            },
-                        )
-                    };
-
-                repos.push(WorkspaceChatRepoRef {
-                    workspace_repo_id: repo_id,
-                    repo_name,
-                    turn_start_oid,
-                    discussed_ref_name,
-                    discussed_oid,
-                    live_ref_name: live_head.ref_name,
-                    live_oid: live_head.head_oid,
-                    head_moved,
-                    has_uncommitted_changes,
-                    summary,
-                });
-            }
-
-            Ok(GetWorkspaceChatDriftResponse {
-                conversation_id: conversation_id.to_owned(),
-                attempt_id: resolved_attempt.unwrap_or_default(),
-                repos,
-            })
-        })
-    }
-
-    pub fn prepare_task(
-        &self,
-        req: &GetTaskRequest,
-        base_pins: &[RepoBasePin],
-    ) -> Result<Task, HostError> {
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let ws_db = self.registry.open(workspace_id)?;
-
-        self.checkout_io_locks.with_task_layout_lock(
-            workspace_id,
-            task_id,
-            || -> Result<Task, HostError> {
-                let task = ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))?;
-
-                let cleanup_phase = task
-                    .summary
-                    .as_ref()
-                    .map(|s| s.cleanup_phase.as_str())
-                    .unwrap_or("active");
-                if cleanup_phase != "active" {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "cannot prepare checkouts for task '{task_id}' while cleanup_phase is '{cleanup_phase}'"
-                    )));
-                }
-                if ws_db.has_root_writable_attempt_for_task(task_id)? {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "cannot materialize checkouts for task '{task_id}' while a root-writable attempt is active"
-                    )));
-                }
-
-                let all_ready = !task.repos.is_empty()
-                    && task.repos.iter().all(|repo| repo.checkout_phase == "ready");
-                if all_ready {
-                    return Ok(task);
-                }
-
-                let task_root = ws_db.workspace_dir().join(&task.task_rel_path);
-                let repos_root = task_root.join("repos");
-                validate_directory_prefix(self.registry.data_root(), &repos_root)?;
-
-                let pin_map: HashMap<&str, &str> = base_pins
-                    .iter()
-                    .filter(|pin| !pin.base_ref.trim().is_empty())
-                    .map(|pin| (pin.workspace_repo_id.as_str(), pin.base_ref.trim()))
-                    .collect();
-
-                let rows = ws_db.list_task_repos(task_id)?;
-                if rows.is_empty() {
-                    return Err(invalid("This task has no repositories"));
-                }
-
-                let repo_ids: Vec<String> =
-                    rows.iter().map(|r| r.workspace_repo_id.clone()).collect();
-                let mut selections = Vec::with_capacity(rows.len());
-                for row in rows {
-                    validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
-                    let discovery_path = ws_db.workspace_dir().join(&row.discovery_rel_path);
-                    validate_directory_prefix(self.registry.data_root(), &discovery_path)?;
-                    let requested_base_ref = pin_map
-                        .get(row.workspace_repo_id.as_str())
-                        .map(|r| (*r).to_owned());
-                    selections.push(RepoSelection {
-                        workspace_repo_id: row.workspace_repo_id,
-                        repo_name: row.repo_name,
-                        discovery_path,
-                        default_branch: row.default_branch,
-                        requested_base_ref,
-                    });
-                }
-
-                let git_identity = self.workspace_git_identity(&ws_db)?;
-                let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-                self.with_repo_locks(workspace_id, &repo_ids, || {
-                    CheckoutManager::new(&ws_db)
-                        .with_git_identity(git_identity)
-                        .prepare_task_checkouts(
-                            task_id,
-                            &task_root,
-                            &selections,
-                            strategy.as_ref(),
-                            None,
-                        )
-                })?;
-                ws_db.with_conn(|conn| load_task(conn, workspace_id, task_id))
-            },
-        )
-    }
-
-    /// Materializes any deferred `checkout_phase = 'pending'` repositories on an active task
-    /// once no root-writable attempt is running or uncertain. Safe to call after settlement or
-    /// host-restart recovery; no-ops cleanly if the task is inactive, still root-writable, or
-    /// already has all repositories ready.
-    pub fn materialize_pending_task_repos(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-    ) -> Result<Vec<String>, HostError> {
-        let ws_db = self.registry.open(workspace_id)?;
-        self.checkout_io_locks.with_task_layout_lock(
-            workspace_id,
-            task_id,
-            || -> Result<Vec<String>, HostError> {
-                let task_meta: Option<(String, String)> = ws_db.with_conn(|conn| {
-                    conn.query_row(
-                        "SELECT cleanup_phase, task_rel_path FROM tasks WHERE task_id = ?1",
-                        params![task_id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(Into::into)
-                })?;
-                let Some((cleanup_phase, task_rel_path)) = task_meta else {
-                    return Ok(Vec::new());
-                };
-                if cleanup_phase != "active" || ws_db.has_root_writable_attempt_for_task(task_id)? {
-                    return Ok(Vec::new());
-                }
-
-                let pending_rows: Vec<_> = ws_db
-                    .list_task_repos(task_id)?
-                    .into_iter()
-                    .filter(|r| r.checkout_phase == "pending")
-                    .collect();
-                if pending_rows.is_empty() {
-                    return Ok(Vec::new());
-                }
-
-                let task_root = ws_db.workspace_dir().join(&task_rel_path);
-                let repos_root = task_root.join("repos");
-                validate_directory_prefix(self.registry.data_root(), &repos_root)?;
-
-                let repo_ids: Vec<String> = pending_rows
-                    .iter()
-                    .map(|r| r.workspace_repo_id.clone())
-                    .collect();
-                let mut selections = Vec::with_capacity(pending_rows.len());
-                for row in pending_rows {
-                    validate_directory_prefix(&repos_root, &repos_root.join(&row.repo_name))?;
-                    let discovery_path = ws_db.workspace_dir().join(&row.discovery_rel_path);
-                    validate_directory_prefix(self.registry.data_root(), &discovery_path)?;
-                    selections.push(RepoSelection {
-                        workspace_repo_id: row.workspace_repo_id,
-                        repo_name: row.repo_name,
-                        discovery_path,
-                        default_branch: row.default_branch,
-                        requested_base_ref: None,
-                    });
-                }
-
-                let git_identity = self.workspace_git_identity(&ws_db)?;
-                let strategy = strategy_by_id(DEFAULT_CHECKOUT_STRATEGY_ID);
-                let outcome = self.with_repo_locks(workspace_id, &repo_ids, || {
-                    CheckoutManager::new(&ws_db)
-                        .with_git_identity(git_identity)
-                        .prepare_task_checkouts(
-                            task_id,
-                            &task_root,
-                            &selections,
-                            strategy.as_ref(),
-                            None,
-                        )
-                })?;
-
-                if !outcome.materialized_repos.is_empty() || !outcome.reused_repos.is_empty() {
-                    let materialized = outcome.materialized_repos.clone();
-                    ws_db.with_tx_post_commit(
-                        |tx| {
-                            append_stream_event(
-                                tx,
-                                &format!("workspace:{workspace_id}"),
-                                "task_checkouts_updated",
-                                &json!({
-                                    "task_id": task_id,
-                                    "materialized_repos": materialized,
-                                }),
-                            )
-                        },
-                        |evt| {
-                            self.events.publish_workspace(workspace_id, evt.clone());
-                            Ok(())
-                        },
-                    )?;
-                }
-
-                Ok(outcome.materialized_repos)
-            },
-        )
-    }
-
-    pub fn update_task_state(&self, req: UpdateTaskStateRequest) -> Result<Task, HostError> {
+    pub fn rename_session(&self, req: RenameSessionRequest) -> Result<Session, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let user_state = require_text(&req.user_state, "user_state is required")?;
-        if !matches!(user_state, "todo" | "in_progress" | "done") {
-            return Err(invalid(
-                "user_state must be 'todo', 'in_progress', or 'done'",
-            ));
-        }
-
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let title = require_text(&req.title, "Session title is required")?;
         let ws_db = self.registry.open(workspace_id)?;
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": workspace_id,
-            "task_id": task_id,
-            "user_state": user_state,
-        }));
-
+        let payload_hash = hash_payload(&json!({ "session_id": session_id, "title": title }));
         ws_db.with_tx_post_commit(
             |tx| {
-                if lookup_receipt(tx, command_id, "update_task_state", &payload_hash)?.is_some() {
-                    return Ok(None);
-                }
-                let cleanup_phase: Option<String> = tx
-                    .query_row(
-                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                        params![task_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let Some(phase) = cleanup_phase else {
-                    return Err(HostError::NotFound(format!(
-                        "task '{task_id}' was not found"
-                    )));
-                };
-                if phase != "active" {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "cannot update task '{task_id}' while cleanup_phase is '{phase}'"
-                    )));
-                }
-                let now = now_ms();
-                tx.execute(
-                    "UPDATE tasks SET user_state = ?1, updated_at_ms = ?2 WHERE task_id = ?3",
-                    params![user_state, now, task_id],
-                )?;
-                let evt = append_stream_event(
-                    tx,
-                    &format!("workspace:{workspace_id}"),
-                    "task_state_updated",
-                    &json!({ "task_id": task_id, "user_state": user_state }),
-                )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "update_task_state",
-                    &payload_hash,
-                    &json!({ "task_id": task_id, "user_state": user_state }).to_string(),
-                )?;
-                Ok(Some(evt))
-            },
-            |evt| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(workspace_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
-
-        self.get_task(&GetTaskRequest {
-            workspace_id: workspace_id.to_owned(),
-            task_id: task_id.to_owned(),
-        })
-    }
-
-    pub fn update_task_description(
-        &self,
-        req: UpdateTaskDescriptionRequest,
-    ) -> Result<Task, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let description = req.description.trim();
-        let ws_db = self.registry.open(workspace_id)?;
-        let payload_hash = hash_payload(&json!({ "task_id": task_id, "description": description }));
-        ws_db.with_tx_post_commit(
-            |tx| {
-                if lookup_receipt(tx, command_id, "update_task_description", &payload_hash)?
-                    .is_some()
-                {
+                if lookup_receipt(tx, command_id, "rename_session", &payload_hash)?.is_some() {
                     return Ok(None);
                 }
                 let updated = tx.execute(
-                    "UPDATE tasks SET description = ?1, updated_at_ms = ?2
-                     WHERE task_id = ?3 AND cleanup_phase = 'active'",
-                    params![description, now_ms(), task_id],
+                    "UPDATE sessions SET title = ?1, updated_at_ms = ?2
+                     WHERE session_id = ?3 AND cleanup_phase = 'active'",
+                    params![title, now_ms(), session_id],
                 )?;
                 if updated == 0 {
-                    load_task_summary(tx, workspace_id, task_id)?;
+                    load_session_summary(tx, workspace_id, session_id)?;
                     return Err(HostError::FailedPrecondition(
-                        "Task description can only be edited while the task is active".to_owned(),
+                        "Session title can only be edited while the session is active".to_owned(),
                     ));
                 }
                 let evt = append_stream_event(
                     tx,
                     &format!("workspace:{workspace_id}"),
-                    "task_description_updated",
-                    &json!({ "task_id": task_id }),
+                    "session_title_updated",
+                    &json!({ "session_id": session_id, "title": title }),
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "update_task_description",
-                    &payload_hash,
-                    "{}",
-                )?;
+                insert_receipt(tx, command_id, "rename_session", &payload_hash, "{}")?;
                 Ok(Some(evt))
             },
             |evt| {
@@ -3702,86 +2403,47 @@ impl WorkspaceManager {
                 Ok(())
             },
         )?;
-        self.get_task(&GetTaskRequest {
+        self.get_session(&GetSessionRequest {
             workspace_id: workspace_id.to_owned(),
-            task_id: task_id.to_owned(),
+            session_id: session_id.to_owned(),
         })
     }
 
-    pub fn update_task_title(&self, req: UpdateTaskTitleRequest) -> Result<Task, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let title = require_text(&req.title, "Task title is required")?;
-        let ws_db = self.registry.open(workspace_id)?;
-        let payload_hash = hash_payload(&json!({ "task_id": task_id, "title": title }));
-        ws_db.with_tx_post_commit(
-            |tx| {
-                if lookup_receipt(tx, command_id, "update_task_title", &payload_hash)?.is_some() {
-                    return Ok(None);
-                }
-                let updated = tx.execute(
-                    "UPDATE tasks SET title = ?1, updated_at_ms = ?2
-                     WHERE task_id = ?3 AND cleanup_phase = 'active'",
-                    params![title, now_ms(), task_id],
-                )?;
-                if updated == 0 {
-                    load_task_summary(tx, workspace_id, task_id)?;
-                    return Err(HostError::FailedPrecondition(
-                        "Task title can only be edited while the task is active".to_owned(),
-                    ));
-                }
-                let evt = append_stream_event(
-                    tx,
-                    &format!("workspace:{workspace_id}"),
-                    "task_title_updated",
-                    &json!({ "task_id": task_id, "title": title }),
-                )?;
-                insert_receipt(tx, command_id, "update_task_title", &payload_hash, "{}")?;
-                Ok(Some(evt))
-            },
-            |evt| {
-                if let Some(evt) = evt {
-                    self.events.publish_workspace(workspace_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
-        self.get_task(&GetTaskRequest {
-            workspace_id: workspace_id.to_owned(),
-            task_id: task_id.to_owned(),
-        })
-    }
-
-    pub fn archive_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
+    pub fn archive_session(
+        &self,
+        req: CleanupSessionRequest,
+    ) -> Result<CleanupSessionResponse, HostError> {
         self.with_command_lock(&req.workspace_id, &req.command_id, || {
-            self.cleanup_task(&req, "archive")
+            self.cleanup_session(&req, "archive")
         })
     }
 
-    pub fn delete_task(&self, req: CleanupTaskRequest) -> Result<CleanupTaskResponse, HostError> {
+    pub fn delete_session(
+        &self,
+        req: CleanupSessionRequest,
+    ) -> Result<CleanupSessionResponse, HostError> {
         self.with_command_lock(&req.workspace_id, &req.command_id, || {
-            self.cleanup_task(&req, "delete")
+            self.cleanup_session(&req, "delete")
         })
     }
 
-    pub fn cancel_task_cleanup(&self, req: &GetTaskRequest) -> Result<Task, HostError> {
+    pub fn cancel_session_cleanup(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
         let ws_db = self.registry.open(workspace_id)?;
 
         ws_db.with_tx_post_commit(
             |tx| {
                 let row: Option<(String, Option<String>)> = tx
                     .query_row(
-                        "SELECT cleanup_phase, cleanup_op FROM tasks WHERE task_id = ?1",
-                        params![task_id],
+                        "SELECT cleanup_phase, cleanup_op FROM sessions WHERE session_id = ?1",
+                        params![session_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
                 let Some((cleanup_phase, _cleanup_op)) = row else {
                     return Err(HostError::NotFound(format!(
-                        "task '{task_id}' was not found"
+                        "session '{session_id}' was not found"
                     )));
                 };
                 match cleanup_phase.as_str() {
@@ -3789,33 +2451,33 @@ impl WorkspaceManager {
                     "confirming" => {
                         let now = now_ms();
                         tx.execute(
-                            "UPDATE tasks
+                            "UPDATE sessions
                              SET cleanup_op = NULL, cleanup_phase = 'active',
                                  cleanup_command_id = NULL, cleanup_payload_hash = NULL,
                                  updated_at_ms = ?1
-                             WHERE task_id = ?2",
-                            params![now, task_id],
+                             WHERE session_id = ?2",
+                            params![now, session_id],
                         )?;
                         tx.execute(
                             "DELETE FROM command_receipts
-                             WHERE command_kind IN ('archive_task', 'delete_task')
-                               AND json_extract(response_json, '$.task_id') = ?1
+                             WHERE command_kind IN ('archive_session', 'delete_session')
+                               AND json_extract(response_json, '$.session_id') = ?1
                                AND json_extract(response_json, '$.cleanup_phase') = 'confirming'",
-                            params![task_id],
+                            params![session_id],
                         )?;
                         let evt = append_stream_event(
                             tx,
                             &format!("workspace:{workspace_id}"),
-                            "task_cleanup_cancelled",
-                            &json!({ "task_id": task_id }),
+                            "session_cleanup_cancelled",
+                            &json!({ "session_id": session_id }),
                         )?;
                         Ok(Some(evt))
                     }
                     "deleting_files" | "archived" => Err(HostError::FailedPrecondition(format!(
-                        "cannot cancel cleanup for task '{task_id}' in phase '{cleanup_phase}'"
+                        "cannot cancel cleanup for session '{session_id}' in phase '{cleanup_phase}'"
                     ))),
                     other => Err(HostError::FailedPrecondition(format!(
-                        "cannot cancel cleanup for task '{task_id}' in phase '{other}'"
+                        "cannot cancel cleanup for session '{session_id}' in phase '{other}'"
                     ))),
                 }
             },
@@ -3827,28 +2489,28 @@ impl WorkspaceManager {
             },
         )?;
 
-        self.get_task(req)
+        self.get_session(req)
     }
 
-    fn cleanup_task(
+    fn cleanup_session(
         &self,
-        req: &CleanupTaskRequest,
+        req: &CleanupSessionRequest,
         op: &'static str,
-    ) -> Result<CleanupTaskResponse, HostError> {
+    ) -> Result<CleanupSessionResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
         let command_kind = if op == "archive" {
-            "archive_task"
+            "archive_session"
         } else {
-            "delete_task"
+            "delete_session"
         };
-        let delete_artifacts = req.confirm && op == "delete" && req.delete_artifacts;
+        let delete_artifacts = req.confirm && req.delete_artifacts;
 
         let ws_db = self.registry.open(workspace_id)?;
         let payload_hash = hash_payload(&json!({
             "workspace_id": workspace_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "op": op,
             "confirm": req.confirm,
             "delete_artifacts": delete_artifacts,
@@ -3861,20 +2523,23 @@ impl WorkspaceManager {
             return Ok(stored.into());
         }
 
-        if ws_db.has_active_attempts_for_task(task_id)? {
+        if ws_db.has_active_attempts_for_session(session_id)? {
             return Err(HostError::FailedPrecondition(format!(
-                "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+                "cannot {op} session '{session_id}' while active attempts are running or uncertain"
             )));
         }
 
         if !req.confirm {
-            // Phase 1: serialize with task terminal admission so no new task terminal can slip
+            // Phase 1: serialize with session terminal admission so no new session terminal can slip
             // across the transition into `confirming`, then inspect dirty/unpushed repos.
-            let (already_archived_phase, task_repos_to_inspect) = {
-                let _terminal_fence = self.terminals.lock_task_cleanup_fence();
-                if self.terminals.has_active_for_task(workspace_id, task_id) {
+            let (already_archived_phase, session_repos_to_inspect) = {
+                let _terminal_fence = self.terminals.lock_session_cleanup_fence();
+                if self
+                    .terminals
+                    .has_active_for_session(workspace_id, session_id)
+                {
                     return Err(HostError::FailedPrecondition(format!(
-                        "cannot {op} task '{task_id}' while task terminals are open"
+                        "cannot {op} session '{session_id}' while session terminals are open"
                     )));
                 }
                 ws_db
@@ -3882,14 +2547,14 @@ impl WorkspaceManager {
                         |tx| {
                             let row: Option<(Option<String>, String)> = tx
                                 .query_row(
-                                    "SELECT cleanup_op, cleanup_phase FROM tasks WHERE task_id = ?1",
-                                    params![task_id],
+                                    "SELECT cleanup_op, cleanup_phase FROM sessions WHERE session_id = ?1",
+                                    params![session_id],
                                     |row| Ok((row.get(0)?, row.get(1)?)),
                                 )
                                 .optional()?;
                             let Some((existing_op, cleanup_phase)) = row else {
                                 return Err(HostError::NotFound(format!(
-                                    "task '{task_id}' was not found"
+                                    "session '{session_id}' was not found"
                                 )));
                             };
 
@@ -3899,44 +2564,44 @@ impl WorkspaceManager {
                             }
                             if cleanup_phase == "deleting_files" {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task '{task_id}' is already deleting files"
+                                    "session '{session_id}' is already deleting files"
                                 )));
                             }
                             if cleanup_phase == "confirming" && existing_op.as_deref() != Some(op)
                             {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task '{task_id}' is already confirming a different cleanup operation"
+                                    "session '{session_id}' is already confirming a different cleanup operation"
                                 )));
                             }
-                            if has_active_attempts_for_task_conn(tx, task_id)? {
+                            if has_active_attempts_for_session_conn(tx, session_id)? {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+                                    "cannot {op} session '{session_id}' while active attempts are running or uncertain"
                                 )));
                             }
 
                             let now = now_ms();
                             tx.execute(
-                                "UPDATE tasks
+                                "UPDATE sessions
                                  SET cleanup_op = ?1, cleanup_phase = 'confirming', updated_at_ms = ?2
-                                 WHERE task_id = ?3",
-                                params![op, now, task_id],
+                                 WHERE session_id = ?3",
+                                params![op, now, session_id],
                             )?;
                             let evt = append_stream_event(
                                 tx,
                                 &format!("workspace:{workspace_id}"),
-                                "task_cleanup_confirming",
-                                &json!({ "task_id": task_id, "cleanup_op": op }),
+                                "session_cleanup_confirming",
+                                &json!({ "session_id": session_id, "cleanup_op": op }),
                             )?;
 
                             let mut stmt = tx.prepare(
                                 "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path, tr.base_oid
-                                 FROM task_repos tr
+                                 FROM session_repos tr
                                  JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                                 WHERE tr.task_id = ?1
+                                 WHERE tr.session_id = ?1
                                  ORDER BY wr.repo_name ASC",
                             )?;
                             let repos: Vec<(String, String, String, String)> = stmt
-                                .query_map(params![task_id], |r| {
+                                .query_map(params![session_id], |r| {
                                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                                 })?
                                 .collect::<Result<Vec<_>, _>>()?;
@@ -3955,16 +2620,16 @@ impl WorkspaceManager {
             };
 
             let mut warnings = Vec::new();
-            let warning_repo_ids: Vec<String> = task_repos_to_inspect
+            let warning_repo_ids: Vec<String> = session_repos_to_inspect
                 .iter()
                 .map(|(repo_id, ..)| repo_id.clone())
                 .collect();
             self.checkout_io_locks.with_repo_io_locks(
                 workspace_id,
-                task_id,
+                session_id,
                 &warning_repo_ids,
                 || -> Result<(), HostError> {
-                    for (repo_id, repo_name, canonical_rel, base_oid) in &task_repos_to_inspect {
+                    for (repo_id, repo_name, canonical_rel, base_oid) in &session_repos_to_inspect {
                         let repo_path = ws_db.workspace_dir().join(canonical_rel);
                         let (uncommitted_file_count, local_commits) =
                             inspect_repo_cleanup_warnings(&repo_path, base_oid)?;
@@ -3981,17 +2646,14 @@ impl WorkspaceManager {
                 },
             )?;
 
-            let response = CleanupTaskResponse {
-                task_id: task_id.to_owned(),
+            let response = CleanupSessionResponse {
+                session_id: session_id.to_owned(),
                 cleanup_op: op.to_owned(),
                 cleanup_phase: already_archived_phase.unwrap_or_else(|| "confirming".to_owned()),
                 deleted: false,
                 warnings,
-                artifacts: if op == "delete" {
-                    ws_db.with_conn(|conn| cleanup_artifacts(conn, Some(task_id), None))?
-                } else {
-                    Vec::new()
-                },
+                artifacts: ws_db
+                    .with_conn(|conn| cleanup_artifacts(conn, Some(session_id), None))?,
             };
             let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
             ws_db.with_tx(|tx| {
@@ -4004,12 +2666,15 @@ impl WorkspaceManager {
         }
 
         // Phase 2 (`confirm == true`): commit durable `deleting_files` BEFORE removing files,
-        // fenced against task terminal admission.
+        // fenced against session terminal admission.
         let already_archived = {
-            let _terminal_fence = self.terminals.lock_task_cleanup_fence();
-            if self.terminals.has_active_for_task(workspace_id, task_id) {
+            let _terminal_fence = self.terminals.lock_session_cleanup_fence();
+            if self
+                .terminals
+                .has_active_for_session(workspace_id, session_id)
+            {
                 return Err(HostError::FailedPrecondition(format!(
-                    "cannot {op} task '{task_id}' while task terminals are open"
+                    "cannot {op} session '{session_id}' while session terminals are open"
                 )));
             }
             ws_db.with_tx_post_commit(
@@ -4017,20 +2682,20 @@ impl WorkspaceManager {
                     let row: Option<(Option<String>, String, Option<String>, Option<String>)> = tx
                         .query_row(
                             "SELECT cleanup_op, cleanup_phase, cleanup_command_id, cleanup_payload_hash
-                             FROM tasks WHERE task_id = ?1",
-                            params![task_id],
+                             FROM sessions WHERE session_id = ?1",
+                            params![session_id],
                             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                         )
                         .optional()?;
                     let Some((existing_op, cleanup_phase, pending_command, pending_hash)) = row else {
                         return Err(HostError::NotFound(format!(
-                            "task '{task_id}' was not found"
+                            "session '{session_id}' was not found"
                         )));
                     };
 
                     if op == "archive" && cleanup_phase == "archived" {
-                        let resp = CleanupTaskResponse {
-                            task_id: task_id.to_owned(),
+                        let resp = CleanupSessionResponse {
+                            session_id: session_id.to_owned(),
                             cleanup_op: "archive".to_owned(),
                             cleanup_phase: "archived".to_owned(),
                             deleted: false,
@@ -4058,7 +2723,7 @@ impl WorkspaceManager {
                             return Ok((false, None));
                         }
                         return Err(HostError::FailedPrecondition(format!(
-                            "task '{task_id}' already has a cleanup in progress"
+                            "session '{session_id}' already has a cleanup in progress"
                         )));
                     }
 
@@ -4070,29 +2735,29 @@ impl WorkspaceManager {
                     };
                     if !valid_transition {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task '{task_id}' must be in 'confirming' phase for '{op}' before confirming"
+                            "session '{session_id}' must be in 'confirming' phase for '{op}' before confirming"
                         )));
                     }
-                    if has_active_attempts_for_task_conn(tx, task_id)? {
+                    if has_active_attempts_for_session_conn(tx, session_id)? {
                         return Err(HostError::FailedPrecondition(format!(
-                            "cannot {op} task '{task_id}' while active attempts are running or uncertain"
+                            "cannot {op} session '{session_id}' while active attempts are running or uncertain"
                         )));
                     }
 
                     let now = now_ms();
                     tx.execute(
-                        "UPDATE tasks
+                        "UPDATE sessions
                          SET cleanup_op = ?1, cleanup_phase = 'deleting_files',
                              cleanup_command_id = ?2, cleanup_payload_hash = ?3,
                              updated_at_ms = ?4, cleanup_delete_artifacts = ?5
-                         WHERE task_id = ?6",
-                        params![op, command_id, payload_hash, now, delete_artifacts, task_id],
+                         WHERE session_id = ?6",
+                        params![op, command_id, payload_hash, now, delete_artifacts, session_id],
                     )?;
                     let evt = append_stream_event(
                         tx,
                         &format!("workspace:{workspace_id}"),
-                        "task_cleanup_deleting",
-                        &json!({ "task_id": task_id, "cleanup_op": op }),
+                        "session_cleanup_deleting",
+                        &json!({ "session_id": session_id, "cleanup_op": op }),
                     )?;
                     Ok((false, Some(evt)))
                 },
@@ -4106,8 +2771,8 @@ impl WorkspaceManager {
         };
 
         if already_archived.0 {
-            return Ok(CleanupTaskResponse {
-                task_id: task_id.to_owned(),
+            return Ok(CleanupSessionResponse {
+                session_id: session_id.to_owned(),
                 cleanup_op: "archive".to_owned(),
                 cleanup_phase: "archived".to_owned(),
                 deleted: false,
@@ -4116,54 +2781,56 @@ impl WorkspaceManager {
             });
         }
 
-        self.finish_task_cleanup(
+        self.finish_session_cleanup(
             &ws_db,
             workspace_id,
-            task_id,
+            session_id,
             op,
             Some((command_id, &payload_hash)),
         )
     }
 
-    fn finish_task_cleanup(
+    fn finish_session_cleanup(
         &self,
         ws_db: &WorkspaceDb,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         op: &str,
         receipt: Option<(&str, &str)>,
-    ) -> Result<CleanupTaskResponse, HostError> {
-        let (task_rel_path, task_repo_ids) = ws_db.with_conn(|conn| {
+    ) -> Result<CleanupSessionResponse, HostError> {
+        let (session_rel_path, session_repo_ids) = ws_db.with_conn(|conn| {
             let rel: String = conn
                 .query_row(
-                    "SELECT task_rel_path FROM tasks WHERE task_id = ?1",
-                    params![task_id],
+                    "SELECT session_rel_path FROM sessions WHERE session_id = ?1",
+                    params![session_id],
                     |row| row.get(0),
                 )
                 .optional()?
-                .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))?;
+                .ok_or_else(|| {
+                    HostError::NotFound(format!("session '{session_id}' was not found"))
+                })?;
             let mut stmt =
-                conn.prepare("SELECT workspace_repo_id FROM task_repos WHERE task_id = ?1")?;
+                conn.prepare("SELECT workspace_repo_id FROM session_repos WHERE session_id = ?1")?;
             let ids: Vec<String> = stmt
-                .query_map(params![task_id], |row| row.get(0))?
+                .query_map(params![session_id], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((rel, ids))
         })?;
 
-        self.checkout_io_locks.with_task_layout_lock(
+        self.checkout_io_locks.with_session_layout_lock(
             workspace_id,
-            task_id,
+            session_id,
             || -> Result<(), HostError> {
                 self.checkout_io_locks.with_repo_io_locks(
                     workspace_id,
-                    task_id,
-                    &task_repo_ids,
+                    session_id,
+                    &session_repo_ids,
                     || -> Result<(), HostError> {
-                        let task_dir = ws_db.workspace_dir().join(&task_rel_path);
-                        validate_directory_prefix(ws_db.workspace_dir(), &task_dir)?;
-                        if fs::symlink_metadata(&task_dir).is_ok() {
-                            fs::remove_dir_all(&task_dir).with_context(|| {
-                                format!("remove task directory {}", task_dir.display())
+                        let session_dir = ws_db.workspace_dir().join(&session_rel_path);
+                        validate_directory_prefix(ws_db.workspace_dir(), &session_dir)?;
+                        if fs::symlink_metadata(&session_dir).is_ok() {
+                            fs::remove_dir_all(&session_dir).with_context(|| {
+                                format!("remove session directory {}", session_dir.display())
                             })?;
                         }
                         Ok(())
@@ -4173,8 +2840,8 @@ impl WorkspaceManager {
         )?;
 
         let is_delete = op == "delete";
-        let response = CleanupTaskResponse {
-            task_id: task_id.to_owned(),
+        let response = CleanupSessionResponse {
+            session_id: session_id.to_owned(),
             cleanup_op: op.to_owned(),
             cleanup_phase: if is_delete {
                 "deleted".to_owned()
@@ -4186,53 +2853,55 @@ impl WorkspaceManager {
             artifacts: Vec::new(),
         };
         let command_kind = if is_delete {
-            "delete_task"
+            "delete_session"
         } else {
-            "archive_task"
+            "archive_session"
         };
         let stored_json = serde_json::to_string(&StoredCleanupReceipt::from(&response))?;
 
         let (_, removed_artifacts) = ws_db.with_tx_post_commit(
             |tx| {
                 let now = now_ms();
-                let mut removed_artifacts = Vec::new();
+                let delete_artifacts: bool = tx.query_row(
+                    "SELECT cleanup_delete_artifacts FROM sessions WHERE session_id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )?;
+                let removed_artifacts = if delete_artifacts {
+                    let artifacts = cleanup_artifacts(tx, Some(session_id), None)?;
+                    delete_artifacts_in_tx(tx, &artifacts)?;
+                    artifacts
+                } else {
+                    Vec::new()
+                };
                 let evt = if is_delete {
-                    let delete_artifacts: bool = tx.query_row(
-                        "SELECT cleanup_delete_artifacts FROM tasks WHERE task_id = ?1",
-                        params![task_id],
-                        |row| row.get(0),
-                    )?;
-                    if delete_artifacts {
-                        removed_artifacts = cleanup_artifacts(tx, Some(task_id), None)?;
-                        delete_artifacts_in_tx(tx, &removed_artifacts)?;
-                    }
                     tx.execute(
                         "DELETE FROM stream_events WHERE scope IN (
-                            SELECT 'conversation:' || conversation_id FROM conversations WHERE task_id = ?1
+                            SELECT 'conversation:' || conversation_id FROM conversations WHERE session_id = ?1
                          )",
-                        params![task_id],
+                        params![session_id],
                     )?;
-                    tx.execute("DELETE FROM tasks WHERE task_id = ?1", params![task_id])?;
+                    tx.execute("DELETE FROM sessions WHERE session_id = ?1", params![session_id])?;
                     append_stream_event(
                         tx,
                         &format!("workspace:{workspace_id}"),
-                        "task_deleted",
-                        &json!({ "task_id": task_id }),
+                        "session_deleted",
+                        &json!({ "session_id": session_id }),
                     )?
                 } else {
                     tx.execute(
-                        "UPDATE tasks
+                        "UPDATE sessions
                          SET cleanup_op = 'archive', cleanup_phase = 'archived',
                              cleanup_command_id = NULL, cleanup_payload_hash = NULL,
-                             updated_at_ms = ?1
-                         WHERE task_id = ?2",
-                        params![now, task_id],
+                             cleanup_delete_artifacts = 0, updated_at_ms = ?1
+                         WHERE session_id = ?2",
+                        params![now, session_id],
                     )?;
                     append_stream_event(
                         tx,
                         &format!("workspace:{workspace_id}"),
-                        "task_archived",
-                        &json!({ "task_id": task_id }),
+                        "session_archived",
+                        &json!({ "session_id": session_id }),
                     )?
                 };
                 if let Some((cmd_id, payload_hash)) = receipt {
@@ -4250,7 +2919,7 @@ impl WorkspaceManager {
         remove_deleted_artifact_storage(ws_db, &removed_artifacts);
 
         let _ = self.host_db.with_tx_post_commit(
-            |tx| resolve_for_task_in_tx(tx, workspace_id, task_id),
+            |tx| resolve_for_session_in_tx(tx, workspace_id, session_id),
             |evt| {
                 if let Some(evt) = evt {
                     self.events.publish_host(evt.clone());
@@ -4337,8 +3006,13 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
         [],
         |row| row.get(0),
     )?;
-    let active_task_count: i32 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE cleanup_phase != 'archived'",
+    let active_session_count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM sessions WHERE cleanup_phase != 'archived'",
+        [],
+        |row| row.get(0),
+    )?;
+    let open_task_count = conn.query_row(
+        "SELECT COUNT(*) FROM tasks WHERE archived_at_ms IS NULL AND status != 'done'",
         [],
         |row| row.get(0),
     )?;
@@ -4369,7 +3043,8 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
         profile_id,
         name,
         repo_count,
-        active_task_count,
+        active_session_count,
+        open_task_count,
         attention_count: pending_reqs + blocked_dels + uncertain_attempts,
         running_thread_count,
         created_at_ms,
@@ -4414,24 +3089,21 @@ fn load_workspace(conn: &Connection) -> Result<Workspace, HostError> {
         });
     }
 
-    let mut task_ids_stmt =
-        conn.prepare("SELECT task_id FROM tasks ORDER BY created_at_ms DESC")?;
-    let task_ids: Vec<String> = task_ids_stmt
+    let mut session_ids_stmt =
+        conn.prepare("SELECT session_id FROM sessions ORDER BY updated_at_ms DESC, session_id")?;
+    let session_ids: Vec<String> = session_ids_stmt
         .query_map([], |row| row.get(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    drop(task_ids_stmt);
+    drop(session_ids_stmt);
 
-    let mut tasks = Vec::with_capacity(task_ids.len());
-    for task_id in task_ids {
-        tasks.push(load_task_summary(conn, &summary.workspace_id, &task_id)?);
+    let mut sessions = Vec::with_capacity(session_ids.len());
+    for session_id in session_ids {
+        sessions.push(load_session_summary(
+            conn,
+            &summary.workspace_id,
+            &session_id,
+        )?);
     }
-
-    let workspace_chats = load_workspace_conversation_summaries(
-        conn,
-        &summary.workspace_id,
-        None,
-        Some("workspace_chat"),
-    )?;
 
     Ok(Workspace {
         summary: Some(summary),
@@ -4439,31 +3111,27 @@ fn load_workspace(conn: &Connection) -> Result<Workspace, HostError> {
         repo_index_md,
         repo_index_updated_at_ms: repo_index_updated_at_ms.unwrap_or(0),
         repos,
-        tasks,
-        workspace_chats,
+        sessions,
     })
 }
 
-fn load_task_summary(
+fn load_session_summary(
     conn: &Connection,
     workspace_id: &str,
-    task_id: &str,
-) -> Result<TaskSummary, HostError> {
-    let (
-        title,
-        user_state,
-        source_chat_id,
-        cleanup_op,
-        cleanup_phase,
-        created_at_ms,
-        updated_at_ms,
-    ): (String, String, String, String, String, i64, i64) = conn
+    session_id: &str,
+) -> Result<SessionSummary, HostError> {
+    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms): (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+    ) = conn
         .query_row(
-            "SELECT title, user_state, COALESCE(source_chat_id, ''),
-                    COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms
-             FROM tasks
-             WHERE task_id = ?1",
-            params![task_id],
+            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms
+             FROM sessions
+             WHERE session_id = ?1",
+            params![session_id],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -4471,22 +3139,20 @@ fn load_task_summary(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
                 ))
             },
         )
         .optional()?
-        .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))?;
+        .ok_or_else(|| HostError::NotFound(format!("session '{session_id}' was not found")))?;
 
     let (checkout_total_count, checkout_ready_count, checkout_failed_count): (i32, i32, i32) = conn
         .query_row(
             "SELECT COUNT(*),
                     COALESCE(SUM(CASE WHEN checkout_phase = 'ready' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN checkout_phase = 'failed' THEN 1 ELSE 0 END), 0)
-             FROM task_repos
-             WHERE task_id = ?1",
-            params![task_id],
+             FROM session_repos
+             WHERE session_id = ?1",
+            params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
 
@@ -4495,22 +3161,22 @@ fn load_task_summary(
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE c.task_id = ?1
+         WHERE c.session_id = ?1
            AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
-        params![task_id],
+        params![session_id],
         |row| row.get(0),
     )?;
     let pending_approval_count: i32 = conn.query_row(
         "SELECT COUNT(*)
          FROM runtime_requests rr
          JOIN conversations c ON c.conversation_id = rr.conversation_id
-         WHERE c.task_id = ?1 AND rr.status = 'pending'",
-        params![task_id],
+         WHERE c.session_id = ?1 AND rr.status = 'pending'",
+        params![session_id],
         |row| row.get(0),
     )?;
     let blocker_count: i32 = conn.query_row(
-        "SELECT COUNT(*) FROM delegations WHERE task_id = ?1 AND status = 'blocked'",
-        params![task_id],
+        "SELECT COUNT(*) FROM delegations WHERE session_id = ?1 AND status = 'blocked'",
+        params![session_id],
         |row| row.get(0),
     )?;
     let uncertain_count: i32 = conn.query_row(
@@ -4518,17 +3184,15 @@ fn load_task_summary(
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE c.task_id = ?1 AND a.status = 'uncertain'",
-        params![task_id],
+         WHERE c.session_id = ?1 AND a.status = 'uncertain'",
+        params![session_id],
         |row| row.get(0),
     )?;
 
-    Ok(TaskSummary {
-        task_id: task_id.to_owned(),
+    Ok(SessionSummary {
+        session_id: session_id.to_owned(),
         workspace_id: workspace_id.to_owned(),
         title,
-        user_state,
-        source_chat_id,
         cleanup_op,
         cleanup_phase,
         checkout_ready_count,
@@ -4538,22 +3202,27 @@ fn load_task_summary(
         pending_approval_count,
         blocker_count,
         uncertain_count,
+        linked_tasks: crate::tasks::linked_tasks(conn, session_id)?,
         created_at_ms,
         updated_at_ms,
     })
 }
 
-fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Task, HostError> {
-    let summary = load_task_summary(conn, workspace_id, task_id)?;
-    let (task_rel_path, description) = conn.query_row(
-        "SELECT task_rel_path, description FROM tasks WHERE task_id = ?1",
-        params![task_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+fn load_session(
+    conn: &Connection,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<Session, HostError> {
+    let summary = load_session_summary(conn, workspace_id, session_id)?;
+    let session_rel_path = conn.query_row(
+        "SELECT session_rel_path FROM sessions WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
     )?;
     let main_conversation_id: String = conn
         .query_row(
-            "SELECT conversation_id FROM conversations WHERE task_id = ?1 AND kind = 'task_main'",
-            params![task_id],
+            "SELECT conversation_id FROM conversations WHERE session_id = ?1 AND kind = 'session_main'",
+            params![session_id],
             |row| row.get(0),
         )
         .optional()?
@@ -4562,14 +3231,14 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
     let child_conversations = load_workspace_conversation_summaries(
         conn,
         workspace_id,
-        Some(task_id),
-        Some("task_child"),
+        Some(session_id),
+        Some("session_child"),
     )?;
     let review_conversations = load_workspace_conversation_summaries(
         conn,
         workspace_id,
-        Some(task_id),
-        Some("task_review"),
+        Some(session_id),
+        Some("session_review"),
     )?;
 
     let mut repos_stmt = conn.prepare(
@@ -4583,22 +3252,22 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
                     JOIN attempts a ON a.attempt_id = ac.attempt_id
                     JOIN work_requests req ON req.request_id = a.request_id
                     JOIN conversations c ON c.conversation_id = req.conversation_id
-                    WHERE c.task_id = tr.task_id
+                    WHERE c.session_id = tr.session_id
                       AND ac.workspace_repo_id = tr.workspace_repo_id
                       AND ac.after_oid IS NOT NULL
                     ORDER BY ac.created_at_ms DESC, ac.rowid DESC LIMIT 1
                 ), '')
-         FROM task_repos tr
+         FROM session_repos tr
          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-         WHERE tr.task_id = ?1
+         WHERE tr.session_id = ?1
          ORDER BY wr.repo_name ASC",
     )?;
     let mut repos = Vec::new();
-    let mut rows = repos_stmt.query(params![task_id])?;
+    let mut rows = repos_stmt.query(params![session_id])?;
     while let Some(row) = rows.next()? {
         let latest_checkpoint_oid: String = row.get(11)?;
         let modified = !latest_checkpoint_oid.is_empty();
-        repos.push(TaskRepo {
+        repos.push(SessionRepo {
             workspace_repo_id: row.get(0)?,
             repo_name: row.get(1)?,
             strategy: row.get(2)?,
@@ -4617,113 +3286,16 @@ fn load_task(conn: &Connection, workspace_id: &str, task_id: &str) -> Result<Tas
         });
     }
 
-    let mut art_stmt = conn.prepare(
-        "SELECT a.artifact_id, a.title, a.mime_type, a.latest_rev, ta.relation
-         FROM task_artifacts ta
-         JOIN artifacts a ON a.artifact_id = ta.artifact_id
-         WHERE ta.task_id = ?1
-         ORDER BY ta.created_at_ms ASC",
-    )?;
-    let mut artifacts = Vec::new();
-    let mut rows = art_stmt.query(params![task_id])?;
-    while let Some(row) = rows.next()? {
-        artifacts.push(TaskArtifactLink {
-            artifact_id: row.get(0)?,
-            title: row.get(1)?,
-            mime_type: row.get(2)?,
-            latest_rev: row.get(3)?,
-            relation: row.get(4)?,
-        });
-    }
-
-    let mut pr_stmt = conn.prepare(
-        "SELECT pull_request_id, workspace_repo_id, pr_number, title, author, state,
-                base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms,
-                url, refresh_error
-         FROM pull_requests
-         WHERE task_id = ?1
-         ORDER BY synced_at_ms DESC",
-    )?;
-    let mut pull_requests = Vec::new();
-    let mut rows = pr_stmt.query(params![task_id])?;
-    while let Some(row) = rows.next()? {
-        pull_requests.push(TaskPullRequestSummary {
-            pull_request_id: row.get(0)?,
-            workspace_repo_id: row.get(1)?,
-            pr_number: row.get(2)?,
-            title: row.get(3)?,
-            author: row.get(4)?,
-            state: row.get(5)?,
-            base_ref: row.get(6)?,
-            head_ref: row.get(7)?,
-            base_oid: row.get(8)?,
-            head_oid: row.get(9)?,
-            watched: row.get::<_, i64>(10)? != 0,
-            checks_json: row.get(11)?,
-            synced_at_ms: row.get(12)?,
-            url: row.get(13)?,
-            refresh_error: row.get(14)?,
-        });
-    }
-
-    Ok(Task {
+    Ok(Session {
+        linked_tasks: summary.linked_tasks.clone(),
         summary: Some(summary),
-        task_rel_path,
+        session_rel_path,
         main_conversation_id,
         child_conversations,
         review_conversations,
         repos,
-        artifacts,
-        pull_requests,
-        drift_disclosures: Vec::new(),
-        description,
+        pull_requests: crate::tasks::session_pull_requests(conn, session_id)?,
     })
-}
-
-fn short_sha(oid: &str) -> &str {
-    &oid[..oid.len().min(8)]
-}
-
-fn format_drift_disclosure_summary(
-    repo_name: &str,
-    discussed_ref_name: &str,
-    discussed_oid: &str,
-    live_ref_name: &str,
-    live_oid: &str,
-    head_moved: bool,
-    has_uncommitted_changes: bool,
-) -> String {
-    let d_short = short_sha(discussed_oid);
-    let l_short = short_sha(live_oid);
-    let mut parts = Vec::new();
-    if head_moved {
-        if live_oid != discussed_oid && live_ref_name != discussed_ref_name {
-            parts.push(format!(
-                "Repository '{repo_name}' moved from {discussed_ref_name} ({d_short}) to {live_ref_name} ({l_short}); task pinned to discussed commit {d_short}."
-            ));
-        } else if live_oid != discussed_oid {
-            parts.push(format!(
-                "Repository '{repo_name}' HEAD on {live_ref_name} moved from {d_short} to {l_short}; task pinned to discussed commit {d_short}."
-            ));
-        } else {
-            parts.push(format!(
-                "Repository '{repo_name}' switched branch from {discussed_ref_name} to {live_ref_name} at {d_short}; task pinned to discussed commit."
-            ));
-        }
-    }
-    if has_uncommitted_changes {
-        if parts.is_empty() {
-            parts.push(format!(
-                "Repository '{repo_name}' has uncommitted changes in the workspace clone (not copied into the clean task checkout pinned to {d_short})."
-            ));
-        } else {
-            parts.push(
-                "Workspace clone also has uncommitted changes (not copied into the clean task checkout)."
-                    .to_owned(),
-            );
-        }
-    }
-    parts.join(" ")
 }
 
 fn invalid(message: impl Into<String>) -> HostError {

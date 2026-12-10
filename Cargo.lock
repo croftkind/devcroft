@@ -227,6 +227,7 @@ dependencies = [
  "prost",
  "prost-types",
  "protox",
+ "serde",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

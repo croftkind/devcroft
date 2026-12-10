@@ -15,17 +15,17 @@ use devcroft_next_agent_runtime::{
     CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
     LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEvent, ProviderRoutingSummary, ProviderTurnHandle, RoutingDefaults,
-    RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode, ScratchTempDir, ScriptedProvider,
-    TaskExecutionLayout, is_process_group_alive, match_native_session, process_start_time_ms,
-    remove_scratch_dir, terminate_process_group,
+    RuntimeRequestKind as AgentRuntimeRequestKind, ScriptedProvider, is_process_group_alive,
+    match_native_session, process_start_time_ms, terminate_process_group,
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
-    CancelAttemptResponse, DelegateChildRequest, DelegateChildResponse, EnqueueWorkRequest,
-    EnqueueWorkResponse, EventEnvelope, Profile, ProviderInstance, ProviderKind,
-    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-    RetryAttemptResponse, RuntimeRequestRecord, StartReviewRequest, StartReviewResponse,
-    StartTaskRequest, TimelineItem, WorkRequestRecord,
+    CancelAttemptResponse, CreateSessionRequest, DelegateChildRequest, DelegateChildResponse,
+    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetSessionRequest, Profile,
+    ProviderInstance, ProviderKind, ResolveUncertainAttemptRequest,
+    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
+    RuntimeRequestRecord, Session, StartReviewRequest, StartReviewResponse, TimelineItem,
+    WorkRequestRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -37,17 +37,17 @@ use crate::{
     checkouts::{
         BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, ReviewSnapshotRepoSpec,
         capture_baseline_checkpoint, compute_repo_diff_commits, delete_checkpoint_ref,
-        delete_review_ref, finalize_checkpoint_on_disk, inspect_repo_head,
-        materialize_review_snapshot, pin_idle_repo_for_review,
-        reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
+        delete_review_ref, finalize_checkpoint_on_disk, materialize_review_snapshot,
+        pin_idle_repo_for_review, reconcile_orphaned_review_snapshots_in_workspace,
+        remove_review_snapshot_dir,
     },
     content::{
-        MessageAnchor, TaskArtifactRelation, extract_prompt_attachments, link_task_artifact_in_tx,
-        materialize_file_attachments, parse_message_anchors, prompt_with_artifact_anchors,
-        validate_artifact_anchor, validate_provider_attachments,
+        MessageAnchor, SessionArtifactRelation, extract_prompt_attachments,
+        link_session_artifact_in_tx, materialize_file_attachments, parse_message_anchors,
+        prompt_with_artifact_anchors, validate_artifact_anchor, validate_provider_attachments,
     },
     db::{
-        AttemptCheckpointRow, EventBus, HostDb, TaskRepoRow, WorkspaceDb, WorkspaceRegistry,
+        AttemptCheckpointRow, EventBus, HostDb, SessionRepoRow, WorkspaceDb, WorkspaceRegistry,
         append_stream_event, insert_receipt, lookup_receipt,
     },
     error::{HostError, hash_payload, now_ms, require_text},
@@ -67,7 +67,7 @@ const MAX_HANDOFF_CHARS: usize = 8 * 1024;
 const MAX_AUTO_WAKE_DEPTH: i32 = 3;
 const WAKE_LIMIT_NOTICE: &str = "Children finished — automatic wake limit reached; review in Main";
 const DEFAULT_REVIEW_PROMPT: &str =
-    "Review the task's changes for correctness, regressions, edge cases, and test coverage.";
+    "Review the session's changes for correctness, regressions, edge cases, and test coverage.";
 const DEFAULT_CODEX_CANCEL_GRACE_MS: u64 = 5_000;
 const DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
@@ -129,7 +129,7 @@ pub struct PinnedReviewRepo {
 
 pub(crate) struct ActiveAttemptRuntime {
     pub(crate) workspace_id: String,
-    pub(crate) task_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     pub(crate) conversation_id: String,
     pub(crate) request_id: String,
     pub(crate) attempt_id: String,
@@ -236,7 +236,7 @@ impl ActiveAttemptRuntime {
 #[derive(Debug, Clone)]
 struct PreparedDispatch {
     workspace_id: String,
-    task_id: Option<String>,
+    session_id: Option<String>,
     pull_request_id: Option<String>,
     conversation_id: String,
     conversation_kind: String,
@@ -260,13 +260,12 @@ struct PreparedDispatch {
     prompt: String,
     attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
     cwd: PathBuf,
-    temp_dir: Option<PathBuf>,
-    sandbox: SandboxMode,
     approval_policy: ApprovalPolicy,
-    task_repos_root: Option<PathBuf>,
+    session_repos_root: Option<PathBuf>,
     locked_repos: Vec<String>,
     read_only_sibling_repos: Vec<String>,
     extra_instructions_md: Option<String>,
+    linked_tasks_md: Option<String>,
     resume_session: Option<NativeSessionRecord>,
     conversation_handoff: Option<String>,
     cancel_grace_ms: u64,
@@ -310,7 +309,7 @@ pub struct AttemptRecoverySummary {
     pub interrupted: usize,
     pub cancelled: usize,
     pub uncertain: usize,
-    pub materialized_pending_tasks: usize,
+    pub materialized_pending_sessions: usize,
     pub cleaned_review_snapshots: usize,
     pub failed_workspaces: usize,
 }
@@ -329,7 +328,6 @@ pub struct OrchestratorTestHooks {
 }
 
 pub struct Orchestrator {
-    pub(crate) host_id: String,
     pub(crate) host_db: Arc<HostDb>,
     pub(crate) workspaces: Arc<WorkspaceRegistry>,
     pub(crate) profiles: Arc<ProfileManager>,
@@ -350,7 +348,6 @@ pub struct Orchestrator {
 impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        host_id: String,
         host_db: Arc<HostDb>,
         workspaces: Arc<WorkspaceRegistry>,
         profiles: Arc<ProfileManager>,
@@ -362,7 +359,6 @@ impl Orchestrator {
     ) -> Arc<Self> {
         let antigravity = AntigravityAdapter::new(workspaces.data_root().to_path_buf());
         let orch = Arc::new(Self {
-            host_id,
             host_db,
             workspaces,
             profiles,
@@ -460,9 +456,9 @@ impl Orchestrator {
                         "SELECT wr.conversation_id
                          FROM work_requests wr
                          JOIN conversations c ON c.conversation_id = wr.conversation_id
-                         LEFT JOIN tasks t ON t.task_id = c.task_id
+                         LEFT JOIN sessions t ON t.session_id = c.session_id
                          WHERE wr.status = 'queued'
-                           AND (c.task_id IS NULL OR t.cleanup_phase = 'active')
+                           AND (c.session_id IS NULL OR t.cleanup_phase = 'active')
                          GROUP BY wr.conversation_id
                          ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
                     )?;
@@ -497,10 +493,8 @@ impl Orchestrator {
     /// - `cancelling` with `process_pid` confirmed dead AND checkpoint reconciled -> `cancelled`,
     ///   locks released.
     /// - Alive/unreaped process, unknown PID after spawn began, session stop required, or
-    ///   checkpoint reconciliation failure -> `uncertain`, locks and scratch retained until
+    ///   checkpoint reconciliation failure -> `uncertain`, locks retained until
     ///   `ResolveUncertainAttempt`.
-    /// - Materializes any deferred `AddWorkspaceRepo` pending checkouts on active tasks that no
-    ///   longer have a root-writable attempt.
     pub fn recover_attempts_on_startup(&self) -> Result<AttemptRecoverySummary, HostError> {
         let scan = self.workspaces.scan_workspaces()?;
         let mut summary = AttemptRecoverySummary {
@@ -514,12 +508,8 @@ impl Orchestrator {
         for ws_db in scan.opened {
             let ws_id = ws_db.workspace_id().to_owned();
             let active_rows = ws_db.with_conn(query_in_flight_attempts)?;
-            let mut touched_tasks = HashSet::new();
 
             for row in active_rows {
-                if let Some(tid) = &row.task_id {
-                    touched_tasks.insert(tid.clone());
-                }
                 match self.recover_single_attempt(&ws_db, &ws_id, &row) {
                     Ok(RecoveredState::Interrupted) => summary.interrupted += 1,
                     Ok(RecoveredState::Cancelled) => summary.cancelled += 1,
@@ -532,7 +522,7 @@ impl Orchestrator {
                         let _ = self.mark_attempt_uncertain_db(
                             &ws_db,
                             &ws_id,
-                            row.task_id.as_deref(),
+                            row.session_id.as_deref(),
                             &row.conversation_id,
                             &row.request_id,
                             &row.attempt_id,
@@ -542,35 +532,6 @@ impl Orchestrator {
                             &format!("startup recovery failed: {error}"),
                         );
                         summary.uncertain += 1;
-                    }
-                }
-            }
-
-            // Also scan any active tasks with deferred `pending` checkouts (e.g., if host crashed
-            // right after an attempt settled before pending repos were materialized).
-            let pending_tasks: Vec<String> = ws_db.with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT DISTINCT tr.task_id
-                     FROM task_repos tr
-                     JOIN tasks t ON t.task_id = tr.task_id
-                     WHERE t.cleanup_phase = 'active'
-                       AND tr.checkout_phase = 'pending'",
-                )?;
-                let ids = stmt
-                    .query_map([], |row| row.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(ids)
-            })?;
-            for task_id in pending_tasks {
-                touched_tasks.insert(task_id);
-            }
-            for task_id in touched_tasks {
-                if let Ok(materialized) = self
-                    .workspace_manager
-                    .materialize_pending_task_repos(&ws_id, &task_id)
-                {
-                    if !materialized.is_empty() {
-                        summary.materialized_pending_tasks += 1;
                     }
                 }
             }
@@ -616,53 +577,70 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
-        self.enqueue_work_with_mode(req, false).await
+        self.enqueue_workspace_work(req, None).await
     }
 
-    pub async fn start_task(
+    pub async fn create_session(
         self: &Arc<Self>,
-        req: StartTaskRequest,
-    ) -> Result<EnqueueWorkResponse, HostError> {
-        self.enqueue_work_with_mode(
+        req: CreateSessionRequest,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let key = hash_payload(&json!([workspace_id, command_id]));
+        let session_id = format!("ses-{}", &key[..24]);
+        let conversation_id = format!("conv-{}", &key[..24]);
+        let title = if req.title.trim().is_empty() {
+            let prompt = require_text(&req.initial_prompt, "initial_prompt is required")?;
+            prompt
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect()
+        } else {
+            req.title.trim().to_owned()
+        };
+        self.enqueue_workspace_work(
             EnqueueWorkRequest {
-                command_id: req.command_id,
-                workspace_id: req.workspace_id,
-                conversation_id: req.conversation_id,
+                command_id: command_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                conversation_id,
                 provider_instance_id: req.provider_instance_id,
                 model: req.model,
                 effort: req.effort,
+                prompt: req.initial_prompt,
+                options_json: req.options_json,
+                anchors_json: req.anchors_json,
                 ..Default::default()
             },
-            true,
+            Some((&session_id, &title, &req.task_ids)),
         )
-        .await
+        .await?;
+        self.workspace_manager.get_session(&GetSessionRequest {
+            workspace_id: workspace_id.to_owned(),
+            session_id,
+        })
     }
 
-    async fn enqueue_work_with_mode(
+    async fn enqueue_workspace_work(
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
-        start_task: bool,
+        new_session: Option<(&str, &str, &[String])>,
     ) -> Result<EnqueueWorkResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
             require_text(&req.conversation_id, "conversation_id is required")?.to_owned();
-        let (command_kind, requested_prompt) = if start_task {
-            ("start_task", "")
-        } else {
-            (
-                "enqueue_work",
-                require_text(&req.prompt, "prompt is required")?,
-            )
-        };
+        let requested_prompt = require_text(&req.prompt, "prompt is required")?;
         let ws_id = req.workspace_id.trim().to_owned();
         if ws_id.is_empty() {
-            if start_task {
-                return Err(HostError::InvalidArgument(
-                    "workspace_id is required for StartTask".to_owned(),
-                ));
-            }
             return self.enqueue_general_work(req).await;
         }
+        let command_kind = if new_session.is_some() {
+            "create_session"
+        } else {
+            "enqueue_work"
+        };
 
         let options_json = validate_json_object(&req.options_json, "options_json")?;
         let mut anchors = parse_message_anchors(&req.anchors_json)?;
@@ -673,6 +651,7 @@ impl Orchestrator {
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ws_id,
+            "new_session": new_session,
             "profile_id": req.profile_id.trim(),
             "conversation_id": conversation_id,
             "provider_instance_id": requested_pi_id,
@@ -715,7 +694,7 @@ impl Orchestrator {
         let profile = self.profiles.get(&profile_id)?;
         let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
 
-        let ((request_id, user_item_id, conversation_revision, deduplicated, task_id), _) =
+        let ((request_id, user_item_id, conversation_revision, deduplicated, session_id), _) =
             ws_db.with_tx_post_commit(
                 |tx| {
                     if let Some(receipt_json) =
@@ -739,9 +718,27 @@ impl Orchestrator {
                         return Ok(((req_id, item_id, rev, true, None), Vec::new()));
                     }
 
+                    if let Some((session_id, title, task_ids)) = new_session {
+                        let now = now_ms();
+                        let rel_path = format!("sessions/{session_id}");
+                        tx.execute(
+                            "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                             VALUES (?1, ?2, ?3, ?4, ?4)",
+                            params![session_id, title, rel_path, now],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
+                             VALUES (?1, 'session_main', ?2, ?3, ?4, ?4)",
+                            params![conversation_id, session_id, title, now],
+                        )?;
+                        for task_id in task_ids {
+                            crate::tasks::link_session_task_in_tx(tx, session_id, task_id, now)?;
+                        }
+                    }
+
                     let conv_row: Option<(String, Option<String>, String, i64, String, Option<String>)> = tx
                         .query_row(
-                            "SELECT kind, task_id, provider_instance_id, revision,
+                            "SELECT kind, session_id, provider_instance_id, revision,
                                     pinned_refs_json, snapshot_rel_path
                              FROM conversations
                              WHERE conversation_id = ?1",
@@ -760,7 +757,7 @@ impl Orchestrator {
                         .optional()?;
                     let Some((
                         conv_kind,
-                        task_id,
+                        session_id,
                         pinned_pi_id,
                         current_revision,
                         pinned_refs_json,
@@ -780,7 +777,7 @@ impl Orchestrator {
                     }
 
                     match conv_kind.as_str() {
-                        "task_main" | "task_child" | "task_review" | "workspace_chat"
+                        "session_main" | "session_child" | "session_review"
                         | "pr_review" => {}
                         other => {
                             return Err(HostError::InvalidArgument(format!(
@@ -789,11 +786,11 @@ impl Orchestrator {
                         }
                     }
 
-                    // Validate task cleanup phase and normalize target_repos.
-                    let normalized_target_repos = if let Some(tid) = task_id.as_deref() {
+                    // Validate session cleanup phase and normalize target_repos.
+                    let normalized_target_repos = if let Some(tid) = session_id.as_deref() {
                         let cleanup_phase: Option<String> = tx
                             .query_row(
-                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
                                 params![tid],
                                 |row| row.get(0),
                             )
@@ -802,20 +799,20 @@ impl Orchestrator {
                             Some("active") => {}
                             Some(other) => {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "cannot enqueue work for task '{tid}' while cleanup_phase is '{other}'"
+                                    "cannot enqueue work for session '{tid}' while cleanup_phase is '{other}'"
                                 )));
                             }
                             None => {
                                 return Err(HostError::NotFound(format!(
-                                    "task '{tid}' was not found"
+                                    "session '{tid}' was not found"
                                 )));
                             }
                         }
 
-                        if conv_kind == "task_review" {
+                        if conv_kind == "session_review" {
                             if !req.target_repos.is_empty() {
                                 return Err(HostError::InvalidArgument(
-                                    "task_review conversations run in a pinned disposable snapshot and do not accept target_repos"
+                                    "session_review conversations run in a pinned disposable snapshot and do not accept target_repos"
                                         .to_owned(),
                                 ));
                             }
@@ -828,31 +825,21 @@ impl Orchestrator {
                                     .is_none()
                             {
                                 return Err(HostError::FailedPrecondition(
-                                    "task_review conversation has no pinned snapshot manifest; start reviews via StartReview"
+                                    "session_review conversation has no pinned snapshot manifest; start reviews via StartReview"
                                         .to_owned(),
                                 ));
                             }
                             Vec::new()
                         } else {
-                            let task_repos = load_task_repos_conn(tx, tid)?;
-                            if task_repos.is_empty() {
-                                return Err(HostError::FailedPrecondition(format!(
-                                    "task '{tid}' has no repositories"
-                                )));
-                            }
-                            let normalized = resolve_target_repos(&task_repos, &req.target_repos)?;
-                            let repos_to_check: Vec<&TaskRepoRow> = if normalized.is_empty() {
-                                task_repos.iter().collect()
-                            } else {
-                                task_repos
-                                    .iter()
-                                    .filter(|r| normalized.iter().any(|n| n == &r.repo_name))
-                                    .collect()
-                            };
+                            let session_repos = load_session_repos_conn(tx, tid)?;
+                            let normalized = resolve_target_repos(&session_repos, &req.target_repos)?;
+                            let repos_to_check = session_repos
+                                .iter()
+                                .filter(|repo| normalized.contains(&repo.repo_name));
                             for repo in repos_to_check {
                                 if repo.checkout_phase == "failed" {
                                     return Err(HostError::FailedPrecondition(format!(
-                                        "task repository '{}' checkout failed; retry checkouts before running",
+                                        "session repository '{}' checkout failed; retry checkouts before running",
                                         repo.repo_name
                                     )));
                                 }
@@ -862,7 +849,7 @@ impl Orchestrator {
                     } else {
                         if !req.target_repos.is_empty() {
                             return Err(HostError::InvalidArgument(
-                                "target_repos is only valid for task conversations".to_owned(),
+                                "target_repos is only valid for session conversations".to_owned(),
                             ));
                         }
                         Vec::new()
@@ -924,36 +911,11 @@ impl Orchestrator {
                     )?;
 
                     let now = now_ms();
-                    let prompt = if start_task {
-                        let Some(tid) = task_id.as_deref().filter(|_| conv_kind == "task_main") else {
-                            return Err(HostError::InvalidArgument("Only a task's Main thread can start it".to_owned()));
-                        };
-                        let already_started: bool = tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM work_requests WHERE conversation_id = ?1)",
-                            params![conversation_id],
-                            |row| row.get(0),
-                        )?;
-                        if already_started {
-                            return Err(HostError::FailedPrecondition("This task has already started".to_owned()));
-                        }
-                        let (title, description, user_state): (String, String, String) = tx.query_row(
-                            "SELECT title, description, user_state FROM tasks WHERE task_id = ?1",
-                            params![tid],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )?;
-                        if user_state == "done" {
-                            return Err(HostError::FailedPrecondition("Reopen the completed task before starting it".to_owned()));
-                        }
-                        if description.is_empty() { title } else { description }
-                    } else {
-                        requested_prompt.to_owned()
-                    };
-                    if let Some(tid) = task_id.as_deref().filter(|_| conv_kind == "task_main") {
+                    let prompt = requested_prompt;
+                    if let Some(session_id) = session_id.as_deref() {
                         tx.execute(
-                            "UPDATE tasks SET user_state = 'in_progress', updated_at_ms = ?1
-                             WHERE task_id = ?2 AND user_state = 'todo'
-                               AND NOT EXISTS (SELECT 1 FROM work_requests WHERE conversation_id = ?3)",
-                            params![now, tid, conversation_id],
+                            "UPDATE sessions SET updated_at_ms = ?1 WHERE session_id = ?2",
+                            params![now, session_id],
                         )?;
                     }
                     let new_revision = current_revision + 1;
@@ -963,14 +925,14 @@ impl Orchestrator {
 
                     for anchor in &anchors {
                         validate_artifact_anchor(&ws_db, tx, anchor)?;
-                        if let Some(task_id) = task_id.as_deref()
+                        if let Some(session_id) = session_id.as_deref()
                             && let MessageAnchor::Artifact { artifact_id, .. } = anchor
                         {
-                            link_task_artifact_in_tx(
+                            link_session_artifact_in_tx(
                                 tx,
-                                task_id,
+                                session_id,
                                 artifact_id,
-                                TaskArtifactRelation::Consumed,
+                                SessionArtifactRelation::Consumed,
                                 now,
                             )?;
                         }
@@ -1011,6 +973,14 @@ impl Orchestrator {
                     )?;
 
                     let mut evts = Vec::new();
+                    if let Some((session_id, title, _)) = new_session {
+                        evts.push(append_stream_event(
+                            tx,
+                            &format!("workspace:{ws_id}"),
+                            "session_created",
+                            &json!({ "session_id": session_id, "title": title, "conversation_id": conversation_id }),
+                        )?);
+                    }
                     let previous_pi_id = pinned_pi_id.trim();
                     if !previous_pi_id.is_empty()
                         && previous_pi_id != resolved_instance.provider_instance_id
@@ -1116,6 +1086,9 @@ impl Orchestrator {
                         }),
                     )?);
 
+                    if let Some((session_id, _, _)) = new_session {
+                        std::fs::create_dir_all(ws_db.workspace_dir().join("sessions").join(session_id).join("repos"))?;
+                    }
                     insert_receipt(
                         tx,
                         &command_id,
@@ -1130,7 +1103,7 @@ impl Orchestrator {
                     )?;
 
                     Ok((
-                        (request_id, user_item_id, new_revision, false, task_id),
+                        (request_id, user_item_id, new_revision, false, session_id),
                         evts,
                     ))
                 },
@@ -1161,7 +1134,7 @@ impl Orchestrator {
 
         // Immediately attempt admission for this conversation (progressing older queued work if
         // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
-        let _ = task_id;
+        let _ = session_id;
         let admitted_attempt = self
             .try_admit_conversation(&ws_id, &conversation_id)
             .await?
@@ -1374,7 +1347,7 @@ impl Orchestrator {
 
                     let row: Option<(String, String, Option<String>)> = tx
                         .query_row(
-                            "SELECT wr.conversation_id, wr.status, c.task_id
+                            "SELECT wr.conversation_id, wr.status, c.session_id
                              FROM work_requests wr
                              JOIN conversations c ON c.conversation_id = wr.conversation_id
                              WHERE wr.request_id = ?1",
@@ -1382,7 +1355,7 @@ impl Orchestrator {
                             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                         )
                         .optional()?;
-                    let Some((conversation_id, status, task_id)) = row else {
+                    let Some((conversation_id, status, session_id)) = row else {
                         return Err(HostError::NotFound(format!(
                             "work request '{request_id}' was not found"
                         )));
@@ -1422,17 +1395,17 @@ impl Orchestrator {
                         }
                     }
 
-                    if let Some(tid) = task_id.as_deref() {
+                    if let Some(tid) = session_id.as_deref() {
                         let phase: Option<String> = tx
                             .query_row(
-                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
                                 params![tid],
                                 |r| r.get(0),
                             )
                             .optional()?;
                         if phase.as_deref() != Some("active") {
                             return Err(HostError::FailedPrecondition(format!(
-                                "cannot retry work request while task '{tid}' cleanup_phase is '{}'",
+                                "cannot retry work request while session '{tid}' cleanup_phase is '{}'",
                                 phase.as_deref().unwrap_or("missing")
                             )));
                         }
@@ -1473,7 +1446,7 @@ impl Orchestrator {
                     // blocker/failure Inbox notices.
                     let linked_del: Option<(String, String, String, String)> = tx
                         .query_row(
-                            "SELECT delegation_id, task_id, parent_conversation_id, batch_id
+                            "SELECT delegation_id, session_id, parent_conversation_id, batch_id
                              FROM delegations
                              WHERE child_request_id = ?1
                                AND status IN ('failed', 'cancelled', 'blocked')
@@ -1484,7 +1457,7 @@ impl Orchestrator {
                         .optional()?;
 
                     let mut evts = Vec::new();
-                    let retried_delegation_id = if let Some((del_id, del_task_id, parent_conv_id, batch_id)) = linked_del {
+                    let retried_delegation_id = if let Some((del_id, del_session_id, parent_conv_id, batch_id)) = linked_del {
                         tx.execute(
                             "UPDATE delegations
                              SET status = 'active', settled_at_ms = NULL, wake_parent = 0
@@ -1494,8 +1467,8 @@ impl Orchestrator {
                         tx.execute(
                             "UPDATE delegations
                              SET wake_parent = 0
-                             WHERE task_id = ?1 AND batch_id = ?2",
-                            params![del_task_id, batch_id],
+                             WHERE session_id = ?1 AND batch_id = ?2",
+                            params![del_session_id, batch_id],
                         )?;
                         evts.push(append_stream_event(
                             tx,
@@ -1503,7 +1476,7 @@ impl Orchestrator {
                             "delegation_retried",
                             &json!({
                                 "delegation_id": del_id,
-                                "task_id": del_task_id,
+                                "session_id": del_session_id,
                                 "batch_id": batch_id,
                                 "child_conversation_id": conversation_id,
                                 "child_request_id": request_id,
@@ -1713,7 +1686,7 @@ impl Orchestrator {
         let locked_repo_ids = ws_db.with_conn(|conn| {
             let mut ids: Vec<String> = Vec::new();
             let mut stmt = conn.prepare(
-                "SELECT workspace_repo_id FROM task_repos WHERE write_lock_attempt_id = ?1
+                "SELECT workspace_repo_id FROM session_repos WHERE write_lock_attempt_id = ?1
                  UNION
                  SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
             )?;
@@ -1732,27 +1705,26 @@ impl Orchestrator {
         let command_id_bg = command_id.clone();
         let payload_hash_bg = payload_hash.clone();
         let note_bg = note.clone();
-        let task_id_opt = info.task_id.clone();
+        let session_id_opt = info.session_id.clone();
         let conversation_id = info.conversation_id.clone();
         let request_id = info.request_id.clone();
         let provider_instance_id = info.provider_instance_id.clone();
         let cwd = info.cwd.clone();
-        let temp_dir = info.temp_dir.clone();
 
         let orchestrator = Arc::clone(self);
-        let ws_id_task = ws_id.clone();
-        let attempt_id_task = attempt_id.clone();
-        let task_id_post = info.task_id.clone();
+        let ws_id_session = ws_id.clone();
+        let attempt_id_session = attempt_id.clone();
+        let session_id_post = info.session_id.clone();
         let conv_id_post = info.conversation_id.clone();
 
-        // Execute the commit + post-commit cleanup/rescheduling inside a host-owned task so
+        // Execute the commit + post-commit cleanup/rescheduling inside a host-owned session so
         // dropping the caller's RPC future never strands scratch cleanup, Inbox resolution, or
         // queued follow-ups after locks are released.
         let handle = tokio::spawn(async move {
             let (attempt_record, released_repos, expired_rr_ids, deduplicated) =
                 tokio::task::spawn_blocking(move || -> Result<_, HostError> {
-                    let lock_task_id = task_id_opt.as_deref().unwrap_or("");
-                    checkout_locks.with_repo_io_locks(&ws_id_bg, lock_task_id, &locked_repo_ids, || {
+                    let lock_session_id = session_id_opt.as_deref().unwrap_or("");
+                    checkout_locks.with_repo_io_locks(&ws_id_bg, lock_session_id, &locked_repo_ids, || {
                         let baselines = ws_db_bg.list_attempt_checkpoints(&attempt_id_bg)?;
                         let mut checkpoint_results = Vec::with_capacity(baselines.len());
                         let mut checkpoint_notes = Vec::new();
@@ -1777,14 +1749,14 @@ impl Orchestrator {
                             }
                         }
 
-                        // For `task_review` uncertain attempts, delete the disposable snapshot
+                        // For `session_review` uncertain attempts, delete the disposable snapshot
                         // directory BEFORE committing SQLite resolution so a subsequent review
                         // turn cannot race and have its freshly materialized snapshot deleted.
                         let review_snapshot_rel: Option<String> = ws_db_bg
                             .with_conn(|conn| {
                                 conn.query_row(
                                     "SELECT snapshot_rel_path FROM conversations
-                                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                                     WHERE conversation_id = ?1 AND kind = 'session_review'",
                                     params![conversation_id],
                                     |r| r.get(0),
                                 )
@@ -1880,7 +1852,7 @@ impl Orchestrator {
 
                                     let mut released_stmt = tx.prepare(
                                         "SELECT wr.repo_name
-                                         FROM task_repos tr
+                                         FROM session_repos tr
                                          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                                          WHERE tr.write_lock_attempt_id = ?1
                                          ORDER BY wr.repo_name ASC",
@@ -1891,7 +1863,7 @@ impl Orchestrator {
                                     drop(released_stmt);
 
                                     tx.execute(
-                                        "UPDATE task_repos
+                                        "UPDATE session_repos
                                          SET write_lock_attempt_id = NULL, updated_at_ms = ?1
                                          WHERE write_lock_attempt_id = ?2",
                                         params![now, attempt_id_bg],
@@ -1985,7 +1957,7 @@ impl Orchestrator {
                                     let _ = settle_delegation_in_tx(
                                         tx,
                                         &ws_id_bg,
-                                        task_id_opt.as_deref(),
+                                        session_id_opt.as_deref(),
                                         &conversation_id,
                                         &request_id,
                                         &attempt_id_bg,
@@ -2011,9 +1983,9 @@ impl Orchestrator {
                                         evts.push(append_stream_event(
                                             tx,
                                             &format!("workspace:{ws_id_bg}"),
-                                            "task_repo_locks_changed",
+                                            "session_repo_locks_changed",
                                             &json!({
-                                                "task_id": task_id_opt,
+                                                "session_id": session_id_opt,
                                                 "attempt_id": attempt_id_bg,
                                                 "released_repos": released_repos,
                                             }),
@@ -2056,29 +2028,23 @@ impl Orchestrator {
                 })??;
 
             if !deduplicated {
-                if !temp_dir.trim().is_empty() {
-                    let _ = remove_scratch_dir(Path::new(&temp_dir));
-                }
                 let _ = orchestrator.inbox.resolve_live_source(
-                    &ws_id_task,
+                    &ws_id_session,
                     "uncertain_attempt",
-                    &attempt_id_task,
+                    &attempt_id_session,
                 );
                 for rr_id in expired_rr_ids {
                     let _ = orchestrator.inbox.resolve_live_source(
-                        &ws_id_task,
+                        &ws_id_session,
                         "runtime_request",
                         &rr_id,
                     );
                 }
-                if let Some(tid) = task_id_post.as_deref() {
-                    let _ = orchestrator
-                        .workspace_manager
-                        .materialize_pending_task_repos(&ws_id_task, tid);
-                    orchestrator.schedule_task(&ws_id_task, tid).await;
+                if let Some(tid) = session_id_post.as_deref() {
+                    orchestrator.schedule_session(&ws_id_session, tid).await;
                 } else {
                     let _ = orchestrator
-                        .try_admit_conversation(&ws_id_task, &conv_id_post)
+                        .try_admit_conversation(&ws_id_session, &conv_id_post)
                         .await;
                 }
             }
@@ -2090,9 +2056,9 @@ impl Orchestrator {
             })
         });
 
-        handle
-            .await
-            .map_err(|err| HostError::Internal(anyhow::anyhow!("resolve uncertain task: {err}")))?
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("resolve uncertain session: {err}"))
+        })?
     }
 
     pub async fn answer_request(
@@ -2259,9 +2225,9 @@ impl Orchestrator {
         })
     }
 
-    /// Scans all conversations in `task_id` with queued work requests (oldest-first) and admits
+    /// Scans all conversations in `session_id` with queued work requests (oldest-first) and admits
     /// every eligible conversation whose required repos are unlocked.
-    pub async fn schedule_task(self: &Arc<Self>, workspace_id: &str, task_id: &str) {
+    pub async fn schedule_session(self: &Arc<Self>, workspace_id: &str, session_id: &str) {
         let Ok(ws_db) = self.workspaces.open(workspace_id) else {
             return;
         };
@@ -2271,12 +2237,12 @@ impl Orchestrator {
                     "SELECT wr.conversation_id
                      FROM work_requests wr
                      JOIN conversations c ON c.conversation_id = wr.conversation_id
-                     WHERE c.task_id = ?1 AND wr.status = 'queued'
+                     WHERE c.session_id = ?1 AND wr.status = 'queued'
                      GROUP BY wr.conversation_id
                      ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
                 )?;
                 let ids = stmt
-                    .query_map(params![task_id], |r| r.get(0))?
+                    .query_map(params![session_id], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(ids)
             })
@@ -2292,7 +2258,7 @@ impl Orchestrator {
     }
 
     /// Attempts to admit the oldest queued `work_request` for `conversation_id`.
-    /// Runs admission through provider launch in a host-owned Tokio task so cancelling/dropping
+    /// Runs admission through provider launch in a host-owned Tokio session so cancelling/dropping
     /// the caller's RPC future while checkpoint capture or DB admission is in flight can never
     /// orphan a committed `dispatching` attempt or its repository write locks.
     /// Returns `Ok(Some(attempt))` if an attempt was committed and dispatched, or `Ok(None)` if
@@ -2316,9 +2282,9 @@ impl Orchestrator {
             orchestrator.spawn_dispatched_attempt(dispatch).await;
             Ok(Some(attempt_record))
         });
-        handle
-            .await
-            .map_err(|err| HostError::Internal(anyhow::anyhow!("admission task panicked: {err}")))?
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("admission session panicked: {err}"))
+        })?
     }
 
     async fn prepare_and_commit_admission(
@@ -2348,10 +2314,9 @@ impl Orchestrator {
         })?;
         let profile = self.profiles.get(&profile_id)?;
 
-        // Peek conversation task_id to materialize any deferred pending checkouts first.
-        let task_id_opt: Option<String> = ws_db.with_conn(|conn| {
+        let session_id_opt: Option<String> = ws_db.with_conn(|conn| {
             conn.query_row(
-                "SELECT task_id FROM conversations WHERE conversation_id = ?1",
+                "SELECT session_id FROM conversations WHERE conversation_id = ?1",
                 params![conversation_id],
                 |r| r.get(0),
             )
@@ -2360,17 +2325,10 @@ impl Orchestrator {
                 HostError::NotFound(format!("conversation '{conversation_id}' was not found"))
             })
         })?;
-        if let Some(tid) = task_id_opt.as_deref() {
-            let _ = self
-                .workspace_manager
-                .materialize_pending_task_repos(workspace_id, tid);
-        }
 
-        let host_id = self.host_id.clone();
         let ws_id_owned = workspace_id.to_owned();
         let conv_id_owned = conversation_id.to_owned();
         let data_root = self.workspaces.data_root().to_path_buf();
-        let workspace_manager = Arc::clone(&self.workspace_manager);
         let checkout_locks = Arc::clone(&self.checkout_io_locks);
         let events = Arc::clone(&self.events);
         let admission_hook = self
@@ -2383,11 +2341,9 @@ impl Orchestrator {
             }
             let admit_fn = || {
                 admit_conversation_locked(
-                    &host_id,
                     &ws_id_owned,
                     &conv_id_owned,
                     &ws_db,
-                    &workspace_manager,
                     &data_root,
                     &profile,
                     &routing_rules_json,
@@ -2396,8 +2352,8 @@ impl Orchestrator {
                     &events,
                 )
             };
-            if let Some(tid) = task_id_opt.as_deref() {
-                checkout_locks.with_task_layout_lock(&ws_id_owned, tid, admit_fn)
+            if let Some(tid) = session_id_opt.as_deref() {
+                checkout_locks.with_session_layout_lock(&ws_id_owned, tid, admit_fn)
             } else {
                 admit_fn()
             }
@@ -2414,7 +2370,7 @@ impl Orchestrator {
             let (stopped_tx, _) = watch::channel(false);
             let runtime = Arc::new(ActiveAttemptRuntime {
                 workspace_id: dispatch.workspace_id.clone(),
-                task_id: dispatch.task_id.clone(),
+                session_id: dispatch.session_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
                 request_id: dispatch.request_id.clone(),
                 attempt_id: dispatch.attempt_id.clone(),
@@ -2504,7 +2460,15 @@ impl Orchestrator {
                 workspace_dir: Some(dispatch.workspace_dir.clone()),
                 workspace_routing_rules_json: dispatch.routing_rules_json.clone(),
                 repo_index_md: dispatch.repo_index_md.clone(),
-                task_repos_root: dispatch.task_repos_root.clone(),
+                workspace_repos_root: Some(dispatch.workspace_dir.join("repos")),
+                session_repos_root: dispatch.session_repos_root.clone(),
+                checked_out_repos: dispatch
+                    .locked_repos
+                    .iter()
+                    .chain(&dispatch.read_only_sibling_repos)
+                    .cloned()
+                    .collect(),
+                linked_tasks_md: dispatch.linked_tasks_md.clone(),
                 locked_repos: dispatch.locked_repos.clone(),
                 read_only_sibling_repos: dispatch.read_only_sibling_repos.clone(),
                 conversation_handoff: dispatch.conversation_handoff.clone(),
@@ -2670,7 +2634,7 @@ impl Orchestrator {
                 pull_request_id: dispatch.pull_request_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: dispatch.conversation_kind.clone(),
-                task_id: dispatch.task_id.clone(),
+                session_id: dispatch.session_id.clone(),
                 attempt_id: dispatch.attempt_id.clone(),
             }) {
                 Ok(lease) => lease,
@@ -2776,8 +2740,6 @@ impl Orchestrator {
                 provider_instance_id: dispatch.provider_instance_id.clone(),
                 account: dispatch.account.clone(),
                 cwd: dispatch.cwd.clone(),
-                temp_dir: dispatch.temp_dir.clone(),
-                sandbox: dispatch.sandbox.clone(),
                 approval_policy: dispatch.approval_policy,
                 model: non_empty(&dispatch.model).map(str::to_owned),
                 effort: non_empty(&dispatch.effort).map(str::to_owned),
@@ -2958,7 +2920,7 @@ impl Orchestrator {
                     let _ = orchestrator.mark_attempt_uncertain_db(
                         &ws_db,
                         &runtime.workspace_id,
-                        runtime.task_id.as_deref(),
+                        runtime.session_id.as_deref(),
                         &runtime.conversation_id,
                         &runtime.request_id,
                         &runtime.attempt_id,
@@ -3268,7 +3230,7 @@ impl Orchestrator {
                     let _ = self.mark_attempt_uncertain_db(
                         &ws_db,
                         &dispatch.workspace_id,
-                        dispatch.task_id.as_deref(),
+                        dispatch.session_id.as_deref(),
                         &dispatch.conversation_id,
                         &dispatch.request_id,
                         &dispatch.attempt_id,
@@ -3293,7 +3255,7 @@ impl Orchestrator {
                         let _ = self.mark_attempt_uncertain_db(
                             &ws_db,
                             &dispatch.workspace_id,
-                            dispatch.task_id.as_deref(),
+                            dispatch.session_id.as_deref(),
                             &dispatch.conversation_id,
                             &dispatch.request_id,
                             &dispatch.attempt_id,
@@ -3391,8 +3353,8 @@ impl Orchestrator {
                         }),
                     )?);
 
-                    // If this is a delegated `task_child` request, surface the pending approval /
-                    // question immediately in `task_main` (never auto-waking `task_main`).
+                    // If this is a delegated `session_child` request, surface the pending approval /
+                    // question immediately in `session_main` (never auto-waking `session_main`).
                     let parent_del: Option<(String, String, String, String)> = tx
                         .query_row(
                             "SELECT d.delegation_id, d.batch_id, d.parent_conversation_id, c.title
@@ -3480,7 +3442,7 @@ impl Orchestrator {
             };
             let _ = self.inbox.upsert_live_item(
                 &dispatch.workspace_id,
-                dispatch.task_id.as_deref().unwrap_or(""),
+                dispatch.session_id.as_deref().unwrap_or(""),
                 &dispatch.conversation_id,
                 "runtime_request",
                 &rr_id,
@@ -3520,7 +3482,7 @@ impl Orchestrator {
             let _ = self.mark_attempt_uncertain_db(
                 &ws_db,
                 &dispatch.workspace_id,
-                dispatch.task_id.as_deref(),
+                dispatch.session_id.as_deref(),
                 &dispatch.conversation_id,
                 &dispatch.request_id,
                 &dispatch.attempt_id,
@@ -3534,7 +3496,7 @@ impl Orchestrator {
 
         let ws_dir = ws_db.workspace_dir().to_path_buf();
         let ws_id = dispatch.workspace_id.clone();
-        let task_id = dispatch.task_id.clone();
+        let session_id = dispatch.session_id.clone();
         let conv_id = dispatch.conversation_id.clone();
         let req_id = dispatch.request_id.clone();
         let att_id = dispatch.attempt_id.clone();
@@ -3549,7 +3511,7 @@ impl Orchestrator {
                 &ws_db_bg,
                 &ws_dir,
                 &ws_id,
-                task_id.as_deref(),
+                session_id.as_deref(),
                 &conv_id,
                 &req_id,
                 &att_id,
@@ -3565,9 +3527,6 @@ impl Orchestrator {
         match settle_res {
             Ok(Ok(settled)) => {
                 // Clean up scratch dir strictly AFTER confirmed stop + settlement commit.
-                if let Some(temp_dir) = &dispatch.temp_dir {
-                    let _ = remove_scratch_dir(temp_dir);
-                }
                 for rr_id in settled.expired_runtime_request_ids {
                     let _ = self.inbox.resolve_live_source(
                         &dispatch.workspace_id,
@@ -3578,7 +3537,7 @@ impl Orchestrator {
                 for notice in settled.inbox_upserts {
                     let _ = self.inbox.upsert_live_item(
                         &notice.workspace_id,
-                        &notice.task_id,
+                        &notice.session_id,
                         &notice.conversation_id,
                         &notice.source_kind,
                         &notice.source_id,
@@ -3587,15 +3546,11 @@ impl Orchestrator {
                         &notice.body,
                     );
                 }
-                // Materialize any deferred AddWorkspaceRepo checkouts now that locks are released.
-                if let Some(tid) = dispatch.task_id.clone() {
-                    let _ = self
-                        .workspace_manager
-                        .materialize_pending_task_repos(&dispatch.workspace_id, &tid);
+                if let Some(tid) = dispatch.session_id.clone() {
                     let orch = Arc::clone(self);
                     let ws_id_sched = dispatch.workspace_id.clone();
                     tokio::spawn(async move {
-                        orch.schedule_task(&ws_id_sched, &tid).await;
+                        orch.schedule_session(&ws_id_sched, &tid).await;
                     });
                 } else {
                     let orch = Arc::clone(self);
@@ -3613,7 +3568,7 @@ impl Orchestrator {
                 let _ = self.mark_attempt_uncertain_db(
                     &ws_db,
                     &dispatch.workspace_id,
-                    dispatch.task_id.as_deref(),
+                    dispatch.session_id.as_deref(),
                     &dispatch.conversation_id,
                     &dispatch.request_id,
                     &dispatch.attempt_id,
@@ -3627,7 +3582,7 @@ impl Orchestrator {
                 let _ = self.mark_attempt_uncertain_db(
                     &ws_db,
                     &dispatch.workspace_id,
-                    dispatch.task_id.as_deref(),
+                    dispatch.session_id.as_deref(),
                     &dispatch.conversation_id,
                     &dispatch.request_id,
                     &dispatch.attempt_id,
@@ -3659,7 +3614,7 @@ impl Orchestrator {
                 ws_db,
                 ws_db.workspace_dir(),
                 ws_id,
-                row.task_id.as_deref(),
+                row.session_id.as_deref(),
                 &row.conversation_id,
                 &row.request_id,
                 &row.attempt_id,
@@ -3669,9 +3624,6 @@ impl Orchestrator {
                 &self.checkout_io_locks,
                 &self.events,
             )?;
-            if !row.temp_dir.trim().is_empty() {
-                let _ = remove_scratch_dir(Path::new(&row.temp_dir));
-            }
             for rr_id in settled.expired_runtime_request_ids {
                 let _ = self
                     .inbox
@@ -3680,7 +3632,7 @@ impl Orchestrator {
             for notice in settled.inbox_upserts {
                 let _ = self.inbox.upsert_live_item(
                     &notice.workspace_id,
-                    &notice.task_id,
+                    &notice.session_id,
                     &notice.conversation_id,
                     &notice.source_kind,
                     &notice.source_id,
@@ -3698,7 +3650,7 @@ impl Orchestrator {
             self.mark_attempt_uncertain_db(
                 ws_db,
                 ws_id,
-                row.task_id.as_deref(),
+                row.session_id.as_deref(),
                 &row.conversation_id,
                 &row.request_id,
                 &row.attempt_id,
@@ -3717,7 +3669,7 @@ impl Orchestrator {
                 self.mark_attempt_uncertain_db(
                     ws_db,
                     ws_id,
-                    row.task_id.as_deref(),
+                    row.session_id.as_deref(),
                     &row.conversation_id,
                     &row.request_id,
                     &row.attempt_id,
@@ -3746,7 +3698,7 @@ impl Orchestrator {
                 ws_db,
                 ws_db.workspace_dir(),
                 ws_id,
-                row.task_id.as_deref(),
+                row.session_id.as_deref(),
                 &row.conversation_id,
                 &row.request_id,
                 &row.attempt_id,
@@ -3757,9 +3709,6 @@ impl Orchestrator {
                 &self.events,
             ) {
                 Ok(settled) => {
-                    if !row.temp_dir.trim().is_empty() {
-                        let _ = remove_scratch_dir(Path::new(&row.temp_dir));
-                    }
                     for rr_id in settled.expired_runtime_request_ids {
                         let _ = self
                             .inbox
@@ -3768,7 +3717,7 @@ impl Orchestrator {
                     for notice in settled.inbox_upserts {
                         let _ = self.inbox.upsert_live_item(
                             &notice.workspace_id,
-                            &notice.task_id,
+                            &notice.session_id,
                             &notice.conversation_id,
                             &notice.source_kind,
                             &notice.source_id,
@@ -3787,7 +3736,7 @@ impl Orchestrator {
                     self.mark_attempt_uncertain_db(
                         ws_db,
                         ws_id,
-                        row.task_id.as_deref(),
+                        row.session_id.as_deref(),
                         &row.conversation_id,
                         &row.request_id,
                         &row.attempt_id,
@@ -3811,7 +3760,7 @@ impl Orchestrator {
         self.mark_attempt_uncertain_db(
             ws_db,
             ws_id,
-            row.task_id.as_deref(),
+            row.session_id.as_deref(),
             &row.conversation_id,
             &row.request_id,
             &row.attempt_id,
@@ -3828,7 +3777,7 @@ impl Orchestrator {
         &self,
         ws_db: &WorkspaceDb,
         ws_id: &str,
-        task_id: Option<&str>,
+        session_id: Option<&str>,
         conversation_id: &str,
         request_id: &str,
         attempt_id: &str,
@@ -3874,8 +3823,8 @@ impl Orchestrator {
                     }),
                 )?);
 
-                // If this uncertain attempt belongs to a delegated `task_child`, surface it
-                // immediately in `task_main` (retaining `delegations.status = 'active'` so the
+                // If this uncertain attempt belongs to a delegated `session_child`, surface it
+                // immediately in `session_main` (retaining `delegations.status = 'active'` so the
                 // batch never auto-wakes while uncertain).
                 let parent_del: Option<(String, String, String, String)> = tx
                     .query_row(
@@ -3941,7 +3890,7 @@ impl Orchestrator {
         }
         let _ = self.inbox.upsert_live_item(
             ws_id,
-            task_id.unwrap_or(""),
+            session_id.unwrap_or(""),
             conversation_id,
             "uncertain_attempt",
             attempt_id,
@@ -3953,13 +3902,13 @@ impl Orchestrator {
     }
 
     // -----------------------------------------------------------------------
-    // Embedded MCP tools for task_main / task_child coordination & repo locks
+    // Embedded MCP tools for session_main / session_child coordination & repo locks
     // -----------------------------------------------------------------------
 
-    /// Creates a `task_child` conversation, enqueues its initial `parent_delegation` work request,
+    /// Creates a `session_child` conversation, enqueues its initial `parent_delegation` work request,
     /// and persists a `delegations` row atomically in ONE SQLite transaction.
     ///
-    /// Delegated children stay `queued` until `ctx.attempt_id` (`task_main`) confirms stop and
+    /// Delegated children stay `queued` until `ctx.attempt_id` (`session_main`) confirms stop and
     /// releases its locks — never handing off locks mid-turn.
     pub fn mcp_delegate_child(
         &self,
@@ -3967,17 +3916,19 @@ impl Orchestrator {
         input: DelegateChildInput,
         command_id: &str,
     ) -> Result<Value, HostError> {
-        if ctx.conversation_kind != "task_main" {
+        if ctx.conversation_kind != "session_main" {
             return Err(HostError::FailedPrecondition(
-                "delegate_child is only available inside task_main conversations".to_owned(),
+                "delegate_child is only available inside session_main conversations".to_owned(),
             ));
         }
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
-                HostError::FailedPrecondition("delegate_child requires a task context".to_owned())
+                HostError::FailedPrecondition(
+                    "delegate_child requires a session context".to_owned(),
+                )
             })?
             .to_owned();
         let prompt = require_text(&input.prompt, "prompt is required")?.to_owned();
@@ -4032,7 +3983,7 @@ impl Orchestrator {
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ctx.workspace_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "parent_conversation_id": ctx.conversation_id,
             "parent_attempt_id": ctx.attempt_id,
             "prompt": prompt,
@@ -4105,6 +4056,15 @@ impl Orchestrator {
             None => inherit_child_policy_options(&parent_options_json),
         };
 
+        if !input.target_repos.is_empty() {
+            ws_db.with_conn(|conn| validate_delegating_attempt(conn, ctx))?;
+            self.workspace_manager.materialize_delegation_targets(
+                &ctx.workspace_id,
+                &session_id,
+                &input.target_repos,
+            )?;
+        }
+
         let (response, _) = ws_db.with_tx_post_commit(
             |tx| {
                 if let Some(receipt_json) =
@@ -4115,8 +4075,8 @@ impl Orchestrator {
 
                 let phase: Option<String> = tx
                     .query_row(
-                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                        params![task_id],
+                        "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                        params![session_id],
                         |r| r.get(0),
                     )
                     .optional()?;
@@ -4124,62 +4084,27 @@ impl Orchestrator {
                     Some("active") => {}
                     Some(other) => {
                         return Err(HostError::FailedPrecondition(format!(
-                            "cannot delegate child while task '{task_id}' cleanup_phase is '{other}'"
+                            "cannot delegate child while session '{session_id}' cleanup_phase is '{other}'"
                         )));
                     }
                     None => {
                         return Err(HostError::NotFound(format!(
-                            "task '{task_id}' was not found"
+                            "session '{session_id}' was not found"
                         )));
                     }
                 }
 
-                let parent_attempt_row: Option<(String, String)> = tx
-                    .query_row(
-                        "SELECT a.status, wr.conversation_id
-                         FROM attempts a
-                         JOIN work_requests wr ON wr.request_id = a.request_id
-                         WHERE a.attempt_id = ?1",
-                        params![ctx.attempt_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                let Some((parent_att_status, parent_att_conv)) = parent_attempt_row else {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "parent attempt '{}' was not found",
-                        ctx.attempt_id
-                    )));
-                };
-                if parent_att_conv != ctx.conversation_id {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "parent attempt '{}' does not belong to conversation '{}'",
-                        ctx.attempt_id, ctx.conversation_id
-                    )));
-                }
-                if !matches!(
-                    parent_att_status.as_str(),
-                    "dispatching" | "running" | "waiting_for_input"
-                ) {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "parent attempt '{}' in status '{}' cannot delegate new children",
-                        ctx.attempt_id, parent_att_status
-                    )));
-                }
+                validate_delegating_attempt(tx, ctx)?;
 
-                let task_repos = load_task_repos_conn(tx, &task_id)?;
-                if task_repos.is_empty() {
-                    return Err(HostError::FailedPrecondition(format!(
-                        "task '{task_id}' has no repositories"
-                    )));
-                }
+                let session_repos = load_session_repos_conn(tx, &session_id)?;
                 let normalized_target_repos =
-                    resolve_target_repos(&task_repos, &input.target_repos)?;
+                    resolve_target_repos(&session_repos, &input.target_repos)?;
                 for target_name in &normalized_target_repos {
-                    if let Some(repo) = task_repos.iter().find(|r| &r.repo_name == target_name)
+                    if let Some(repo) = session_repos.iter().find(|r| &r.repo_name == target_name)
                         && repo.checkout_phase == "failed"
                     {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task repository '{}' checkout failed; retry checkouts before delegating",
+                            "session repository '{}' checkout failed; retry checkouts before delegating",
                             repo.repo_name
                         )));
                     }
@@ -4187,7 +4112,7 @@ impl Orchestrator {
 
                 let first_repo = normalized_target_repos.first().map(String::as_str);
                 let routing_ov = routing_defaults
-                    .resolve_for(Some(ConversationKindContext::TaskChild), first_repo);
+                    .resolve_for(Some(ConversationKindContext::SessionChild), first_repo);
                 let resolved = resolve_delegated_target(
                     &profile,
                     &raw_pi,
@@ -4223,13 +4148,13 @@ impl Orchestrator {
 
                 tx.execute(
                     "INSERT INTO conversations (
-                         conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
+                         conversation_id, kind, session_id, parent_conversation_id, pull_request_id,
                          title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
                          revision, created_at_ms, updated_at_ms
-                     ) VALUES (?1, 'task_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
+                     ) VALUES (?1, 'session_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
                     params![
                         child_conv_id,
-                        task_id,
+                        session_id,
                         ctx.conversation_id,
                         child_title,
                         resolved_instance.provider_instance_id,
@@ -4282,7 +4207,7 @@ impl Orchestrator {
 
                 tx.execute(
                     "INSERT INTO delegations (
-                         delegation_id, command_id, task_id, parent_conversation_id,
+                         delegation_id, command_id, session_id, parent_conversation_id,
                          parent_attempt_id, child_conversation_id, child_request_id,
                          batch_id, wake_parent, status, result_summary,
                          created_at_ms, settled_at_ms
@@ -4290,7 +4215,7 @@ impl Orchestrator {
                     params![
                         delegation_id,
                         command_id,
-                        task_id,
+                        session_id,
                         ctx.conversation_id,
                         ctx.attempt_id,
                         child_conv_id,
@@ -4340,8 +4265,8 @@ impl Orchestrator {
                     &json!({
                         "workspace_id": ctx.workspace_id,
                         "conversation_id": child_conv_id,
-                        "kind": "task_child",
-                        "task_id": task_id,
+                        "kind": "session_child",
+                        "session_id": session_id,
                         "parent_conversation_id": ctx.conversation_id,
                     }),
                 )?);
@@ -4377,7 +4302,7 @@ impl Orchestrator {
                     &json!({
                         "delegation_id": delegation_id,
                         "batch_id": batch_id,
-                        "task_id": task_id,
+                        "session_id": session_id,
                         "child_conversation_id": child_conv_id,
                         "child_request_id": child_request_id,
                         "target_repos": normalized_target_repos,
@@ -4391,7 +4316,7 @@ impl Orchestrator {
                     &json!({
                         "delegation_id": delegation_id,
                         "batch_id": batch_id,
-                        "task_id": task_id,
+                        "session_id": session_id,
                         "child_conversation_id": child_conv_id,
                         "child_request_id": child_request_id,
                         "target_repos": normalized_target_repos,
@@ -4402,7 +4327,7 @@ impl Orchestrator {
                 let resp = json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": task_id,
+                    "session_id": session_id,
                     "parent_conversation_id": ctx.conversation_id,
                     "parent_attempt_id": ctx.attempt_id,
                     "child_conversation_id": child_conv_id,
@@ -4443,13 +4368,13 @@ impl Orchestrator {
         include_settled: bool,
         batch_id_filter: Option<&str>,
     ) -> Result<Value, HostError> {
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
                 HostError::FailedPrecondition(
-                    "list_child_threads requires a task context".to_owned(),
+                    "list_child_threads requires a session context".to_owned(),
                 )
             })?;
         let batch_filter = batch_id_filter.map(str::trim).filter(|s| !s.is_empty());
@@ -4489,11 +4414,11 @@ impl Orchestrator {
                        WHERE d2.child_conversation_id = c.conversation_id
                        ORDER BY d2.created_at_ms DESC, d2.rowid DESC LIMIT 1
                    )
-                 WHERE c.task_id = ?1 AND c.kind = 'task_child'
+                 WHERE c.session_id = ?1 AND c.kind = 'session_child'
                  ORDER BY c.created_at_ms ASC, c.rowid ASC",
             )?;
 
-            let mut rows = stmt.query(params![task_id])?;
+            let mut rows = stmt.query(params![session_id])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
                 let conv_id: String = row.get(0)?;
@@ -4534,15 +4459,15 @@ impl Orchestrator {
 
                 let mut lock_stmt = conn.prepare(
                     "SELECT wr.repo_name
-                     FROM task_repos tr
+                     FROM session_repos tr
                      JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                      JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
                      JOIN work_requests req ON req.request_id = a.request_id
-                     WHERE tr.task_id = ?1 AND req.conversation_id = ?2
+                     WHERE tr.session_id = ?1 AND req.conversation_id = ?2
                      ORDER BY wr.repo_name ASC",
                 )?;
                 let locked_repos: Vec<String> = lock_stmt
-                    .query_map(params![task_id, conv_id], |r| r.get(0))?
+                    .query_map(params![session_id, conv_id], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(lock_stmt);
 
@@ -4578,7 +4503,7 @@ impl Orchestrator {
         })?;
 
         Ok(json!({
-            "task_id": task_id,
+            "session_id": session_id,
             "children": children,
         }))
     }
@@ -4589,13 +4514,13 @@ impl Orchestrator {
         child_conversation_id: Option<&str>,
         delegation_id: Option<&str>,
     ) -> Result<Value, HostError> {
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
                 HostError::FailedPrecondition(
-                    "read_child_result requires a task context".to_owned(),
+                    "read_child_result requires a session context".to_owned(),
                 )
             })?;
         let conv_selector = child_conversation_id
@@ -4627,19 +4552,19 @@ impl Orchestrator {
             let resolved_conv_id = if let Some(del_id) = del_selector {
                 let row: Option<(String, String)> = conn
                     .query_row(
-                        "SELECT child_conversation_id, task_id FROM delegations WHERE delegation_id = ?1",
+                        "SELECT child_conversation_id, session_id FROM delegations WHERE delegation_id = ?1",
                         params![del_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
-                let Some((cid, del_task_id)) = row else {
+                let Some((cid, del_session_id)) = row else {
                     return Err(HostError::NotFound(format!(
                         "delegation '{del_id}' was not found"
                     )));
                 };
-                if del_task_id != task_id {
+                if del_session_id != session_id {
                     return Err(HostError::InvalidArgument(format!(
-                        "delegation '{del_id}' does not belong to task '{task_id}'"
+                        "delegation '{del_id}' does not belong to session '{session_id}'"
                     )));
                 }
                 if let Some(explicit_cid) = conv_selector
@@ -4656,20 +4581,20 @@ impl Orchestrator {
 
             let conv_row: Option<(String, Option<String>, String, String)> = conn
                 .query_row(
-                    "SELECT kind, task_id, title, provider_instance_id
+                    "SELECT kind, session_id, title, provider_instance_id
                      FROM conversations WHERE conversation_id = ?1",
                     params![resolved_conv_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((kind, conv_task_id, title, provider_instance_id)) = conv_row else {
+            let Some((kind, conv_session_id, title, provider_instance_id)) = conv_row else {
                 return Err(HostError::NotFound(format!(
                     "child conversation '{resolved_conv_id}' was not found"
                 )));
             };
-            if kind != "task_child" || conv_task_id.as_deref() != Some(task_id) {
+            if kind != "session_child" || conv_session_id.as_deref() != Some(session_id) {
                 return Err(HostError::InvalidArgument(format!(
-                    "conversation '{resolved_conv_id}' is not a child thread of task '{task_id}'"
+                    "conversation '{resolved_conv_id}' is not a child thread of session '{session_id}'"
                 )));
             }
 
@@ -5012,7 +4937,7 @@ impl Orchestrator {
                 let repo_path = ws_dir.join(&canonical_rel_path);
                 self.checkout_io_locks.with_repo_io_locks(
                     &ctx.workspace_id,
-                    task_id,
+                    session_id,
                     std::slice::from_ref(&repo_id),
                     || {
                         compute_repo_diff_commits(
@@ -5042,7 +4967,7 @@ impl Orchestrator {
         }
 
         Ok(json!({
-            "task_id": task_id,
+            "session_id": session_id,
             "child_conversation_id": resolved_conv_id,
             "title": title,
             "provider_instance_id": provider_instance_id,
@@ -5059,7 +4984,7 @@ impl Orchestrator {
         }))
     }
 
-    /// Records a progress update for a running `task_child` attempt.
+    /// Records a progress update for a running `session_child` attempt.
     /// Invariant: progress reports NEVER end an attempt or settle a delegation.
     pub fn mcp_report_progress(
         &self,
@@ -5069,9 +4994,9 @@ impl Orchestrator {
         percent: Option<i64>,
         command_id: &str,
     ) -> Result<Value, HostError> {
-        if ctx.conversation_kind != "task_child" {
+        if ctx.conversation_kind != "session_child" {
             return Err(HostError::FailedPrecondition(
-                "report_progress is only available inside task_child conversations".to_owned(),
+                "report_progress is only available inside session_child conversations".to_owned(),
             ));
         }
         let summary = require_text(summary, "summary is required")?.to_owned();
@@ -5256,8 +5181,8 @@ impl Orchestrator {
         Ok(resp)
     }
 
-    /// Records an explicit blocker for a `task_child` attempt, surfacing it immediately in
-    /// `task_main` (when linked to a delegation) and the developer's Inbox while suppressing
+    /// Records an explicit blocker for a `session_child` attempt, surfacing it immediately in
+    /// `session_main` (when linked to a delegation) and the developer's Inbox while suppressing
     /// automatic `wake_parent`. Direct user follow-ups stay isolated from delegation settlement.
     pub fn mcp_report_blocker(
         &self,
@@ -5266,17 +5191,19 @@ impl Orchestrator {
         suggested_options: &[String],
         command_id: &str,
     ) -> Result<Value, HostError> {
-        if ctx.conversation_kind != "task_child" {
+        if ctx.conversation_kind != "session_child" {
             return Err(HostError::FailedPrecondition(
-                "report_blocker is only available inside task_child conversations".to_owned(),
+                "report_blocker is only available inside session_child conversations".to_owned(),
             ));
         }
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
-                HostError::FailedPrecondition("report_blocker requires a task context".to_owned())
+                HostError::FailedPrecondition(
+                    "report_blocker requires a session context".to_owned(),
+                )
             })?
             .to_owned();
         let reason = require_text(reason, "reason is required")?.to_owned();
@@ -5289,7 +5216,7 @@ impl Orchestrator {
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ctx.workspace_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "conversation_id": ctx.conversation_id,
             "attempt_id": ctx.attempt_id,
             "reason": reason,
@@ -5394,7 +5321,7 @@ impl Orchestrator {
                 )?);
 
                 // Match strictly on `child_request_id = req_id` so direct user follow-ups inside a
-                // `task_child` never re-settle or overwrite an earlier delegation.
+                // `session_child` never re-settle or overwrite an earlier delegation.
                 let del_row: Option<(String, String, String)> = tx
                     .query_row(
                         "SELECT delegation_id, batch_id, parent_conversation_id
@@ -5444,7 +5371,7 @@ impl Orchestrator {
                             &json!({
                                 "delegation_id": del_id,
                                 "batch_id": batch_id,
-                                "task_id": task_id,
+                                "session_id": session_id,
                                 "child_conversation_id": ctx.conversation_id,
                                 "reason": reason,
                             }),
@@ -5456,14 +5383,14 @@ impl Orchestrator {
                             &json!({
                                 "delegation_id": del_id,
                                 "batch_id": batch_id,
-                                "task_id": task_id,
+                                "session_id": session_id,
                                 "child_conversation_id": ctx.conversation_id,
                                 "reason": reason,
                             }),
                         )?);
                         let notice = PendingInboxUpsert {
                             workspace_id: ctx.workspace_id.clone(),
-                            task_id: task_id.clone(),
+                            session_id: session_id.clone(),
                             conversation_id: ctx.conversation_id.clone(),
                             source_kind: "delegation_blocker",
                             source_id: del_id.clone(),
@@ -5485,7 +5412,7 @@ impl Orchestrator {
                         )?);
                         let notice = PendingInboxUpsert {
                             workspace_id: ctx.workspace_id.clone(),
-                            task_id: task_id.clone(),
+                            session_id: session_id.clone(),
                             conversation_id: ctx.conversation_id.clone(),
                             source_kind: "child_blocker",
                             source_id: ctx.attempt_id.clone(),
@@ -5528,7 +5455,7 @@ impl Orchestrator {
         if let Some(notice) = inbox_notice {
             let _ = self.inbox.upsert_live_item(
                 &notice.workspace_id,
-                &notice.task_id,
+                &notice.session_id,
                 &notice.conversation_id,
                 notice.source_kind,
                 &notice.source_id,
@@ -5548,34 +5475,35 @@ impl Orchestrator {
     ///   thread (eliminating AB-BA deadlocks).
     /// - If unlocked: captures the baseline `before` checkpoint on disk and atomically claims the
     ///   write lock + `attempt_checkpoints` row + `attempts.locked_repos_json` in ONE SQLite tx.
-    ///   (On Codex, where Seatbelt writable roots are immutable after turn start, rejects new
-    ///   mid-turn acquisition with `FailedPrecondition`.)
     pub fn mcp_acquire_repo_write_lock(
         &self,
         ctx: &McpAttemptContext,
         repo_selector: &str,
         command_id: &str,
     ) -> Result<Value, HostError> {
-        if !matches!(ctx.conversation_kind.as_str(), "task_main" | "task_child") {
+        if !matches!(
+            ctx.conversation_kind.as_str(),
+            "session_main" | "session_child"
+        ) {
             return Err(HostError::FailedPrecondition(
-                "acquire_repo_write_lock is only available inside task_main or task_child conversations"
+                "acquire_repo_write_lock is only available inside session_main or session_child conversations"
                     .to_owned(),
             ));
         }
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
                 HostError::FailedPrecondition(
-                    "acquire_repo_write_lock requires a task context".to_owned(),
+                    "acquire_repo_write_lock requires a session context".to_owned(),
                 )
             })?
             .to_owned();
         let selector = require_text(repo_selector, "repo is required")?.to_owned();
         let payload_hash = hash_payload(&json!({
             "workspace_id": ctx.workspace_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "conversation_id": ctx.conversation_id,
             "attempt_id": ctx.attempt_id,
             "repo": selector,
@@ -5594,51 +5522,14 @@ impl Orchestrator {
                 return parse_deduplicated_json(&receipt_json);
             }
 
-            // Resolve profile driver & target task repo before entering `checkout_io_locks`
-            // (preserving global lock order: host.db -> checkout_io_locks -> workspace.db).
-            let (profile_id, provider_instance_id, target_repo) = ws_db.with_conn(|conn| {
-                let profile_id: String = conn
-                    .query_row("SELECT profile_id FROM workspace_meta LIMIT 1", [], |r| {
-                        r.get(0)
-                    })
-                    .optional()?
-                    .ok_or_else(|| {
-                        HostError::NotFound(format!(
-                            "workspace '{}' metadata missing",
-                            ctx.workspace_id
-                        ))
-                    })?;
-                let pi_id: String = conn
-                    .query_row(
-                        "SELECT wr.provider_instance_id
-                         FROM attempts a
-                         JOIN work_requests wr ON wr.request_id = a.request_id
-                         WHERE a.attempt_id = ?1",
-                        params![ctx.attempt_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        HostError::NotFound(format!("attempt '{}' was not found", ctx.attempt_id))
-                    })?;
-                let task_repos = load_task_repos_conn(conn, &task_id)?;
-                let matched = task_repos
+            let target_repo = ws_db.with_conn(|conn| {
+                load_session_repos_conn(conn, &session_id)?
                     .into_iter()
                     .find(|r| r.repo_name == selector || r.workspace_repo_id == selector)
-                    .ok_or_else(|| {
-                        HostError::InvalidArgument(format!(
-                            "repository '{selector}' is not part of task '{task_id}'"
-                        ))
-                    })?;
-                Ok((profile_id, pi_id, matched))
+                    .ok_or_else(|| HostError::NotFound(format!(
+                        "repository '{selector}' is not part of session '{session_id}'"
+                    )))
             })?;
-            let profile = self.profiles.get(&profile_id)?;
-            let driver = profile
-                .provider_instances
-                .iter()
-                .find(|pi| pi.provider_instance_id == provider_instance_id)
-                .and_then(|pi| provider_kind_to_driver(pi.provider).ok());
-
             let ws_dir = ws_db.workspace_dir().to_path_buf();
             let repo_id = target_repo.workspace_repo_id.clone();
             let repo_name = target_repo.repo_name.clone();
@@ -5662,14 +5553,14 @@ impl Orchestrator {
             let inspect_lock_state = |conn: &Connection| -> Result<LockInspection, HostError> {
                 let phase: Option<String> = conn
                     .query_row(
-                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                        params![task_id],
+                        "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                        params![session_id],
                         |r| r.get(0),
                     )
                     .optional()?;
                 if phase.as_deref() != Some("active") {
                     return Err(HostError::FailedPrecondition(format!(
-                        "cannot acquire repo write lock while task '{task_id}' cleanup_phase is '{}'",
+                        "cannot acquire repo write lock while session '{session_id}' cleanup_phase is '{}'",
                         phase.as_deref().unwrap_or("missing")
                     )));
                 }
@@ -5700,15 +5591,15 @@ impl Orchestrator {
                 let repo_state: Option<(String, Option<String>)> = conn
                     .query_row(
                         "SELECT checkout_phase, write_lock_attempt_id
-                         FROM task_repos
-                         WHERE task_id = ?1 AND workspace_repo_id = ?2",
-                        params![task_id, repo_id],
+                         FROM session_repos
+                         WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                        params![session_id, repo_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
                 let Some((checkout_phase, lock_holder)) = repo_state else {
                     return Err(HostError::NotFound(format!(
-                        "repository '{repo_name}' is not in task '{task_id}'"
+                        "repository '{repo_name}' is not in session '{session_id}'"
                     )));
                 };
                 if checkout_phase != "ready" {
@@ -5765,7 +5656,7 @@ impl Orchestrator {
             // return `locked_by` (or `busy` if no DB lock holder is recorded yet) without waiting.
             if let Some(result) = self.checkout_io_locks.try_with_repo_io_lock(
                 &ctx.workspace_id,
-                &task_id,
+                &session_id,
                 &repo_id,
                 || {
                     if let Some(receipt_json) = ws_db.with_conn(|conn| {
@@ -5840,24 +5731,6 @@ impl Orchestrator {
                         LockInspection::Free => {}
                     }
 
-                    if matches!(
-                        driver,
-                        Some(
-                            ProviderDriver::Codex
-                                | ProviderDriver::Claude
-                                | ProviderDriver::Antigravity
-                        )
-                    ) {
-                        let name = match driver {
-                            Some(ProviderDriver::Codex) => "Codex",
-                            Some(ProviderDriver::Claude) => "Claude",
-                            _ => "Antigravity",
-                        };
-                        return Err(HostError::FailedPrecondition(format!(
-                            "{name} enforces immutable per-turn sandbox writable roots; delegate a child thread with target_repos=[\"{repo_name}\"] or start a new turn targeting '{repo_name}'"
-                        )));
-                    }
-
                     // Repo is unlocked: capture baseline `before` checkpoint on disk while holding
                     // `checkout_io_lock`, then commit lock + checkpoint atomically.
                     let repo_path = ws_dir.join(&repo_rel_path);
@@ -5881,14 +5754,14 @@ impl Orchestrator {
 
                             let phase: Option<String> = tx
                                 .query_row(
-                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                    params![task_id],
+                                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                    params![session_id],
                                     |r| r.get(0),
                                 )
                                 .optional()?;
                             if phase.as_deref() != Some("active") {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "cannot acquire repo write lock while task '{task_id}' cleanup_phase is '{}'",
+                                    "cannot acquire repo write lock while session '{session_id}' cleanup_phase is '{}'",
                                     phase.as_deref().unwrap_or("missing")
                                 )));
                             }
@@ -5918,15 +5791,15 @@ impl Orchestrator {
 
                             let holder: Option<Option<String>> = tx
                                 .query_row(
-                                    "SELECT write_lock_attempt_id FROM task_repos
-                                     WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
-                                    params![task_id, repo_id],
+                                    "SELECT write_lock_attempt_id FROM session_repos
+                                     WHERE session_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                                    params![session_id, repo_id],
                                     |r| r.get(0),
                                 )
                                 .optional()?;
                             let Some(holder_opt) = holder else {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "repository '{repo_name}' is not ready in task '{task_id}'"
+                                    "repository '{repo_name}' is not ready in session '{session_id}'"
                                 )));
                             };
                             if let Some(other_holder) = holder_opt {
@@ -5966,10 +5839,10 @@ impl Orchestrator {
 
                             let now = now_ms();
                             tx.execute(
-                                "UPDATE task_repos
+                                "UPDATE session_repos
                                  SET write_lock_attempt_id = ?1, updated_at_ms = ?2
-                                 WHERE task_id = ?3 AND workspace_repo_id = ?4",
-                                params![ctx.attempt_id, now, task_id, repo_id],
+                                 WHERE session_id = ?3 AND workspace_repo_id = ?4",
+                                params![ctx.attempt_id, now, session_id, repo_id],
                             )?;
                             tx.execute(
                                 "INSERT INTO attempt_checkpoints (
@@ -6002,9 +5875,9 @@ impl Orchestrator {
                             evts.push(append_stream_event(
                                 tx,
                                 &format!("workspace:{}", ctx.workspace_id),
-                                "task_repo_locks_changed",
+                                "session_repo_locks_changed",
                                 &json!({
-                                    "task_id": task_id,
+                                    "session_id": session_id,
                                     "attempt_id": ctx.attempt_id,
                                     "locked_repos": [&repo_name],
                                 }),
@@ -6120,9 +5993,9 @@ impl Orchestrator {
         })
     }
 
-    /// Atomically creates a developer-initiated `task_child` conversation, enqueues its initial
+    /// Atomically creates a developer-initiated `session_child` conversation, enqueues its initial
     /// `work_request`, persists a `delegations` row with `wake_parent = false` and
-    /// `parent_attempt_id = NULL`, posts the `delegation_created` card to `task_main`, and admits
+    /// `parent_attempt_id = NULL`, posts the `delegation_created` card to `session_main`, and admits
     /// the child request immediately (or leaves it queued if target repo write locks are busy).
     pub async fn delegate_child(
         self: &Arc<Self>,
@@ -6130,7 +6003,7 @@ impl Orchestrator {
     ) -> Result<DelegateChildResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
-        let task_id = require_text(&req.task_id, "task_id is required")?.to_owned();
+        let session_id = require_text(&req.session_id, "session_id is required")?.to_owned();
         let prompt = require_text(&req.prompt, "prompt is required")?.to_owned();
         let raw_title = non_empty(&req.title).map(str::to_owned);
         let raw_pi = req.provider_instance_id.trim().to_owned();
@@ -6149,7 +6022,7 @@ impl Orchestrator {
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ws_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "title": raw_title,
             "prompt": prompt,
             "provider_instance_id": raw_pi,
@@ -6178,6 +6051,18 @@ impl Orchestrator {
             })?;
             let routing_defaults = RoutingDefaults::parse(&routing_rules_json).unwrap_or_default();
 
+            if !target_repos.is_empty()
+                && ws_db
+                    .with_conn(|conn| {
+                        lookup_receipt(conn, &command_id, "delegate_child", &payload_hash)
+                    })?
+                    .is_none()
+            {
+                orchestrator
+                    .workspace_manager
+                    .materialize_delegation_targets(&ws_id, &session_id, &target_repos)?;
+            }
+
             let ((child_conv_id, child_request_id, delegation_id, deduplicated), _) = ws_db
                 .with_tx_post_commit(
                     |tx| {
@@ -6202,8 +6087,8 @@ impl Orchestrator {
 
                         let phase: Option<String> = tx
                             .query_row(
-                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                params![task_id],
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                params![session_id],
                                 |r| r.get(0),
                             )
                             .optional()?;
@@ -6211,12 +6096,12 @@ impl Orchestrator {
                             Some("active") => {}
                             Some(other) => {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "cannot delegate child while task '{task_id}' cleanup_phase is '{other}'"
+                                    "cannot delegate child while session '{session_id}' cleanup_phase is '{other}'"
                                 )));
                             }
                             None => {
                                 return Err(HostError::NotFound(format!(
-                                    "task '{task_id}' was not found"
+                                    "session '{session_id}' was not found"
                                 )));
                             }
                         }
@@ -6224,33 +6109,28 @@ impl Orchestrator {
                         let parent_conv_id: String = tx
                             .query_row(
                                 "SELECT conversation_id FROM conversations
-                                 WHERE task_id = ?1 AND kind = 'task_main'
+                                 WHERE session_id = ?1 AND kind = 'session_main'
                                  LIMIT 1",
-                                params![task_id],
+                                params![session_id],
                                 |r| r.get(0),
                             )
                             .optional()?
                             .ok_or_else(|| {
                                 HostError::FailedPrecondition(format!(
-                                    "task '{task_id}' has no main conversation"
+                                    "session '{session_id}' has no main conversation"
                                 ))
                             })?;
 
-                        let task_repos = load_task_repos_conn(tx, &task_id)?;
-                        if task_repos.is_empty() {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "task '{task_id}' has no repositories"
-                            )));
-                        }
+                        let session_repos = load_session_repos_conn(tx, &session_id)?;
                         let normalized_target_repos =
-                            resolve_target_repos(&task_repos, &target_repos)?;
+                            resolve_target_repos(&session_repos, &target_repos)?;
                         for target_name in &normalized_target_repos {
                             if let Some(repo) =
-                                task_repos.iter().find(|r| &r.repo_name == target_name)
+                                session_repos.iter().find(|r| &r.repo_name == target_name)
                                 && repo.checkout_phase == "failed"
                             {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task repository '{}' checkout failed; retry checkouts before delegating",
+                                    "session repository '{}' checkout failed; retry checkouts before delegating",
                                     repo.repo_name
                                 )));
                             }
@@ -6258,7 +6138,7 @@ impl Orchestrator {
 
                         let first_repo = normalized_target_repos.first().map(String::as_str);
                         let routing_ov = routing_defaults
-                            .resolve_for(Some(ConversationKindContext::TaskChild), first_repo);
+                            .resolve_for(Some(ConversationKindContext::SessionChild), first_repo);
                         let resolved_instance =
                             resolve_child_provider_instance(&profile, &raw_pi, "", &routing_ov)?;
                         let driver = provider_kind_to_driver(resolved_instance.provider)?;
@@ -6307,13 +6187,13 @@ impl Orchestrator {
 
                         tx.execute(
                             "INSERT INTO conversations (
-                                 conversation_id, kind, task_id, parent_conversation_id, pull_request_id,
+                                 conversation_id, kind, session_id, parent_conversation_id, pull_request_id,
                                  title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
                                  revision, created_at_ms, updated_at_ms
-                             ) VALUES (?1, 'task_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
+                             ) VALUES (?1, 'session_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
                             params![
                                 child_conv_id,
-                                task_id,
+                                session_id,
                                 parent_conv_id,
                                 child_title,
                                 resolved_instance.provider_instance_id,
@@ -6365,7 +6245,7 @@ impl Orchestrator {
 
                         tx.execute(
                             "INSERT INTO delegations (
-                                 delegation_id, command_id, task_id, parent_conversation_id,
+                                 delegation_id, command_id, session_id, parent_conversation_id,
                                  parent_attempt_id, child_conversation_id, child_request_id,
                                  batch_id, wake_parent, status, result_summary,
                                  created_at_ms, settled_at_ms
@@ -6373,7 +6253,7 @@ impl Orchestrator {
                             params![
                                 delegation_id,
                                 command_id,
-                                task_id,
+                                session_id,
                                 parent_conv_id,
                                 child_conv_id,
                                 child_request_id,
@@ -6420,8 +6300,8 @@ impl Orchestrator {
                             &json!({
                                 "workspace_id": ws_id,
                                 "conversation_id": child_conv_id,
-                                "kind": "task_child",
-                                "task_id": task_id,
+                                "kind": "session_child",
+                                "session_id": session_id,
                                 "parent_conversation_id": parent_conv_id,
                             }),
                         )?);
@@ -6457,7 +6337,7 @@ impl Orchestrator {
                             &json!({
                                 "delegation_id": delegation_id,
                                 "batch_id": batch_id,
-                                "task_id": task_id,
+                                "session_id": session_id,
                                 "child_conversation_id": child_conv_id,
                                 "child_request_id": child_request_id,
                                 "target_repos": normalized_target_repos,
@@ -6471,7 +6351,7 @@ impl Orchestrator {
                             &json!({
                                 "delegation_id": delegation_id,
                                 "batch_id": batch_id,
-                                "task_id": task_id,
+                                "session_id": session_id,
                                 "child_conversation_id": child_conv_id,
                                 "child_request_id": child_request_id,
                                 "target_repos": normalized_target_repos,
@@ -6535,15 +6415,15 @@ impl Orchestrator {
         });
 
         handle.await.map_err(|err| {
-            HostError::Internal(anyhow::anyhow!("delegate_child task panicked: {err}"))
+            HostError::Internal(anyhow::anyhow!("delegate_child session panicked: {err}"))
         })?
     }
 
-    /// Creates a fresh `task_review` conversation pinned to every repository in `task_id`,
+    /// Creates a fresh `session_review` conversation pinned to every repository in `session_id`,
     /// enqueues its initial prompt, and admits it to materialize a full-layout disposable CoW
-    /// snapshot under `<task-root>/review-snapshots/<conversation-id>/`.
+    /// snapshot under `<session-root>/review-snapshots/<conversation-id>/`.
     ///
-    /// Runs creation through admission inside a host-owned Tokio task so dropping the caller's RPC
+    /// Runs creation through admission inside a host-owned Tokio session so dropping the caller's RPC
     /// future mid-pinning cannot strand the review in `queued`, and deduplicated retries resume
     /// admission whenever the persisted initial review request is still `queued`.
     pub async fn start_review(
@@ -6552,7 +6432,7 @@ impl Orchestrator {
     ) -> Result<StartReviewResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let ws_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
-        let task_id = require_text(&req.task_id, "task_id is required")?.to_owned();
+        let session_id = require_text(&req.session_id, "session_id is required")?.to_owned();
         let prompt = non_empty(&req.prompt)
             .unwrap_or(DEFAULT_REVIEW_PROMPT)
             .to_owned();
@@ -6572,12 +6452,12 @@ impl Orchestrator {
         let handle = tokio::spawn(async move {
             let orch_bg = Arc::clone(&orchestrator);
             let ws_id_bg = ws_id.clone();
-            let task_id_bg = task_id.clone();
+            let session_id_bg = session_id.clone();
             let command_id_bg = command_id.clone();
             let created = tokio::task::spawn_blocking(move || {
                 orch_bg.create_review_conversation_blocking(
                     &ws_id_bg,
-                    &task_id_bg,
+                    &session_id_bg,
                     &command_id_bg,
                     "start_review",
                     None,
@@ -6618,7 +6498,7 @@ impl Orchestrator {
         });
 
         handle.await.map_err(|err| {
-            HostError::Internal(anyhow::anyhow!("start_review task panicked: {err}"))
+            HostError::Internal(anyhow::anyhow!("start_review session panicked: {err}"))
         })?
     }
 
@@ -6631,17 +6511,17 @@ impl Orchestrator {
         input: StartReviewInput,
         command_id: String,
     ) -> Result<Value, HostError> {
-        if ctx.conversation_kind != "task_main" {
+        if ctx.conversation_kind != "session_main" {
             return Err(HostError::FailedPrecondition(
-                "start_review is only available inside task_main conversations".to_owned(),
+                "start_review is only available inside session_main conversations".to_owned(),
             ));
         }
-        let task_id = ctx
-            .task_id
+        let session_id = ctx
+            .session_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
-                HostError::FailedPrecondition("start_review requires a task context".to_owned())
+                HostError::FailedPrecondition("start_review requires a session context".to_owned())
             })?
             .to_owned();
 
@@ -6650,14 +6530,14 @@ impl Orchestrator {
             let orch_bg = Arc::clone(&orchestrator);
             let ws_id = ctx.workspace_id.clone();
             let ws_id_bg = ws_id.clone();
-            let task_id_bg = task_id.clone();
+            let session_id_bg = session_id.clone();
             let conv_id_bg = ctx.conversation_id.clone();
             let att_id_bg = ctx.attempt_id.clone();
             let command_id_bg = command_id.clone();
             let created = tokio::task::spawn_blocking(move || {
                 orch_bg.create_review_conversation_blocking(
                     &ws_id_bg,
-                    &task_id_bg,
+                    &session_id_bg,
                     &command_id_bg,
                     "mcp_start_review",
                     Some((conv_id_bg.as_str(), att_id_bg.as_str())),
@@ -6688,7 +6568,7 @@ impl Orchestrator {
         });
 
         handle.await.map_err(|err| {
-            HostError::Internal(anyhow::anyhow!("mcp_start_review task panicked: {err}"))
+            HostError::Internal(anyhow::anyhow!("mcp_start_review session panicked: {err}"))
         })?
     }
 
@@ -6741,39 +6621,40 @@ impl Orchestrator {
         })
     }
 
-    /// Reads pinned `base_oid..pinned_oid` diffs for a `task_review` conversation from its
+    /// Reads pinned `base_oid..pinned_oid` diffs for a `session_review` conversation from its
     /// immutable review manifest (never inspecting live write-locked canonical working trees).
-    pub fn mcp_read_task_diff(
+    pub fn mcp_read_session_diff(
         &self,
         ctx: &McpAttemptContext,
         repo_filter: Option<&str>,
         include_patch: bool,
         include_unchanged: bool,
     ) -> Result<Value, HostError> {
-        if ctx.conversation_kind != "task_review" {
+        if ctx.conversation_kind != "session_review" {
             return Err(HostError::FailedPrecondition(
-                "read_task_diff is only available inside task_review conversations".to_owned(),
+                "read_session_diff is only available inside session_review conversations"
+                    .to_owned(),
             ));
         }
         let ws_db = self.workspaces.open(&ctx.workspace_id)?;
         let ws_dir = ws_db.workspace_dir().to_path_buf();
-        let (task_id, pinned_refs_json, snapshot_rel_path) = ws_db.with_conn(|conn| {
+        let (session_id, pinned_refs_json, snapshot_rel_path) = ws_db.with_conn(|conn| {
             let row: Option<(Option<String>, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT task_id, pinned_refs_json, snapshot_rel_path
+                    "SELECT session_id, pinned_refs_json, snapshot_rel_path
                      FROM conversations
-                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                     WHERE conversation_id = ?1 AND kind = 'session_review'",
                     params![ctx.conversation_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((Some(task_id), pinned_refs_json, snapshot_rel_path)) = row else {
+            let Some((Some(session_id), pinned_refs_json, snapshot_rel_path)) = row else {
                 return Err(HostError::NotFound(format!(
                     "review conversation '{}' was not found",
                     ctx.conversation_id
                 )));
             };
-            Ok((task_id, pinned_refs_json, snapshot_rel_path))
+            Ok((session_id, pinned_refs_json, snapshot_rel_path))
         })?;
 
         let manifest = parse_pinned_review_manifest(&pinned_refs_json)?;
@@ -6826,7 +6707,7 @@ impl Orchestrator {
                 let canonical_path = ws_dir.join(&entry.canonical_rel_path);
                 self.checkout_io_locks.with_repo_io_locks(
                     &ctx.workspace_id,
-                    &task_id,
+                    &session_id,
                     std::slice::from_ref(repo_id),
                     || {
                         compute_repo_diff_commits(
@@ -6863,7 +6744,7 @@ impl Orchestrator {
         }
 
         Ok(json!({
-            "task_id": task_id,
+            "session_id": session_id,
             "conversation_id": ctx.conversation_id,
             "total_lines_added": total_lines_added,
             "total_lines_deleted": total_lines_deleted,
@@ -6874,7 +6755,7 @@ impl Orchestrator {
     fn create_review_conversation_blocking(
         &self,
         ws_id: &str,
-        task_id: &str,
+        session_id: &str,
         command_id: &str,
         command_kind: &str,
         parent_caller: Option<(&str, &str)>,
@@ -6930,7 +6811,7 @@ impl Orchestrator {
 
         let payload_hash = hash_payload(&json!({
             "workspace_id": ws_id,
-            "task_id": task_id,
+            "session_id": session_id,
             "parent_conversation_id": parent_caller.map(|(c, _)| c),
             "parent_attempt_id": parent_caller.map(|(_, a)| a),
             "prompt": prompt,
@@ -7006,19 +6887,15 @@ impl Orchestrator {
                 None => inherit_child_policy_options(&parent_options_json),
             };
 
-            // Materialize any deferred `pending` task repos if no root-writable turn is active.
-            let _ = self
-                .workspace_manager
-                .materialize_pending_task_repos(ws_id, task_id);
 
             let ws_dir = ws_db.workspace_dir().to_path_buf();
 
-            self.checkout_io_locks.with_task_layout_lock(ws_id, task_id, || {
+            self.checkout_io_locks.with_session_layout_lock(ws_id, session_id, || {
                 let initial_repos = ws_db.with_conn(|conn| {
                     let phase: Option<String> = conn
                         .query_row(
-                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                            params![task_id],
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![session_id],
                             |r| r.get(0),
                         )
                         .optional()?;
@@ -7026,21 +6903,21 @@ impl Orchestrator {
                         Some("active") => {}
                         Some(other) => {
                             return Err(HostError::FailedPrecondition(format!(
-                                "cannot start review while task '{task_id}' cleanup_phase is '{other}'"
+                                "cannot start review while session '{session_id}' cleanup_phase is '{other}'"
                             )));
                         }
                         None => {
                             return Err(HostError::NotFound(format!(
-                                "task '{task_id}' was not found"
+                                "session '{session_id}' was not found"
                             )));
                         }
                     }
-                    load_task_repos_conn(conn, task_id)
+                    load_session_repos_conn(conn, session_id)
                 })?;
 
                 if initial_repos.is_empty() {
                     return Err(HostError::FailedPrecondition(format!(
-                        "task '{task_id}' has no repositories"
+                        "session '{session_id}' has no repositories"
                     )));
                 }
                 let normalized_target_repos =
@@ -7048,13 +6925,13 @@ impl Orchestrator {
                 for repo in &initial_repos {
                     if repo.checkout_phase == "failed" {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task repository '{}' checkout failed; retry checkouts before starting a review",
+                            "session repository '{}' checkout failed; retry checkouts before starting a review",
                             repo.repo_name
                         )));
                     }
                     if repo.checkout_phase != "ready" {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all task checkouts to become ready before starting a full-layout review",
+                            "session repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all session checkouts to become ready before starting a full-layout review",
                             repo.repo_name, repo.checkout_phase
                         )));
                     }
@@ -7067,7 +6944,7 @@ impl Orchestrator {
 
                 self.checkout_io_locks.with_repo_io_locks(
                     ws_id,
-                    task_id,
+                    session_id,
                     &ready_repo_ids,
                     || {
                         if let Some(receipt_json) = ws_db.with_conn(|conn| {
@@ -7076,18 +6953,18 @@ impl Orchestrator {
                             return CreatedReviewConversation::from_receipt_json(&receipt_json);
                         }
 
-                        // Re-read fresh task state & repo lock holders inside `checkout_io_locks`.
-                        let (task_main_conv_id, fresh_repos) = ws_db.with_conn(|conn| {
+                        // Re-read fresh session state & repo lock holders inside `checkout_io_locks`.
+                        let (session_main_conv_id, fresh_repos) = ws_db.with_conn(|conn| {
                             let phase: Option<String> = conn
                                 .query_row(
-                                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                    params![task_id],
+                                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                    params![session_id],
                                     |r| r.get(0),
                                 )
                                 .optional()?;
                             if phase.as_deref() != Some("active") {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "cannot start review while task '{task_id}' cleanup_phase is '{}'",
+                                    "cannot start review while session '{session_id}' cleanup_phase is '{}'",
                                     phase.as_deref().unwrap_or("missing")
                                 )));
                             }
@@ -7126,26 +7003,26 @@ impl Orchestrator {
                             let main_conv: Option<String> = conn
                                 .query_row(
                                     "SELECT conversation_id FROM conversations
-                                     WHERE task_id = ?1 AND kind = 'task_main'
+                                     WHERE session_id = ?1 AND kind = 'session_main'
                                      LIMIT 1",
-                                    params![task_id],
+                                    params![session_id],
                                     |r| r.get(0),
                                 )
                                 .optional()?;
-                            let repos = load_task_repos_conn(conn, task_id)?;
+                            let repos = load_session_repos_conn(conn, session_id)?;
                             Ok((main_conv, repos))
                         })?;
 
                         for repo in &fresh_repos {
                             if repo.checkout_phase == "failed" {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task repository '{}' checkout failed; retry checkouts before starting a review",
+                                    "session repository '{}' checkout failed; retry checkouts before starting a review",
                                     repo.repo_name
                                 )));
                             }
                             if repo.checkout_phase != "ready" {
                                 return Err(HostError::FailedPrecondition(format!(
-                                    "task repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all task checkouts to become ready before starting a full-layout review",
+                                    "session repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all session checkouts to become ready before starting a full-layout review",
                                     repo.repo_name, repo.checkout_phase
                                 )));
                             }
@@ -7157,13 +7034,13 @@ impl Orchestrator {
                             .any(|r| !ready_set.contains(r.workspace_repo_id.as_str()))
                         {
                             return Err(HostError::FailedPrecondition(format!(
-                                "task '{task_id}' repository layout changed during review pinning; retry starting the review"
+                                "session '{session_id}' repository layout changed during review pinning; retry starting the review"
                             )));
                         }
                         let repos_to_pin = fresh_repos;
                         if repos_to_pin.is_empty() {
                             return Err(HostError::FailedPrecondition(format!(
-                                "task '{task_id}' has no ready repositories to review"
+                                "session '{session_id}' has no ready repositories to review"
                             )));
                         }
 
@@ -7177,7 +7054,7 @@ impl Orchestrator {
                                 .with_conn(|conn| {
                                     latest_completed_checkpoint_oid(
                                         conn,
-                                        task_id,
+                                        session_id,
                                         &repo.workspace_repo_id,
                                     )
                                 })?
@@ -7221,9 +7098,9 @@ impl Orchestrator {
                                     &repo.base_oid,
                                     |head_oid| {
                                         ws_db.with_conn(|conn| {
-                                            is_oid_retained_by_task_checkpoint(
+                                            is_oid_retained_by_session_checkpoint(
                                                 conn,
-                                                task_id,
+                                                session_id,
                                                 &repo.workspace_repo_id,
                                                 head_oid,
                                             )
@@ -7285,7 +7162,7 @@ impl Orchestrator {
                             .collect();
                         let first_repo = targeted_repo_names.first().map(String::as_str);
                         let routing_ov = routing_defaults
-                            .resolve_for(Some(ConversationKindContext::TaskReview), first_repo);
+                            .resolve_for(Some(ConversationKindContext::SessionReview), first_repo);
                         let resolved = match resolve_delegated_target(
                             &profile,
                             &raw_pi,
@@ -7333,7 +7210,7 @@ impl Orchestrator {
                             .unwrap_or_else(|| default_review_title(&manifest));
                         let pinned_refs_json = serde_json::to_string(&manifest)?;
                         let snapshot_rel_path =
-                            format!("tasks/{task_id}/review-snapshots/{review_conv_id}");
+                            format!("sessions/{session_id}/review-snapshots/{review_conv_id}");
                         let review_request_id = format!("req-{}", Uuid::new_v4());
                         let review_user_item_id = format!("item-{}", Uuid::new_v4());
                         let source_kind = if parent_caller.is_some() {
@@ -7343,7 +7220,7 @@ impl Orchestrator {
                         };
                         let parent_conv_id = parent_caller
                             .map(|(c, _)| c.to_owned())
-                            .or(task_main_conv_id);
+                            .or(session_main_conv_id);
                         let parent_att_id = parent_caller.map(|(_, a)| a.to_owned());
 
                         let tx_res = ws_db.with_tx_post_commit(
@@ -7359,14 +7236,14 @@ impl Orchestrator {
                                 let now = now_ms();
                                 tx.execute(
                                     "INSERT INTO conversations (
-                                         conversation_id, kind, task_id, parent_conversation_id,
+                                         conversation_id, kind, session_id, parent_conversation_id,
                                          pull_request_id, title, provider_instance_id,
                                          pinned_refs_json, snapshot_rel_path,
                                          revision, created_at_ms, updated_at_ms
-                                     ) VALUES (?1, 'task_review', ?2, ?3, NULL, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
+                                     ) VALUES (?1, 'session_review', ?2, ?3, NULL, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
                                     params![
                                         review_conv_id,
-                                        task_id,
+                                        session_id,
                                         parent_conv_id,
                                         review_title,
                                         resolved_instance.provider_instance_id,
@@ -7431,7 +7308,7 @@ impl Orchestrator {
                                         })
                                         .collect();
                                     let badge_text = if pin_badges.is_empty() {
-                                        "clean task".to_owned()
+                                        "clean session".to_owned()
                                     } else {
                                         pin_badges.join(" · ")
                                     };
@@ -7462,7 +7339,7 @@ impl Orchestrator {
                                         &format!("conversation:{main_cid}"),
                                         "review_started",
                                         &json!({
-                                            "task_id": task_id,
+                                            "session_id": session_id,
                                             "review_conversation_id": review_conv_id,
                                             "review_request_id": review_request_id,
                                             "title": review_title,
@@ -7478,8 +7355,8 @@ impl Orchestrator {
                                     &json!({
                                         "workspace_id": ws_id,
                                         "conversation_id": review_conv_id,
-                                        "kind": "task_review",
-                                        "task_id": task_id,
+                                        "kind": "session_review",
+                                        "session_id": session_id,
                                         "parent_conversation_id": parent_conv_id,
                                     }),
                                 )?);
@@ -7513,7 +7390,7 @@ impl Orchestrator {
                                     &format!("workspace:{ws_id}"),
                                     "review_started",
                                     &json!({
-                                        "task_id": task_id,
+                                        "session_id": session_id,
                                         "review_conversation_id": review_conv_id,
                                         "review_request_id": review_request_id,
                                         "title": review_title,
@@ -7522,7 +7399,7 @@ impl Orchestrator {
                                 )?);
 
                                 let created = CreatedReviewConversation {
-                                    task_id: task_id.to_owned(),
+                                    session_id: session_id.to_owned(),
                                     review_conversation_id: review_conv_id.clone(),
                                     review_request_id: review_request_id.clone(),
                                     title: review_title.clone(),
@@ -7579,7 +7456,7 @@ impl Orchestrator {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CreatedReviewConversation {
-    task_id: String,
+    session_id: String,
     review_conversation_id: String,
     review_request_id: String,
     title: String,
@@ -7604,7 +7481,7 @@ impl CreatedReviewConversation {
 
     fn to_mcp_json(&self) -> Value {
         json!({
-            "task_id": self.task_id,
+            "session_id": self.session_id,
             "review_conversation_id": self.review_conversation_id,
             "review_request_id": self.review_request_id,
             "title": self.title,
@@ -7630,7 +7507,7 @@ enum RecoveredState {
 #[derive(Debug, Clone)]
 struct PendingInboxUpsert {
     workspace_id: String,
-    task_id: String,
+    session_id: String,
     conversation_id: String,
     source_kind: &'static str,
     source_id: String,
@@ -7663,17 +7540,15 @@ pub(crate) fn mcp_drain_timeout() -> Duration {
         .unwrap_or(DEFAULT_MCP_DRAIN_TIMEOUT)
 }
 
-/// Core atomic admission function executed under `task_layout_lock` (for task conversations) and
+/// Core atomic admission function executed under `session_layout_lock` (for session conversations) and
 /// `checkout_io_locks` (for all repos being locked). Captures pre-dispatch `before` checkpoints
-/// before committing `work_requests.status = 'running'`, `attempts`, `task_repos.write_lock_attempt_id`,
+/// before committing `work_requests.status = 'running'`, `attempts`, `session_repos.write_lock_attempt_id`,
 /// and `attempt_checkpoints` in ONE SQLite transaction.
 #[allow(clippy::too_many_arguments)]
 fn admit_conversation_locked(
-    host_id: &str,
     workspace_id: &str,
     conversation_id: &str,
     ws_db: &WorkspaceDb,
-    workspace_manager: &WorkspaceManager,
     data_root: &Path,
     profile: &Profile,
     routing_rules_json: &str,
@@ -7681,7 +7556,7 @@ fn admit_conversation_locked(
     checkout_locks: &CheckoutIoLocks,
     events: &EventBus,
 ) -> Result<Option<PreparedDispatch>, HostError> {
-    // 1. Inspect conversation + oldest queued work_request + task repo state.
+    // 1. Inspect conversation + oldest queued work_request + session repo state.
     let candidate = ws_db.with_conn(|conn| load_admission_candidate(conn, conversation_id))?;
     let Some(candidate) = candidate else {
         return Ok(None);
@@ -7700,13 +7575,12 @@ fn admit_conversation_locked(
     let driver = provider_kind_to_driver(instance.provider)?;
     let account = crate::profiles::managed_account(data_root, profile, instance, driver)?;
     let approval_policy = resolve_approval_policy(&candidate.options_json, instance);
-    let network_access = resolve_network_access(&candidate.options_json, instance, driver);
     let cancel_grace_ms = resolve_cancel_grace_ms(&candidate.options_json, driver);
 
     let ws_dir = ws_db.workspace_dir().to_path_buf();
 
-    // Non-task conversation (`workspace_chat` or `pr_review`): read-only, zero write locks.
-    let Some(task_id) = candidate.task_id.clone() else {
+    // Pull request review conversations use their separate checkout and hold no session repo locks.
+    let Some(session_id) = candidate.session_id.clone() else {
         let (cwd, pr_instructions) = if candidate.conversation_kind == "pr_review" {
             let pr_id = candidate
                 .pull_request_id
@@ -7772,160 +7646,69 @@ fn admit_conversation_locked(
             )
         })?;
 
-        let candidate_repo_ids: Vec<String> = if candidate.conversation_kind == "workspace_chat" {
-            ws_db.with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT workspace_repo_id
-                     FROM workspace_repos
-                     WHERE removed_at_ms IS NULL
-                     ORDER BY workspace_repo_id ASC",
-                )?;
-                let rows = stmt
-                    .query_map([], |r| r.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })?
-        } else {
-            Vec::new()
-        };
-        let locked_repo_set: HashSet<&str> =
-            candidate_repo_ids.iter().map(String::as_str).collect();
-
-        // Capture turn-scoped `workspace_chat_repo_refs` under `workspace_repo_locks` BEFORE
-        // entering the SQLite admission transaction (preserving global lock order).
-        let attempt_record = workspace_manager.with_repo_locks(
-            workspace_id,
-            &candidate_repo_ids,
-            || -> Result<Option<AttemptRecord>, HostError> {
-                let mut turn_start_refs: Vec<(String, String, String)> = Vec::new();
-                if candidate.conversation_kind == "workspace_chat" && !candidate_repo_ids.is_empty()
-                {
-                    let active_repos: Vec<(String, String)> = ws_db.with_conn(|conn| {
-                        let mut stmt = conn.prepare(
-                            "SELECT workspace_repo_id, discovery_rel_path
-                             FROM workspace_repos
-                             WHERE removed_at_ms IS NULL
-                             ORDER BY repo_name ASC",
-                        )?;
-                        let rows: Vec<(String, String)> = stmt
-                            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        Ok(rows
-                            .into_iter()
-                            .filter(|(id, _)| locked_repo_set.contains(id.as_str()))
-                            .collect())
-                    })?;
-
-                    for (repo_id, rel_path) in active_repos {
-                        let head = inspect_repo_head(&ws_dir.join(&rel_path))?;
-                        turn_start_refs.push((repo_id, head.ref_name, head.head_oid));
-                    }
+        let (attempt_record, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if !is_conversation_free_and_request_queued(
+                    tx,
+                    conversation_id,
+                    &candidate.request_id,
+                )? {
+                    return Ok((None, None));
                 }
-
-                let (record, _) = ws_db.with_tx_post_commit(
-                    |tx| {
-                        if !is_conversation_free_and_request_queued(
-                            tx,
-                            conversation_id,
-                            &candidate.request_id,
-                        )? {
-                            return Ok((None, None));
-                        }
-                        let attempt_no: i32 = tx.query_row(
-                            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
-                            params![candidate.request_id],
-                            |r| r.get(0),
-                        )?;
-                        let now = now_ms();
-                        tx.execute(
-                            "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
-                            params![now, candidate.request_id],
-                        )?;
-                        tx.execute(
-                            "INSERT INTO attempts (
-                                 attempt_id, request_id, attempt_no, status, cwd, temp_dir,
-                                 locked_repos_json, created_at_ms
-                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '', '[]', ?5)",
-                            params![
-                                attempt_id,
-                                candidate.request_id,
-                                attempt_no,
-                                canonical_cwd.to_string_lossy(),
-                                now
-                            ],
-                        )?;
-                        for (repo_id, ref_name, head_oid) in &turn_start_refs {
-                            tx.execute(
-                                "INSERT INTO workspace_chat_repo_refs (
-                                     conversation_id, attempt_id, workspace_repo_id,
-                                     turn_start_oid, discussed_ref_name, discussed_oid, updated_at_ms
-                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                                params![
-                                    conversation_id,
-                                    attempt_id,
-                                    repo_id,
-                                    head_oid,
-                                    ref_name,
-                                    head_oid,
-                                    now
-                                ],
-                            )?;
-                        }
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("conversation:{conversation_id}"),
-                            "attempt_started",
-                            &json!({
-                                "conversation_id": conversation_id,
-                                "request_id": candidate.request_id,
-                                "attempt_id": attempt_id,
-                                "attempt_no": attempt_no,
-                                "status": "dispatching",
-                                "locked_repos": [],
-                                "cwd": canonical_cwd.to_string_lossy(),
-                            }),
-                        )?;
-                        let rec = load_attempt_record(tx, &attempt_id)?;
-                        Ok((Some(rec), Some(evt)))
-                    },
-                    |(_, evt)| {
-                        if let Some(evt) = evt {
-                            events.publish_workspace(workspace_id, evt.clone());
-                        }
-                        Ok(())
-                    },
+                let attempt_no: i32 = tx.query_row(
+                    "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
+                    params![candidate.request_id],
+                    |r| r.get(0),
                 )?;
-                Ok(record)
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
+                    params![now, candidate.request_id],
+                )?;
+                tx.execute(
+                    "INSERT INTO attempts (
+                         attempt_id, request_id, attempt_no, status, cwd,
+                         locked_repos_json, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '[]', ?5)",
+                    params![
+                        attempt_id,
+                        candidate.request_id,
+                        attempt_no,
+                        canonical_cwd.to_string_lossy(),
+                        now
+                    ],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "attempt_started",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": candidate.request_id,
+                        "attempt_id": attempt_id,
+                        "attempt_no": attempt_no,
+                        "status": "dispatching",
+                        "locked_repos": [],
+                        "cwd": canonical_cwd.to_string_lossy(),
+                    }),
+                )?;
+                let rec = load_attempt_record(tx, &attempt_id)?;
+                Ok((Some(rec), Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
             },
         )?;
 
         let Some(attempt_record) = attempt_record else {
             return Ok(None);
         };
-        let extra_instructions_md = if candidate.conversation_kind == "workspace_chat" {
-            Some(
-                "You are running in a read-only Devcroft Workspace Chat rooted at `<workspace>/repos`. \
-                 Do not attempt to edit repository files directly. Use the `devcroft` MCP server tools \
-                 (`query_repo_index`, `refresh_repo_index`, `git_status`, `sync_repo`, `checkout_ref`, \
-                 `draft_task`, `create_task`) to inspect or refresh the Repository Index, check Git status, \
-                 and pull or switch branches safely without disturbing active Tasks.\n\n
-                 Use `draft_task` for each suggested task or whenever the user wants to review a task \
-                 before creating it. Include a concise title and a self-contained description. \
-                 Devcroft shows each draft as a card with a Create Task button in this chat. Use \
-                 `create_task` only if the user explicitly asks you to create tasks directly.\n\n
-                 When the user asks to create or revise an artifact, use the `devcroft` MCP tool \
-                 `publish_artifact`. Publish Markdown (`text/markdown`) or interactive HTML (`text/html`) \
-                 directly to the workspace's Artifacts gallery. Use `list_artifacts` and `read_artifact` \
-                 to find existing artifacts and their current revisions. After publication succeeds, \
-                 tell the user the artifact's title and where to open it."
-                    .to_owned(),
-            )
-        } else {
-            pr_instructions
-        };
         return Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
-            task_id: None,
+            session_id: None,
             pull_request_id: candidate.pull_request_id,
             conversation_id: conversation_id.to_owned(),
             conversation_kind: candidate.conversation_kind,
@@ -7951,13 +7734,12 @@ fn admit_conversation_locked(
             prompt: candidate.prompt,
             attachments: candidate.attachments,
             cwd: canonical_cwd,
-            temp_dir: None,
-            sandbox: SandboxMode::ReadOnly { network_access },
             approval_policy,
-            task_repos_root: None,
+            session_repos_root: None,
             locked_repos: Vec::new(),
             read_only_sibling_repos: Vec::new(),
-            extra_instructions_md,
+            extra_instructions_md: pr_instructions,
+            linked_tasks_md: None,
             resume_session,
             conversation_handoff: handoff,
             cancel_grace_ms,
@@ -7965,47 +7747,50 @@ fn admit_conversation_locked(
         }));
     };
 
-    // Task conversation (`task_main`, `task_child`, or `task_review`).
-    if candidate.conversation_kind == "task_review" {
-        let (task_title, pinned_refs_json, snapshot_rel_path) = match ws_db.with_conn(|conn| {
-            let phase_and_title: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT cleanup_phase, title FROM tasks WHERE task_id = ?1",
-                    params![task_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((phase, title)) = phase_and_title else {
-                return Ok(None);
-            };
-            if phase != "active" {
-                return Ok(None);
-            }
-            let conv_row: Option<(String, Option<String>)> = conn
-                .query_row(
-                    "SELECT pinned_refs_json, snapshot_rel_path
+    // Session conversation (`session_main`, `session_child`, or `session_review`).
+    let linked_tasks_md =
+        ws_db.with_conn(|conn| crate::tasks::launch_context(conn, workspace_id, &session_id))?;
+    if candidate.conversation_kind == "session_review" {
+        let (session_title, pinned_refs_json, snapshot_rel_path) =
+            match ws_db.with_conn(|conn| {
+                let phase_and_title: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT cleanup_phase, title FROM sessions WHERE session_id = ?1",
+                        params![session_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((phase, title)) = phase_and_title else {
+                    return Ok(None);
+                };
+                if phase != "active" {
+                    return Ok(None);
+                }
+                let conv_row: Option<(String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT pinned_refs_json, snapshot_rel_path
                      FROM conversations
                      WHERE conversation_id = ?1",
-                    params![conversation_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((pinned_json, Some(snap_rel))) = conv_row else {
-                return Ok(None);
+                        params![conversation_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((pinned_json, Some(snap_rel))) = conv_row else {
+                    return Ok(None);
+                };
+                if snap_rel.trim().is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some((title, pinned_json, snap_rel)))
+            })? {
+                Some(v) => v,
+                None => return Ok(None),
             };
-            if snap_rel.trim().is_empty() {
-                return Ok(None);
-            }
-            Ok(Some((title, pinned_json, snap_rel)))
-        })? {
-            Some(v) => v,
-            None => return Ok(None),
-        };
 
         let manifest = parse_pinned_review_manifest(&pinned_refs_json)?;
         if manifest.is_empty() {
             return Err(HostError::FailedPrecondition(format!(
-                "task_review conversation '{conversation_id}' has an empty pinned_refs_json manifest"
+                "session_review conversation '{conversation_id}' has an empty pinned_refs_json manifest"
             )));
         }
 
@@ -8022,7 +7807,7 @@ fn admit_conversation_locked(
 
         return checkout_locks.with_repo_io_locks(
             workspace_id,
-            &task_id,
+            &session_id,
             &manifest_repo_ids,
             || {
                 let still_eligible = ws_db.with_conn(|conn| {
@@ -8035,8 +7820,8 @@ fn admit_conversation_locked(
                     }
                     let phase: Option<String> = conn
                         .query_row(
-                            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                            params![task_id],
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![session_id],
                             |r| r.get(0),
                         )
                         .optional()?;
@@ -8056,34 +7841,8 @@ fn admit_conversation_locked(
                 let canonical_snapshot_dir =
                     std::fs::canonicalize(&snapshot_dir).unwrap_or(snapshot_dir.clone());
 
-                let mut scratch_guard = match ScratchTempDir::create(Some(host_id), Some(&attempt_id))
-                {
-                    Ok(guard) => Some(guard),
-                    Err(err) => {
-                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
-                        return Err(HostError::Internal(err));
-                    }
-                };
-                let scratch_path = scratch_guard.as_ref().map(|s| s.path().to_path_buf());
-                let mut writable_roots = if driver == ProviderDriver::Antigravity {
-                    specs.iter().map(|repo| canonical_snapshot_dir.join(&repo.repo_name)).collect()
-                } else {
-                    vec![canonical_snapshot_dir.clone()]
-                };
-                if let Some(scratch) = &scratch_path {
-                    let canonical_scratch =
-                        std::fs::canonicalize(scratch).unwrap_or_else(|_| scratch.clone());
-                    if !writable_roots.contains(&canonical_scratch) {
-                        writable_roots.push(canonical_scratch);
-                    }
-                }
-                let sandbox = SandboxMode::WorkspaceWrite {
-                    writable_roots,
-                    network_access,
-                };
-
-                // Load session/handoff strictly from this `task_review` conversation's own
-                // timeline — NEVER any implementation (`task_main`/`task_child`) history.
+                // Load session/handoff strictly from this `session_review` conversation's own
+                // timeline — NEVER any implementation (`session_main`/`session_child`) history.
                 let (resume_session, handoff) = ws_db.with_conn(|conn| {
                     load_session_and_handoff(
                         conn,
@@ -8093,11 +7852,6 @@ fn admit_conversation_locked(
                         &candidate.request_id,
                     )
                 })?;
-
-                let temp_dir_str = scratch_path
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
 
                 let tx_res = ws_db.with_tx_post_commit(
                     |tx| {
@@ -8110,8 +7864,8 @@ fn admit_conversation_locked(
                         }
                         let phase: Option<String> = tx
                             .query_row(
-                                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                                params![task_id],
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                params![session_id],
                                 |r| r.get(0),
                             )
                             .optional()?;
@@ -8134,15 +7888,14 @@ fn admit_conversation_locked(
                         )?;
                         tx.execute(
                             "INSERT INTO attempts (
-                                 attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                                 attempt_id, request_id, attempt_no, status, cwd,
                                  locked_repos_json, created_at_ms
-                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, '[]', ?6)",
+                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '[]', ?5)",
                             params![
                                 attempt_id,
                                 candidate.request_id,
                                 attempt_no,
                                 canonical_snapshot_dir.to_string_lossy(),
-                                temp_dir_str,
                                 now
                             ],
                         )?;
@@ -8167,9 +7920,6 @@ fn admit_conversation_locked(
                     },
                     |(rec, evts)| {
                         if rec.is_some() {
-                            if let Some(guard) = scratch_guard.take() {
-                                let _ = guard.keep();
-                            }
                             for evt in evts {
                                 events.publish_workspace(workspace_id, evt.clone());
                             }
@@ -8191,11 +7941,11 @@ fn admit_conversation_locked(
                 };
 
                 let extra_instructions_md =
-                    Some(build_review_extra_instructions(&task_title, &manifest));
+                    Some(build_review_extra_instructions(&session_title, &manifest));
 
                 Ok(Some(PreparedDispatch {
                     workspace_id: workspace_id.to_owned(),
-                    task_id: Some(task_id.clone()),
+                    session_id: Some(session_id.clone()),
                     pull_request_id: None,
                     conversation_id: conversation_id.to_owned(),
                     conversation_kind: candidate.conversation_kind,
@@ -8221,13 +7971,12 @@ fn admit_conversation_locked(
                     prompt: candidate.prompt,
                     attachments: candidate.attachments,
                     cwd: canonical_snapshot_dir.clone(),
-                    temp_dir: scratch_path,
-                    sandbox,
                     approval_policy,
-                    task_repos_root: Some(canonical_snapshot_dir),
+                    session_repos_root: Some(canonical_snapshot_dir),
                     locked_repos: Vec::new(),
                     read_only_sibling_repos: Vec::new(),
                     extra_instructions_md,
+                    linked_tasks_md,
                     resume_session,
                     conversation_handoff: handoff,
                     cancel_grace_ms,
@@ -8239,48 +7988,42 @@ fn admit_conversation_locked(
 
     // Delegated child requests stay queued until their `parent_attempt_id` confirms stop and
     // releases its locks — never handing off locks mid-turn or admitting partial batches while
-    // `task_main` is still emitting delegations.
+    // `session_main` is still emitting delegations.
     if ws_db.with_conn(|conn| is_delegated_parent_attempt_active(conn, &candidate.request_id))? {
         return Ok(None);
     }
 
-    let (task_rel_path, task_repos) = ws_db
+    let (session_rel_path, session_repos) = ws_db
         .with_conn(|conn| {
-            let task_row: Option<(String, String)> = conn
+            let session_row: Option<(String, String)> = conn
                 .query_row(
-                    "SELECT cleanup_phase, task_rel_path FROM tasks WHERE task_id = ?1",
-                    params![task_id],
+                    "SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
+                    params![session_id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let Some((phase, rel_path)) = task_row else {
+            let Some((phase, rel_path)) = session_row else {
                 return Ok(None);
             };
             if phase != "active" {
                 return Ok(None);
             }
-            let repos = load_task_repos_conn(conn, &task_id)?;
+            let repos = load_session_repos_conn(conn, &session_id)?;
             Ok(Some((rel_path, repos)))
         })?
         .map_or((String::new(), Vec::new()), |(r, v)| (r, v));
 
-    if task_rel_path.is_empty() || task_repos.is_empty() {
+    if session_rel_path.is_empty() {
         return Ok(None);
     }
 
-    // Decide which repos to lock for this attempt:
-    // - Explicit target_repos: every target repo must be ready and unlocked; else stay queued.
-    // - task_main with empty target_repos:
-    //     - If any repo is currently locked by another active/uncertain attempt (e.g., child),
-    //       run task_main in read-only mode at <task-root>/repos and disclose locked repos.
-    //     - Otherwise acquire a task-wide unlocked-repo lease across all ready task repos.
-    //       (If any task repo is still 'pending' or 'failed', do not start root-writable yet.)
-    // - task_child with empty target_repos: read-only at <task-root>/repos.
-    let mut extra_instructions_md: Option<String> = None;
-    let repos_to_lock: Vec<TaskRepoRow> = if !candidate.target_repos.is_empty() {
+    // Explicit targets wait for their checkouts and locks. The main thread can
+    // explore and acquire more repos even when other checkouts are unavailable.
+    let mut extra_instructions_md = None;
+    let repos_to_lock: Vec<SessionRepoRow> = if !candidate.target_repos.is_empty() {
         let mut selected = Vec::with_capacity(candidate.target_repos.len());
         for target_name in &candidate.target_repos {
-            let Some(repo) = task_repos.iter().find(|r| &r.repo_name == target_name) else {
+            let Some(repo) = session_repos.iter().find(|r| &r.repo_name == target_name) else {
                 return Ok(None);
             };
             if repo.checkout_phase != "ready" || repo.write_lock_attempt_id.is_some() {
@@ -8289,49 +8032,44 @@ fn admit_conversation_locked(
             selected.push(repo.clone());
         }
         selected
-    } else if candidate.conversation_kind == "task_main" {
-        let locked_by_others: Vec<String> = task_repos
+    } else if candidate.conversation_kind == "session_main" {
+        let locked_by_others: Vec<_> = session_repos
             .iter()
-            .filter(|r| r.write_lock_attempt_id.is_some())
-            .map(|r| r.repo_name.clone())
+            .filter(|repo| repo.write_lock_attempt_id.is_some())
+            .map(|repo| format!("`{}`", repo.repo_name))
             .collect();
         if !locked_by_others.is_empty() {
             extra_instructions_md = Some(format!(
-                "## Active Repository Locks\nRepositories currently write-locked by active child threads: {}. \
-                 This turn is running in read-only mode at `<task-root>/repos` so you can inspect all repositories \
-                 and coordinate without conflicting. Target an unlocked repo subset explicitly or wait for locks to release to edit.",
-                locked_by_others
-                    .iter()
-                    .map(|r| format!("`{r}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "## Active Repository Locks\nChild threads hold write locks on {}. This turn starts without locks. Use acquire_repo_write_lock before editing any checked-out repository.",
+                locked_by_others.join(", ")
             ));
             Vec::new()
         } else {
-            if task_repos.iter().any(|r| r.checkout_phase != "ready") {
-                return Ok(None);
-            }
-            task_repos.clone()
+            session_repos
+                .iter()
+                .filter(|repo| repo.checkout_phase == "ready")
+                .cloned()
+                .collect()
         }
     } else {
         Vec::new()
     };
 
     let role_guidance = match candidate.conversation_kind.as_str() {
-        "task_main" => Some(
-            "## Devcroft Task Coordination Tools\nYou are the task's main thread (`task_main`). \
-             You can edit unlocked repositories directly or coordinate parallel work via the `devcroft` MCP tools: \
-             `query_repo_index`, `delegate_child` (spawns interactive `task_child` threads that queue until this turn finishes \
+        "session_main" => Some(
+            "## Devcroft Session Coordination Tools\nYou are the session's main thread (`session_main`). \
+             You can edit repositories you hold a write lock for or coordinate parallel work via the `devcroft` MCP tools: \
+             `query_repo_index`, `checkout_repo` (materializes repos and acquires write locks in this turn), `delegate_child` (spawns interactive `session_child` threads that queue until this turn finishes \
              and then run in parallel across disjoint repos; pass `role` per the Delegation & Routing Rules), \
-             `start_review` (launches an independent fresh-context `task_review` in a full-layout disposable CoW snapshot; \
+             `start_review` (launches an independent fresh-context `session_review` in a full-layout disposable CoW snapshot; \
              pass `role` per the Delegation & Routing Rules), `list_child_threads`, `read_child_result`, and \
              non-blocking `acquire_repo_write_lock`."
                 .to_owned(),
         ),
-        "task_child" => Some(
-            "## Devcroft Child Thread Tools\nYou are an interactive child thread (`task_child`). \
-             You can read all sibling repositories under `$DEVCROFT_TASK_ROOT`, write strictly within your locked repository set, \
-             and use the `devcroft` MCP tools: `query_repo_index`, non-blocking `acquire_repo_write_lock`, \
+        "session_child" => Some(
+            "## Devcroft Child Thread Tools\nYou are an interactive child thread (`session_child`). \
+             You can read all sibling repositories under `$DEVCROFT_SESSION_ROOT`, write strictly within your locked repository set, \
+             and use the `devcroft` MCP tools: `query_repo_index`, `checkout_repo`, non-blocking `acquire_repo_write_lock`, \
              `report_progress` (informational only; never ends your turn), and `report_blocker` \
              (surfaces a blocker immediately to Main and Inbox and pauses automatic parent wake-up)."
                 .to_owned(),
@@ -8349,7 +8087,7 @@ fn admit_conversation_locked(
         .iter()
         .map(|r| r.workspace_repo_id.clone())
         .collect();
-    let all_repo_names: Vec<String> = task_repos
+    let all_repo_names: Vec<String> = session_repos
         .iter()
         .filter(|r| r.checkout_phase == "ready")
         .map(|r| r.repo_name.clone())
@@ -8357,7 +8095,7 @@ fn admit_conversation_locked(
     let locked_repo_names: Vec<String> =
         repos_to_lock.iter().map(|r| r.repo_name.clone()).collect();
 
-    checkout_locks.with_repo_io_locks(workspace_id, &task_id, &lock_repo_ids, || {
+    checkout_locks.with_repo_io_locks(workspace_id, &session_id, &lock_repo_ids, || {
         // Re-check conversation and repo locks inside repo_io_locks before touching disk.
         let still_eligible = ws_db.with_conn(|conn| {
             if !is_conversation_free_and_request_queued(conn, conversation_id, &candidate.request_id)?
@@ -8369,8 +8107,8 @@ fn admit_conversation_locked(
             }
             let phase: Option<String> = conn
                 .query_row(
-                    "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                    params![task_id],
+                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                    params![session_id],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -8380,9 +8118,9 @@ fn admit_conversation_locked(
             for repo_id in &lock_repo_ids {
                 let lock_holder: Option<Option<String>> = conn
                     .query_row(
-                        "SELECT write_lock_attempt_id FROM task_repos
-                         WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
-                        params![task_id, repo_id],
+                        "SELECT write_lock_attempt_id FROM session_repos
+                         WHERE session_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                        params![session_id, repo_id],
                         |r| r.get(0),
                     )
                     .optional()?;
@@ -8397,29 +8135,15 @@ fn admit_conversation_locked(
         }
 
         let attempt_id = format!("att-{}", Uuid::new_v4());
-        let mut scratch_guard = if !repos_to_lock.is_empty() {
-            Some(
-                ScratchTempDir::create(Some(host_id), Some(&attempt_id))
-                    .map_err(HostError::Internal)?,
-            )
-        } else {
-            None
-        };
-        let scratch_path = scratch_guard.as_ref().map(|s| s.path().to_path_buf());
-
-        let task_repos_root = ws_dir.join(&task_rel_path).join("repos");
-        let layout = TaskExecutionLayout::resolve(
-            driver,
-            &task_repos_root,
-            &all_repo_names,
-            &locked_repo_names,
-            scratch_path.as_deref(),
-            network_access,
-        )
-        .map_err(|err| HostError::FailedPrecondition(format!("invalid task layout: {err:#}")))?;
+        let repos_root = ws_dir.join(&session_rel_path).join("repos");
+        let cwd = std::fs::canonicalize(&repos_root)?;
+        let read_only_sibling_repos = all_repo_names
+            .into_iter()
+            .filter(|name| !locked_repo_names.contains(name))
+            .collect();
 
         // Capture pre-dispatch `before` checkpoints on disk while holding `checkout_io_locks`!
-        let mut captured_baselines: Vec<(TaskRepoRow, BaselineCheckpoint)> =
+        let mut captured_baselines: Vec<(SessionRepoRow, BaselineCheckpoint)> =
             Vec::with_capacity(repos_to_lock.len());
         for repo in &repos_to_lock {
             let repo_path = ws_dir.join(&repo.canonical_rel_path);
@@ -8442,17 +8166,12 @@ fn admit_conversation_locked(
                 conn,
                 conversation_id,
                 &candidate.provider_instance_id,
-                &layout.cwd,
+                &cwd,
                 &candidate.request_id,
             )
         })?;
 
         let locked_repos_json = serde_json::to_string(&locked_repo_names)?;
-        let temp_dir_str = scratch_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-
         // Commit work_request='running', attempt='dispatching', repo write locks, AND baseline
         // attempt_checkpoints ALL in ONE atomic SQLite transaction!
         let tx_res = ws_db.with_tx_post_commit(
@@ -8469,8 +8188,8 @@ fn admit_conversation_locked(
                 }
                 let phase: Option<String> = tx
                     .query_row(
-                        "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                        params![task_id],
+                        "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                        params![session_id],
                         |r| r.get(0),
                     )
                     .optional()?;
@@ -8480,9 +8199,9 @@ fn admit_conversation_locked(
                 for repo in &repos_to_lock {
                     let holder: Option<Option<String>> = tx
                         .query_row(
-                            "SELECT write_lock_attempt_id FROM task_repos
-                             WHERE task_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
-                            params![task_id, repo.workspace_repo_id],
+                            "SELECT write_lock_attempt_id FROM session_repos
+                             WHERE session_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
+                            params![session_id, repo.workspace_repo_id],
                             |r| r.get(0),
                         )
                         .optional()?;
@@ -8507,15 +8226,14 @@ fn admit_conversation_locked(
 
                 tx.execute(
                     "INSERT INTO attempts (
-                         attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                         attempt_id, request_id, attempt_no, status, cwd,
                          locked_repos_json, created_at_ms
-                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, ?6, ?7)",
+                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, ?6)",
                     params![
                         attempt_id,
                         candidate.request_id,
                         attempt_no,
-                        layout.cwd.to_string_lossy(),
-                        temp_dir_str,
+                        cwd.to_string_lossy(),
                         locked_repos_json,
                         now
                     ],
@@ -8523,10 +8241,10 @@ fn admit_conversation_locked(
 
                 for (repo, baseline) in &captured_baselines {
                     tx.execute(
-                        "UPDATE task_repos
+                        "UPDATE session_repos
                          SET write_lock_attempt_id = ?1, updated_at_ms = ?2
-                         WHERE task_id = ?3 AND workspace_repo_id = ?4",
-                        params![attempt_id, now, task_id, repo.workspace_repo_id],
+                         WHERE session_id = ?3 AND workspace_repo_id = ?4",
+                        params![attempt_id, now, session_id, repo.workspace_repo_id],
                     )?;
                     tx.execute(
                         "INSERT INTO attempt_checkpoints (
@@ -8557,16 +8275,16 @@ fn admit_conversation_locked(
                         "attempt_no": attempt_no,
                         "status": "dispatching",
                         "locked_repos": locked_repo_names,
-                        "cwd": layout.cwd.to_string_lossy(),
+                        "cwd": cwd.to_string_lossy(),
                     }),
                 )?);
                 if !locked_repo_names.is_empty() {
                     evts.push(append_stream_event(
                         tx,
                         &format!("workspace:{workspace_id}"),
-                        "task_repo_locks_changed",
+                        "session_repo_locks_changed",
                         &json!({
-                            "task_id": task_id,
+                            "session_id": session_id,
                             "attempt_id": attempt_id,
                             "locked_repos": locked_repo_names,
                         }),
@@ -8578,9 +8296,6 @@ fn admit_conversation_locked(
             },
             |(rec, evts)| {
                 if rec.is_some() {
-                    if let Some(guard) = scratch_guard.take() {
-                        let _ = guard.keep();
-                    }
                     for evt in evts {
                         events.publish_workspace(workspace_id, evt.clone());
                     }
@@ -8612,7 +8327,7 @@ fn admit_conversation_locked(
         };
 
         let (profile_agent_roles, profile_routing_rules_md, profile_providers) =
-            if candidate.conversation_kind == "task_main" {
+            if candidate.conversation_kind == "session_main" {
                 profile_context_fields(profile)
             } else {
                 (Vec::new(), String::new(), Vec::new())
@@ -8620,7 +8335,7 @@ fn admit_conversation_locked(
 
         Ok(Some(PreparedDispatch {
             workspace_id: workspace_id.to_owned(),
-            task_id: Some(task_id.clone()),
+            session_id: Some(session_id.clone()),
             pull_request_id: None,
             conversation_id: conversation_id.to_owned(),
             conversation_kind: candidate.conversation_kind,
@@ -8645,14 +8360,13 @@ fn admit_conversation_locked(
             options_json: candidate.options_json,
             prompt: candidate.prompt,
             attachments: candidate.attachments,
-            cwd: layout.cwd,
-            temp_dir: scratch_path,
-            sandbox: layout.sandbox,
+            cwd: cwd,
             approval_policy,
-            task_repos_root: Some(layout.task_repos_root),
-            locked_repos: layout.locked_repos,
-            read_only_sibling_repos: layout.read_only_sibling_repos,
+            session_repos_root: Some(repos_root),
+            locked_repos: locked_repo_names,
+            read_only_sibling_repos,
             extra_instructions_md,
+            linked_tasks_md,
             resume_session,
             conversation_handoff: handoff,
             cancel_grace_ms,
@@ -8668,7 +8382,7 @@ fn finalize_and_commit_attempt_settlement(
     ws_db: &WorkspaceDb,
     ws_dir: &Path,
     ws_id: &str,
-    task_id: Option<&str>,
+    session_id: Option<&str>,
     conversation_id: &str,
     request_id: &str,
     attempt_id: &str,
@@ -8680,7 +8394,7 @@ fn finalize_and_commit_attempt_settlement(
 ) -> Result<SettledResult, HostError> {
     let locked_repo_ids: Vec<String> = ws_db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT workspace_repo_id FROM task_repos WHERE write_lock_attempt_id = ?1
+            "SELECT workspace_repo_id FROM session_repos WHERE write_lock_attempt_id = ?1
              UNION
              SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
         )?;
@@ -8690,8 +8404,8 @@ fn finalize_and_commit_attempt_settlement(
         Ok(rows)
     })?;
 
-    let lock_task_id = task_id.unwrap_or("");
-    checkout_locks.with_repo_io_locks(ws_id, lock_task_id, &locked_repo_ids, || {
+    let lock_session_id = session_id.unwrap_or("");
+    checkout_locks.with_repo_io_locks(ws_id, lock_session_id, &locked_repo_ids, || {
         let baselines = ws_db.list_attempt_checkpoints(attempt_id)?;
         let mut finalized: Vec<(AttemptCheckpointRow, FinalizedCheckpoint)> =
             Vec::with_capacity(baselines.len());
@@ -8736,7 +8450,7 @@ fn finalize_and_commit_attempt_settlement(
                 conn.query_row(
                     "SELECT snapshot_rel_path, parent_conversation_id, title, pinned_refs_json
                      FROM conversations
-                     WHERE conversation_id = ?1 AND kind = 'task_review'",
+                     WHERE conversation_id = ?1 AND kind = 'session_review'",
                     params![conversation_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
@@ -8744,11 +8458,11 @@ fn finalize_and_commit_attempt_settlement(
                 .map_err(HostError::from)
             })?;
 
-        // For `task_review`, delete the disposable snapshot working directory BEFORE committing
+        // For `session_review`, delete the disposable snapshot working directory BEFORE committing
         // SQLite settlement (while this attempt is still active in SQLite) so a queued follow-up
         // review turn can never race and have its freshly re-materialized snapshot deleted.
         // Review Git refs (`refs/devcroft/reviews/<conv_id>/*`) are intentionally retained until
-        // task archive/delete.
+        // session archive/delete.
         if let Some((Some(snap_rel), _, _, _)) = &review_meta
             && !snap_rel.trim().is_empty()
         {
@@ -8914,7 +8628,7 @@ fn finalize_and_commit_attempt_settlement(
 
                 let mut released_stmt = tx.prepare(
                     "SELECT wr.repo_name
-                     FROM task_repos tr
+                     FROM session_repos tr
                      JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                      WHERE tr.write_lock_attempt_id = ?1
                      ORDER BY wr.repo_name ASC",
@@ -8925,7 +8639,7 @@ fn finalize_and_commit_attempt_settlement(
                 drop(released_stmt);
 
                 tx.execute(
-                    "UPDATE task_repos
+                    "UPDATE session_repos
                      SET write_lock_attempt_id = NULL, updated_at_ms = ?1
                      WHERE write_lock_attempt_id = ?2",
                     params![now, attempt_id],
@@ -8954,7 +8668,7 @@ fn finalize_and_commit_attempt_settlement(
                 let mut inbox_upserts = settle_delegation_in_tx(
                     tx,
                     ws_id,
-                    task_id,
+                    session_id,
                     conversation_id,
                     request_id,
                     attempt_id,
@@ -8967,7 +8681,7 @@ fn finalize_and_commit_attempt_settlement(
                 if outcome.is_clean_completion() {
                     inbox_upserts.push(PendingInboxUpsert {
                         workspace_id: ws_id.to_owned(),
-                        task_id: task_id.unwrap_or_default().to_owned(),
+                        session_id: session_id.unwrap_or_default().to_owned(),
                         conversation_id: conversation_id.to_owned(),
                         source_kind: COMPLETION_SOURCE,
                         source_id: attempt_id.to_owned(),
@@ -9025,7 +8739,7 @@ fn finalize_and_commit_attempt_settlement(
                                 &format!("conversation:{parent_conv_id}"),
                                 "review_completed",
                                 &json!({
-                                    "task_id": task_id,
+                                    "session_id": session_id,
                                     "review_conversation_id": conversation_id,
                                     "review_request_id": request_id,
                                     "review_attempt_id": attempt_id,
@@ -9037,7 +8751,7 @@ fn finalize_and_commit_attempt_settlement(
                                 &format!("workspace:{ws_id}"),
                                 "review_completed",
                                 &json!({
-                                    "task_id": task_id,
+                                    "session_id": session_id,
                                     "review_conversation_id": conversation_id,
                                     "review_request_id": request_id,
                                     "review_attempt_id": attempt_id,
@@ -9070,7 +8784,7 @@ fn finalize_and_commit_attempt_settlement(
                                 &format!("conversation:{parent_conv_id}"),
                                 "review_failed",
                                 &json!({
-                                    "task_id": task_id,
+                                    "session_id": session_id,
                                     "review_conversation_id": conversation_id,
                                     "review_request_id": request_id,
                                     "review_attempt_id": attempt_id,
@@ -9101,9 +8815,9 @@ fn finalize_and_commit_attempt_settlement(
                     evts.push(append_stream_event(
                         tx,
                         &format!("workspace:{ws_id}"),
-                        "task_repo_locks_changed",
+                        "session_repo_locks_changed",
                         &json!({
-                            "task_id": task_id,
+                            "session_id": session_id,
                             "attempt_id": attempt_id,
                             "released_repos": released_repos,
                         }),
@@ -9133,7 +8847,7 @@ fn finalize_and_commit_attempt_settlement(
 
 struct AdmissionCandidate {
     conversation_kind: String,
-    task_id: Option<String>,
+    session_id: Option<String>,
     pull_request_id: Option<String>,
     request_id: String,
     provider_instance_id: String,
@@ -9179,7 +8893,7 @@ fn load_admission_candidate(
     }
 
     conn.query_row(
-        "SELECT c.kind, c.task_id, c.pull_request_id, wr.request_id, wr.provider_instance_id,
+        "SELECT c.kind, c.session_id, c.pull_request_id, wr.request_id, wr.provider_instance_id,
                 wr.model, wr.effort, wr.options_json, wr.target_repos_json, wr.prompt, wr.anchors_json
          FROM work_requests wr
          JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -9192,7 +8906,7 @@ fn load_admission_candidate(
             let anchors_json: String = row.get(10)?;
             Ok(AdmissionCandidate {
                 conversation_kind: row.get(0)?,
-                task_id: row.get(1)?,
+                session_id: row.get(1)?,
                 pull_request_id: row.get(2)?,
                 request_id: row.get(3)?,
                 provider_instance_id: row.get(4)?,
@@ -9261,22 +8975,21 @@ struct InFlightAttemptRow {
     request_id: String,
     status: String,
     cwd: String,
-    temp_dir: String,
     process_pid: Option<i64>,
     process_start_ms: Option<i64>,
     launch_started_at_ms: Option<i64>,
     acknowledged_at_ms: Option<i64>,
     conversation_id: String,
-    task_id: Option<String>,
+    session_id: Option<String>,
     provider_instance_id: String,
     requires_session_close: bool,
 }
 
 fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>, HostError> {
     let mut stmt = conn.prepare(
-        "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
+        "SELECT a.attempt_id, a.request_id, a.status, a.cwd,
                 a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id,
+                a.acknowledged_at_ms, wr.conversation_id, c.session_id, wr.provider_instance_id,
                 a.requires_session_close
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
@@ -9291,15 +9004,14 @@ fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>
                 request_id: r.get(1)?,
                 status: r.get(2)?,
                 cwd: r.get(3)?,
-                temp_dir: r.get(4)?,
-                process_pid: r.get(5)?,
-                process_start_ms: r.get(6)?,
-                launch_started_at_ms: r.get(7)?,
-                acknowledged_at_ms: r.get(8)?,
-                conversation_id: r.get(9)?,
-                task_id: r.get(10)?,
-                provider_instance_id: r.get(11)?,
-                requires_session_close: r.get(12)?,
+                process_pid: r.get(4)?,
+                process_start_ms: r.get(5)?,
+                launch_started_at_ms: r.get(6)?,
+                acknowledged_at_ms: r.get(7)?,
+                conversation_id: r.get(8)?,
+                session_id: r.get(9)?,
+                provider_instance_id: r.get(10)?,
+                requires_session_close: r.get(11)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -9311,9 +9023,9 @@ fn load_attempt_execution_meta(
     attempt_id: &str,
 ) -> Result<InFlightAttemptRow, HostError> {
     conn.query_row(
-        "SELECT a.attempt_id, a.request_id, a.status, a.cwd, a.temp_dir,
+        "SELECT a.attempt_id, a.request_id, a.status, a.cwd,
                 a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.task_id, wr.provider_instance_id,
+                a.acknowledged_at_ms, wr.conversation_id, c.session_id, wr.provider_instance_id,
                 a.requires_session_close
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
@@ -9326,15 +9038,14 @@ fn load_attempt_execution_meta(
                 request_id: r.get(1)?,
                 status: r.get(2)?,
                 cwd: r.get(3)?,
-                temp_dir: r.get(4)?,
-                process_pid: r.get(5)?,
-                process_start_ms: r.get(6)?,
-                launch_started_at_ms: r.get(7)?,
-                acknowledged_at_ms: r.get(8)?,
-                conversation_id: r.get(9)?,
-                task_id: r.get(10)?,
-                provider_instance_id: r.get(11)?,
-                requires_session_close: r.get(12)?,
+                process_pid: r.get(4)?,
+                process_start_ms: r.get(5)?,
+                launch_started_at_ms: r.get(6)?,
+                acknowledged_at_ms: r.get(7)?,
+                conversation_id: r.get(8)?,
+                session_id: r.get(9)?,
+                provider_instance_id: r.get(10)?,
+                requires_session_close: r.get(11)?,
             })
         },
     )
@@ -9342,21 +9053,24 @@ fn load_attempt_execution_meta(
     .ok_or_else(|| HostError::NotFound(format!("attempt '{attempt_id}' was not found")))
 }
 
-fn load_task_repos_conn(conn: &Connection, task_id: &str) -> Result<Vec<TaskRepoRow>, HostError> {
+fn load_session_repos_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<SessionRepoRow>, HostError> {
     let mut stmt = conn.prepare(
-        "SELECT tr.task_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
+        "SELECT tr.session_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
                 wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
                 tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
                 tr.write_lock_attempt_id, tr.updated_at_ms
-         FROM task_repos tr
+         FROM session_repos tr
          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-         WHERE tr.task_id = ?1
+         WHERE tr.session_id = ?1
          ORDER BY wr.repo_name ASC",
     )?;
     let rows = stmt
-        .query_map(params![task_id], |row| {
-            Ok(TaskRepoRow {
-                task_id: row.get(0)?,
+        .query_map(params![session_id], |row| {
+            Ok(SessionRepoRow {
+                session_id: row.get(0)?,
                 workspace_repo_id: row.get(1)?,
                 repo_name: row.get(2)?,
                 discovery_rel_path: row.get(3)?,
@@ -9591,8 +9305,47 @@ fn expire_pending_runtime_requests_in_tx(
     Ok(ids)
 }
 
+fn validate_delegating_attempt(
+    conn: &rusqlite::Connection,
+    ctx: &McpAttemptContext,
+) -> Result<(), HostError> {
+    let parent_attempt_row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT a.status, wr.conversation_id
+             FROM attempts a
+             JOIN work_requests wr ON wr.request_id = a.request_id
+             WHERE a.attempt_id = ?1",
+            params![ctx.attempt_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((parent_att_status, parent_att_conv)) = parent_attempt_row else {
+        return Err(HostError::FailedPrecondition(format!(
+            "parent attempt '{}' was not found",
+            ctx.attempt_id
+        )));
+    };
+    if parent_att_conv != ctx.conversation_id {
+        return Err(HostError::FailedPrecondition(format!(
+            "parent attempt '{}' does not belong to conversation '{}'",
+            ctx.attempt_id, ctx.conversation_id
+        )));
+    }
+    if !matches!(
+        parent_att_status.as_str(),
+        "dispatching" | "running" | "waiting_for_input"
+    ) {
+        return Err(HostError::FailedPrecondition(format!(
+            "parent attempt '{}' in status '{}' cannot delegate new children",
+            ctx.attempt_id, parent_att_status
+        )));
+    }
+
+    Ok(())
+}
+
 fn resolve_target_repos(
-    task_repos: &[TaskRepoRow],
+    session_repos: &[SessionRepoRow],
     requested: &[String],
 ) -> Result<Vec<String>, HostError> {
     let mut normalized = Vec::with_capacity(requested.len());
@@ -9602,12 +9355,12 @@ fn resolve_target_repos(
         if token.is_empty() {
             continue;
         }
-        let matched = task_repos
+        let matched = session_repos
             .iter()
             .find(|r| r.repo_name == token || r.workspace_repo_id == token)
             .ok_or_else(|| {
                 HostError::InvalidArgument(format!(
-                    "target repository '{token}' is not part of this task"
+                    "target repository '{token}' is not part of this session"
                 ))
             })?;
         if seen.insert(matched.repo_name.clone()) {
@@ -9731,24 +9484,6 @@ pub(crate) fn execution_supported(driver: ProviderDriver) -> bool {
     }
 }
 
-fn resolve_network_access(
-    options_json: &str,
-    instance: &ProviderInstance,
-    driver: ProviderDriver,
-) -> bool {
-    if let Ok(val) = serde_json::from_str::<Value>(options_json)
-        && let Some(flag) = val.get("network_access").and_then(Value::as_bool)
-    {
-        return flag;
-    }
-    if let Ok(val) = serde_json::from_str::<Value>(&instance.config_json)
-        && let Some(flag) = val.get("network_access").and_then(Value::as_bool)
-    {
-        return flag;
-    }
-    matches!(driver, ProviderDriver::Antigravity | ProviderDriver::Claude)
-}
-
 pub(crate) fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver) -> u64 {
     if let Ok(val) = serde_json::from_str::<Value>(options_json)
         && let Some(ms) = val.get("cancel_grace_ms").and_then(Value::as_u64)
@@ -9805,10 +9540,9 @@ pub(crate) fn is_attempt_process_still_alive(pid: u32, expected_start_ms: Option
 
 fn db_kind_to_context(kind: &str) -> Option<ConversationKindContext> {
     match kind {
-        "workspace_chat" => Some(ConversationKindContext::WorkspaceChat),
-        "task_main" => Some(ConversationKindContext::TaskMain),
-        "task_child" => Some(ConversationKindContext::TaskChild),
-        "task_review" => Some(ConversationKindContext::TaskReview),
+        "session_main" => Some(ConversationKindContext::SessionMain),
+        "session_child" => Some(ConversationKindContext::SessionChild),
+        "session_review" => Some(ConversationKindContext::SessionReview),
         "pr_review" => Some(ConversationKindContext::PrReview),
         "general" => Some(ConversationKindContext::General),
         _ => None,
@@ -9968,7 +9702,7 @@ pub(crate) fn truncate_summary(text: &str) -> String {
 
 /// Returns `true` when `request_id` is a `delegations.child_request_id` whose `parent_attempt_id`
 /// is still active or uncertain — preventing mid-turn lock handoff and premature partial-batch
-/// dispatch while `task_main` is still running.
+/// dispatch while `session_main` is still running.
 fn is_delegated_parent_attempt_active(
     conn: &Connection,
     request_id: &str,
@@ -9992,7 +9726,7 @@ fn is_delegated_parent_attempt_active(
 fn settle_delegation_in_tx(
     tx: &rusqlite::Transaction<'_>,
     ws_id: &str,
-    task_id: Option<&str>,
+    session_id: Option<&str>,
     conversation_id: &str,
     request_id: &str,
     attempt_id: &str,
@@ -10003,11 +9737,11 @@ fn settle_delegation_in_tx(
     evts: &mut Vec<EventEnvelope>,
 ) -> Result<Vec<PendingInboxUpsert>, HostError> {
     // Match strictly on `child_request_id = request_id` so direct user follow-ups inside a
-    // `task_child` (`source_kind = 'user'`) NEVER re-settle the original delegation or auto-wake
-    // `task_main`.
+    // `session_child` (`source_kind = 'user'`) NEVER re-settle the original delegation or auto-wake
+    // `session_main`.
     let del_row: Option<(String, String, String, Option<String>, String, bool, String)> = tx
         .query_row(
-            "SELECT delegation_id, task_id, parent_conversation_id, parent_attempt_id,
+            "SELECT delegation_id, session_id, parent_conversation_id, parent_attempt_id,
                     batch_id, wake_parent, status
              FROM delegations
              WHERE child_request_id = ?1
@@ -10028,7 +9762,7 @@ fn settle_delegation_in_tx(
         .optional()?;
     let Some((
         delegation_id,
-        del_task_id,
+        del_session_id,
         parent_conv_id,
         parent_attempt_id,
         batch_id,
@@ -10040,7 +9774,7 @@ fn settle_delegation_in_tx(
     };
 
     // Preserve explicit `blocked` status recorded via `report_blocker` mid-turn: never overwrite
-    // it with `completed` and never auto-wake `task_main`.
+    // it with `completed` and never auto-wake `session_main`.
     if current_del_status == "blocked" {
         return Ok(Vec::new());
     }
@@ -10145,7 +9879,7 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "completed",
                     "total_lines_added": total_added,
@@ -10159,7 +9893,7 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "completed",
                 }),
@@ -10168,11 +9902,11 @@ fn settle_delegation_in_tx(
             // Evaluate bounded `wake_parent` inside this same SQLite transaction so archive/delete
             // cleanup, batch completion, and wake deduplication never race.
             if allow_auto_wake && wake_parent {
-                let effective_task_id = task_id.unwrap_or(del_task_id.as_str());
+                let effective_session_id = session_id.unwrap_or(del_session_id.as_str());
                 if let Some(notice) = maybe_enqueue_parent_wake_in_tx(
                     tx,
                     ws_id,
-                    effective_task_id,
+                    effective_session_id,
                     &parent_conv_id,
                     parent_attempt_id.as_deref(),
                     &batch_id,
@@ -10221,7 +9955,7 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "failed",
                     "error_message": message,
@@ -10234,14 +9968,14 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "failed",
                 }),
             )?);
             inbox_upserts.push(PendingInboxUpsert {
                 workspace_id: ws_id.to_owned(),
-                task_id: del_task_id,
+                session_id: del_session_id,
                 conversation_id: conversation_id.to_owned(),
                 source_kind: "delegation_failed",
                 source_id: delegation_id,
@@ -10285,7 +10019,7 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "cancelled",
                 }),
@@ -10297,7 +10031,7 @@ fn settle_delegation_in_tx(
                 &json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
-                    "task_id": del_task_id,
+                    "session_id": del_session_id,
                     "child_conversation_id": conversation_id,
                     "status": "cancelled",
                 }),
@@ -10312,18 +10046,18 @@ fn settle_delegation_in_tx(
 fn maybe_enqueue_parent_wake_in_tx(
     tx: &rusqlite::Transaction<'_>,
     ws_id: &str,
-    task_id: &str,
+    session_id: &str,
     parent_conv_id: &str,
     parent_attempt_id: Option<&str>,
     batch_id: &str,
     now: i64,
     evts: &mut Vec<EventEnvelope>,
 ) -> Result<Option<PendingInboxUpsert>, HostError> {
-    // 1. Verify task cleanup_phase == 'active' inside this same SQLite transaction.
+    // 1. Verify session cleanup_phase == 'active' inside this same SQLite transaction.
     let cleanup_phase: Option<String> = tx
         .query_row(
-            "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-            params![task_id],
+            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+            params![session_id],
             |r| r.get(0),
         )
         .optional()?;
@@ -10331,17 +10065,17 @@ fn maybe_enqueue_parent_wake_in_tx(
         return Ok(None);
     }
 
-    // 2. Verify all delegations in `(task_id, batch_id)` with `wake_parent = 1` succeeded cleanly
+    // 2. Verify all delegations in `(session_id, batch_id)` with `wake_parent = 1` succeeded cleanly
     //    and no delegation in the batch is blocked, failed, or cancelled.
     let incomplete_or_bad: i64 = tx.query_row(
         "SELECT COUNT(*) FROM delegations
-         WHERE task_id = ?1
+         WHERE session_id = ?1
            AND batch_id = ?2
            AND (
                (wake_parent = 1 AND status != 'completed')
                OR status IN ('blocked', 'failed', 'cancelled')
            )",
-        params![task_id, batch_id],
+        params![session_id, batch_id],
         |r| r.get(0),
     )?;
     if incomplete_or_bad > 0 {
@@ -10354,11 +10088,11 @@ fn maybe_enqueue_parent_wake_in_tx(
             "SELECT 1
              FROM delegations d
              JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
-             WHERE d.task_id = ?1
+             WHERE d.session_id = ?1
                AND d.batch_id = ?2
                AND pa.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
-            params![task_id, batch_id],
+            params![session_id, batch_id],
             |r| r.get(0),
         )
         .optional()?;
@@ -10366,7 +10100,7 @@ fn maybe_enqueue_parent_wake_in_tx(
         return Ok(None);
     }
 
-    // 4. Pause automatic wake-up if any pending approval/question exists on `task_main` or any
+    // 4. Pause automatic wake-up if any pending approval/question exists on `session_main` or any
     //    conversation in this batch.
     let pending_approval: Option<i64> = tx
         .query_row(
@@ -10376,11 +10110,11 @@ fn maybe_enqueue_parent_wake_in_tx(
                    conversation_id = ?1
                    OR conversation_id IN (
                        SELECT child_conversation_id FROM delegations
-                       WHERE task_id = ?2 AND batch_id = ?3
+                       WHERE session_id = ?2 AND batch_id = ?3
                    )
                )
              LIMIT 1",
-            params![parent_conv_id, task_id, batch_id],
+            params![parent_conv_id, session_id, batch_id],
             |r| r.get(0),
         )
         .optional()?;
@@ -10388,8 +10122,8 @@ fn maybe_enqueue_parent_wake_in_tx(
         return Ok(None);
     }
 
-    // 5. Deduplicate wakes per `(task_id, batch_id)`.
-    let wake_command_id = format!("wake:{task_id}:{batch_id}");
+    // 5. Deduplicate wakes per `(session_id, batch_id)`.
+    let wake_command_id = format!("wake:{session_id}:{batch_id}");
     let already_woken: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM work_requests WHERE command_id = ?1 LIMIT 1",
@@ -10408,8 +10142,8 @@ fn maybe_enqueue_parent_wake_in_tx(
          FROM delegations d
          LEFT JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
          LEFT JOIN work_requests wr ON wr.request_id = pa.request_id
-         WHERE d.task_id = ?1 AND d.batch_id = ?2",
-        params![task_id, batch_id],
+         WHERE d.session_id = ?1 AND d.batch_id = ?2",
+        params![session_id, batch_id],
         |r| r.get(0),
     )?;
     let next_wake_depth = parent_wake_depth.saturating_add(1);
@@ -10419,11 +10153,11 @@ fn maybe_enqueue_parent_wake_in_tx(
         "SELECT d.delegation_id, d.child_conversation_id, c.title, d.result_summary
          FROM delegations d
          JOIN conversations c ON c.conversation_id = d.child_conversation_id
-         WHERE d.task_id = ?1 AND d.batch_id = ?2 AND d.wake_parent = 1
+         WHERE d.session_id = ?1 AND d.batch_id = ?2 AND d.wake_parent = 1
          ORDER BY d.created_at_ms ASC, d.rowid ASC",
     )?;
     let batch_children: Vec<(String, String, String, String)> = child_stmt
-        .query_map(params![task_id, batch_id], |r| {
+        .query_map(params![session_id, batch_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -10477,7 +10211,7 @@ fn maybe_enqueue_parent_wake_in_tx(
             "wake_limit_reached",
             &json!({
                 "conversation_id": parent_conv_id,
-                "task_id": task_id,
+                "session_id": session_id,
                 "batch_id": batch_id,
                 "wake_depth": next_wake_depth,
                 "message": WAKE_LIMIT_NOTICE,
@@ -10489,7 +10223,7 @@ fn maybe_enqueue_parent_wake_in_tx(
             "wake_limit_reached",
             &json!({
                 "conversation_id": parent_conv_id,
-                "task_id": task_id,
+                "session_id": session_id,
                 "batch_id": batch_id,
                 "wake_depth": next_wake_depth,
                 "message": WAKE_LIMIT_NOTICE,
@@ -10497,10 +10231,10 @@ fn maybe_enqueue_parent_wake_in_tx(
         )?);
         return Ok(Some(PendingInboxUpsert {
             workspace_id: ws_id.to_owned(),
-            task_id: task_id.to_owned(),
+            session_id: session_id.to_owned(),
             conversation_id: parent_conv_id.to_owned(),
             source_kind: "wake_limit_reached",
-            source_id: format!("{task_id}:{batch_id}"),
+            source_id: format!("{session_id}:{batch_id}"),
             severity: "attention",
             title: WAKE_LIMIT_NOTICE.to_owned(),
             body: notice_body,
@@ -10557,7 +10291,7 @@ fn maybe_enqueue_parent_wake_in_tx(
     let wake_options_json = derive_wake_options_json(&parent_options_json);
     let wake_prompt = format!(
         "Delegated child batch `{batch_id}` completed (automatic wake {next_wake_depth}/{MAX_AUTO_WAKE_DEPTH}):\n{}\n\n\
-         Review the results (use `read_child_result` for full details or checkpoint diffs) and continue the task.",
+         Review the results (use `read_child_result` for full details or checkpoint diffs) and continue the session.",
         child_lines.join("\n")
     );
     let wake_request_id = format!("req-{}", Uuid::new_v4());
@@ -10881,7 +10615,7 @@ fn inherit_child_policy_options(parent_options_json: &str) -> String {
     Value::Object(out).to_string()
 }
 
-/// Derives `options_json` for a `child_completion_wake` turn on `task_main`.
+/// Derives `options_json` for a `child_completion_wake` turn on `session_main`.
 /// If the parent request's `options_json` carries a `next_wake_options` JSON object, unwraps it
 /// so deterministic tests can chain distinct wake-turn scripts; otherwise inherits the parent's
 /// `options_json` (preserving `approval_policy`, `network_access`, etc.).
@@ -10922,7 +10656,7 @@ fn parse_pinned_review_manifest(
 
 fn latest_completed_checkpoint_oid(
     conn: &Connection,
-    task_id: &str,
+    session_id: &str,
     workspace_repo_id: &str,
 ) -> Result<Option<String>, HostError> {
     conn.query_row(
@@ -10931,22 +10665,22 @@ fn latest_completed_checkpoint_oid(
          JOIN attempts a ON a.attempt_id = ac.attempt_id
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE c.task_id = ?1
+         WHERE c.session_id = ?1
            AND ac.workspace_repo_id = ?2
            AND ac.after_oid IS NOT NULL
            AND ac.after_oid != ''
          ORDER BY ac.created_at_ms DESC, ac.rowid DESC
          LIMIT 1",
-        params![task_id, workspace_repo_id],
+        params![session_id, workspace_repo_id],
         |r| r.get::<_, String>(0),
     )
     .optional()
     .map_err(Into::into)
 }
 
-fn is_oid_retained_by_task_checkpoint(
+fn is_oid_retained_by_session_checkpoint(
     conn: &Connection,
-    task_id: &str,
+    session_id: &str,
     workspace_repo_id: &str,
     oid: &str,
 ) -> Result<bool, HostError> {
@@ -10957,12 +10691,12 @@ fn is_oid_retained_by_task_checkpoint(
              JOIN attempts a ON a.attempt_id = ac.attempt_id
              JOIN work_requests wr ON wr.request_id = a.request_id
              JOIN conversations c ON c.conversation_id = wr.conversation_id
-             WHERE c.task_id = ?1
+             WHERE c.session_id = ?1
                AND ac.workspace_repo_id = ?2
                AND ac.after_oid = ?3
                AND ac.after_ref IS NOT NULL
              LIMIT 1",
-            params![task_id, workspace_repo_id, oid],
+            params![session_id, workspace_repo_id, oid],
             |r| r.get(0),
         )
         .optional()?;
@@ -10995,16 +10729,16 @@ fn default_review_title(manifest: &BTreeMap<String, PinnedReviewRepo>) -> String
 }
 
 fn build_review_extra_instructions(
-    task_title: &str,
+    session_title: &str,
     manifest: &BTreeMap<String, PinnedReviewRepo>,
 ) -> String {
     let mut lines = vec![
         "## Independent Code Review Context".to_owned(),
-        format!("- Task goal: {}", task_title.trim()),
+        format!("- Session goal: {}", session_title.trim()),
         "- You have zero implementation conversation history so your review remains independent and unbiased.".to_owned(),
-        "- Every task repository is materialized at its exact pinned commit inside this disposable snapshot directory (`$DEVCROFT_TASK_ROOT/<repo>`), preserving relative sibling paths (such as `../shared`).".to_owned(),
-        "- You may run builds, tests, and linters freely inside this disposable snapshot; any files written here are discarded after your turn stops and never affect the canonical task checkouts.".to_owned(),
-        "- Use the `devcroft` MCP tool `read_task_diff` to inspect exact pinned diffs (`base_oid..pinned_oid`) without reading live implementation trees.".to_owned(),
+        "- Every session repository is materialized at its exact pinned commit inside this disposable snapshot directory (`$DEVCROFT_SESSION_ROOT/<repo>`), preserving relative sibling paths (such as `../shared`).".to_owned(),
+        "- You may run builds, tests, and linters freely inside this disposable snapshot; any files written here are discarded after your turn stops and never affect the canonical session checkouts.".to_owned(),
+        "- Use the `devcroft` MCP tool `read_session_diff` to inspect exact pinned diffs (`base_oid..pinned_oid`) without reading live implementation trees.".to_owned(),
         String::new(),
         "### Pinned Repository Manifest".to_owned(),
     ];

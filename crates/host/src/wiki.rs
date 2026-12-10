@@ -47,7 +47,7 @@ impl From<HostError> for WikiWriteError {
 pub(crate) struct WikiAgent {
     pub provider: String,
     pub workspace_id: String,
-    pub task_id: String,
+    pub session_id: String,
     pub conversation_id: String,
     pub attempt_id: String,
 }
@@ -68,7 +68,7 @@ impl Author<'_> {
                 for (key, value) in [
                     ("Devcroft-Provider", &agent.provider),
                     ("Devcroft-Workspace-Id", &agent.workspace_id),
-                    ("Devcroft-Task-Id", &agent.task_id),
+                    ("Devcroft-Session-Id", &agent.session_id),
                     ("Devcroft-Conversation-Id", &agent.conversation_id),
                     ("Devcroft-Attempt-Id", &agent.attempt_id),
                 ] {
@@ -438,7 +438,7 @@ impl WikiManager {
                     },
                     provider: commit.trailer("Devcroft-Provider").into(),
                     workspace_id: commit.trailer("Devcroft-Workspace-Id").into(),
-                    task_id: commit.trailer("Devcroft-Task-Id").into(),
+                    task_id: commit.trailer("Devcroft-Session-Id").into(),
                     conversation_id: commit.trailer("Devcroft-Conversation-Id").into(),
                     attempt_id: commit.trailer("Devcroft-Attempt-Id").into(),
                     reverts_oid: commit.trailer("Devcroft-Reverts").into(),

@@ -51,7 +51,7 @@ pub struct ReconcileInboxSummary {
 #[derive(Debug)]
 struct ReconciledSignal {
     workspace_id: String,
-    task_id: String,
+    session_id: String,
     conversation_id: String,
     source_kind: &'static str,
     source_id: String,
@@ -102,7 +102,7 @@ impl InboxManager {
 
                 // 1. Pending approval/question runtime_requests
                 let mut req_stmt = conn.prepare(
-                    "SELECT rr.runtime_request_id, rr.conversation_id, COALESCE(c.task_id, ''),
+                    "SELECT rr.runtime_request_id, rr.conversation_id, COALESCE(c.session_id, ''),
                             rr.kind, rr.title, rr.detail
                      FROM runtime_requests rr
                      JOIN conversations c ON c.conversation_id = rr.conversation_id
@@ -119,7 +119,7 @@ impl InboxManager {
                     };
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(2)?,
+                        session_id: row.get(2)?,
                         conversation_id: row.get(1)?,
                         source_kind: "runtime_request",
                         source_id: row.get(0)?,
@@ -132,9 +132,9 @@ impl InboxManager {
 
                 // 2. Unresolved blocked delegations
                 let mut del_stmt = conn.prepare(
-                    "SELECT d.delegation_id, d.task_id, d.child_conversation_id, d.result_summary
+                    "SELECT d.delegation_id, d.session_id, d.child_conversation_id, d.result_summary
                      FROM delegations d
-                     JOIN tasks t ON t.task_id = d.task_id
+                     JOIN sessions t ON t.session_id = d.session_id
                      WHERE d.status = 'blocked' AND t.cleanup_phase != 'archived'",
                 )?;
                 let mut rows = del_stmt.query([])?;
@@ -142,7 +142,7 @@ impl InboxManager {
                     let body: String = row.get(3)?;
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(1)?,
+                        session_id: row.get(1)?,
                         conversation_id: row.get(2)?,
                         source_kind: "delegation_blocker",
                         source_id: row.get(0)?,
@@ -154,11 +154,11 @@ impl InboxManager {
                 }
 
                 let mut child_blockers = conn.prepare(
-                    "SELECT a.attempt_id, ti.conversation_id, c.task_id, ti.content, ti.created_at_ms
+                    "SELECT a.attempt_id, ti.conversation_id, c.session_id, ti.content, ti.created_at_ms
                      FROM timeline_items ti
                      JOIN attempts a ON a.attempt_id = ti.attempt_id
                      JOIN conversations c ON c.conversation_id = ti.conversation_id
-                     JOIN tasks t ON t.task_id = c.task_id
+                     JOIN sessions t ON t.session_id = c.session_id
                      WHERE ti.kind = 'blocker'
                        AND t.cleanup_phase != 'archived'
                        AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.child_request_id = a.request_id)
@@ -173,7 +173,7 @@ impl InboxManager {
                 while let Some(row) = rows.next()? {
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(2)?,
+                        session_id: row.get(2)?,
                         conversation_id: row.get(1)?,
                         source_kind: "child_blocker",
                         source_id: row.get(0)?,
@@ -184,13 +184,13 @@ impl InboxManager {
                     });
                 }
 
-                // 2b. Unresolved failed delegations (on non-archived tasks)
+                // 2b. Unresolved failed delegations (on non-archived sessions)
                 let mut fail_stmt = conn.prepare(
-                    "SELECT d.delegation_id, d.task_id, d.child_conversation_id,
+                    "SELECT d.delegation_id, d.session_id, d.child_conversation_id,
                             d.result_summary, c.title
                      FROM delegations d
                      JOIN conversations c ON c.conversation_id = d.child_conversation_id
-                     JOIN tasks t ON t.task_id = d.task_id
+                     JOIN sessions t ON t.session_id = d.session_id
                      WHERE d.status = 'failed'
                        AND t.cleanup_phase != 'archived'",
                 )?;
@@ -211,7 +211,7 @@ impl InboxManager {
                     };
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(1)?,
+                        session_id: row.get(1)?,
                         conversation_id: child_conv_id,
                         source_kind: "delegation_failed",
                         source_id: row.get(0)?,
@@ -223,12 +223,12 @@ impl InboxManager {
                 }
 
                 // 2c. Automatic wake-limit notices not yet superseded by a subsequent user prompt
-                //     in `task_main` (on non-archived tasks)
+                //     in `session_main` (on non-archived sessions)
                 let mut wake_stmt = conn.prepare(
-                    "SELECT c.task_id, ti.conversation_id, ti.content, ti.metadata_json
+                    "SELECT c.session_id, ti.conversation_id, ti.content, ti.metadata_json
                      FROM timeline_items ti
                      JOIN conversations c ON c.conversation_id = ti.conversation_id
-                     JOIN tasks t ON t.task_id = c.task_id
+                     JOIN sessions t ON t.session_id = c.session_id
                      WHERE ti.kind = 'wake_limit_reached'
                        AND t.cleanup_phase != 'archived'
                        AND NOT EXISTS (
@@ -240,7 +240,7 @@ impl InboxManager {
                 )?;
                 let mut rows = wake_stmt.query([])?;
                 while let Some(row) = rows.next()? {
-                    let task_id: String = row.get(0)?;
+                    let session_id: String = row.get(0)?;
                     let conv_id: String = row.get(1)?;
                     let title: String = row.get(2)?;
                     let meta_str: String = row.get(3)?;
@@ -267,10 +267,10 @@ impl InboxManager {
                         });
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: task_id.clone(),
+                        session_id: session_id.clone(),
                         conversation_id: conv_id,
                         source_kind: "wake_limit_reached",
-                        source_id: format!("{task_id}:{batch_id}"),
+                        source_id: format!("{session_id}:{batch_id}"),
                         severity: "attention",
                         title,
                         body,
@@ -280,7 +280,7 @@ impl InboxManager {
 
                 // 3. Uncertain attempts retaining locks or needing operator resolution
                 let mut att_stmt = conn.prepare(
-                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.task_id, ''),
+                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.session_id, ''),
                             a.error_message, a.locked_repos_json
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
@@ -298,7 +298,7 @@ impl InboxManager {
                     };
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(2)?,
+                        session_id: row.get(2)?,
                         conversation_id: row.get(1)?,
                         source_kind: "uncertain_attempt",
                         source_id: row.get(0)?,
@@ -310,7 +310,7 @@ impl InboxManager {
                 }
 
                 let mut completed = conn.prepare(
-                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.task_id, ''),
+                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.session_id, ''),
                             a.summary, a.completed_at_ms
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
@@ -321,7 +321,7 @@ impl InboxManager {
                 while let Some(row) = rows.next()? {
                     collected.push(ReconciledSignal {
                         workspace_id: workspace_id.clone(),
-                        task_id: row.get(2)?,
+                        session_id: row.get(2)?,
                         conversation_id: row.get(1)?,
                         source_kind: COMPLETION_SOURCE,
                         source_id: row.get(0)?,
@@ -367,7 +367,7 @@ impl InboxManager {
                 };
                 collected.push(ReconciledSignal {
                     workspace_id: String::new(),
-                    task_id: String::new(),
+                    session_id: String::new(),
                     conversation_id: row.get(1)?,
                     source_kind: "runtime_request",
                     source_id: row.get(0)?,
@@ -395,7 +395,7 @@ impl InboxManager {
                 };
                 collected.push(ReconciledSignal {
                     workspace_id: String::new(),
-                    task_id: String::new(),
+                    session_id: String::new(),
                     conversation_id: row.get(1)?,
                     source_kind: "uncertain_attempt",
                     source_id: row.get(0)?,
@@ -417,7 +417,7 @@ impl InboxManager {
             while let Some(row) = rows.next()? {
                 collected.push(ReconciledSignal {
                     workspace_id: String::new(),
-                    task_id: String::new(),
+                    session_id: String::new(),
                     conversation_id: row.get(1)?,
                     source_kind: COMPLETION_SOURCE,
                     source_id: row.get(0)?,
@@ -457,12 +457,12 @@ impl InboxManager {
                     let inbox_item_id = format!("inb-{}", Uuid::new_v4());
                     summary.upserted += tx.execute(
                         "INSERT INTO inbox_items (
-                             inbox_item_id, workspace_id, task_id, conversation_id,
+                             inbox_item_id, workspace_id, session_id, conversation_id,
                              source_kind, source_id, severity, title, body,
                              read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
                          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?10)
                          ON CONFLICT(workspace_id, source_kind, source_id) DO UPDATE SET
-                             task_id = excluded.task_id,
+                             session_id = excluded.session_id,
                              conversation_id = excluded.conversation_id,
                              severity = excluded.severity,
                              title = excluded.title,
@@ -470,7 +470,7 @@ impl InboxManager {
                              resolved_at_ms = NULL,
                              updated_at_ms = excluded.updated_at_ms
                          WHERE excluded.source_kind != 'attempt_completion'
-                           AND (inbox_items.task_id != excluded.task_id
+                           AND (inbox_items.session_id != excluded.session_id
                              OR inbox_items.conversation_id != excluded.conversation_id
                              OR inbox_items.severity != excluded.severity
                              OR inbox_items.title != excluded.title
@@ -479,7 +479,7 @@ impl InboxManager {
                         params![
                             inbox_item_id,
                             sig.workspace_id,
-                            sig.task_id,
+                            sig.session_id,
                             sig.conversation_id,
                             sig.source_kind,
                             sig.source_id,
@@ -580,7 +580,7 @@ impl InboxManager {
                 req.global_notifications,
             )?;
             let mut stmt = conn.prepare(
-                "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
                         source_kind, source_id, severity, title, body,
                         read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
                  FROM inbox_items
@@ -630,7 +630,7 @@ impl InboxManager {
             let workspace_id = workspace.workspace_id();
             let rows = workspace.with_conn(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT COALESCE(c.task_id, ''), c.conversation_id, c.title, a.attempt_id,
+                    "SELECT COALESCE(c.session_id, ''), c.conversation_id, c.title, a.attempt_id,
                             a.status, wr.provider_instance_id, wr.model, a.locked_repos_json,
                             a.created_at_ms
                      FROM attempts a
@@ -642,7 +642,7 @@ impl InboxManager {
                     let repos: String = row.get(7)?;
                     Ok(AgentSession {
                         workspace_id: workspace_id.to_owned(),
-                        task_id: row.get(0)?,
+                        session_id: row.get(0)?,
                         conversation_id: row.get(1)?,
                         title: row.get(2)?,
                         attempt_id: row.get(3)?,
@@ -674,7 +674,7 @@ impl InboxManager {
                 .query_map([], |row| {
                     Ok(AgentSession {
                         workspace_id: String::new(),
-                        task_id: String::new(),
+                        session_id: String::new(),
                         conversation_id: row.get(0)?,
                         title: row.get(1)?,
                         attempt_id: row.get(2)?,
@@ -695,7 +695,7 @@ impl InboxManager {
         });
         let attention = self.host_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+                "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
                         source_kind, source_id, severity, title, body,
                         read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
                  FROM inbox_items
@@ -777,7 +777,7 @@ impl InboxManager {
     pub fn upsert_live_item(
         &self,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         conversation_id: &str,
         source_kind: &str,
         source_id: &str,
@@ -791,12 +791,12 @@ impl InboxManager {
                 let inbox_item_id = format!("inb-{}", Uuid::new_v4());
                 let changed = tx.execute(
                     "INSERT INTO inbox_items (
-                         inbox_item_id, workspace_id, task_id, conversation_id,
+                         inbox_item_id, workspace_id, session_id, conversation_id,
                          source_kind, source_id, severity, title, body,
                          read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?10)
                      ON CONFLICT(workspace_id, source_kind, source_id) DO UPDATE SET
-                         task_id = excluded.task_id,
+                         session_id = excluded.session_id,
                          conversation_id = excluded.conversation_id,
                          severity = excluded.severity,
                          title = excluded.title,
@@ -807,7 +807,7 @@ impl InboxManager {
                     params![
                         inbox_item_id,
                         workspace_id,
-                        task_id,
+                        session_id,
                         conversation_id,
                         source_kind,
                         source_id,
@@ -1018,7 +1018,7 @@ fn load_inbox_source(
     source_id: &str,
 ) -> Result<InboxItem, HostError> {
     Ok(tx.query_row(
-        "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+        "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
                 source_kind, source_id, severity, title, body,
                 read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
          FROM inbox_items WHERE workspace_id = ?1 AND source_kind = ?2 AND source_id = ?3",
@@ -1042,7 +1042,7 @@ fn append_item_event(
             "item": {
                 "inboxItemId": item.inbox_item_id,
                 "workspaceId": item.workspace_id,
-                "taskId": item.task_id,
+                "taskId": item.session_id,
                 "conversationId": item.conversation_id,
                 "sourceKind": item.source_kind,
                 "sourceId": item.source_id,
@@ -1098,21 +1098,21 @@ pub fn resolve_for_workspace_in_tx(
     Ok(events)
 }
 
-pub fn resolve_for_task_in_tx(
+pub fn resolve_for_session_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
-    task_id: &str,
+    session_id: &str,
 ) -> Result<Option<EventEnvelope>, HostError> {
     let now = now_ms();
     let updated = tx.execute(
         "UPDATE inbox_items
          SET resolved_at_ms = ?1, updated_at_ms = ?1
-         WHERE workspace_id = ?2 AND task_id = ?3 AND resolved_at_ms IS NULL
+         WHERE workspace_id = ?2 AND session_id = ?3 AND resolved_at_ms IS NULL
            AND source_kind IN (SELECT value FROM json_each(?4))",
         params![
             now,
             workspace_id,
-            task_id,
+            session_id,
             serde_json::to_string(AGENT_SOURCES)?
         ],
     )?;
@@ -1120,8 +1120,8 @@ pub fn resolve_for_task_in_tx(
         Ok(Some(append_stream_event(
             tx,
             AGENT_INBOX_SCOPE,
-            "inbox_task_resolved",
-            &json!({ "workspace_id": workspace_id, "task_id": task_id, "count": updated }),
+            "inbox_session_resolved",
+            &json!({ "workspace_id": workspace_id, "session_id": session_id, "count": updated }),
         )?))
     } else {
         Ok(None)
@@ -1133,7 +1133,7 @@ fn load_inbox_item(
     inbox_item_id: &str,
 ) -> Result<Option<InboxItem>, HostError> {
     conn.query_row(
-        "SELECT inbox_item_id, workspace_id, task_id, conversation_id,
+        "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
                 source_kind, source_id, severity, title, body,
                 read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
          FROM inbox_items
@@ -1149,7 +1149,7 @@ fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
     Ok(InboxItem {
         inbox_item_id: row.get(0)?,
         workspace_id: row.get(1)?,
-        task_id: row.get(2)?,
+        session_id: row.get(2)?,
         conversation_id: row.get(3)?,
         source_kind: row.get(4)?,
         source_id: row.get(5)?,

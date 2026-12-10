@@ -204,16 +204,19 @@ Replace the old `Tasks` + `Workspace Chats` split tabs with 6 clean workspace vi
 - [x] Replace the workspace migration chain with `workspace_0001.sql`, add `host_0011.sql`, and update the low-level workspace DB helpers. Host service adoption follows in Phase 2.
 
 ### Phase 2: Host Backend & Agent Runtime
-1. Simplify `crates/agent-runtime/`:
+
+- [x] Simplify `crates/agent-runtime/`:
    - Remove OS sandboxing (`SandboxMode` confinement, `/usr/bin/sandbox-exec` Seatbelt wrapper in `antigravity.rs`, Codex `excludeTmpdirEnvVar`/`excludeSlashTmp` and `codex_path_allowed`, Claude path-blocking in `can_use_tool`, `TaskExecutionLayout`, and `ScratchTempDir` per-attempt temp dirs). Keep `ScrubbedEnv` profile account isolation and approval policies.
    - Update `crates/agent-runtime/src/context.rs` (`ConversationKindContext` + `DEVCROFT_WORKSPACE_REPOS` / `DEVCROFT_SESSION_ROOT` + linked Task context rendering).
-2. Refactor `crates/host/src/` (`workspaces.rs`, `checkouts.rs`, `threads.rs`, `orchestrator.rs`, `terminal.rs`, `content.rs`, `pull_requests.rs`, `inbox.rs`, `server.rs`):
+- [x] Refactor `crates/host/src/` (`workspaces.rs`, `checkouts.rs`, `threads.rs`, `orchestrator.rs`, `terminal.rs`, `content.rs`, `pull_requests.rs`, `inbox.rs`, `server.rs`):
    - Move checkout ownership from tasks to sessions.
    - Implement lazy `checkout_repo` (mid-turn checkout + lock + baseline checkpoint; auto-materialize for `delegate_child`).
    - Delete `workspace_chat`, drift disclosure, eager all-repo cloning, retroactive `AddWorkspaceRepo` cloning, and per-attempt scratch handling in the orchestrator and general chat service.
-3. Add `crates/host/src/tasks.rs` (`TaskManager`: CRUD, `#number`, subtasks, derived progress, comments, many-to-many session/artifact/PR linking, session launch context builder).
-4. Update `crates/host/src/mcp.rs` with `checkout_repo` and Task MCP tools.
-5. Update Rust integration tests and verify `cargo fmt --all -- --check` and `cargo test --workspace --locked`.
+- [x] Add `crates/host/src/tasks.rs` (`TaskManager`: CRUD, `#number`, subtasks, derived progress, comments, many-to-many session/artifact/PR linking, session launch context builder).
+- [x] Update `crates/host/src/mcp.rs` with `checkout_repo` and Task MCP tools.
+- [x] Update Rust integration tests and verify `cargo fmt --all -- --check` and `cargo test --workspace --locked`.
+
+The Rust workspace run passed 171 tests. One live Antigravity test was skipped because it requires a signed-in account.
 
 ### Phase 3: Desktop Bridge & Session Experience
 1. Update `desktop/src/` (`bridge.rs`, `workspaces.rs`, `terminal.rs`) for `Session` + `TaskService` RPCs.

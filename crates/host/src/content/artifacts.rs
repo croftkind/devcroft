@@ -7,9 +7,8 @@ use std::{
 use devcroft_next_protocol::v1::{
     ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionAuthor, ArtifactRevisionRecord,
     ArtifactRevisionSummary, CleanupArtifact, GetArtifactRequest, GetArtifactResponse,
-    LinkTaskArtifactRequest, LinkTaskArtifactResponse, ListArtifactRevisionsRequest,
-    ListArtifactRevisionsResponse, ListArtifactsRequest, ListArtifactsResponse,
-    UpsertArtifactRequest,
+    ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
+    ListArtifactsResponse, UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -47,12 +46,12 @@ struct PublicationReceipt {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum TaskArtifactRelation {
+pub(crate) enum SessionArtifactRelation {
     Produced,
     Consumed,
 }
 
-impl TaskArtifactRelation {
+impl SessionArtifactRelation {
     fn as_str(self) -> &'static str {
         match self {
             Self::Produced => "produced",
@@ -67,20 +66,23 @@ impl ContentManager {
         req: &ListArtifactsRequest,
     ) -> Result<ListArtifactsResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = req.task_id.trim();
+        let session_id = req.session_id.trim();
         let ws = self.registry.open(workspace_id)?;
         ws.with_conn(|conn| {
             let mut statement = conn.prepare(&format!(
                 "SELECT {ARTIFACT_COLUMNS} FROM artifacts
                  WHERE (?2 OR archived_at_ms IS NULL)
                    AND (?1 = '' OR EXISTS (
-                    SELECT 1 FROM task_artifacts
-                    WHERE task_artifacts.artifact_id = artifacts.artifact_id AND task_id = ?1
+                    SELECT 1 FROM session_artifacts
+                    WHERE session_artifacts.artifact_id = artifacts.artifact_id AND session_id = ?1
+                 ) OR EXISTS (
+                    SELECT 1 FROM session_tasks st JOIN task_artifacts ta USING (task_id)
+                    WHERE st.session_id = ?1 AND ta.artifact_id = artifacts.artifact_id
                  ))
                  ORDER BY updated_at_ms DESC, artifact_id"
             ))?;
             let artifacts = statement
-                .query_map(params![task_id, req.include_archived], |row| {
+                .query_map(params![session_id, req.include_archived], |row| {
                     map_artifact(row, workspace_id)
                 })?
                 .collect::<Result<_, _>>()?;
@@ -95,7 +97,7 @@ impl ContentManager {
     pub(crate) fn get_scoped_artifact(
         &self,
         req: &GetArtifactRequest,
-        task_id: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<GetArtifactResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
@@ -106,8 +108,8 @@ impl ContentManager {
         }
         let ws = self.registry.open(workspace_id)?;
         ws.with_conn(|conn| {
-            if let Some(task_id) = task_id {
-                require_task_artifact(conn, task_id, artifact_id, None)?;
+            if let Some(session_id) = session_id {
+                require_session_artifact(conn, session_id, artifact_id, None)?;
             }
             read_artifact(&ws, conn, artifact_id, req.rev)
         })
@@ -170,7 +172,7 @@ impl ContentManager {
         assets: Vec<UploadedAsset>,
         conversation_id: &str,
         attempt_id: &str,
-        task_id: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<GetArtifactResponse, HostError> {
         req.created_by_conversation_id = if req.artifact_id.trim().is_empty() {
             conversation_id.to_owned()
@@ -185,7 +187,7 @@ impl ContentManager {
                 conversation_id: conversation_id.to_owned(),
                 attempt_id: attempt_id.to_owned(),
             },
-            task_id,
+            session_id,
         )
     }
 
@@ -194,7 +196,7 @@ impl ContentManager {
         req: UpsertArtifactRequest,
         assets: Vec<UploadedAsset>,
         author: ArtifactRevisionAuthor,
-        task_id: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<GetArtifactResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
@@ -245,7 +247,7 @@ impl ContentManager {
             payload["author"] = json!({
                 "conversation_id": author.conversation_id,
                 "attempt_id": author.attempt_id,
-                "task_id": task_id,
+                "session_id": session_id,
             });
         }
         let payload_hash = hash_payload(&payload);
@@ -284,8 +286,8 @@ impl ContentManager {
                         ..Default::default()
                     }
                 } else {
-                    if let Some(task_id) = task_id {
-                        require_task_artifact(tx, task_id, artifact_id, Some(TaskArtifactRelation::Produced))?;
+                    if let Some(session_id) = session_id {
+                        require_session_artifact(tx, session_id, artifact_id, Some(SessionArtifactRelation::Produced))?;
                     }
                     let existing = load_artifact(tx, workspace_id, artifact_id)?;
                     if existing.latest_rev != req.expected_rev {
@@ -346,8 +348,8 @@ impl ContentManager {
                 for (slot, asset) in assets.iter().enumerate() {
                     asset.insert_manifest_entry(tx, &artifact.artifact_id, rev, slot as u32)?;
                 }
-                if let Some(task_id) = task_id {
-                    link_task_artifact_in_tx(tx, task_id, &artifact.artifact_id, TaskArtifactRelation::Produced, now)?;
+                if let Some(session_id) = session_id {
+                    link_session_artifact_in_tx(tx, session_id, &artifact.artifact_id, SessionArtifactRelation::Produced, now)?;
                 }
                 let receipt = PublicationReceipt {
                     artifact_id: artifact.artifact_id.clone(),
@@ -364,7 +366,7 @@ impl ContentManager {
                     tx,
                     &format!("workspace:{workspace_id}"),
                     "artifact_published",
-                    &json!({"workspace_id": workspace_id, "artifact_id": artifact.artifact_id, "rev": rev, "task_id": task_id}),
+                    &json!({"workspace_id": workspace_id, "artifact_id": artifact.artifact_id, "rev": rev, "session_id": session_id}),
                 )?;
                 let revision = ArtifactRevisionRecord {
                     artifact_id: artifact.artifact_id.clone(),
@@ -392,57 +394,6 @@ impl ContentManager {
             },
         ))?;
         Ok(response)
-    }
-
-    pub fn link_task_artifact(
-        &self,
-        req: LinkTaskArtifactRequest,
-    ) -> Result<LinkTaskArtifactResponse, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
-        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
-        let task_id = require_text(&req.task_id, "task_id is required")?;
-        let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
-        let relation = match req.relation.as_str() {
-            "produced" => TaskArtifactRelation::Produced,
-            "consumed" => TaskArtifactRelation::Consumed,
-            _ => {
-                return Err(HostError::InvalidArgument(
-                    "relation must be produced or consumed".to_owned(),
-                ));
-            }
-        };
-        let payload =
-            json!({"task_id": task_id, "artifact_id": artifact_id, "relation": relation.as_str()});
-        let payload_hash = hash_payload(&payload);
-        let ws = self.registry.open(workspace_id)?;
-        ws.with_tx_post_commit(
-            |tx| {
-                if lookup_receipt(tx, command_id, "link_task_artifact", &payload_hash)?.is_some() {
-                    return Ok(None);
-                }
-                let inserted =
-                    link_task_artifact_in_tx(tx, task_id, artifact_id, relation, now_ms())?;
-                insert_receipt(tx, command_id, "link_task_artifact", &payload_hash, "{}")?;
-                if inserted {
-                    let event = append_stream_event(
-                        tx,
-                        &format!("workspace:{workspace_id}"),
-                        "artifact_linked",
-                        &payload,
-                    )?;
-                    Ok(Some(event))
-                } else {
-                    Ok(None)
-                }
-            },
-            |event| {
-                if let Some(event) = event {
-                    self.events.publish_workspace(workspace_id, event.clone());
-                }
-                Ok(())
-            },
-        )?;
-        Ok(LinkTaskArtifactResponse { linked: true })
     }
 
     pub fn archive_artifact(
@@ -513,22 +464,23 @@ impl ContentManager {
 
 pub(crate) fn cleanup_artifacts(
     conn: &Connection,
-    task_id: Option<&str>,
+    session_id: Option<&str>,
     conversation_id: Option<&str>,
 ) -> Result<Vec<CleanupArtifact>, HostError> {
     let mut statement = conn.prepare(
         "SELECT a.artifact_id, a.title
          FROM artifacts a
          JOIN conversations c ON a.created_by_conversation_id = c.conversation_id
-         WHERE (c.task_id = ?1 OR c.conversation_id = ?2)
+         WHERE (c.session_id = ?1 OR c.conversation_id = ?2)
+           AND NOT EXISTS (SELECT 1 FROM task_artifacts l WHERE l.artifact_id = a.artifact_id)
            AND NOT EXISTS (
-               SELECT 1 FROM task_artifacts ta WHERE ta.artifact_id = a.artifact_id
-               AND (?1 IS NULL OR ta.task_id != ?1)
+               SELECT 1 FROM session_artifacts ta WHERE ta.artifact_id = a.artifact_id
+               AND (?1 IS NULL OR ta.session_id != ?1)
            )
          ORDER BY a.title, a.artifact_id",
     )?;
     Ok(statement
-        .query_map(params![task_id, conversation_id], |row| {
+        .query_map(params![session_id, conversation_id], |row| {
             Ok(CleanupArtifact {
                 artifact_id: row.get(0)?,
                 title: row.get(1)?,
@@ -572,22 +524,22 @@ pub(crate) fn remove_deleted_artifact_storage(ws: &WorkspaceDb, artifacts: &[Cle
     }
 }
 
-pub(crate) fn link_task_artifact_in_tx(
+pub(crate) fn link_session_artifact_in_tx(
     tx: &Connection,
-    task_id: &str,
+    session_id: &str,
     artifact_id: &str,
-    relation: TaskArtifactRelation,
+    relation: SessionArtifactRelation,
     created_at_ms: i64,
 ) -> Result<bool, HostError> {
-    let (task_exists, artifact_exists): (bool, bool) = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1),
+    let (session_exists, artifact_exists): (bool, bool) = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1),
                 EXISTS (SELECT 1 FROM artifacts WHERE artifact_id = ?2)",
-        params![task_id, artifact_id],
+        params![session_id, artifact_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if !task_exists {
+    if !session_exists {
         return Err(HostError::NotFound(format!(
-            "task '{task_id}' was not found in the workspace"
+            "session '{session_id}' was not found in the workspace"
         )));
     }
     if !artifact_exists {
@@ -596,31 +548,35 @@ pub(crate) fn link_task_artifact_in_tx(
         )));
     }
     Ok(tx.execute(
-        "INSERT INTO task_artifacts (task_id, artifact_id, relation, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (task_id, artifact_id, relation) DO NOTHING",
-        params![task_id, artifact_id, relation.as_str(), created_at_ms],
+        "INSERT INTO session_artifacts (session_id, artifact_id, relation, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (session_id, artifact_id, relation) DO NOTHING",
+        params![session_id, artifact_id, relation.as_str(), created_at_ms],
     )? > 0)
 }
 
-fn require_task_artifact(
+fn require_session_artifact(
     conn: &Connection,
-    task_id: &str,
+    session_id: &str,
     artifact_id: &str,
-    relation: Option<TaskArtifactRelation>,
+    relation: Option<SessionArtifactRelation>,
 ) -> Result<(), HostError> {
     let linked: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM task_artifacts WHERE task_id = ?1 AND artifact_id = ?2
-                        AND (?3 IS NULL OR relation = ?3))",
+        "SELECT EXISTS (SELECT 1 FROM session_artifacts WHERE session_id = ?1 AND artifact_id = ?2
+                        AND (?3 IS NULL OR relation = ?3))
+                OR (?3 IS NULL AND EXISTS (
+                    SELECT 1 FROM session_tasks st JOIN task_artifacts ta USING (task_id)
+                    WHERE st.session_id = ?1 AND ta.artifact_id = ?2
+                ))",
         params![
-            task_id,
+            session_id,
             artifact_id,
-            relation.map(TaskArtifactRelation::as_str)
+            relation.map(SessionArtifactRelation::as_str)
         ],
         |row| row.get(0),
     )?;
     if !linked {
         return Err(HostError::NotFound(format!(
-            "artifact '{artifact_id}' was not found in this task's scope"
+            "artifact '{artifact_id}' was not found in this session's scope"
         )));
     }
     Ok(())

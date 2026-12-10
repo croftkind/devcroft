@@ -12,53 +12,49 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use devcroft_next_agent_runtime::{cleanup_orphaned_scratch_dirs_in_root, default_scratch_root};
 use devcroft_next_client::{Paths, file_sha256_hex, save_data_dir_selection};
 use devcroft_next_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
         ArchiveArtifactRequest, ArtifactRecord, ArtifactUploadPart, CancelAttemptRequest,
-        CancelAttemptResponse, CleanupTaskRequest, CleanupTaskResponse, CloseTerminalRequest,
+        CancelAttemptResponse, CleanupSessionRequest, CleanupSessionResponse, CloseTerminalRequest,
         CloseTerminalResponse, ConversationSnapshot, CreateConversationRequest, CreateEntryRequest,
-        CreateEntryResponse, CreatePullRequestRequest, CreateTaskRequest, CreateWorkspaceRequest,
-        DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse, DeleteEntryRequest,
-        DeleteEntryResponse, DeleteGeneralChatRequest, DeleteGeneralChatResponse,
-        DeleteProfileRequest, DeleteProfileResponse, DeleteWorkspaceChatRequest,
-        DeleteWorkspaceChatResponse, DeleteWorkspaceRequest, DeleteWorkspaceResponse,
-        DiscardPrDraftCommentRequest, DiscardTaskChangesRequest, DiscardTaskChangesResponse,
-        EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest,
-        GetArtifactAssetResponse, GetArtifactRequest, GetArtifactResponse, GetConversationRequest,
-        GetDataDirectoryRequest, GetGitHubAccountRequest, GetGitHubAccountResponse,
-        GetProfileRequest, GetPullRequestDiffRequest, GetPullRequestDiffResponse,
-        GetPullRequestRequest, GetTaskDiffRequest, GetTaskDiffResponse, GetTaskRequest,
-        GetUsageSummaryRequest, GetWorkspaceChatDriftRequest, GetWorkspaceChatDriftResponse,
-        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, LinkTaskArtifactRequest,
-        LinkTaskArtifactResponse, ListAgentSessionsRequest, ListAgentSessionsResponse,
-        ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
-        ListArtifactsResponse, ListConversationsRequest, ListConversationsResponse,
-        ListFilesRequest, ListFilesResponse, ListInboxRequest, ListInboxResponse,
-        ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListProfilesRequest,
-        ListProfilesResponse, ListProviderModelsRequest, ListProviderModelsResponse,
-        ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
-        ListPullRequestsResponse, ListTerminalsRequest, ListTerminalsResponse,
-        ListWorkspacesRequest, ListWorkspacesResponse, MarkInboxReadRequest,
-        MaterializePrCheckoutRequest, MaterializePrCheckoutResponse, MergePullRequestRequest,
-        OpenGitHubLoginRequest, OpenProviderLoginRequest, OpenTerminalRequest,
-        PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest, ReadFileResponse,
-        RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameConversationRequest,
-        RenameEntryRequest, RenameEntryResponse, ReplyToPrCommentRequest, ReplyToPrCommentResponse,
-        RerunPrChecksRequest, RerunPrChecksResponse, ResolveUncertainAttemptRequest,
-        ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-        SaveFileRequest, SaveFileResponse, SearchFilesRequest, SearchFilesResponse,
-        SetDataDirectoryRequest, SetPrThreadResolvedRequest, SetPrThreadResolvedResponse,
-        SetPullRequestWatchedRequest, StartReviewRequest, StartReviewResponse, StartTaskRequest,
-        SubmitPrReviewRequest, SubmitPrReviewResponse, SubscribeEventsRequest,
-        SubscribeInboxRequest, SyncPullRequestsRequest, SyncPullRequestsResponse, Task,
-        TerminalInfo, TerminalInput, TerminalOutput, UpdateTaskDescriptionRequest,
-        UpdateTaskStateRequest, UpdateTaskTitleRequest, UpdateWorkspaceRequest,
-        UpsertArtifactRequest, UpsertPrDraftCommentRequest, UpsertProfileRequest,
-        UsageSummaryResponse, Workspace,
+        CreateEntryResponse, CreatePullRequestRequest, CreateSessionRequest,
+        CreateWorkspaceRequest, DataDirectoryInfo, DelegateChildRequest, DelegateChildResponse,
+        DeleteEntryRequest, DeleteEntryResponse, DeleteGeneralChatRequest,
+        DeleteGeneralChatResponse, DeleteProfileRequest, DeleteProfileResponse,
+        DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardPrDraftCommentRequest,
+        DiscardSessionChangesRequest, DiscardSessionChangesResponse, EnqueueWorkRequest,
+        EnqueueWorkResponse, EventEnvelope, GetArtifactAssetRequest, GetArtifactAssetResponse,
+        GetArtifactRequest, GetArtifactResponse, GetConversationRequest, GetDataDirectoryRequest,
+        GetGitHubAccountRequest, GetGitHubAccountResponse, GetProfileRequest,
+        GetPullRequestDiffRequest, GetPullRequestDiffResponse, GetPullRequestRequest,
+        GetSessionDiffRequest, GetSessionDiffResponse, GetSessionRequest, GetUsageSummaryRequest,
+        GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, ListAgentSessionsRequest,
+        ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
+        ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
+        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
+        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
+        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
+        ListProviderModelsResponse, ListPullRequestCommentsRequest,
+        ListPullRequestCommentsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
+        ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
+        MarkInboxReadRequest, MaterializePrCheckoutRequest, MaterializePrCheckoutResponse,
+        MergePullRequestRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest,
+        OpenTerminalRequest, PrDraftCommentRecord, Profile, PullRequestRecord, ReadFileRequest,
+        ReadFileResponse, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+        RenameConversationRequest, RenameEntryRequest, RenameEntryResponse, RenameSessionRequest,
+        ReplyToPrCommentRequest, ReplyToPrCommentResponse, RerunPrChecksRequest,
+        RerunPrChecksResponse, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
+        RetryAttemptRequest, RetryAttemptResponse, SaveFileRequest, SaveFileResponse,
+        SearchFilesRequest, SearchFilesResponse, Session, SetDataDirectoryRequest,
+        SetPrThreadResolvedRequest, SetPrThreadResolvedResponse, SetPullRequestWatchedRequest,
+        StartReviewRequest, StartReviewResponse, SubmitPrReviewRequest, SubmitPrReviewResponse,
+        SubscribeEventsRequest, SubscribeInboxRequest, SyncPullRequestsRequest,
+        SyncPullRequestsResponse, TerminalInfo, TerminalInput, TerminalOutput,
+        UpdateWorkspaceRequest, UpsertArtifactRequest, UpsertPrDraftCommentRequest,
+        UpsertProfileRequest, UsageSummaryResponse, Workspace,
         host_service_server::{HostService, HostServiceServer},
         inbox_service_server::{InboxService, InboxServiceServer},
         profile_service_server::{ProfileService, ProfileServiceServer},
@@ -93,6 +89,7 @@ use crate::{
     orchestrator::Orchestrator,
     profiles::ProfileManager,
     pull_requests::PullRequestManager,
+    tasks::TaskManager,
     terminal::{TerminalManager, broadcast_to_output},
     threads::ThreadManager,
     wiki::{WikiManager, service::WikiServiceImpl},
@@ -100,10 +97,9 @@ use crate::{
 };
 use devcroft_next_protocol::v1::{
     AddPullRequestRequest, DeletePrWatchRuleRequest, DeletePrWatchRuleResponse,
-    DiscoverOpenPullRequestsRequest, DiscoverOpenPullRequestsResponse, LinkTaskPullRequestRequest,
-    LinkTaskPullRequestResponse, ListPrWatchRulesRequest, ListPrWatchRulesResponse,
-    PrWatchRuleRecord, SyncPrWatchRulesRequest, SyncPrWatchRulesResponse,
-    UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse, UpsertPrWatchRuleRequest,
+    DiscoverOpenPullRequestsRequest, DiscoverOpenPullRequestsResponse, ListPrWatchRulesRequest,
+    ListPrWatchRulesResponse, PrWatchRuleRecord, SyncPrWatchRulesRequest, SyncPrWatchRulesResponse,
+    UpsertPrWatchRuleRequest,
 };
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -182,14 +178,18 @@ pub fn serve(paths: &Paths) -> Result<()> {
         Arc::clone(&inbox_manager),
         Arc::clone(&event_bus),
     ));
+    let task_manager = Arc::new(TaskManager::new(
+        Arc::clone(&registry),
+        Arc::clone(&event_bus),
+    ));
     let mcp_server = McpServer::new(
         Arc::clone(&workspace_manager),
         Arc::clone(&content_manager),
         Arc::clone(&wiki),
         Arc::clone(&pull_request_manager),
+        Arc::clone(&task_manager),
     );
     let orchestrator = Orchestrator::new(
-        host_id.clone(),
         Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profile_manager),
@@ -218,9 +218,6 @@ pub fn serve(paths: &Paths) -> Result<()> {
     }
     if let Err(error) = inbox_manager.reconcile_on_startup() {
         eprintln!("Reconcile inbox on startup: {error:#}");
-    }
-    if let Err(error) = reconcile_orphaned_scratch_dirs(&host_id, &host_db, &registry) {
-        eprintln!("Skipped orphaned scratch temp directory cleanup: {error:#}");
     }
     if let Err(error) = pull_request_manager.reconcile_orphaned_pr_checkouts_on_startup() {
         eprintln!("Skipped orphaned PR checkout cleanup: {error:#}");
@@ -283,6 +280,10 @@ pub fn serve(paths: &Paths) -> Result<()> {
         };
         let workspace_svc = WorkspaceServiceImpl {
             manager: Arc::clone(&workspace_manager),
+            orchestrator: Arc::clone(&orchestrator),
+        };
+        let task_svc = TaskServiceImpl {
+            manager: Arc::clone(&task_manager),
         };
         let thread_svc = ThreadServiceImpl {
             manager: Arc::clone(&thread_manager),
@@ -302,6 +303,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .add_service(ProfileServiceServer::new(profile_svc))
             .add_service(InboxServiceServer::new(inbox_svc))
             .add_service(WorkspaceServiceServer::new(workspace_svc))
+            .add_service(
+                devcroft_next_protocol::v1::task_service_server::TaskServiceServer::new(task_svc),
+            )
             .add_service(ThreadServiceServer::new(thread_svc))
             .add_service(TerminalServiceServer::new(terminal_svc))
             .add_service(WorkspaceContentServiceServer::new(content_svc))
@@ -325,83 +329,6 @@ pub fn serve(paths: &Paths) -> Result<()> {
         terminal_manager.close_all();
         result
     })
-}
-
-/// Reconciles orphaned scratch directories owned by `host_id` under the default platform scratch
-/// root after verifying complete active-attempt discovery across `host.db` and every workspace DB.
-pub fn reconcile_orphaned_scratch_dirs(
-    host_id: &str,
-    host_db: &HostDb,
-    registry: &WorkspaceRegistry,
-) -> Result<usize> {
-    reconcile_orphaned_scratch_dirs_in_root(&default_scratch_root(), host_id, host_db, registry)
-}
-
-/// Strictly enumerates active/uncertain attempt scratch directories across `host.db` and every
-/// workspace DB owned by `registry`, refusing destructive cleanup if any database or workspace
-/// cannot be inspected.
-pub fn reconcile_orphaned_scratch_dirs_in_root(
-    scratch_root: &Path,
-    host_id: &str,
-    host_db: &HostDb,
-    registry: &WorkspaceRegistry,
-) -> Result<usize> {
-    let active_dirs = collect_live_attempt_temp_dirs_strict(host_db, registry)?;
-    cleanup_orphaned_scratch_dirs_in_root(scratch_root, host_id, &active_dirs)
-}
-
-fn collect_live_attempt_temp_dirs_strict(
-    host_db: &HostDb,
-    registry: &WorkspaceRegistry,
-) -> Result<std::collections::HashSet<PathBuf>> {
-    let mut dirs = std::collections::HashSet::new();
-    let (deleting_ids, committed_creation_ids) = host_db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT temp_dir FROM general_attempts
-             WHERE temp_dir != ''
-               AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let dir: String = row.get(0)?;
-            if !dir.trim().is_empty() {
-                dirs.insert(PathBuf::from(dir));
-            }
-        }
-        Ok((
-            crate::db::host_db::query_pending_workspace_deletion_ids(conn)?,
-            crate::db::host_db::query_committed_creation_workspace_ids(conn)?,
-        ))
-    })?;
-
-    let workspaces = registry
-        .open_all_strict_with_state(&deleting_ids, &committed_creation_ids)
-        .context("complete workspace scan required before scratch cleanup")?;
-    for ws_db in workspaces {
-        ws_db
-            .with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT temp_dir FROM attempts
-                     WHERE temp_dir != ''
-                       AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
-                )?;
-                let mut rows = stmt.query([])?;
-                while let Some(row) = rows.next()? {
-                    let dir: String = row.get(0)?;
-                    if !dir.trim().is_empty() {
-                        dirs.insert(PathBuf::from(dir));
-                    }
-                }
-                Ok(())
-            })
-            .with_context(|| {
-                format!(
-                    "query active attempt temp_dirs for workspace '{}'",
-                    ws_db.workspace_id()
-                )
-            })?;
-    }
-    Ok(dirs)
 }
 
 fn load_host_id(root: &Path) -> Result<String> {
@@ -712,6 +639,7 @@ impl InboxService for InboxServiceImpl {
 
 struct WorkspaceServiceImpl {
     manager: Arc<WorkspaceManager>,
+    orchestrator: Arc<Orchestrator>,
 }
 
 impl WorkspaceServiceImpl {
@@ -801,104 +729,234 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn create_session(
+        &self,
+        request: Request<CreateSessionRequest>,
+    ) -> Result<Response<Session>, Status> {
+        self.orchestrator
+            .create_session(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
+    async fn get_session(
+        &self,
+        request: Request<GetSessionRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_session(&req)).await
+    }
+
+    async fn checkout_session_repos(
+        &self,
+        request: Request<devcroft_next_protocol::v1::CheckoutSessionReposRequest>,
+    ) -> Result<Response<Session>, Status> {
+        self.execute(move |manager| manager.checkout_session_repos(request.into_inner()))
+            .await
+    }
+
+    async fn retry_session_checkouts(
+        &self,
+        request: Request<GetSessionRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.retry_session_checkouts(&req))
+            .await
+    }
+
+    async fn rename_session(
+        &self,
+        request: Request<RenameSessionRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.rename_session(req))
+            .await
+    }
+
+    async fn archive_session(
+        &self,
+        request: Request<CleanupSessionRequest>,
+    ) -> Result<Response<CleanupSessionResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.archive_session(req))
+            .await
+    }
+
+    async fn delete_session(
+        &self,
+        request: Request<CleanupSessionRequest>,
+    ) -> Result<Response<CleanupSessionResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.delete_session(req))
+            .await
+    }
+
+    async fn cancel_session_cleanup(
+        &self,
+        request: Request<GetSessionRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.cancel_session_cleanup(&req))
+            .await
+    }
+
+    async fn get_session_diff(
+        &self,
+        request: Request<GetSessionDiffRequest>,
+    ) -> Result<Response<GetSessionDiffResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.get_session_diff(&req))
+            .await
+    }
+
+    async fn discard_session_changes(
+        &self,
+        request: Request<DiscardSessionChangesRequest>,
+    ) -> Result<Response<DiscardSessionChangesResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.discard_session_changes(&req))
+            .await
+    }
+}
+
+struct TaskServiceImpl {
+    manager: Arc<TaskManager>,
+}
+
+impl TaskServiceImpl {
+    async fn execute<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&TaskManager) -> Result<T, HostError> + Send + 'static,
+    ) -> Result<Response<T>, Status> {
+        let manager = Arc::clone(&self.manager);
+        tokio::task::spawn_blocking(move || action(&manager))
+            .await
+            .map_err(|error| Status::internal(format!("Task worker: {error}")))?
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+}
+
+#[tonic::async_trait]
+impl devcroft_next_protocol::v1::task_service_server::TaskService for TaskServiceImpl {
+    async fn list_tasks(
+        &self,
+        request: Request<devcroft_next_protocol::v1::ListTasksRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::ListTasksResponse>, Status> {
+        self.execute(move |manager| manager.list_tasks(request.into_inner()))
+            .await
+    }
+
+    async fn get_task(
+        &self,
+        request: Request<devcroft_next_protocol::v1::GetTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskDetail>, Status> {
+        self.execute(move |manager| manager.get_task(request.into_inner()))
+            .await
+    }
+
     async fn create_task(
         &self,
-        request: Request<CreateTaskRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.create_task(req)).await
-    }
-
-    async fn get_task(&self, request: Request<GetTaskRequest>) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.get_task(&req)).await
-    }
-
-    async fn retry_task_checkouts(
-        &self,
-        request: Request<GetTaskRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.prepare_task(&req, &[]))
+        request: Request<devcroft_next_protocol::v1::CreateTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskDetail>, Status> {
+        self.execute(move |manager| manager.create_task(request.into_inner()))
             .await
     }
 
-    async fn update_task_state(
+    async fn update_task(
         &self,
-        request: Request<UpdateTaskStateRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.update_task_state(req))
-            .await
-    }
-
-    async fn update_task_description(
-        &self,
-        request: Request<UpdateTaskDescriptionRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.update_task_description(req))
-            .await
-    }
-
-    async fn update_task_title(
-        &self,
-        request: Request<UpdateTaskTitleRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.update_task_title(req))
+        request: Request<devcroft_next_protocol::v1::UpdateTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskDetail>, Status> {
+        self.execute(move |manager| manager.update_task(request.into_inner()))
             .await
     }
 
     async fn archive_task(
         &self,
-        request: Request<CleanupTaskRequest>,
-    ) -> Result<Response<CleanupTaskResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.archive_task(req)).await
+        request: Request<devcroft_next_protocol::v1::ArchiveTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskDetail>, Status> {
+        self.execute(move |manager| manager.archive_task(request.into_inner()))
+            .await
     }
 
     async fn delete_task(
         &self,
-        request: Request<CleanupTaskRequest>,
-    ) -> Result<Response<CleanupTaskResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.delete_task(req)).await
-    }
-
-    async fn cancel_task_cleanup(
-        &self,
-        request: Request<GetTaskRequest>,
-    ) -> Result<Response<Task>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.cancel_task_cleanup(&req))
+        request: Request<devcroft_next_protocol::v1::DeleteTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::DeleteTaskResponse>, Status> {
+        self.execute(move |manager| manager.delete_task(request.into_inner()))
             .await
     }
 
-    async fn get_task_diff(
+    async fn add_task_comment(
         &self,
-        request: Request<GetTaskDiffRequest>,
-    ) -> Result<Response<GetTaskDiffResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.get_task_diff(&req))
+        request: Request<devcroft_next_protocol::v1::AddTaskCommentRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskComment>, Status> {
+        self.execute(move |manager| manager.add_task_comment(request.into_inner()))
             .await
     }
 
-    async fn discard_task_changes(
+    async fn update_task_comment(
         &self,
-        request: Request<DiscardTaskChangesRequest>,
-    ) -> Result<Response<DiscardTaskChangesResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.discard_task_changes(&req))
+        request: Request<devcroft_next_protocol::v1::UpdateTaskCommentRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::TaskComment>, Status> {
+        self.execute(move |manager| manager.update_task_comment(request.into_inner()))
             .await
     }
 
-    async fn get_workspace_chat_drift(
+    async fn delete_task_comment(
         &self,
-        request: Request<GetWorkspaceChatDriftRequest>,
-    ) -> Result<Response<GetWorkspaceChatDriftResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.get_workspace_chat_drift(&req))
+        request: Request<devcroft_next_protocol::v1::DeleteTaskCommentRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::DeleteTaskCommentResponse>, Status> {
+        self.execute(move |manager| manager.delete_task_comment(request.into_inner()))
+            .await
+    }
+
+    async fn link_session_task(
+        &self,
+        request: Request<devcroft_next_protocol::v1::LinkSessionTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::LinkSessionTaskResponse>, Status> {
+        self.execute(move |manager| manager.link_session_task(request.into_inner()))
+            .await
+    }
+
+    async fn unlink_session_task(
+        &self,
+        request: Request<devcroft_next_protocol::v1::UnlinkSessionTaskRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::UnlinkSessionTaskResponse>, Status> {
+        self.execute(move |manager| manager.unlink_session_task(request.into_inner()))
+            .await
+    }
+
+    async fn link_task_artifact(
+        &self,
+        request: Request<devcroft_next_protocol::v1::LinkTaskArtifactRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::LinkTaskArtifactResponse>, Status> {
+        self.execute(move |manager| manager.link_task_artifact(request.into_inner()))
+            .await
+    }
+
+    async fn unlink_task_artifact(
+        &self,
+        request: Request<devcroft_next_protocol::v1::UnlinkTaskArtifactRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::UnlinkTaskArtifactResponse>, Status> {
+        self.execute(move |manager| manager.unlink_task_artifact(request.into_inner()))
+            .await
+    }
+
+    async fn link_task_pull_request(
+        &self,
+        request: Request<devcroft_next_protocol::v1::LinkTaskPullRequestRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::LinkTaskPullRequestResponse>, Status> {
+        self.execute(move |manager| manager.link_task_pull_request(request.into_inner()))
+            .await
+    }
+
+    async fn unlink_task_pull_request(
+        &self,
+        request: Request<devcroft_next_protocol::v1::UnlinkTaskPullRequestRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::UnlinkTaskPullRequestResponse>, Status> {
+        self.execute(move |manager| manager.unlink_task_pull_request(request.into_inner()))
             .await
     }
 }
@@ -942,16 +1000,6 @@ impl ThreadService for ThreadServiceImpl {
             .map_err(Status::from)
     }
 
-    async fn delete_workspace_chat(
-        &self,
-        request: Request<DeleteWorkspaceChatRequest>,
-    ) -> Result<Response<DeleteWorkspaceChatResponse>, Status> {
-        self.manager
-            .delete_workspace_chat(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
-    }
-
     async fn delete_general_chat(
         &self,
         request: Request<DeleteGeneralChatRequest>,
@@ -978,17 +1026,6 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<EnqueueWorkResponse>, Status> {
         self.manager
             .enqueue_work(request.into_inner())
-            .await
-            .map(Response::new)
-            .map_err(Status::from)
-    }
-
-    async fn start_task(
-        &self,
-        request: Request<StartTaskRequest>,
-    ) -> Result<Response<EnqueueWorkResponse>, Status> {
-        self.manager
-            .start_task(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)
@@ -1155,7 +1192,7 @@ impl TerminalService for TerminalServiceImpl {
     ) -> Result<Response<ListTerminalsResponse>, Status> {
         let req = request.into_inner();
         Ok(Response::new(ListTerminalsResponse {
-            terminals: self.manager.list(&req.workspace_id, &req.task_id),
+            terminals: self.manager.list(&req.workspace_id, &req.session_id),
         }))
     }
 
@@ -1434,15 +1471,6 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
             .await
     }
 
-    async fn link_task_artifact(
-        &self,
-        request: Request<LinkTaskArtifactRequest>,
-    ) -> Result<Response<LinkTaskArtifactResponse>, Status> {
-        let req = request.into_inner();
-        self.execute(move |manager| manager.link_task_artifact(req))
-            .await
-    }
-
     async fn list_pull_requests(
         &self,
         request: Request<ListPullRequestsRequest>,
@@ -1491,28 +1519,6 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
     ) -> Result<Response<SyncPullRequestsResponse>, Status> {
         self.pull_requests
             .sync(request.into_inner())
-            .await
-            .map(Response::new)
-            .map_err(Status::from)
-    }
-
-    async fn link_task_pull_request(
-        &self,
-        request: Request<LinkTaskPullRequestRequest>,
-    ) -> Result<Response<LinkTaskPullRequestResponse>, Status> {
-        self.pull_requests
-            .link(request.into_inner())
-            .await
-            .map(Response::new)
-            .map_err(Status::from)
-    }
-
-    async fn unlink_task_pull_request(
-        &self,
-        request: Request<UnlinkTaskPullRequestRequest>,
-    ) -> Result<Response<UnlinkTaskPullRequestResponse>, Status> {
-        self.pull_requests
-            .unlink(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)

@@ -284,9 +284,12 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         Arc::clone(&content),
         WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
         Arc::clone(&pull_requests),
+        Arc::new(devcroft_next_host::tasks::TaskManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&events),
+        )),
     );
     let orchestrator = Orchestrator::new(
-        "pr-test-host".to_owned(),
         Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profiles),
@@ -391,7 +394,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         .sync(SyncPullRequestsRequest {
             command_id: "cmd-sync-all".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: String::new(),
+            session_id: String::new(),
         })
         .await
         .unwrap();
@@ -464,7 +467,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
             command_id: "cmd-pr-conv".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: String::new(),
+            session_id: String::new(),
             parent_conversation_id: String::new(),
             pull_request_id: pr10.pull_request_id.clone(),
             kind: ConversationKind::PrReview as i32,
@@ -542,7 +545,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
             pull_request_id: Some(pr10.pull_request_id.clone()),
             conversation_id: pr_conv_id.clone(),
             conversation_kind: "pr_review".into(),
-            task_id: None,
+            session_id: None,
             attempt_id: "att-pr-mcp".into(),
         })
         .unwrap();

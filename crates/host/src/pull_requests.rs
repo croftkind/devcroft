@@ -12,16 +12,15 @@ use devcroft_next_protocol::v1::{
     DeletePrWatchRuleResponse, DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest,
     DiscoverOpenPullRequestsResponse, DiscoveredPullRequest, EventEnvelope,
     GetPullRequestDiffRequest, GetPullRequestDiffResponse, GetPullRequestRequest,
-    LinkTaskPullRequestRequest, LinkTaskPullRequestResponse, ListPrDraftCommentsRequest,
-    ListPrDraftCommentsResponse, ListPrWatchRulesRequest, ListPrWatchRulesResponse,
-    ListPullRequestCommentsRequest, ListPullRequestCommentsResponse, ListPullRequestsRequest,
-    ListPullRequestsResponse, MaterializePrCheckoutRequest, MaterializePrCheckoutResponse,
-    MergePullRequestRequest, PrDiffFile, PrDraftCommentRecord, PrGitHubComment, PrWatchRuleRecord,
-    PullRequestRecord, ReplyToPrCommentRequest, ReplyToPrCommentResponse, RerunPrChecksRequest,
-    RerunPrChecksResponse, SetPrThreadResolvedRequest, SetPrThreadResolvedResponse,
-    SetPullRequestWatchedRequest, SubmitPrReviewRequest, SubmitPrReviewResponse,
-    SyncPrWatchRulesRequest, SyncPrWatchRulesResponse, SyncPullRequestsRequest,
-    SyncPullRequestsResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
+    ListPrDraftCommentsRequest, ListPrDraftCommentsResponse, ListPrWatchRulesRequest,
+    ListPrWatchRulesResponse, ListPullRequestCommentsRequest, ListPullRequestCommentsResponse,
+    ListPullRequestsRequest, ListPullRequestsResponse, MaterializePrCheckoutRequest,
+    MaterializePrCheckoutResponse, MergePullRequestRequest, PrDiffFile, PrDraftCommentRecord,
+    PrGitHubComment, PrWatchRuleRecord, PullRequestRecord, ReplyToPrCommentRequest,
+    ReplyToPrCommentResponse, RerunPrChecksRequest, RerunPrChecksResponse,
+    SetPrThreadResolvedRequest, SetPrThreadResolvedResponse, SetPullRequestWatchedRequest,
+    SubmitPrReviewRequest, SubmitPrReviewResponse, SyncPrWatchRulesRequest,
+    SyncPrWatchRulesResponse, SyncPullRequestsRequest, SyncPullRequestsResponse,
     UpsertPrDraftCommentRequest, UpsertPrWatchRuleRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -47,17 +46,19 @@ use crate::{
 
 const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels";
 const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, author, state,
-                         base_ref, head_ref, base_oid, head_oid, watched, task_id, checks_json,
+                         base_ref, head_ref, base_oid, head_oid, watched, session_id, checks_json,
                          synced_at_ms, url, refresh_error, body, is_draft, review_decision,
-                         participating, repo_name, updated_at_ms";
+                         participating, repo_name, updated_at_ms,
+                         (SELECT json_group_array(task_id)
+                          FROM (SELECT task_id FROM task_pull_requests l
+                                WHERE l.pull_request_id = pull_requests.pull_request_id
+                                ORDER BY task_id))";
 const DRAFT_COLUMNS: &str = "draft_id, pull_request_id, author_kind, head_oid, file_path,
                              line_start, line_end, side, body, status, created_at_ms,
                              submit_command_id, github_comment_id, github_review_id,
                              submit_error, updated_at_ms";
 const MAX_GH_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_GH_DIFF_OUTPUT: usize = 8 * 1024 * 1024;
-const LINK: &str = "link_task_pull_request";
-const UNLINK: &str = "unlink_task_pull_request";
 const SET_WATCHED: &str = "set_pull_request_watched";
 const ADD_PR: &str = "add_pull_request";
 const UPSERT_WATCH_RULE: &str = "upsert_pr_watch_rule";
@@ -126,12 +127,12 @@ impl PullRequestManager {
                 "Invalid pull request state".into(),
             ));
         }
-        let task_id = req.task_id.trim();
+        let session_id = req.session_id.trim();
         let author = req.author.trim();
         let repo_id = req.workspace_repo_id.trim();
         let pull_requests = list_filtered(
             &db,
-            task_id,
+            session_id,
             state,
             req.watched_only,
             author,
@@ -146,184 +147,6 @@ impl PullRequestManager {
         let id = require_text(&req.pull_request_id, "pull_request_id is required")?;
         db.with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
             .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))
-    }
-
-    pub async fn link(
-        &self,
-        req: LinkTaskPullRequestRequest,
-    ) -> Result<LinkTaskPullRequestResponse, HostError> {
-        let command_id = require_text(&req.command_id, "A command ID is required")?;
-        let task_id = require_text(&req.task_id, "A task ID is required")?;
-        let repo_id = require_text(&req.workspace_repo_id, "Select a task repository")?;
-        let input = require_text(&req.pull_request, "Enter a GitHub PR URL or number")?;
-        let db = self.registry.open(&req.workspace_id)?;
-        let payload_hash = hash_payload(&json!([task_id, repo_id, input]));
-        if let Some(id) =
-            db.with_conn(|conn| lookup_receipt(conn, command_id, LINK, &payload_hash))?
-        {
-            return Ok(LinkTaskPullRequestResponse {
-                pull_request_id: serde_json::from_str(&id)?,
-            });
-        }
-        let (origin, repo_name) =
-            db.with_conn(|conn| task_repo_origin_and_name(conn, task_id, repo_id))?;
-        let host = self.github_host_for_workspace(&db);
-        let repo = GitHubRepo::from_origin(&origin, &host)?;
-        let number = repo.parse_input(input)?;
-        let _guard = self.lock(&req.workspace_id, repo_id, number).await;
-
-        let existing = db.with_conn(|conn| {
-            let pr = find_pr(conn, &req.workspace_id, repo_id, number)?;
-            validate_link_owner(pr.as_ref(), task_id)?;
-            Ok(pr.filter(|pr| pr.task_id == task_id))
-        })?;
-        let snapshot = match existing {
-            Some(_) => None,
-            None => Some(
-                self.fetch(&db, &repo, number, None)
-                    .await
-                    .map_err(HostError::FailedPrecondition)?,
-            ),
-        };
-
-        let pull_request_id = db
-            .with_tx_post_commit(
-                |tx| {
-                    if let Some(id) = lookup_receipt(tx, command_id, LINK, &payload_hash)? {
-                        return Ok((serde_json::from_str(&id)?, None));
-                    }
-                    if task_repo_origin_and_name(tx, task_id, repo_id)?.0 != origin {
-                        return Err(HostError::FailedPrecondition(
-                            "The task repository origin changed. Try linking again.".into(),
-                        ));
-                    }
-                    let existing = find_pr(tx, &req.workspace_id, repo_id, number)?;
-                    validate_link_owner(existing.as_ref(), task_id)?;
-                    let (id, event) =
-                        if let Some(pr) = existing.as_ref().filter(|pr| pr.task_id == task_id) {
-                            (pr.pull_request_id.clone(), None)
-                        } else {
-                            let snapshot = snapshot.as_ref().ok_or_else(|| {
-                                HostError::FailedPrecondition(
-                                    "The PR link changed. Try linking again.".into(),
-                                )
-                            })?;
-                            let id = existing
-                                .map(|pr| pr.pull_request_id)
-                                .unwrap_or_else(|| format!("pr-{}", Uuid::new_v4()));
-                            let now = now_ms();
-                            tx.execute(
-                                "INSERT INTO pull_requests (
-                                    pull_request_id, workspace_repo_id, pr_number, task_id, title, author, state,
-                                    base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
-                                    body, is_draft, review_decision, participating, repo_name, updated_at_ms,
-                                    notification_fingerprint
-                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?13, ?20)
-                                 ON CONFLICT(pull_request_id) DO UPDATE SET
-                                    task_id = excluded.task_id, title = excluded.title, author = excluded.author,
-                                    state = excluded.state, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
-                                    base_oid = excluded.base_oid, head_oid = excluded.head_oid, checks_json = excluded.checks_json,
-                                    synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = '',
-                                    body = excluded.body, is_draft = excluded.is_draft, review_decision = excluded.review_decision,
-                                    participating = excluded.participating, repo_name = excluded.repo_name,
-                                    updated_at_ms = excluded.updated_at_ms",
-                                params![
-                                    id,
-                                    repo_id,
-                                    number,
-                                    task_id,
-                                    snapshot.title,
-                                    snapshot.author,
-                                    snapshot.state,
-                                    snapshot.base_ref,
-                                    snapshot.head_ref,
-                                    snapshot.base_oid,
-                                    snapshot.head_oid,
-                                    snapshot.checks_json,
-                                    now,
-                                    snapshot.url,
-                                    snapshot.body,
-                                    snapshot.is_draft,
-                                    snapshot.review_decision,
-                                    snapshot.participating,
-                                    repo_name,
-                                    snapshot.fingerprint(),
-                                ],
-                            )?;
-                            let event =
-                                pr_event(tx, &req.workspace_id, task_id, &id, "pull_request_linked")?;
-                            (id, Some(event))
-                        };
-                    insert_receipt(tx, command_id, LINK, &payload_hash, &serde_json::to_string(&id)?)?;
-                    Ok((id, event))
-                },
-                |(_, event)| self.publish(&req.workspace_id, event.as_ref()),
-            )?
-            .0;
-        Ok(LinkTaskPullRequestResponse { pull_request_id })
-    }
-
-    pub async fn unlink(
-        &self,
-        req: UnlinkTaskPullRequestRequest,
-    ) -> Result<UnlinkTaskPullRequestResponse, HostError> {
-        let command_id = require_text(&req.command_id, "A command ID is required")?;
-        let task_id = require_text(&req.task_id, "A task ID is required")?;
-        let id = require_text(&req.pull_request_id, "A pull request ID is required")?;
-        let db = self.registry.open(&req.workspace_id)?;
-        let payload_hash = hash_payload(&json!([task_id, id]));
-        if let Some(result) =
-            db.with_conn(|conn| lookup_receipt(conn, command_id, UNLINK, &payload_hash))?
-        {
-            return Ok(UnlinkTaskPullRequestResponse {
-                unlinked: result == "true",
-            });
-        }
-        let (repo, number) = db.with_conn(|conn| {
-            conn.query_row(
-                "SELECT workspace_repo_id, pr_number FROM pull_requests WHERE pull_request_id = ?1",
-                [id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| HostError::NotFound("Pull request not found".into()))
-        })?;
-        let _guard = self.lock(&req.workspace_id, &repo, number).await;
-        let (unlinked, _) = db.with_tx_post_commit(
-            |tx| {
-                if let Some(result) = lookup_receipt(tx, command_id, UNLINK, &payload_hash)? {
-                    return Ok((result == "true", None));
-                }
-                let pr = find_pr(tx, &req.workspace_id, &repo, number)?;
-                validate_link_owner(pr.as_ref(), task_id)?;
-                let unlinked = tx.execute(
-                    "UPDATE pull_requests SET task_id = NULL, refresh_error = ''
-                     WHERE pull_request_id = ?1 AND task_id = ?2",
-                    params![id, task_id],
-                )? != 0;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    UNLINK,
-                    &payload_hash,
-                    if unlinked { "true" } else { "false" },
-                )?;
-                let event = if unlinked {
-                    Some(pr_event(
-                        tx,
-                        &req.workspace_id,
-                        task_id,
-                        id,
-                        "pull_request_unlinked",
-                    )?)
-                } else {
-                    None
-                };
-                Ok((unlinked, event))
-            },
-            |(_, event)| self.publish(&req.workspace_id, event.as_ref()),
-        )?;
-        Ok(UnlinkTaskPullRequestResponse { unlinked })
     }
 
     pub fn set_watched(
@@ -354,7 +177,7 @@ impl PullRequestManager {
                 let evt = pr_event(
                     tx,
                     db.workspace_id(),
-                    &pr.task_id,
+                    &pr.session_id,
                     &pr.pull_request_id,
                     "pull_request_watched_changed",
                 )?;
@@ -457,7 +280,7 @@ impl PullRequestManager {
                 let pr = find_pr_by_id(tx, db.workspace_id(), &id)?
                     .ok_or_else(|| HostError::Internal(anyhow::anyhow!("Added PR disappeared")))?;
                 insert_receipt(tx, command_id, ADD_PR, &payload_hash, &serde_json::to_string(&id)?)?;
-                let evt = pr_event(tx, db.workspace_id(), &pr.task_id, &pr.pull_request_id, "pull_request_added")?;
+                let evt = pr_event(tx, db.workspace_id(), &pr.session_id, &pr.pull_request_id, "pull_request_added")?;
                 Ok((pr, Some(evt)))
             },
             |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
@@ -799,14 +622,14 @@ impl PullRequestManager {
         req: SyncPullRequestsRequest,
     ) -> Result<SyncPullRequestsResponse, HostError> {
         let db = self.registry.open(&req.workspace_id)?;
-        let task_id = req.task_id.trim();
+        let session_id = req.session_id.trim();
 
-        if !task_id.is_empty() {
-            for pr in list_filtered(&db, task_id, "", false, "", false, "")? {
+        if !session_id.is_empty() {
+            for pr in list_filtered(&db, session_id, "", false, "", false, "")? {
                 self.refresh(&db, pr, None).await?;
             }
             return Ok(SyncPullRequestsResponse {
-                pull_requests: list_filtered(&db, task_id, "", false, "", false, "")?,
+                pull_requests: list_filtered(&db, session_id, "", false, "", false, "")?,
             });
         }
 
@@ -839,12 +662,12 @@ impl PullRequestManager {
             }
         }
 
-        // Refresh any already-tracked PRs (watched, task-linked, or previously open) that were not
+        // Refresh any already-tracked PRs (watched, session-linked, or previously open) that were not
         // returned in the open list (e.g. closed or merged since last sync).
         let existing = list_filtered(&db, "", "", false, "", false, "")?;
         for pr in existing {
             if !seen_keys.contains(&(pr.workspace_repo_id.clone(), pr.pr_number))
-                && (pr.watched || !pr.task_id.is_empty() || pr.state == "open")
+                && (pr.watched || !pr.session_id.is_empty() || pr.state == "open")
             {
                 self.refresh(&db, pr, viewer.as_deref()).await?;
             }
@@ -1148,21 +971,21 @@ impl PullRequestManager {
         &self,
         req: CreatePullRequestRequest,
     ) -> Result<PullRequestRecord, HostError> {
-        let task_id = require_text(&req.task_id, "task_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
         let repo_id = require_text(&req.workspace_repo_id, "workspace_repo_id is required")?;
         let title = require_text(&req.title, "Pull request title is required")?;
         let body = req.body.trim().to_owned();
         let db = self.registry.open(&req.workspace_id)?;
 
-        let (origin, repo_name, canonical_rel, branch_name, task_base_ref, default_branch) = db
+        let (origin, repo_name, canonical_rel, branch_name, session_base_ref, default_branch) = db
             .with_conn(|conn| {
                 conn.query_row(
                     "SELECT wr.clone_url, wr.repo_name, tr.canonical_rel_path, tr.branch_name,
                             tr.base_ref, tr.default_branch
-                     FROM task_repos tr
+                     FROM session_repos tr
                      JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                     WHERE tr.task_id = ?1 AND tr.workspace_repo_id = ?2",
-                    params![task_id, repo_id],
+                     WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
+                    params![session_id, repo_id],
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
@@ -1177,7 +1000,7 @@ impl PullRequestManager {
                 .optional()?
                 .ok_or_else(|| {
                     HostError::NotFound(format!(
-                        "Repository '{repo_id}' was not found in task '{task_id}'"
+                        "Repository '{repo_id}' was not found in session '{session_id}'"
                     ))
                 })
             })?;
@@ -1185,12 +1008,12 @@ impl PullRequestManager {
         let head = branch_name.trim().to_owned();
         if head.is_empty() {
             return Err(HostError::FailedPrecondition(
-                "Task repository has no branch name to push".into(),
+                "Session repository has no branch name to push".into(),
             ));
         }
         let raw_base = [
             req.base_ref.trim(),
-            task_base_ref.trim(),
+            session_base_ref.trim(),
             default_branch.trim(),
         ]
         .into_iter()
@@ -1220,7 +1043,7 @@ impl PullRequestManager {
             )
         })
         .await
-        .map_err(|err| HostError::Internal(anyhow::anyhow!("git push task failed: {err}")))??;
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("git push session failed: {err}")))??;
 
         let endpoint = format!("repos/{}/pulls", repo.slug);
         let created = match run_gh_write_json(
@@ -1272,16 +1095,16 @@ impl PullRequestManager {
             .with_tx_post_commit(
                 |tx| {
                     let existing = find_pr(tx, &req.workspace_id, repo_id, number)?;
-                    validate_link_owner(existing.as_ref(), task_id)?;
+                    validate_link_owner(existing.as_ref(), session_id)?;
                     tx.execute(
                         "INSERT INTO pull_requests (
-                            pull_request_id, workspace_repo_id, pr_number, task_id, title, author, state,
+                            pull_request_id, workspace_repo_id, pr_number, session_id, title, author, state,
                             base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
                             body, is_draft, review_decision, participating, repo_name, updated_at_ms,
                             notification_fingerprint
                          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?13, ?20)
                          ON CONFLICT(workspace_repo_id, pr_number) DO UPDATE SET
-                            task_id = excluded.task_id, title = excluded.title, author = excluded.author,
+                            session_id = excluded.session_id, title = excluded.title, author = excluded.author,
                             state = excluded.state, base_ref = excluded.base_ref, head_ref = excluded.head_ref,
                             base_oid = excluded.base_oid, head_oid = excluded.head_oid, checks_json = excluded.checks_json,
                             synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = '',
@@ -1292,7 +1115,7 @@ impl PullRequestManager {
                             pr_id,
                             repo_id,
                             number,
-                            task_id,
+                            session_id,
                             snapshot.title,
                             snapshot.author,
                             snapshot.state,
@@ -1319,7 +1142,7 @@ impl PullRequestManager {
                     let event = pr_event(
                         tx,
                         &req.workspace_id,
-                        task_id,
+                        session_id,
                         &saved.pull_request_id,
                         "pull_request_linked",
                     )?;
@@ -1720,7 +1543,7 @@ impl PullRequestManager {
                 let evt = pr_event(
                     tx,
                     db.workspace_id(),
-                    &pr.task_id,
+                    &pr.session_id,
                     pr_id,
                     "pr_draft_comment_updated",
                 )?;
@@ -1994,7 +1817,7 @@ impl PullRequestManager {
                         let evt = pr_event(
                             tx,
                             db.workspace_id(),
-                            &pr.task_id,
+                            &pr.session_id,
                             pr_id,
                             "pr_review_submitted",
                         )?;
@@ -2127,7 +1950,7 @@ impl PullRequestManager {
                 let evt = pr_event(
                     tx,
                     db.workspace_id(),
-                    &pr.task_id,
+                    &pr.session_id,
                     pr_id,
                     "pr_draft_comment_updated",
                 )?;
@@ -2210,10 +2033,10 @@ impl PullRequestManager {
                         find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
                     let now = now_ms();
                     let is_new = existing.is_none();
-                    let (pr_id, task_id, watched, old_fp, old_state, old_head) = match existing {
+                    let (pr_id, session_id, watched, old_fp, old_state, old_head) = match existing {
                         Some((pr, fp)) => (
                             pr.pull_request_id,
-                            pr.task_id,
+                            pr.session_id,
                             pr.watched,
                             fp,
                             pr.state,
@@ -2272,7 +2095,7 @@ impl PullRequestManager {
                     let evt = pr_event(
                         tx,
                         db.workspace_id(),
-                        &task_id,
+                        &session_id,
                         &pr_id,
                         if is_new {
                             "pull_request_added"
@@ -2299,7 +2122,7 @@ impl PullRequestManager {
                             &snapshot.head_oid,
                             &snapshot.review_decision,
                         );
-                        Some((pr_id, task_id, pr_conv_id, summary))
+                        Some((pr_id, session_id, pr_conv_id, summary))
                     } else {
                         None
                     };
@@ -2312,11 +2135,11 @@ impl PullRequestManager {
         if snapshot.state != "open" {
             prune_pr_checkout(db.workspace_dir(), repo_name, snapshot.number);
         }
-        if let Some((pr_id, task_id, conv_id, summary)) = notify {
+        if let Some((pr_id, session_id, conv_id, summary)) = notify {
             let source_id = format!("{pr_id}:{}", &new_fp[..new_fp.len().min(12)]);
             let _ = self.inbox.upsert_live_item(
                 db.workspace_id(),
-                &task_id,
+                &session_id,
                 &conv_id,
                 PR_UPDATE_SOURCE,
                 &source_id,
@@ -2456,7 +2279,7 @@ impl PullRequestManager {
                 Ok(Some(pr_event(
                     tx,
                     db.workspace_id(),
-                    &current_pr.task_id,
+                    &current_pr.session_id,
                     &pr.pull_request_id,
                     "pull_request_refreshed",
                 )?))
@@ -2470,7 +2293,7 @@ impl PullRequestManager {
         if let Some((source_id, conv_id, title, body)) = notification {
             let _ = self.inbox.upsert_live_item(
                 db.workspace_id(),
-                &current_pr.task_id,
+                &current_pr.session_id,
                 &conv_id,
                 PR_UPDATE_SOURCE,
                 &source_id,
@@ -2727,7 +2550,7 @@ fn describe_pr_change(
 fn pr_event(
     tx: &Transaction<'_>,
     workspace: &str,
-    task: &str,
+    session: &str,
     pr: &str,
     kind: &str,
 ) -> Result<EventEnvelope, HostError> {
@@ -2736,15 +2559,15 @@ fn pr_event(
         &format!("workspace:{workspace}"),
         kind,
         &json!({
-            "task_id": task, "pull_request_id": pr,
+            "session_id": session, "pull_request_id": pr,
         }),
     )
 }
 
-fn validate_link_owner(pr: Option<&PullRequestRecord>, task_id: &str) -> Result<(), HostError> {
-    if pr.is_some_and(|pr| !pr.task_id.is_empty() && pr.task_id != task_id) {
+fn validate_link_owner(pr: Option<&PullRequestRecord>, session_id: &str) -> Result<(), HostError> {
+    if pr.is_some_and(|pr| !pr.session_id.is_empty() && pr.session_id != session_id) {
         return Err(HostError::FailedPrecondition(
-            "This PR is linked to another task. Unlink it from that task first.".into(),
+            "This PR is linked to another session. Unlink it from that session first.".into(),
         ));
     }
     Ok(())
@@ -2946,27 +2769,6 @@ fn rule_matches_snapshot(
     }
 }
 
-fn task_repo_origin_and_name(
-    conn: &Connection,
-    task: &str,
-    repo: &str,
-) -> Result<(String, String), HostError> {
-    conn.query_row(
-        "SELECT wr.clone_url, wr.repo_name FROM task_repos tr JOIN workspace_repos wr USING (workspace_repo_id)
-         JOIN tasks t USING (task_id)
-         WHERE tr.task_id = ?1 AND tr.workspace_repo_id = ?2 AND wr.removed_at_ms IS NULL
-         AND t.cleanup_phase = 'active'",
-        params![task, repo],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()?
-    .ok_or_else(|| {
-        HostError::FailedPrecondition(
-            "Select a registered repository belonging to an active task".into(),
-        )
-    })
-}
-
 fn find_pr(
     conn: &Connection,
     workspace: &str,
@@ -2997,7 +2799,7 @@ fn find_pr_with_fingerprint(
                  WHERE workspace_repo_id = ?1 AND pr_number = ?2"
             ),
             params![repo, number],
-            |row| Ok((decode_pr(workspace, row)?, row.get(22)?)),
+            |row| Ok((decode_pr(workspace, row)?, row.get(23)?)),
         )
         .optional()?)
 }
@@ -3018,7 +2820,7 @@ pub(crate) fn find_pr_by_id(
 
 fn list_filtered(
     db: &WorkspaceDb,
-    task: &str,
+    session: &str,
     state: &str,
     watched_only: bool,
     author: &str,
@@ -3028,7 +2830,7 @@ fn list_filtered(
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(&format!(
             "SELECT {PR_COLUMNS} FROM pull_requests
-             WHERE (?1 = '' OR task_id = ?1)
+             WHERE (?1 = '' OR session_id = ?1)
                AND (?2 = '' OR state = ?2)
                AND (?3 = 0 OR watched = 1)
                AND (?4 = '' OR LOWER(author) = LOWER(?4))
@@ -3038,7 +2840,7 @@ fn list_filtered(
         ))?;
         let records = stmt.query_map(
             params![
-                task,
+                session,
                 state,
                 watched_only,
                 author,
@@ -3054,6 +2856,7 @@ fn list_filtered(
 fn decode_pr(workspace: &str, row: &Row<'_>) -> rusqlite::Result<PullRequestRecord> {
     Ok(PullRequestRecord {
         pull_request_id: row.get(0)?,
+        task_ids: serde_json::from_str(&row.get::<_, String>(22)?).unwrap_or_default(),
         workspace_id: workspace.to_owned(),
         workspace_repo_id: row.get(1)?,
         pr_number: row.get(2)?,
@@ -3065,7 +2868,7 @@ fn decode_pr(workspace: &str, row: &Row<'_>) -> rusqlite::Result<PullRequestReco
         base_oid: row.get(8)?,
         head_oid: row.get(9)?,
         watched: row.get(10)?,
-        task_id: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+        session_id: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
         checks_json: row.get(12)?,
         synced_at_ms: row.get(13)?,
         url: row.get(14)?,
@@ -3185,24 +2988,6 @@ impl GitHubRepo {
             host: host.to_ascii_lowercase(),
             slug: path.to_ascii_lowercase(),
         })
-    }
-
-    fn parse_input(&self, input: &str) -> Result<i64, HostError> {
-        if let Some(number) = positive_number(input) {
-            return Ok(number);
-        }
-        let (repo, number) = Self::parse_url(input, &self.host).ok_or_else(|| {
-            HostError::InvalidArgument(format!(
-                "Enter a {} pull request URL or a positive PR number",
-                self.host
-            ))
-        })?;
-        if &repo != self {
-            return Err(HostError::InvalidArgument(
-                "The PR URL does not match this task repository's GitHub origin".into(),
-            ));
-        }
-        Ok(number)
     }
 
     fn parse_url(url: &str, expected_host: &str) -> Option<(Self, i64)> {

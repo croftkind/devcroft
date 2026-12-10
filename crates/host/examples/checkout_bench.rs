@@ -32,21 +32,26 @@ fn measure_strategy(
 ) -> Result<(Vec<u128>, u128)> {
     let mut times = Vec::with_capacity(iterations);
     for i in 0..iterations {
-        let task_id = format!("bench-{tag}-{i}");
+        let session_id = format!("bench-{tag}-{i}");
         let task_root = root.join(format!("task-{tag}-{i}"));
-        let rel = format!("tasks/{task_id}");
+        let rel = format!("sessions/{session_id}");
         ws_db.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO tasks (task_id, title, task_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES (?1, ?1, ?2, 1, 1)",
-                rusqlite::params![task_id, rel],
+                rusqlite::params![session_id, rel],
             )?;
             Ok(())
         })?;
         let start = Instant::now();
-        let outcome =
-            manager.prepare_task_checkouts(&task_id, &task_root, selections, strategy, None)?;
-        ensure!(outcome.ready, "materialization failed for {task_id}");
+        let outcome = manager.prepare_session_checkouts(
+            &session_id,
+            &task_root,
+            selections,
+            strategy,
+            None,
+        )?;
+        ensure!(outcome.ready, "materialization failed for {session_id}");
         times.push(start.elapsed().as_millis());
     }
     let mut sorted = times.clone();
@@ -181,6 +186,7 @@ fn main() -> Result<()> {
             discovery_path: discovery,
             default_branch: "main".to_owned(),
             requested_base_ref: None,
+            requested_branch: None,
         });
     }
 

@@ -8,11 +8,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_client::{HostClient, Paths, connect_or_start_async, stop_async};
 use devcroft_next_protocol::v1::{
-    AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus, ConversationKind,
-    CreateConversationRequest, CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest,
-    EnqueueWorkRequest, FileScope, GetConversationRequest, LinkTaskArtifactRequest,
-    ListProfilesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
-    RuntimeRequestStatus, SaveFileRequest, StartReviewRequest, UpdateTaskStateRequest,
+    AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus, CheckoutRepoSpec,
+    CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest, CreateSessionRequest,
+    CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest, EnqueueWorkRequest, FileScope,
+    GetConversationRequest, ListProfilesRequest, ProviderInstanceInput, ProviderKind,
+    ReadFileRequest, RuntimeRequestStatus, SaveFileRequest, StartReviewRequest,
     UpsertArtifactRequest, UpsertProfileRequest, UpsertWikiEntryRequest, WorkspaceFileRef,
 };
 use serde_json::json;
@@ -92,7 +92,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             agent_roles: vec![
                 AgentRole {
                     name: "planner".to_owned(),
-                    description: "Designs specs, rollout plans, and task breakdowns.".to_owned(),
+                    description: "Designs specs, rollout plans, and session breakdowns.".to_owned(),
                 },
                 AgentRole {
                     name: "implementer".to_owned(),
@@ -273,35 +273,14 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .clone();
 
     // Workspace Chat: Architecture exploration (uses Scripted Deep Think / 1M context).
-    let arch_chat = client
-        .thread_service()
-        .create_conversation(CreateConversationRequest {
-            command_id: cmd_id("seed-chat-arch"),
+    let arch_chat = client.workspace_service().create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-session-arch"),
             workspace_id: work_ws_id.clone(),
-            kind: ConversationKind::WorkspaceChat as i32,
             title: "Architecture exploration".to_owned(),
-            provider_instance_id: work_think_id.clone(),
-            ..Default::default()
-        })
-        .await
-        .context("create architecture chat")?
-        .into_inner();
-    let arch_chat_id = arch_chat
-        .summary
-        .as_ref()
-        .context("missing arch chat summary")?
-        .conversation_id
-        .clone();
-    enqueue_and_wait(
-        &client,
-        EnqueueWorkRequest {
-            command_id: cmd_id("seed-turn-arch"),
-            workspace_id: work_ws_id.clone(),
-            conversation_id: arch_chat_id.clone(),
             provider_instance_id: work_think_id.clone(),
             model: "scripted-reasoning".to_owned(),
             effort: "high".to_owned(),
-            prompt: "How should we structure per-account rate limiting across `api` and `web`?"
+            initial_prompt: "How should we structure per-account rate limiting across `api` and `web`?"
                 .to_owned(),
             options_json: script_response_with_usage(
                 "### Recommended Design\n\n\
@@ -315,14 +294,14 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                    Limiter -->|Allow| Handler[Upstream Handler]\n\
                    Limiter -->|429 + Retry-After| Client\n\
                  ```\n\n\
-                 I recommend splitting execution into a primary `api` implementation task with a delegated `web` backoff child thread.",
+                 I recommend splitting execution into a primary `api` implementation session with a delegated `web` backoff child thread.",
                 &[],
                 Some(mock_turn_usage(82_450, 3_180, 61_200, 14_800, 1_940, 0.0842, 184_200, 1_000_000, false)),
             ),
             ..Default::default()
-        },
-    )
-    .await?;
+        }).await?.into_inner();
+    let arch_chat_id = arch_chat.main_conversation_id;
+    wait_conversation_idle(&client, &work_ws_id, "", &arch_chat_id).await?;
 
     // Artifacts: Markdown rollout plan (2 revisions) + HTML explainer.
     let plan_v1 = client
@@ -406,56 +385,67 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .artifact_id
         .clone();
 
-    // Task 1: Add per-account rate limiting (with main turn, child thread, review thread, and diffs).
-    let rate_task = client
+    // Session 1: Add per-account rate limiting (with main turn, child thread, review thread, and diffs).
+    let rate_task = client.task_service().create_task(CreateTaskRequest {
+        command_id: cmd_id("seed-task-rate-limit"),
+        workspace_id: work_ws_id.clone(),
+        title: "Add per-account rate limiting".to_owned(),
+        description: "Implement per-account token bucket rate limiting in `api`, add `Retry-After` backoff in `web`, and keep `/healthz` exempt.".to_owned(),
+        status: "in_progress".to_owned(),
+        artifact_ids: vec![plan_artifact_id, html_artifact_id],
+        ..Default::default()
+    }).await?.into_inner().summary.context("missing rate limit task")?;
+    let rate_session = client
         .workspace_service()
-        .create_task(CreateTaskRequest {
-            command_id: cmd_id("seed-task-rate-limit"),
+        .create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-session-rate-limit"),
             workspace_id: work_ws_id.clone(),
             title: "Add per-account rate limiting".to_owned(),
-            source_chat_id: arch_chat_id.clone(),
-            artifact_ids: vec![plan_artifact_id.clone()],
-            description: "Implement per-account token bucket rate limiting in `api`, add `Retry-After` backoff in `web`, and keep `/healthz` exempt.".to_owned(),
+            task_ids: vec![rate_task.task_id],
+            provider_instance_id: work_think_id.clone(),
+            initial_prompt: "Review the linked rate limit task.".to_owned(),
+            options_json: script_response_with_usage(
+                "Ready to implement the rate limit plan.",
+                &[],
+                None,
+            ),
             ..Default::default()
         })
         .await
-        .context("create rate limit task")?
+        .context("create rate limit session")?
         .into_inner();
-    let rate_task_id = rate_task
+    let rate_session_id = rate_session
         .summary
         .as_ref()
-        .context("missing rate task summary")?
-        .task_id
+        .context("missing rate session summary")?
+        .session_id
         .clone();
-    client
-        .content_service()
-        .link_task_artifact(LinkTaskArtifactRequest {
-            command_id: cmd_id("seed-link-html"),
-            workspace_id: work_ws_id.clone(),
-            task_id: rate_task_id.clone(),
-            artifact_id: html_artifact_id,
-            relation: "produced".to_owned(),
-        })
-        .await
-        .context("link HTML artifact to rate limit task")?;
+    wait_conversation_idle(&client, &work_ws_id, "", &rate_session.main_conversation_id).await?;
     client
         .workspace_service()
-        .update_task_state(UpdateTaskStateRequest {
-            command_id: cmd_id("seed-state-rate-limit"),
+        .checkout_session_repos(CheckoutSessionReposRequest {
+            command_id: cmd_id("seed-checkout-rate-limit"),
             workspace_id: work_ws_id.clone(),
-            task_id: rate_task_id.clone(),
-            user_state: "in_progress".to_owned(),
+            session_id: rate_session_id.clone(),
+            repos: work_ws
+                .repos
+                .iter()
+                .map(|repo| CheckoutRepoSpec {
+                    workspace_repo_id: repo.workspace_repo_id.clone(),
+                    ..Default::default()
+                })
+                .collect(),
         })
-        .await
-        .context("mark rate limit task in_progress")?;
+        .await?
+        .into_inner();
 
     // Main turn modifies `src/limiter.rs` in `api` (uses Scripted Pro / 200k context).
     enqueue_and_wait(
         &client,
         EnqueueWorkRequest {
-            command_id: cmd_id("seed-turn-task-main"),
+            command_id: cmd_id("seed-turn-session-main"),
             workspace_id: work_ws_id.clone(),
-            conversation_id: rate_task.main_conversation_id.clone(),
+            conversation_id: rate_session.main_conversation_id.clone(),
             provider_instance_id: work_pro_id.clone(),
             model: "scripted-v1".to_owned(),
             effort: "medium".to_owned(),
@@ -481,7 +471,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .delegate_child(DelegateChildRequest {
             command_id: cmd_id("seed-child-web"),
             workspace_id: work_ws_id.clone(),
-            task_id: rate_task_id.clone(),
+            session_id: rate_session_id.clone(),
             title: "Update web client backoff".to_owned(),
             prompt: "Respect `429 Too Many Requests` and `Retry-After` headers in `web/src/api.ts`."
                 .to_owned(),
@@ -507,7 +497,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         wait_conversation_idle(&client, &work_ws_id, "", &child_id).await?;
     }
     // Wait for any parent wake triggered by child completion to settle cleanly.
-    wait_conversation_idle(&client, &work_ws_id, "", &rate_task.main_conversation_id).await?;
+    wait_conversation_idle(&client, &work_ws_id, "", &rate_session.main_conversation_id).await?;
 
     // Review thread over `api` and `web` (uses Scripted Fast).
     let review_resp = client
@@ -515,7 +505,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .start_review(StartReviewRequest {
             command_id: cmd_id("seed-review-rate"),
             workspace_id: work_ws_id.clone(),
-            task_id: rate_task_id.clone(),
+            session_id: rate_session_id.clone(),
             prompt: "Review the rate limiter and client backoff diff for edge cases.".to_owned(),
             provider_instance_id: work_fast_id.clone(),
             model: "scripted-fast".to_owned(),
@@ -537,8 +527,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     // Add a clean user edit in `api/src/routes.rs` via SaveFile so Editor & Uncommitted Diff are rich.
     let routes_ref = WorkspaceFileRef {
         workspace_id: work_ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: rate_task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: rate_session_id.clone(),
         workspace_repo_id: api_repo_id,
         rel_path: "src/routes.rs".to_owned(),
     };
@@ -561,18 +551,18 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .await
         .context("save api/src/routes.rs")?;
 
-    // Task 2: Todo task in cluster-platform so task lists have multiple entries.
+    // A pending issue in the same workspace.
     client
-        .workspace_service()
+        .task_service()
         .create_task(CreateTaskRequest {
-            command_id: cmd_id("seed-task-health"),
+            command_id: cmd_id("seed-session-health"),
             workspace_id: work_ws_id.clone(),
             title: "Migrate health checks to structured JSON".to_owned(),
             description: "Return build version, uptime, and dependency readiness from `/healthz` in `api` and update Kubernetes probe expectations in `infra`.".to_owned(),
             ..Default::default()
         })
         .await
-        .context("create second work task")?;
+        .context("create second work session")?;
 
     // 3. Second workspace under Personal: `personal-tools` (`notes-cli`).
     let personal_ws = client
@@ -594,35 +584,14 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .workspace_id
         .clone();
 
-    let personal_chat = client
-        .thread_service()
-        .create_conversation(CreateConversationRequest {
-            command_id: cmd_id("seed-chat-personal"),
+    let personal_chat = client.workspace_service().create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-session-personal-ideas"),
             workspace_id: personal_ws_id.clone(),
-            kind: ConversationKind::WorkspaceChat as i32,
             title: "CLI ergonomics ideas".to_owned(),
-            provider_instance_id: personal_scripted_id.clone(),
-            ..Default::default()
-        })
-        .await
-        .context("create personal chat")?
-        .into_inner();
-    let personal_chat_id = personal_chat
-        .summary
-        .as_ref()
-        .context("missing personal chat summary")?
-        .conversation_id
-        .clone();
-    enqueue_and_wait(
-        &client,
-        EnqueueWorkRequest {
-            command_id: cmd_id("seed-turn-personal-chat"),
-            workspace_id: personal_ws_id.clone(),
-            conversation_id: personal_chat_id,
             provider_instance_id: personal_scripted_id.clone(),
             model: "scripted-v1".to_owned(),
             effort: "medium".to_owned(),
-            prompt: "Suggest lightweight ways to filter notes by tags in `notes-cli`.".to_owned(),
+            initial_prompt: "Suggest lightweight ways to filter notes by tags in `notes-cli`.".to_owned(),
             options_json: script_response_with_usage(
                 "A small substring + fuzzy tag matcher in `src/cli.rs` keeps startup instant and avoids external dependencies:\n\n\
                  - `notes ls --tag rust` for exact tag filtering.\n\
@@ -631,30 +600,56 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                 Some(mock_turn_usage(19_420, 680, 14_100, 3_250, 310, 0.0154, 24_800, 200_000, true)),
             ),
             ..Default::default()
-        },
-    )
-    .await?;
+        }).await?.into_inner();
+    let personal_chat_id = personal_chat.main_conversation_id;
+    wait_conversation_idle(&client, &personal_ws_id, "", &personal_chat_id).await?;
 
-    let personal_task = client
+    let personal_session = client
         .workspace_service()
-        .create_task(CreateTaskRequest {
-            command_id: cmd_id("seed-task-fuzzy"),
+        .create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-session-fuzzy"),
             workspace_id: personal_ws_id.clone(),
             title: "Add fuzzy tag filtering".to_owned(),
-            description:
+            provider_instance_id: personal_scripted_id.clone(),
+            options_json: script_response_with_usage("I will inspect notes-cli first.", &[], None),
+            initial_prompt:
                 "Support case-insensitive subsequence matching for `--tag` queries in `notes-cli`."
                     .to_owned(),
             ..Default::default()
         })
         .await
-        .context("create personal task")?
+        .context("create personal session")?
         .into_inner();
+    wait_conversation_idle(
+        &client,
+        &personal_ws_id,
+        "",
+        &personal_session.main_conversation_id,
+    )
+    .await?;
+    client
+        .workspace_service()
+        .checkout_session_repos(CheckoutSessionReposRequest {
+            command_id: cmd_id("seed-checkout-personal"),
+            workspace_id: personal_ws_id.clone(),
+            session_id: personal_session
+                .summary
+                .as_ref()
+                .context("missing personal session")?
+                .session_id
+                .clone(),
+            repos: vec![CheckoutRepoSpec {
+                workspace_repo_id: "notes-cli".to_owned(),
+                ..Default::default()
+            }],
+        })
+        .await?;
     enqueue_and_wait(
         &client,
         EnqueueWorkRequest {
-            command_id: cmd_id("seed-turn-personal-task"),
+            command_id: cmd_id("seed-turn-personal-session"),
             workspace_id: personal_ws_id.clone(),
-            conversation_id: personal_task.main_conversation_id.clone(),
+            conversation_id: personal_session.main_conversation_id.clone(),
             provider_instance_id: personal_scripted_id.clone(),
             model: "scripted-v1".to_owned(),
             effort: "medium".to_owned(),
@@ -831,7 +826,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     .await?;
 
     println!(
-        "Seeded dev data at {}: 2 profiles (4 mock scripted accounts with usage/context), 2 workspaces, 3 tasks, 2 artifacts, 3 wiki entries, 2 general chats.",
+        "Seeded dev data at {}: 2 profiles (4 mock scripted accounts with usage/context), 2 workspaces, 3 sessions, 2 artifacts, 3 wiki entries, 2 general chats.",
         paths.root.display()
     );
     Ok(())

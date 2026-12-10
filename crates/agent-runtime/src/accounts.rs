@@ -611,7 +611,7 @@ mod tests {
             account.managed_home = Some(home.clone());
             account.home_dir = Some(config.clone());
 
-            let env = ScrubbedEnv::build(&account, None, &extra_env);
+            let env = ScrubbedEnv::build(&account, &extra_env);
             assert_eq!(env.set["CLAUDE_CONFIG_DIR"], config.to_str().unwrap());
             assert_eq!(
                 env.set["CLAUDE_SECURESTORAGE_CONFIG_DIR"],
@@ -648,7 +648,7 @@ mod tests {
             account.managed_home = Some(home.clone());
             account.home_dir = Some(home.clone());
 
-            let env = ScrubbedEnv::build(&account, None, &extra_env);
+            let env = ScrubbedEnv::build(&account, &extra_env);
             assert_eq!(env.set["HOME"], home.to_str().unwrap());
             assert_eq!(env.set["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1");
             assert!(env.unset.contains("GEMINI_HOME"));

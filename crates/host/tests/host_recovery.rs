@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -8,12 +10,12 @@ use std::{
 };
 
 use devcroft_next_agent_runtime::{
-    ScratchTempDir, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
+    ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
 };
 use devcroft_next_host::{
     checkouts::{
         CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
-        checkout_discovery_repo_ref, finalize_checkpoint_on_disk,
+        finalize_checkpoint_on_disk,
     },
     content::{ContentManager, ContentTestHooks, sha256_hex},
     db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
@@ -22,26 +24,229 @@ use devcroft_next_host::{
     mcp::{McpAttemptContext, McpServer, McpTestHooks},
     orchestrator::{Orchestrator, OrchestratorTestHooks},
     profiles::ProfileManager,
-    server::reconcile_orphaned_scratch_dirs_in_root,
     terminal::TerminalManager,
     threads::ThreadManager,
-    workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
+    workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
-    CleanupTaskRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
-    CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceChatRequest,
-    DeleteWorkspaceRequest, EnqueueWorkRequest, FileScope, GetConversationRequest,
-    GetTaskDiffRequest, GetTaskRequest, ListArtifactsRequest, ListInboxRequest,
-    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
-    RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RepoBasePin,
-    ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, StartReviewRequest,
-    SubscribeEventsRequest, SubscribeInboxRequest, TaskDiffMode, TerminalScope,
-    UpdateTaskStateRequest, UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus,
+    CleanupSessionRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
+    CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
+    FileScope, GetConversationRequest, GetSessionDiffRequest, GetSessionRequest,
+    ListArtifactsRequest, ListInboxRequest, OpenTerminalRequest, ProviderInstanceInput,
+    ProviderKind, ReadFileRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
+    RenameSessionRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+    SessionDiffMode, StartReviewRequest, SubscribeEventsRequest, SubscribeInboxRequest,
+    TerminalScope, UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus,
     WorkspaceFileRef,
 };
 use serde_json::json;
 use tokio_stream::StreamExt;
+
+#[tokio::test]
+async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
+    use devcroft_next_host::tasks::TaskManager;
+    use devcroft_next_protocol::v1::{
+        ArchiveTaskRequest, DeleteTaskRequest, GetTaskRequest, LinkSessionTaskRequest,
+        ListTasksRequest, UnlinkSessionTaskRequest, UpdateTaskRequest,
+    };
+
+    let harness = HostHarness::new();
+    let workspace_id = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "task-lifecycle-workspace".into(),
+            profile_id: harness.create_profile("Tasks"),
+            name: "Tasks".into(),
+            clone_urls: harness.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let db = harness.registry.open(&workspace_id).unwrap();
+    let session_id = "task-review-session";
+    support::seed_idle_session(db.workspace_dir(), &workspace_id, session_id, "Task review");
+    let review = "task-review-thread";
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO conversations
+                (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
+             VALUES (?1, 'session_review', ?2, 'Review', 1, 1)",
+            (review, session_id),
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let tasks = TaskManager::new(harness.registry.clone(), harness.events.clone());
+    let parent_request = CreateTaskRequest {
+        command_id: "parent".into(),
+        workspace_id: workspace_id.clone(),
+        title: "Implement checkout".into(),
+        description: "- [x] Design\n- [ ] Ship\n\n`- [x] Example`".into(),
+        ..Default::default()
+    };
+    let parent = tasks
+        .create_task(parent_request.clone())
+        .unwrap()
+        .summary
+        .unwrap();
+    assert_eq!(
+        tasks
+            .create_task(parent_request)
+            .unwrap()
+            .summary
+            .unwrap()
+            .task_id,
+        parent.task_id
+    );
+    let child = tasks
+        .create_task(CreateTaskRequest {
+            command_id: "child".into(),
+            workspace_id: workspace_id.clone(),
+            parent_task_id: parent.task_id.clone(),
+            title: "Write tests".into(),
+            status: "done".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap();
+    assert_eq!(child.task_number, parent.task_number + 1);
+    assert!(matches!(
+        tasks.update_task(UpdateTaskRequest {
+            command_id: "cycle".into(),
+            workspace_id: workspace_id.clone(),
+            task_id: parent.task_id.clone(),
+            parent_task_id: Some(child.task_id.clone()),
+            ..Default::default()
+        }),
+        Err(HostError::InvalidArgument(_))
+    ));
+    let lookup = GetTaskRequest {
+        workspace_id: workspace_id.clone(),
+        task_id: parent.task_id.clone(),
+    };
+    let progress = tasks
+        .get_task(lookup.clone())
+        .unwrap()
+        .summary
+        .unwrap()
+        .progress
+        .unwrap();
+    assert_eq!((progress.checklist_done, progress.checklist_total), (1, 2));
+    assert_eq!((progress.subtask_done, progress.subtask_total), (1, 1));
+
+    let addr = harness.mcp.start().await.unwrap();
+    let review_lease = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            provider: "scripted".into(),
+            workspace_id: workspace_id.clone(),
+            session_id: Some(session_id.into()),
+            conversation_id: review.into(),
+            conversation_kind: "session_review".into(),
+            attempt_id: "task-review-attempt".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let comment = |id| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+                "name": "add_task_comment", "arguments": {"task_id": parent.task_id, "body": "Reviewed"}
+            }
+        })
+    };
+    let (_, unlinked) = mcp_post_json(addr, &review_lease.token, comment(1)).await;
+    assert_eq!(unlinked["result"]["isError"], true);
+    assert!(
+        tasks
+            .link_session_task(LinkSessionTaskRequest {
+                command_id: "link-review-session".into(),
+                workspace_id: workspace_id.clone(),
+                session_id: session_id.into(),
+                task_id: parent.task_id.clone(),
+            })
+            .unwrap()
+            .linked
+    );
+    let (_, linked) = mcp_post_json(addr, &review_lease.token, comment(2)).await;
+    assert_eq!(linked["result"]["isError"], false, "{linked}");
+    let detail = tasks.get_task(lookup.clone()).unwrap();
+    assert_eq!(detail.comments[0].conversation_id, review);
+    assert_eq!(
+        detail
+            .summary
+            .unwrap()
+            .progress
+            .unwrap()
+            .active_session_count,
+        1
+    );
+    assert!(
+        tasks
+            .unlink_session_task(UnlinkSessionTaskRequest {
+                command_id: "unlink-review-session".into(),
+                workspace_id: workspace_id.clone(),
+                session_id: session_id.into(),
+                task_id: parent.task_id.clone(),
+            })
+            .unwrap()
+            .unlinked
+    );
+    let (_, unlinked_again) = mcp_post_json(addr, &review_lease.token, comment(3)).await;
+    assert_eq!(unlinked_again["result"]["isError"], true);
+
+    tasks
+        .archive_task(ArchiveTaskRequest {
+            command_id: "archive-child".into(),
+            workspace_id: workspace_id.clone(),
+            task_id: child.task_id.clone(),
+            archived: true,
+        })
+        .unwrap();
+    let query = ListTasksRequest {
+        workspace_id: workspace_id.clone(),
+        query: format!("#{}", child.task_number),
+        ..Default::default()
+    };
+    assert!(tasks.list_tasks(query.clone()).unwrap().tasks.is_empty());
+    let archived = tasks
+        .list_tasks(ListTasksRequest {
+            include_archived: true,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(archived.tasks[0].task_id, child.task_id);
+    let progress = tasks
+        .get_task(lookup)
+        .unwrap()
+        .summary
+        .unwrap()
+        .progress
+        .unwrap();
+    assert_eq!(progress.subtask_total, 0);
+    assert_eq!(progress.session_count, 0);
+    assert!(
+        tasks
+            .delete_task(DeleteTaskRequest {
+                command_id: "delete-parent".into(),
+                workspace_id: workspace_id.clone(),
+                task_id: parent.task_id,
+            })
+            .unwrap()
+            .deleted
+    );
+    assert!(matches!(
+        tasks.get_task(GetTaskRequest {
+            workspace_id,
+            task_id: child.task_id,
+        }),
+        Err(HostError::NotFound(_))
+    ));
+    harness.mcp.shutdown();
+}
 
 struct HostHarness {
     _temp: tempfile::TempDir,
@@ -61,6 +266,28 @@ struct HostHarness {
 }
 
 impl HostHarness {
+    fn session_with_checkouts(
+        &self,
+        workspace_id: String,
+        session_id: String,
+        title: String,
+    ) -> devcroft_next_protocol::v1::Session {
+        let repos = support::seed_idle_session(
+            &self.registry.workspace_dir(&workspace_id).unwrap(),
+            &workspace_id,
+            &session_id,
+            &title,
+        );
+        self.workspaces
+            .checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
+                command_id: format!("checkout-{session_id}"),
+                workspace_id,
+                session_id,
+                repos,
+            })
+            .unwrap()
+    }
+
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let data_root = temp.path().join("data");
@@ -112,9 +339,12 @@ impl HostHarness {
             Arc::clone(&content),
             devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
             Arc::clone(&pull_requests),
+            Arc::new(devcroft_next_host::tasks::TaskManager::new(
+                Arc::clone(&registry),
+                Arc::clone(&events),
+            )),
         );
         let orchestrator = Orchestrator::new(
-            "test-host".to_owned(),
             Arc::clone(&host_db),
             Arc::clone(&registry),
             Arc::clone(&profiles),
@@ -548,19 +778,11 @@ fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() 
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-corrupt".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Pending approval task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-corrupt".to_owned(),
+        "Pending approval task".to_owned(),
+    );
     let main_conv_id = task.main_conversation_id;
 
     // Seed a pending runtime_request and reconcile it into host.db.inbox_items.
@@ -737,45 +959,31 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         })
         .unwrap();
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-stream".to_owned(),
+    let tasks = devcroft_next_host::tasks::TaskManager::new(
+        Arc::clone(&harness.registry),
+        Arc::clone(&harness.events),
+    );
+    let task_id = tasks
+        .create_task(devcroft_next_protocol::v1::CreateTaskRequest {
+            command_id: "create-stream-task".into(),
             workspace_id: ws_id.clone(),
-            title: "Track events".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
+            title: "Track events".into(),
+            ..Default::default()
         })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
-
-    harness
-        .workspaces
-        .update_task_state(UpdateTaskStateRequest {
-            command_id: "cmd-task-state-stream".to_owned(),
+        .unwrap()
+        .summary
+        .unwrap()
+        .task_id;
+    tasks
+        .update_task(devcroft_next_protocol::v1::UpdateTaskRequest {
+            command_id: "update-stream-task".into(),
             workspace_id: ws_id.clone(),
             task_id,
-            user_state: "in_progress".to_owned(),
+            status: Some("in_progress".into()),
+            ..Default::default()
         })
         .unwrap();
-
-    harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-conv-stream".to_owned(),
-            workspace_id: ws_id,
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Explore".to_owned(),
-            provider_instance_id: String::new(),
-        })
-        .unwrap();
+    harness.session_with_checkouts(ws_id, "stream-session".into(), "Stream session".into());
 
     let e1 = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
         .await
@@ -794,8 +1002,8 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         .unwrap();
 
     assert_eq!(e1.kind, "task_created");
-    assert_eq!(e2.kind, "task_state_updated");
-    assert_eq!(e3.kind, "conversation_created");
+    assert_eq!(e2.kind, "task_updated");
+    assert_eq!(e3.kind, "session_checkout_changed");
     assert_eq!(e1.seq, 2);
     assert_eq!(e2.seq, 3);
     assert_eq!(e3.seq, 4);
@@ -1024,20 +1232,12 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let ws_id = ws.summary.unwrap().workspace_id;
 
     // Create two tasks: one to archive, one to delete.
-    let task_arch = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-arch".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task to archive".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let arch_id = task_arch.summary.unwrap().task_id;
+    let task_arch = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-arch".to_owned(),
+        "Session to archive".to_owned(),
+    );
+    let arch_id = task_arch.summary.unwrap().session_id;
     let arch_main_conv = task_arch.main_conversation_id;
 
     // Seed an artifact link and a PR link on task_arch so we verify archive preserves them!
@@ -1058,14 +1258,14 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
                     [],
                 )?;
                 tx.execute(
-                    "INSERT INTO task_artifacts (task_id, artifact_id, relation, created_at_ms)
+                    "INSERT INTO session_artifacts (session_id, artifact_id, relation, created_at_ms)
                      VALUES (?1, 'art-1', 'produced', 1)",
                     rusqlite::params![arch_id],
                 )?;
                 tx.execute(
                     "INSERT INTO pull_requests (
                          pull_request_id, workspace_repo_id, pr_number, title, author, state,
-                         base_ref, head_ref, base_oid, head_oid, watched, task_id, synced_at_ms
+                         base_ref, head_ref, base_oid, head_oid, watched, session_id, synced_at_ms
                      ) VALUES ('pr-1', ?1, 42, 'Auth PR', 'alice', 'open', 'main', 'feat', 'aaa', 'bbb', 1, ?2, 1)",
                     rusqlite::params![api_repo_id, arch_id],
                 )?;
@@ -1082,19 +1282,19 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     // Marking Done keeps checkouts intact!
     let done = harness
         .workspaces
-        .update_task_state(UpdateTaskStateRequest {
+        .rename_session(RenameSessionRequest {
             command_id: "cmd-mark-done".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
-            user_state: "done".to_owned(),
+            session_id: arch_id.clone(),
+            title: "done".to_owned(),
         })
         .unwrap();
-    assert_eq!(done.summary.unwrap().user_state, "done");
+    assert_eq!(done.summary.unwrap().title, "done");
     let arch_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
+        .join("sessions")
         .join(&arch_id);
     assert!(arch_dir.join("repos/api").is_dir());
 
@@ -1128,9 +1328,9 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let term = harness
         .terminals
         .open(&OpenTerminalRequest {
-            scope: TerminalScope::TaskScoped as i32,
+            scope: TerminalScope::SessionScoped as i32,
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
             repo_name: "api".to_owned(),
             cwd: String::new(),
             cols: 80,
@@ -1140,10 +1340,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         })
         .unwrap();
     assert!(matches!(
-        harness.workspaces.archive_task(CleanupTaskRequest {
+        harness.workspaces.archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-blocked-term".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
             confirm: false,
             delete_artifacts: false,
         }),
@@ -1154,10 +1354,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     // Phase 1: confirm=false transitions to confirming and reports dirty + local commit warnings.
     let confirming = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-confirm-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -1185,9 +1385,9 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let harness = harness.restart();
     let rolled_back = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
         })
         .unwrap();
     assert_eq!(
@@ -1199,17 +1399,17 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     // Re-enter confirming, then simulate crash mid-`deleting_files` for Archive!
     harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-confirm-2".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
         .unwrap();
     let arch_confirm_hash = hash_payload(&json!({
         "workspace_id": ws_id,
-        "task_id": arch_id,
+        "session_id": arch_id,
         "op": "archive",
         "confirm": true,
         "delete_artifacts": false,
@@ -1219,10 +1419,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         ws_db
             .with_tx(|tx| {
                 tx.execute(
-                    "UPDATE tasks
+                    "UPDATE sessions
                      SET cleanup_phase = 'deleting_files', cleanup_command_id = 'cmd-arch-exec',
                          cleanup_payload_hash = ?1
-                     WHERE task_id = ?2",
+                     WHERE session_id = ?2",
                     rusqlite::params![arch_confirm_hash, arch_id],
                 )?;
                 Ok(())
@@ -1238,23 +1438,35 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     assert!(!arch_dir.exists());
     let archived = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: arch_id.clone(),
+            session_id: arch_id.clone(),
         })
         .unwrap();
     assert_eq!(archived.summary.as_ref().unwrap().cleanup_phase, "archived");
     assert_eq!(archived.summary.as_ref().unwrap().cleanup_op, "archive");
     assert_eq!(archived.main_conversation_id, arch_main_conv);
-    assert_eq!(archived.artifacts.len(), 1);
+    assert_eq!(
+        harness
+            .content
+            .list_artifacts(&ListArtifactsRequest {
+                workspace_id: ws_id.clone(),
+                session_id: arch_id.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .artifacts
+            .len(),
+        1
+    );
     assert_eq!(archived.pull_requests.len(), 1);
 
     let arch_retry = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-exec".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: arch_id,
+            session_id: arch_id,
             confirm: true,
             delete_artifacts: false,
         })
@@ -1263,20 +1475,12 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     assert!(!arch_retry.deleted);
 
     // Now test interrupted DeleteTask AND permission-retry DeleteTask!
-    let task_del = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-del".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task to delete".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let del_id = task_del.summary.unwrap().task_id;
+    let task_del = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-del".to_owned(),
+        "Session to delete".to_owned(),
+    );
+    let del_id = task_del.summary.unwrap().session_id;
     let generated = harness
         .content
         .upsert_artifact(UpsertArtifactRequest {
@@ -1284,12 +1488,42 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             workspace_id: ws_id.clone(),
             title: "Generated task notes".to_owned(),
             mime_type: "text/markdown".to_owned(),
-            content: b"# Task notes".to_vec(),
+            content: b"# Session notes".to_vec(),
+            created_by_conversation_id: task_del.main_conversation_id.clone(),
+            ..Default::default()
+        })
+        .unwrap()
+        .artifact
+        .unwrap();
+    let retained = harness
+        .content
+        .upsert_artifact(UpsertArtifactRequest {
+            command_id: "cmd-del-retained-artifact".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Task plan".to_owned(),
+            mime_type: "text/markdown".to_owned(),
+            content: b"# Plan".to_vec(),
             created_by_conversation_id: task_del.main_conversation_id,
             ..Default::default()
         })
         .unwrap()
         .artifact
+        .unwrap();
+    let task_manager = devcroft_next_host::tasks::TaskManager::new(
+        harness.registry.clone(),
+        harness.events.clone(),
+    );
+    let linked_task = task_manager
+        .create_task(CreateTaskRequest {
+            command_id: "cmd-del-linked-task".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Keep the plan".to_owned(),
+            session_ids: vec![del_id.clone()],
+            artifact_ids: vec![retained.artifact_id.clone()],
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
         .unwrap();
     let generated_dir = harness
         .registry
@@ -1303,15 +1537,15 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
+        .join("sessions")
         .join(&del_id);
 
     // Confirming without confirm=false first must be rejected.
     assert!(matches!(
-        harness.workspaces.delete_task(CleanupTaskRequest {
+        harness.workspaces.delete_session(CleanupSessionRequest {
             command_id: "cmd-del-premature".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: del_id.clone(),
+            session_id: del_id.clone(),
             confirm: true,
             delete_artifacts: false,
         }),
@@ -1320,14 +1554,15 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
 
     let delete_preview = harness
         .workspaces
-        .delete_task(CleanupTaskRequest {
+        .delete_session(CleanupSessionRequest {
             command_id: "cmd-del-confirm".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: del_id.clone(),
+            session_id: del_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
         .unwrap();
+    assert_eq!(delete_preview.artifacts.len(), 1);
     assert_eq!(
         delete_preview.artifacts[0].artifact_id,
         generated.artifact_id
@@ -1343,10 +1578,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     assert!(
         harness
             .workspaces
-            .delete_task(CleanupTaskRequest {
+            .delete_session(CleanupSessionRequest {
                 command_id: "cmd-del-exec".to_owned(),
                 workspace_id: ws_id.clone(),
-                task_id: del_id.clone(),
+                session_id: del_id.clone(),
                 confirm: true,
                 delete_artifacts: true,
             })
@@ -1354,9 +1589,9 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     );
     let stuck_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: del_id.clone(),
+            session_id: del_id.clone(),
         })
         .unwrap();
     assert_eq!(
@@ -1384,20 +1619,32 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             .iter()
             .any(|a| a.artifact_id == generated.artifact_id)
     );
-    assert!(matches!(
-        harness.workspaces.get_task(&GetTaskRequest {
+    let task_manager = devcroft_next_host::tasks::TaskManager::new(
+        harness.registry.clone(),
+        harness.events.clone(),
+    );
+    let task = task_manager
+        .get_task(devcroft_next_protocol::v1::GetTaskRequest {
             workspace_id: ws_id.clone(),
-            task_id: del_id.clone(),
+            task_id: linked_task.task_id,
+        })
+        .unwrap();
+    assert!(task.sessions.is_empty());
+    assert_eq!(task.artifacts[0].artifact_id, retained.artifact_id);
+    assert!(matches!(
+        harness.workspaces.get_session(&GetSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: del_id.clone(),
         }),
         Err(HostError::NotFound(_))
     ));
     // Retrying the original DeleteTask command succeeds idempotently via persisted receipt!
     let del_retry = harness
         .workspaces
-        .delete_task(CleanupTaskRequest {
+        .delete_session(CleanupSessionRequest {
             command_id: "cmd-del-exec".to_owned(),
             workspace_id: ws_id,
-            task_id: del_id,
+            session_id: del_id,
             confirm: true,
             delete_artifacts: true,
         })
@@ -1422,27 +1669,24 @@ fn concurrent_task_delete_retries_share_the_completed_receipt() {
         .summary
         .unwrap()
         .workspace_id;
-    let task_id = h
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "concurrent-delete-task".into(),
-            workspace_id: workspace_id.clone(),
-            title: "Disposable task".into(),
-            ..Default::default()
-        })
-        .unwrap()
+    let session_id = h
+        .session_with_checkouts(
+            workspace_id.clone(),
+            "concurrent-delete-session".into(),
+            "Disposable session".into(),
+        )
         .summary
         .unwrap()
-        .task_id;
-    let confirmation = CleanupTaskRequest {
+        .session_id;
+    let confirmation = CleanupSessionRequest {
         command_id: "delete-concurrent-task".into(),
         workspace_id,
-        task_id,
+        session_id,
         confirm: true,
         delete_artifacts: true,
     };
     h.workspaces
-        .delete_task(CleanupTaskRequest {
+        .delete_session(CleanupSessionRequest {
             command_id: "preview-concurrent-delete".into(),
             confirm: false,
             delete_artifacts: false,
@@ -1453,7 +1697,7 @@ fn concurrent_task_delete_retries_share_the_completed_receipt() {
     thread::scope(|scope| {
         let delete = || {
             start.wait();
-            h.workspaces.delete_task(confirmation.clone()).unwrap()
+            h.workspaces.delete_session(confirmation.clone()).unwrap()
         };
         let first = scope.spawn(delete);
         let second = scope.spawn(delete);
@@ -1461,559 +1705,6 @@ fn concurrent_task_delete_retries_share_the_completed_receipt() {
         assert!(response.deleted);
         assert_eq!(second.join().unwrap(), response);
     });
-}
-
-#[test]
-fn workspace_chat_deletion_preserves_created_tasks_and_their_linked_artifacts() {
-    let h = HostHarness::new();
-    let workspace_id = h
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "chat-deletion-workspace".into(),
-            profile_id: h.create_profile("Work"),
-            name: "Chat deletion".into(),
-            clone_urls: h.seed_repos(&["api"]),
-            ..Default::default()
-        })
-        .unwrap()
-        .summary
-        .unwrap()
-        .workspace_id;
-    let conversation_id = h
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "create-chat-to-delete".into(),
-            workspace_id: workspace_id.clone(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            ..Default::default()
-        })
-        .unwrap()
-        .summary
-        .unwrap()
-        .conversation_id;
-    let publish = |title: &str| {
-        h.content
-            .upsert_artifact(UpsertArtifactRequest {
-                command_id: format!("publish-{title}"),
-                workspace_id: workspace_id.clone(),
-                title: title.into(),
-                mime_type: "text/markdown".into(),
-                content: b"# Artifact".to_vec(),
-                created_by_conversation_id: conversation_id.clone(),
-                ..Default::default()
-            })
-            .unwrap()
-            .artifact
-            .unwrap()
-    };
-    let removable = publish("Disposable notes");
-    let linked = publish("Shared plan");
-    let task = h
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "task-from-deleted-chat".into(),
-            workspace_id: workspace_id.clone(),
-            title: "Retained task".into(),
-            source_chat_id: conversation_id.clone(),
-            artifact_ids: vec![linked.artifact_id.clone()],
-            ..Default::default()
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
-    let request = DeleteWorkspaceChatRequest {
-        command_id: "execute-chat-deletion".into(),
-        workspace_id: workspace_id.clone(),
-        conversation_id: conversation_id.clone(),
-        confirm: true,
-        delete_artifacts: true,
-    };
-    assert!(matches!(
-        h.threads.delete_workspace_chat(DeleteWorkspaceChatRequest {
-            conversation_id: task.main_conversation_id,
-            ..request.clone()
-        }),
-        Err(HostError::NotFound(_))
-    ));
-    let ws_db = h.registry.open(&workspace_id).unwrap();
-    ws_db.with_tx(|tx| {
-        tx.execute(
-            "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind,
-             provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
-             VALUES ('chat-request', 'chat-prompt', ?1, 'user', '', '', 'Chat message', 'running', 1, 1)",
-            rusqlite::params![conversation_id],
-        )?;
-        tx.execute(
-            "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
-             VALUES ('chat-attempt', 'chat-request', 1, 'running', '', 1)",
-            [],
-        )?;
-        Ok(())
-    }).unwrap();
-    assert!(matches!(
-        h.threads.delete_workspace_chat(request.clone()),
-        Err(HostError::FailedPrecondition(_))
-    ));
-    ws_db
-        .with_tx(|tx| {
-            tx.execute(
-                "UPDATE attempts SET status = 'completed' WHERE attempt_id = 'chat-attempt'",
-                [],
-            )?;
-            tx.execute(
-                "UPDATE work_requests SET status = 'completed' WHERE request_id = 'chat-request'",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-    let preview = h
-        .threads
-        .delete_workspace_chat(DeleteWorkspaceChatRequest {
-            command_id: "preview-chat-deletion".into(),
-            confirm: false,
-            delete_artifacts: false,
-            ..request.clone()
-        })
-        .unwrap();
-    assert!(!preview.deleted);
-    assert_eq!(preview.artifacts.len(), 1);
-    assert_eq!(preview.artifacts[0].artifact_id, removable.artifact_id);
-    assert!(
-        h.threads
-            .delete_workspace_chat(request.clone())
-            .unwrap()
-            .deleted
-    );
-    assert!(h.threads.delete_workspace_chat(request).unwrap().deleted);
-    assert!(matches!(
-        h.threads.get_conversation(&GetConversationRequest {
-            workspace_id: workspace_id.clone(),
-            conversation_id,
-            ..Default::default()
-        }),
-        Err(HostError::NotFound(_))
-    ));
-    let retained_task = h
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: workspace_id.clone(),
-            task_id,
-        })
-        .unwrap();
-    assert!(retained_task.summary.unwrap().source_chat_id.is_empty());
-    let artifacts = h
-        .content
-        .list_artifacts(&ListArtifactsRequest {
-            workspace_id,
-            ..Default::default()
-        })
-        .unwrap()
-        .artifacts;
-    assert_eq!(artifacts.len(), 1);
-    assert_eq!(artifacts[0].artifact_id, linked.artifact_id);
-    assert!(artifacts[0].created_by_conversation_id.is_empty());
-    assert!(
-        !ws_db
-            .workspace_dir()
-            .join("artifacts")
-            .join(removable.artifact_id)
-            .exists()
-    );
-}
-
-#[test]
-fn m2_2_add_workspace_repo_remove_readd_isolation_and_root_writable_deferral() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Work");
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-add-iso".to_owned(),
-            profile_id,
-            name: "AddRepo WS".to_owned(),
-            clone_urls: urls,
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let old_api_id = ws
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-
-    // Task 1 has the OLD `api` repo with local edits.
-    let task1 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-t1".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task 1 (old api)".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let t1_id = task1.summary.unwrap().task_id;
-    let t1_api_dir = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("tasks")
-        .join(&t1_id)
-        .join("repos/api");
-    fs::write(t1_api_dir.join("KEEP_OLD_API.txt"), "old task work").unwrap();
-
-    // Soft-remove `api` from workspace.
-    harness
-        .workspaces
-        .remove_repo(RemoveWorkspaceRepoRequest {
-            command_id: "cmd-rm-old-api".to_owned(),
-            workspace_id: ws_id.clone(),
-            workspace_repo_id: old_api_id,
-        })
-        .unwrap();
-
-    // Create Task 2 (idle) and Task 3 (will have active root-writable attempt) — neither has `api`.
-    let t2_id = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-t2".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task 2 (idle)".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap()
-        .summary
-        .unwrap()
-        .task_id;
-    let task3 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-t3".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task 3 (root writable)".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let t3_id = task3.summary.unwrap().task_id;
-    let t3_main_conv = task3.main_conversation_id;
-    let t3_repos_dir = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("tasks")
-        .join(&t3_id)
-        .join("repos");
-
-    // Seed an active root-writable attempt on Task 3 (`cwd = <t3>/repos`, `locked_repos = ["client"]`).
-    {
-        let ws_db = harness.registry.open(&ws_id).unwrap();
-        ws_db
-            .with_tx(|tx| {
-                tx.execute(
-                    "INSERT INTO work_requests (
-                         request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                         model, prompt, status, created_at_ms, updated_at_ms
-                     ) VALUES ('req-rw', 'cmd-rw', ?1, 'user', 'pi-1', 'gpt-5.4', 'edit', 'running', 1, 1)",
-                    rusqlite::params![t3_main_conv],
-                )?;
-                tx.execute(
-                    "INSERT INTO attempts (
-                         attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, created_at_ms
-                     ) VALUES ('att-rw', 'req-rw', 1, 'running', ?1, '[\"client\"]', 1)",
-                    rusqlite::params![t3_repos_dir.to_string_lossy()],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    // Create a brand-new git repository ALSO named `api` with distinct content, then re-add it!
-    let new_api_seed = harness._temp.path().join("readded/api");
-    fs::create_dir_all(&new_api_seed).unwrap();
-    git(&new_api_seed, &["init", "-q", "-b", "main"]);
-    fs::write(new_api_seed.join("README.md"), "# brand new api v2\n").unwrap();
-    git(&new_api_seed, &["add", "."]);
-    git(
-        &new_api_seed,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "Seed new api",
-        ],
-    );
-
-    harness
-        .workspaces
-        .add_repo(AddWorkspaceRepoRequest {
-            command_id: "cmd-readd-api".to_owned(),
-            workspace_id: ws_id.clone(),
-            clone_url: new_api_seed.to_string_lossy().into_owned(),
-        })
-        .unwrap();
-
-    // 1. Task 1 MUST keep its old `api` checkout untouched!
-    assert_eq!(
-        fs::read_to_string(t1_api_dir.join("KEEP_OLD_API.txt")).unwrap(),
-        "old task work"
-    );
-    assert_eq!(
-        fs::read_to_string(t1_api_dir.join("README.md")).unwrap(),
-        "# api\n"
-    );
-    let t1_after = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id: t1_id,
-        })
-        .unwrap();
-    assert_eq!(t1_after.repos.len(), 3);
-
-    // 2. Task 2 (idle) MUST immediately have the new `api` materialized & ready!
-    let t2_after = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id: t2_id.clone(),
-        })
-        .unwrap();
-    let t2_api = t2_after
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap();
-    assert_eq!(t2_api.checkout_phase, "ready");
-    assert_eq!(
-        fs::read_to_string(
-            harness
-                .data_root
-                .join("workspaces")
-                .join(&ws_id)
-                .join("tasks")
-                .join(&t2_id)
-                .join("repos/api/README.md")
-        )
-        .unwrap(),
-        "# brand new api v2\n"
-    );
-
-    // 3. Task 3 (active root-writable attempt) MUST defer materialization (`pending`, not on disk)!
-    let t3_after = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id: t3_id.clone(),
-        })
-        .unwrap();
-    let t3_api = t3_after
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap();
-    assert_eq!(t3_api.checkout_phase, "pending");
-    assert!(!t3_repos_dir.join("api").exists());
-    assert!(matches!(
-        harness.workspaces.prepare_task(
-            &GetTaskRequest {
-                workspace_id: ws_id.clone(),
-                task_id: t3_id.clone(),
-            },
-            &[]
-        ),
-        Err(HostError::FailedPrecondition(_))
-    ));
-
-    // Once Task 3's root-writable attempt finishes, prepare_task materializes the deferred repo!
-    {
-        let ws_db = harness.registry.open(&ws_id).unwrap();
-        ws_db
-            .with_tx(|tx| {
-                tx.execute(
-                    "UPDATE attempts SET status = 'completed', completed_at_ms = 2 WHERE attempt_id = 'att-rw'",
-                    [],
-                )?;
-                tx.execute(
-                    "UPDATE work_requests SET status = 'completed', updated_at_ms = 2 WHERE request_id = 'req-rw'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-    }
-    let t3_ready = harness
-        .workspaces
-        .prepare_task(
-            &GetTaskRequest {
-                workspace_id: ws_id,
-                task_id: t3_id,
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(
-        t3_ready
-            .repos
-            .iter()
-            .find(|r| r.repo_name == "api")
-            .unwrap()
-            .checkout_phase,
-        "ready"
-    );
-    assert!(t3_repos_dir.join("api/README.md").is_file());
-}
-
-#[test]
-fn m2_2_refresh_repo_index_and_strict_create_task_base_ref() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Work");
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-idx".to_owned(),
-            profile_id,
-            name: "Index WS".to_owned(),
-            clone_urls: urls,
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let api_id = ws
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-
-    // Fresh workspace index is stale until refreshed.
-    assert!(harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
-
-    let indexed = harness
-        .workspaces
-        .refresh_repo_index(RefreshRepoIndexRequest {
-            command_id: "cmd-idx-1".to_owned(),
-            workspace_id: ws_id.clone(),
-        })
-        .unwrap();
-    assert!(indexed.repo_index_updated_at_ms > 0);
-    assert!(indexed.repo_index_md.contains("## api"));
-    assert!(indexed.repo_index_md.contains("## client"));
-    assert!(indexed.repo_index_md.contains("## shared"));
-    assert!(
-        indexed
-            .repos
-            .iter()
-            .all(|r| !r.indexed_commit_sha.is_empty())
-    );
-    assert!(!harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
-
-    // Committing directly in `<ws>/repos/api` marks the index stale again.
-    let api_discovery = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("repos/api");
-    fs::write(
-        api_discovery.join("Cargo.toml"),
-        "[package]\nname = \"api\"\n",
-    )
-    .unwrap();
-    git(&api_discovery, &["add", "."]);
-    git(
-        &api_discovery,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "Add Cargo.toml",
-        ],
-    );
-    assert!(harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
-
-    let refreshed = harness
-        .workspaces
-        .refresh_repo_index(RefreshRepoIndexRequest {
-            command_id: "cmd-idx-2".to_owned(),
-            workspace_id: ws_id.clone(),
-        })
-        .unwrap();
-    assert!(refreshed.repo_index_md.contains("Cargo.toml"));
-    assert!(!harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
-
-    // Strict CreateTask base_pin: missing explicit base_ref fails with InvalidArgument and creates 0 tasks.
-    let err = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-bad-base-ref".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Should fail".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: vec![RepoBasePin {
-                workspace_repo_id: api_id.clone(),
-                base_ref: "branch-does-not-exist".to_owned(),
-            }],
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap_err();
-    assert!(matches!(err, HostError::InvalidArgument(_)));
-    assert!(harness.workspaces.get(&ws_id).unwrap().tasks.is_empty());
-
-    // Removing a previously-indexed repo without moving any remaining repo's HEAD MUST mark the
-    // Repository Index stale until refreshed, and refreshing drops the removed repo's section.
-    assert!(!harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
-    harness
-        .workspaces
-        .remove_repo(RemoveWorkspaceRepoRequest {
-            command_id: "cmd-idx-rm-api".to_owned(),
-            workspace_id: ws_id.clone(),
-            workspace_repo_id: api_id,
-        })
-        .unwrap();
-    assert!(
-        harness.workspaces.is_repo_index_stale(&ws_id).unwrap(),
-        "removing a previously-indexed repo must invalidate Repository Index freshness"
-    );
-    let after_rm_refresh = harness
-        .workspaces
-        .refresh_repo_index(RefreshRepoIndexRequest {
-            command_id: "cmd-idx-3".to_owned(),
-            workspace_id: ws_id.clone(),
-        })
-        .unwrap();
-    assert!(!after_rm_refresh.repo_index_md.contains("## api"));
-    assert!(after_rm_refresh.repo_index_md.contains("## client"));
-    assert!(after_rm_refresh.repo_index_md.contains("## shared"));
-    assert!(!harness.workspaces.is_repo_index_stale(&ws_id).unwrap());
 }
 
 #[test]
@@ -2033,27 +1724,19 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-branches".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Other local branch task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
-    let task_branch = format!("devcroft-next/{task_id}");
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-branches".to_owned(),
+        "Other local branch task".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
+    let task_branch = task.repos[0].branch_name.clone();
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos/api");
 
     // Create a commit on a separate local branch `local-work`, then switch back to the task branch
@@ -2109,10 +1792,10 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 
     let preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-branch-warn-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2131,10 +1814,10 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     git(&api_dir, &["push", "-q", "-u", "origin", "local-work"]);
     let clean_preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-branch-warn-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2168,10 +1851,10 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     );
     let stash_preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-stash-warn".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2189,10 +1872,10 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     git(&api_dir, &["stash", "drop", "-q"]);
     let after_drop = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-after-stash-drop".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2232,10 +1915,10 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 
     let tag_preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-tag-warn".to_owned(),
             workspace_id: ws_id,
-            task_id,
+            session_id,
             confirm: false,
             delete_artifacts: false,
         })
@@ -2261,28 +1944,20 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-fence".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Fence task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-fence".to_owned(),
+        "Fence task".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
 
     // 1. Preview enters `confirming` -> opening a new task-scoped terminal MUST be rejected!
     let preview1 = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-preview-retryable".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2290,9 +1965,9 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     assert_eq!(preview1.cleanup_phase, "confirming");
 
     let blocked_term = harness.terminals.open(&OpenTerminalRequest {
-        scope: TerminalScope::TaskScoped as i32,
+        scope: TerminalScope::SessionScoped as i32,
         workspace_id: ws_id.clone(),
-        task_id: task_id.clone(),
+        session_id: session_id.clone(),
         repo_name: "api".to_owned(),
         cwd: String::new(),
         cols: 80,
@@ -2309,9 +1984,9 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     let harness = harness.restart();
     let after_rollback = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert_eq!(
@@ -2322,10 +1997,10 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     // Retrying the EXACT SAME preview command_id re-enters `confirming` in DB so confirmation succeeds!
     let preview_retry = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-preview-retryable".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2334,9 +2009,9 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     assert_eq!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id.clone(),
-                task_id: task_id.clone(),
+                session_id: session_id.clone(),
             })
             .unwrap()
             .summary
@@ -2349,10 +2024,10 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
 
     let confirmed = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-confirm-after-retry".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: true,
             delete_artifacts: false,
         })
@@ -2362,9 +2037,9 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     // Archived task also rejects task-scoped terminals.
     assert!(matches!(
         harness.terminals.open(&OpenTerminalRequest {
-            scope: TerminalScope::TaskScoped as i32,
+            scope: TerminalScope::SessionScoped as i32,
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             repo_name: String::new(),
             cwd: String::new(),
             cols: 80,
@@ -2377,20 +2052,12 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
 
     // 3. Concurrent admission/cleanup race: terminal open and archive confirmation MUST be mutually exclusive.
     for round in 0..8 {
-        let race_task = harness
-            .workspaces
-            .create_task(CreateTaskRequest {
-                command_id: format!("cmd-race-task-{round}"),
-                workspace_id: ws_id.clone(),
-                title: format!("Race task {round}"),
-                source_chat_id: String::new(),
-                source_attempt_id: String::new(),
-                base_pins: Vec::new(),
-                artifact_ids: Vec::new(),
-                description: String::new(),
-            })
-            .unwrap();
-        let race_task_id = race_task.summary.unwrap().task_id;
+        let race_task = harness.session_with_checkouts(
+            ws_id.clone(),
+            format!("cmd-race-task-{round}"),
+            format!("Race task {round}"),
+        );
+        let race_task_id = race_task.summary.unwrap().session_id;
         let barrier = Arc::new(std::sync::Barrier::new(2));
 
         let b1 = Arc::clone(&barrier);
@@ -2399,10 +2066,10 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         let tid1 = race_task_id.clone();
         let t_cleanup = std::thread::spawn(move || {
             b1.wait();
-            ws1.archive_task(CleanupTaskRequest {
+            ws1.archive_session(CleanupSessionRequest {
                 command_id: format!("cmd-race-arch-{round}"),
                 workspace_id: ws_id1,
-                task_id: tid1,
+                session_id: tid1,
                 confirm: false,
                 delete_artifacts: false,
             })
@@ -2415,9 +2082,9 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         let t_term = std::thread::spawn(move || {
             b2.wait();
             terms2.open(&OpenTerminalRequest {
-                scope: TerminalScope::TaskScoped as i32,
+                scope: TerminalScope::SessionScoped as i32,
                 workspace_id: ws_id2,
-                task_id: tid2,
+                session_id: tid2,
                 repo_name: "api".to_owned(),
                 cwd: String::new(),
                 cols: 80,
@@ -2433,14 +2100,18 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         match (cleanup_res, term_res) {
             (Ok(resp), Err(HostError::FailedPrecondition(_))) => {
                 assert_eq!(resp.cleanup_phase, "confirming");
-                assert!(!harness.terminals.has_active_for_task(&ws_id, &race_task_id));
+                assert!(
+                    !harness
+                        .terminals
+                        .has_active_for_session(&ws_id, &race_task_id)
+                );
             }
             (Err(HostError::FailedPrecondition(_)), Ok(info)) => {
                 let phase = harness
                     .workspaces
-                    .get_task(&GetTaskRequest {
+                    .get_session(&GetSessionRequest {
                         workspace_id: ws_id.clone(),
-                        task_id: race_task_id.clone(),
+                        session_id: race_task_id.clone(),
                     })
                     .unwrap()
                     .summary
@@ -2473,36 +2144,28 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-explicit-cwd".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Explicit cwd terminal task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-explicit-cwd".to_owned(),
+        "Explicit cwd terminal task".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos/api");
 
-    // 1. Open terminal using ONLY `cwd` (Unspecified scope, empty workspace_id/task_id) with a
+    // 1. Open terminal using ONLY `cwd` (Unspecified scope, empty workspace_id/session_id) with a
     //    delayed file writer -> MUST be tracked as belonging to the task and block cleanup!
     let writer_term = harness
         .terminals
         .open(&OpenTerminalRequest {
             scope: TerminalScope::Unspecified as i32,
             workspace_id: String::new(),
-            task_id: String::new(),
+            session_id: String::new(),
             repo_name: String::new(),
             cwd: api_dir.to_string_lossy().into_owned(),
             cols: 80,
@@ -2516,14 +2179,18 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
         })
         .unwrap();
     assert_eq!(writer_term.workspace_id, ws_id);
-    assert_eq!(writer_term.task_id, task_id);
-    assert_eq!(writer_term.scope, TerminalScope::TaskScoped as i32);
-    assert!(harness.terminals.has_active_for_task(&ws_id, &task_id));
+    assert_eq!(writer_term.session_id, session_id);
+    assert_eq!(writer_term.scope, TerminalScope::SessionScoped as i32);
+    assert!(
+        harness
+            .terminals
+            .has_active_for_session(&ws_id, &session_id)
+    );
     assert!(matches!(
-        harness.workspaces.archive_task(CleanupTaskRequest {
+        harness.workspaces.archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-blocked-explicit-cwd".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         }),
@@ -2533,14 +2200,18 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
     // 2. Closing the terminal MUST terminate and reap the child process before returning, so the
     //    delayed writer never creates `new-after-close.txt` after cleanup preview!
     assert!(harness.terminals.close(&writer_term.terminal_id));
-    assert!(!harness.terminals.has_active_for_task(&ws_id, &task_id));
+    assert!(
+        !harness
+            .terminals
+            .has_active_for_session(&ws_id, &session_id)
+    );
 
     let preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-after-close".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -2560,7 +2231,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
         harness.terminals.open(&OpenTerminalRequest {
             scope: TerminalScope::Unspecified as i32,
             workspace_id: String::new(),
-            task_id: String::new(),
+            session_id: String::new(),
             repo_name: String::new(),
             cwd: api_dir.to_string_lossy().into_owned(),
             cols: 80,
@@ -2574,10 +2245,10 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
     // Confirm archive -> explicit `cwd` into the archived task also fails with FailedPrecondition.
     let archived = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-confirm-explicit".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: true,
             delete_artifacts: false,
         })
@@ -2587,7 +2258,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
         harness.terminals.open(&OpenTerminalRequest {
             scope: TerminalScope::Unspecified as i32,
             workspace_id: String::new(),
-            task_id: String::new(),
+            session_id: String::new(),
             repo_name: String::new(),
             cwd: api_dir.to_string_lossy().into_owned(),
             cols: 80,
@@ -2679,246 +2350,6 @@ fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
             );
         }
     }
-}
-
-#[test]
-fn m2_3_scratch_reconciliation_skips_when_workspace_discovery_fails() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Work");
-
-    let ws_healthy = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-scratch-healthy".to_owned(),
-            profile_id: profile_id.clone(),
-            name: "Healthy WS".to_owned(),
-            clone_urls: urls.clone(),
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_healthy_id = ws_healthy.summary.unwrap().workspace_id;
-
-    let ws_corrupt = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-scratch-corrupt".to_owned(),
-            profile_id,
-            name: "Corrupt WS".to_owned(),
-            clone_urls: urls,
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_corrupt_id = ws_corrupt.summary.unwrap().workspace_id;
-
-    let scratch_root_tmp = tempfile::tempdir().unwrap();
-    let scratch_root = scratch_root_tmp.path().join("devcroft-next-tmp-test");
-
-    let active_dir =
-        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-live"))
-            .unwrap()
-            .keep();
-    let orphan_dir =
-        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-settled"))
-            .unwrap()
-            .keep();
-
-    // Seed an active attempt referencing `active_dir` in the healthy workspace.
-    let ws_db = harness.registry.open(&ws_healthy_id).unwrap();
-    let active_dir_str = active_dir.to_string_lossy().into_owned();
-    ws_db
-        .with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO conversations (
-                     conversation_id, kind, title, provider_instance_id, created_at_ms, updated_at_ms
-                 ) VALUES ('conv-s1', 'workspace_chat', 'Chat', 'pi-1', 1, 1)",
-                [],
-            )?;
-            tx.execute(
-                "INSERT INTO work_requests (
-                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                     model, prompt, status, created_at_ms, updated_at_ms
-                 ) VALUES ('wr-s1', 'cmd-wr-s1', 'conv-s1', 'user', 'pi-1', 'gpt', 'hi', 'running', 1, 1)",
-                [],
-            )?;
-            tx.execute(
-                "INSERT INTO attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
-                 ) VALUES ('att-live', 'wr-s1', 1, 'running', '/tmp', ?1, 1)",
-                rusqlite::params![active_dir_str],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-    // Evict and corrupt `ws_corrupt`'s workspace.db so workspace discovery fails.
-    harness.registry.evict(&ws_corrupt_id);
-    let corrupt_db_path = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_corrupt_id)
-        .join("workspace.db");
-    fs::write(&corrupt_db_path, b"not-a-valid-sqlite-database").unwrap();
-
-    // Incomplete discovery MUST fail and skip destructive scratch cleanup completely.
-    let err = reconcile_orphaned_scratch_dirs_in_root(
-        &scratch_root,
-        "host-a",
-        &harness.host_db,
-        &harness.registry,
-    )
-    .expect_err("reconciliation must fail when any workspace DB is unreadable");
-    assert!(
-        err.to_string().contains("complete workspace scan"),
-        "unexpected error: {err:#}"
-    );
-    assert!(
-        active_dir.exists(),
-        "active attempt scratch dir must survive"
-    );
-    assert!(
-        orphan_dir.exists(),
-        "no scratch dirs may be deleted when discovery is incomplete"
-    );
-
-    // Once the unreadable workspace is removed, complete discovery cleans ONLY the orphan.
-    fs::remove_dir_all(harness.data_root.join("workspaces").join(&ws_corrupt_id)).unwrap();
-    let removed = reconcile_orphaned_scratch_dirs_in_root(
-        &scratch_root,
-        "host-a",
-        &harness.host_db,
-        &harness.registry,
-    )
-    .expect("healthy reconciliation succeeds");
-    assert_eq!(removed, 1);
-    assert!(
-        active_dir.exists(),
-        "active attempt scratch dir must survive"
-    );
-    assert!(!orphan_dir.exists(), "same-host orphan must be removed");
-}
-
-#[test]
-fn m2_3_scratch_reconciliation_isolates_two_data_roots_with_orphaned_daemon() {
-    let host_a = HostHarness::new();
-    let host_b = HostHarness::new();
-
-    let scratch_root_tmp = tempfile::tempdir().unwrap();
-    let scratch_root = scratch_root_tmp.path().join("devcroft-next-tmp-shared");
-
-    // Host A's daemon died (dead PID in owner metadata) while its provider attempt's scratch dir
-    // is still in use on disk.
-    let host_a_surviving =
-        ScratchTempDir::create_in_root(&scratch_root, Some("host-a"), Some("att-a-surviving"))
-            .unwrap();
-    let host_a_id = host_a_surviving.id().to_owned();
-    let host_a_surviving_path = host_a_surviving.keep();
-    fs::write(
-        scratch_root.join(format!(".owner-{host_a_id}.json")),
-        serde_json::to_vec(&json!({
-            "host_id": "host-a",
-            "host_pid": 999_999_991u32,
-            "host_start_ms": 1,
-            "attempt_id": "att-a-surviving",
-            "created_at_ms": 1
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    // Seed Host A's surviving `uncertain` attempt in Host A's general_attempts table.
-    let profile_a = host_a.create_profile("Profile A");
-    let host_a_path_str = host_a_surviving_path.to_string_lossy().into_owned();
-    host_a
-        .host_db
-        .with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO general_conversations (
-                     conversation_id, profile_id, title, provider_instance_id, created_at_ms, updated_at_ms
-                 ) VALUES ('gconv-a', ?1, 'Gen A', 'pi-a', 1, 1)",
-                rusqlite::params![profile_a],
-            )?;
-            tx.execute(
-                "INSERT INTO general_work_requests (
-                     request_id, command_id, conversation_id, provider_instance_id,
-                     model, prompt, status, created_at_ms, updated_at_ms
-                 ) VALUES ('gwr-a', 'cmd-gwr-a', 'gconv-a', 'pi-a', 'gpt', 'hi', 'uncertain', 1, 1)",
-                [],
-            )?;
-            tx.execute(
-                "INSERT INTO general_attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
-                 ) VALUES ('att-a-surviving', 'gwr-a', 1, 'uncertain', '/tmp', ?1, 1)",
-                rusqlite::params![host_a_path_str],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-    // Host B starts on a separate data root with its own orphan and active scratch dirs.
-    let host_b_orphan =
-        ScratchTempDir::create_in_root(&scratch_root, Some("host-b"), Some("att-b-old"))
-            .unwrap()
-            .keep();
-    let host_b_active =
-        ScratchTempDir::create_in_root(&scratch_root, Some("host-b"), Some("att-b-live"))
-            .unwrap()
-            .keep();
-    let profile_b = host_b.create_profile("Profile B");
-    let host_b_active_str = host_b_active.to_string_lossy().into_owned();
-    host_b
-        .host_db
-        .with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO general_conversations (
-                     conversation_id, profile_id, title, provider_instance_id, created_at_ms, updated_at_ms
-                 ) VALUES ('gconv-b', ?1, 'Gen B', 'pi-b', 1, 1)",
-                rusqlite::params![profile_b],
-            )?;
-            tx.execute(
-                "INSERT INTO general_work_requests (
-                     request_id, command_id, conversation_id, provider_instance_id,
-                     model, prompt, status, created_at_ms, updated_at_ms
-                 ) VALUES ('gwr-b', 'cmd-gwr-b', 'gconv-b', 'pi-b', 'gpt', 'hi', 'running', 1, 1)",
-                [],
-            )?;
-            tx.execute(
-                "INSERT INTO general_attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
-                 ) VALUES ('att-b-live', 'gwr-b', 1, 'running', '/tmp', ?1, 1)",
-                rusqlite::params![host_b_active_str],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-    // Starting Host B reconciles ONLY Host B's orphan; Host A's surviving scratch dir MUST stay
-    // intact despite Host A's dead daemon PID.
-    let removed_b = reconcile_orphaned_scratch_dirs_in_root(
-        &scratch_root,
-        "host-b",
-        &host_b.host_db,
-        &host_b.registry,
-    )
-    .unwrap();
-    assert_eq!(removed_b, 1);
-    assert!(!host_b_orphan.exists());
-    assert!(host_b_active.exists());
-    assert!(
-        host_a_surviving_path.exists(),
-        "Host B must never delete Host A's scratch dir when Host A's daemon PID died"
-    );
-
-    // When Host A later restarts cleanly, it preserves its `uncertain` attempt scratch dir too.
-    let removed_a = reconcile_orphaned_scratch_dirs_in_root(
-        &scratch_root,
-        "host-a",
-        &host_a.host_db,
-        &host_a.registry,
-    )
-    .unwrap();
-    assert_eq!(removed_a, 0);
-    assert!(host_a_surviving_path.exists());
 }
 
 fn create_scripted_and_codex_profile(
@@ -3090,28 +2521,20 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-24-lease".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Direct task_main work".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-24-lease".to_owned(),
+        "Direct session_main work".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
 
     let task_repos_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos");
     // Pre-seed dirty state in `client`; Turn 1 will edit ONLY `api` and leave dirty `client` +
     // clean `shared` completely untouched so both untouched repos must be pruned on settlement!
@@ -3134,7 +2557,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         }],
         write_files: vec![ScriptFileWrite {
             rel_path: "api/hello.txt".to_owned(),
-            content: "hello from task_main\n".to_owned(),
+            content: "hello from session_main\n".to_owned(),
         }],
         post_request_chunks: vec![ScriptChunk {
             text: "Edited api/hello.txt cleanly.".to_owned(),
@@ -3163,8 +2586,6 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     let att1 = resp1.attempt.expect("turn 1 admitted immediately");
     assert_eq!(att1.attempt_no, 1);
     assert_eq!(att1.locked_repos, vec!["api", "client", "shared"]);
-    assert!(!att1.temp_dir.is_empty());
-    assert!(Path::new(&att1.temp_dir).is_dir());
 
     // Idempotent command replay returns deduplicated=true.
     let replay1 = harness.threads.enqueue_work(req1).await.unwrap();
@@ -3187,9 +2608,9 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     // Verify all 3 repos locked on GetTask, Inbox item live, and pre-dispatch `before` checkpoints persisted.
     let mid_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert_eq!(mid_task.summary.as_ref().unwrap().running_thread_count, 1);
@@ -3265,10 +2686,10 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
 
     // ArchiveTask is blocked while Turn 1 holds locks.
     assert!(matches!(
-        harness.workspaces.archive_task(CleanupTaskRequest {
+        harness.workspaces.archive_session(CleanupSessionRequest {
             command_id: "cmd-arch-busy".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         }),
@@ -3344,11 +2765,10 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     assert_eq!(final_snap.attempts.len(), 2);
     assert_eq!(
         fs::read_to_string(task_repos_dir.join("api/hello.txt")).unwrap(),
-        "hello from task_main\n"
+        "hello from session_main\n"
     );
 
     // Scratch dir deleted after confirmed stop.
-    assert!(!Path::new(&att1.temp_dir).exists());
 
     // Checkpoints for att1: ONLY `api` retained with `after_ref`/`after_oid`; untouched dirty
     // `client` and clean `shared` were pruned from both SQLite and Git refs!
@@ -3376,9 +2796,9 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     // All repo write locks released, and Inbox approval item resolved.
     let done_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id,
+            session_id,
         })
         .unwrap();
     assert!(
@@ -3422,33 +2842,25 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-24-locks".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Lock contention".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-24-locks".to_owned(),
+        "Lock contention".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
 
-    // Create two task_child conversations.
+    // Create two session_child conversations.
     let child_a = harness
         .threads
         .create_conversation(CreateConversationRequest {
             command_id: "cmd-child-a".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             parent_conversation_id: main_conv.clone(),
             pull_request_id: String::new(),
-            kind: ConversationKind::TaskChild as i32,
+            kind: ConversationKind::SessionChild as i32,
             title: "Child A (api)".to_owned(),
             provider_instance_id: scripted_pi.clone(),
         })
@@ -3462,10 +2874,10 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
             command_id: "cmd-child-b".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             parent_conversation_id: main_conv.clone(),
             pull_request_id: String::new(),
-            kind: ConversationKind::TaskChild as i32,
+            kind: ConversationKind::SessionChild as i32,
             title: "Child B (api queued)".to_owned(),
             provider_instance_id: scripted_pi.clone(),
         })
@@ -3551,7 +2963,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
     assert_eq!(child_b_wr.status, WorkRequestStatus::Queued as i32);
     assert!(child_b_resp.attempt.is_none());
 
-    // Direct `task_main` prompt (empty target_repos) while Child A holds `api`:
+    // Direct `session_main` prompt (empty target_repos) while Child A holds `api`:
     // MUST default to read-only mode at `<task-root>/repos` (`locked_repos = []`) and run immediately!
     let main_ro_spec = ScriptSpec {
         chunks: vec![ScriptChunk {
@@ -3578,7 +2990,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         })
         .await
         .unwrap();
-    let main_ro_att = main_ro.attempt.expect("task_main admitted read-only");
+    let main_ro_att = main_ro.attempt.expect("session_main admitted read-only");
     assert!(main_ro_att.locked_repos.is_empty());
     wait_for_attempt_status_in_harness(
         &harness,
@@ -3589,7 +3001,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
     )
     .await;
 
-    // Explicit non-overlapping subset `target_repos = ["client"]` on `task_main` while Child A
+    // Explicit non-overlapping subset `target_repos = ["client"]` on `session_main` while Child A
     // holds `api`: acquires `client` directly and writes in parallel!
     let main_client_spec = ScriptSpec {
         write_files: vec![ScriptFileWrite {
@@ -3616,7 +3028,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         })
         .await
         .unwrap();
-    let main_client_att = main_client.attempt.expect("task_main subset admitted");
+    let main_client_att = main_client.attempt.expect("session_main subset admitted");
     assert_eq!(main_client_att.locked_repos, vec!["client"]);
     wait_for_attempt_status_in_harness(
         &harness,
@@ -3662,8 +3074,8 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos");
     assert_eq!(
         fs::read_to_string(task_repos_dir.join("api/child_a.txt")).unwrap(),
@@ -3695,20 +3107,12 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-24-cancel".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Cancel & Retry".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-task-24-cancel".to_owned(),
+        "Cancel & Retry".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
 
     // 1. Turn ignores graceful cancel -> watchdog escalates to force_kill -> settles Cancelled
@@ -3900,9 +3304,9 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
 
     let locked_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert_eq!(locked_task.summary.as_ref().unwrap().uncertain_count, 1);
@@ -3949,9 +3353,9 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
 
     let unlocked_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id,
+            session_id,
         })
         .unwrap();
     assert_eq!(unlocked_task.summary.as_ref().unwrap().uncertain_count, 0);
@@ -4010,28 +3414,20 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     // Create 4 independent tasks for each §4.2 recovery row.
     let mut tasks = Vec::new();
     for idx in 1..=4 {
-        let t = harness
-            .workspaces
-            .create_task(CreateTaskRequest {
-                command_id: format!("cmd-matrix-task-{idx}"),
-                workspace_id: ws_id.clone(),
-                title: format!("Matrix Task {idx}"),
-                source_chat_id: String::new(),
-                source_attempt_id: String::new(),
-                base_pins: Vec::new(),
-                artifact_ids: Vec::new(),
-                description: String::new(),
-            })
-            .unwrap();
-        tasks.push((t.summary.unwrap().task_id, t.main_conversation_id));
+        let t = harness.session_with_checkouts(
+            ws_id.clone(),
+            format!("cmd-matrix-task-{idx}"),
+            format!("Matrix Session {idx}"),
+        );
+        tasks.push((t.summary.unwrap().session_id, t.main_conversation_id));
     }
 
     let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
     let ws_db = harness.registry.open(&ws_id).unwrap();
 
-    // Task 1: Unspawned `dispatching` (process_pid IS NULL, acknowledged_at_ms IS NULL).
+    // Session 1: Unspawned `dispatching` (process_pid IS NULL, acknowledged_at_ms IS NULL).
     let (t1_id, t1_conv) = &tasks[0];
-    let t1_api = ws_dir.join("tasks").join(t1_id).join("repos/api");
+    let t1_api = ws_dir.join("sessions").join(t1_id).join("repos/api");
     let cp_t1 = capture_baseline_checkpoint(&t1_api, "att-unspawned").unwrap();
     ws_db
         .with_tx(|tx| {
@@ -4046,22 +3442,22 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t1_api.parent().unwrap().to_string_lossy()],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-unspawned' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-unspawned' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t1_id, api_id],
             )?;
             tx.execute(
                 "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-unspawned', ?1, ?2, ?3, ?4, ?5, 1)",
-                rusqlite::params![api_id, format!("tasks/{t1_id}/repos/api"), cp_t1.before_ref, cp_t1.before_oid, cp_t1.before_head_oid],
+                rusqlite::params![api_id, format!("sessions/{t1_id}/repos/api"), cp_t1.before_ref, cp_t1.before_oid, cp_t1.before_head_oid],
             )?;
             Ok(())
         })
         .unwrap();
 
-    // Task 2: Dirty-start crash with confirmed-dead PID (`running` -> `interrupted` + exact before/after diff)
+    // Session 2: Dirty-start crash with confirmed-dead PID (`running` -> `interrupted` + exact before/after diff)
     //         AND a `cancelling` attempt on a child conversation with confirmed-dead PID (`cancelling` -> `cancelled`).
     let (t2_id, t2_conv) = &tasks[1];
-    let t2_repos = ws_dir.join("tasks").join(t2_id).join("repos");
+    let t2_repos = ws_dir.join("sessions").join(t2_id).join("repos");
     let t2_api = t2_repos.join("api");
     let t2_client = t2_repos.join("client");
     fs::write(t2_api.join("PRE_EXISTING.txt"), "dirty before attempt\n").unwrap();
@@ -4084,7 +3480,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t2_repos.to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-dead-dirty' WHERE task_id = ?1 AND workspace_repo_id IN (?2, ?3)",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-dead-dirty' WHERE session_id = ?1 AND workspace_repo_id IN (?2, ?3)",
                 rusqlite::params![t2_id, api_id, client_id],
             )?;
             tx.execute(
@@ -4092,14 +3488,14 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                  VALUES ('att-dead-dirty', ?1, ?2, ?3, ?4, ?5, 1),
                         ('att-dead-dirty', ?6, ?7, ?8, ?9, ?10, 1)",
                 rusqlite::params![
-                    api_id, format!("tasks/{t2_id}/repos/api"), cp_t2_api.before_ref, cp_t2_api.before_oid, cp_t2_api.before_head_oid,
-                    client_id, format!("tasks/{t2_id}/repos/client"), cp_t2_client.before_ref, cp_t2_client.before_oid, cp_t2_client.before_head_oid,
+                    api_id, format!("sessions/{t2_id}/repos/api"), cp_t2_api.before_ref, cp_t2_api.before_oid, cp_t2_api.before_head_oid,
+                    client_id, format!("sessions/{t2_id}/repos/client"), cp_t2_client.before_ref, cp_t2_client.before_oid, cp_t2_client.before_head_oid,
                 ],
             )?;
-            // Second conversation in Task 2 in `cancelling` with dead PID on `shared`.
+            // Second conversation in Session 2 in `cancelling` with dead PID on `shared`.
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, task_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
-                 VALUES ('conv-t2-cancelling', 'task_child', ?1, ?2, 'Cancelling child', ?3, 1, 1)",
+                "INSERT INTO conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                 VALUES ('conv-t2-cancelling', 'session_child', ?1, ?2, 'Cancelling child', ?3, 1, 1)",
                 rusqlite::params![t2_id, t2_conv, scripted_pi],
             )?;
             tx.execute(
@@ -4113,17 +3509,17 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t2_repos.join("shared").to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-dead-cancel' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-dead-cancel' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t2_id, shared_id],
             )?;
             Ok(())
         })
         .unwrap();
 
-    // Task 3: Live surviving subprocess in its own process group -> MUST become `uncertain` and
+    // Session 3: Live surviving subprocess in its own process group -> MUST become `uncertain` and
     //         RETAIN lock until `ResolveUncertainAttempt` terminates it!
     let (t3_id, t3_conv) = &tasks[2];
-    let t3_api = ws_dir.join("tasks").join(t3_id).join("repos/api");
+    let t3_api = ws_dir.join("sessions").join(t3_id).join("repos/api");
     let mut sleeper = Command::new("/bin/sh");
     sleeper.args(["-c", "sleep 30"]).process_group(0);
     let mut sleeper_child = sleeper.spawn().unwrap();
@@ -4147,21 +3543,21 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t3_api.to_string_lossy(), sleeper_pid as i64, sleeper_start_ms],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-alive' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-alive' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t3_id, api_id],
             )?;
             tx.execute(
                 "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-alive', ?1, ?2, ?3, ?4, ?5, 1)",
-                rusqlite::params![api_id, format!("tasks/{t3_id}/repos/api"), cp_t3.before_ref, cp_t3.before_oid, cp_t3.before_head_oid],
+                rusqlite::params![api_id, format!("sessions/{t3_id}/repos/api"), cp_t3.before_ref, cp_t3.before_oid, cp_t3.before_head_oid],
             )?;
             Ok(())
         })
         .unwrap();
 
-    // Task 4: Dead PID, but `.git` removed so checkpoint reconciliation FAILS -> MUST become `uncertain` & retain lock!
+    // Session 4: Dead PID, but `.git` removed so checkpoint reconciliation FAILS -> MUST become `uncertain` & retain lock!
     let (t4_id, t4_conv) = &tasks[3];
-    let t4_api = ws_dir.join("tasks").join(t4_id).join("repos/api");
+    let t4_api = ws_dir.join("sessions").join(t4_id).join("repos/api");
     let cp_t4 = capture_baseline_checkpoint(&t4_api, "att-ckpt-fail").unwrap();
     fs::remove_dir_all(t4_api.join(".git")).unwrap();
     ws_db
@@ -4177,18 +3573,18 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t4_api.to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-ckpt-fail' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-ckpt-fail' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t4_id, api_id],
             )?;
             tx.execute(
                 "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-ckpt-fail', ?1, ?2, ?3, ?4, ?5, 1)",
-                rusqlite::params![api_id, format!("tasks/{t4_id}/repos/api"), cp_t4.before_ref, cp_t4.before_oid, cp_t4.before_head_oid],
+                rusqlite::params![api_id, format!("sessions/{t4_id}/repos/api"), cp_t4.before_ref, cp_t4.before_oid, cp_t4.before_head_oid],
             )?;
             // The ACP leader exited, but the interrupted session never confirmed its PTY stopped.
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, task_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
-                 VALUES ('conv-t4-acp', 'task_child', ?1, ?2, 'ACP child', ?3, 1, 1)",
+                "INSERT INTO conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                 VALUES ('conv-t4-acp', 'session_child', ?1, ?2, 'ACP child', ?3, 1, 1)",
                 rusqlite::params![t4_id, t4_conv, scripted_pi],
             )?;
             tx.execute(
@@ -4202,7 +3598,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
                 rusqlite::params![t4_api.with_file_name("client").to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE task_repos SET write_lock_attempt_id = 'att-acp-stop' WHERE task_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE session_repos SET write_lock_attempt_id = 'att-acp-stop' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t4_id, client_id],
             )?;
             Ok(())
@@ -4247,9 +3643,9 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id.clone(),
-                task_id: t1_id,
+                session_id: t1_id,
             })
             .unwrap()
             .repos
@@ -4258,7 +3654,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     );
 
     // Verify Row 2 & Row 3: dead PID dirty-start -> `interrupted` with exact before/after diff;
-    // untouched `client` pruned; `cancelling` with dead PID -> `cancelled`; all Task 2 locks released!
+    // untouched `client` pruned; `cancelling` with dead PID -> `cancelled`; all Session 2 locks released!
     let s2 = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -4308,9 +3704,9 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id.clone(),
-                task_id: t2_id,
+                session_id: t2_id,
             })
             .unwrap()
             .repos
@@ -4332,9 +3728,9 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     assert_eq!(s3.attempts[0].status, AttemptStatus::Uncertain as i32);
     let t3_state = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: t3_id.clone(),
+            session_id: t3_id.clone(),
         })
         .unwrap();
     assert_eq!(
@@ -4372,9 +3768,9 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     assert!(acp.attempts[0].error_message.contains("shell tools"));
     let t4_state = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: t4_id,
+            session_id: t4_id,
         })
         .unwrap();
     assert_eq!(
@@ -4396,7 +3792,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
         "att-ckpt-fail"
     );
 
-    // Resolve Task 3's alive uncertain attempt -> kills sleeper process group and releases lock!
+    // Resolve Session 3's alive uncertain attempt -> kills sleeper process group and releases lock!
     let res_alive = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
@@ -4414,9 +3810,9 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id,
-                task_id: t3_id,
+                session_id: t3_id,
             })
             .unwrap()
             .repos
@@ -4444,20 +3840,12 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-rev-p1-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Launch boundary crash".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-rev-p1-task".to_owned(),
+        "Launch boundary crash".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
 
     let saw_launch_boundary = Arc::new(AtomicBool::new(false));
@@ -4559,9 +3947,9 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
     assert_eq!(snap.attempts[0].status, AttemptStatus::Uncertain as i32);
     let task_after = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     for repo in &task_after.repos {
@@ -4608,20 +3996,12 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-rev-drop-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Drop enqueue future mid-admission".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-rev-drop-task".to_owned(),
+        "Drop enqueue future mid-admission".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
 
     // Gate inside the blocking admission worker so we can drop the caller's `enqueue_work`
@@ -4739,8 +4119,8 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos/api/HOST_OWNED.txt");
     assert_eq!(
         fs::read_to_string(&api_file).unwrap(),
@@ -4749,9 +4129,9 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id,
-                task_id,
+                session_id,
             })
             .unwrap()
             .repos
@@ -4782,27 +4162,19 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-rev-cancel-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Cancel vs runtime registration race".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-rev-cancel-task".to_owned(),
+        "Cancel vs runtime registration race".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos/api");
 
     // --- Interleaving A (exact 5-step race):
@@ -5090,9 +4462,9 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id,
-                task_id,
+                session_id,
             })
             .unwrap()
             .repos
@@ -5120,27 +4492,19 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-rev2-p1-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Watchdog vs handle install race".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-rev2-p1-task".to_owned(),
+        "Watchdog vs handle install race".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv = task.main_conversation_id;
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos/api");
 
     // --- Part 1: Provider already dispatched & running, paused BEFORE `runtime.set_handle(handle)`.
@@ -5269,9 +4633,9 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     );
     let task_still_locked = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert!(
@@ -5449,9 +4813,9 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     assert!(
         harness
             .workspaces
-            .get_task(&GetTaskRequest {
+            .get_session(&GetSessionRequest {
                 workspace_id: ws_id,
-                task_id,
+                session_id,
             })
             .unwrap()
             .repos
@@ -5482,19 +4846,11 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-rev2-p2-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Filter admitted attempt by request_id".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-rev2-p2-task".to_owned(),
+        "Filter admitted attempt by request_id".to_owned(),
+    );
     let main_conv = task.main_conversation_id;
 
     // Pause ONLY the first admission worker (Request A's) before it acquires the task lock,
@@ -5737,16 +5093,12 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .summary
         .unwrap()
         .workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "create-mcp-artifact-task".to_owned(),
-            workspace_id: workspace_id.clone(),
-            title: "Produce a report".to_owned(),
-            ..Default::default()
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        workspace_id.clone(),
+        "create-mcp-artifact-task".to_owned(),
+        "Produce a report".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let conversation_id = task.main_conversation_id;
     let context = McpAttemptContext {
         provider: "scripted".to_owned(),
@@ -5754,18 +5106,18 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         profile_id: None,
         pull_request_id: None,
         conversation_id: conversation_id.clone(),
-        conversation_kind: "task_main".to_owned(),
-        task_id: Some(task_id.clone()),
+        conversation_kind: "session_main".to_owned(),
+        session_id: Some(session_id.clone()),
         attempt_id: "artifact-attempt-a".to_owned(),
     };
     let lease_a = harness.mcp.register_attempt(context.clone()).unwrap();
     let list = ListArtifactsRequest {
         workspace_id: workspace_id.clone(),
-        task_id: task_id.clone(),
+        session_id: session_id.clone(),
         include_archived: false,
     };
     let create = json!({
-        "tool_call_id": "publish-report", "title": "Task report", "mime_type": "text/html", "content": "<p>Report</p>",
+        "tool_call_id": "publish-report", "title": "Session report", "mime_type": "text/html", "content": "<p>Report</p>",
         "assets": [{"logical_path": "report.css", "mime_type": "text/css", "content_base64": "cHt9"}]
     });
     let call = |id, name, arguments| {
@@ -5776,7 +5128,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let ws = harness.registry.open(&workspace_id).unwrap();
     ws.with_conn(|conn| {
         conn.execute_batch(
-            "CREATE TRIGGER fail_produced_link BEFORE INSERT ON task_artifacts
+            "CREATE TRIGGER fail_produced_link BEFORE INSERT ON session_artifacts
             BEGIN SELECT RAISE(ABORT, 'test link failure'); END;",
         )?;
         Ok(())
@@ -5785,7 +5137,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let (_, failed) = mcp_post_json(
         addr,
         &lease_a.token,
-        call(1, "publish_artifact", create.clone()),
+        call(1, "create_artifact", create.clone()),
     )
     .await;
     assert_eq!(failed["result"]["isError"], true);
@@ -5793,7 +5145,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         harness
             .content
             .list_artifacts(&ListArtifactsRequest {
-                task_id: String::new(),
+                session_id: String::new(),
                 ..list.clone()
             })
             .unwrap()
@@ -5807,7 +5159,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     .unwrap();
 
     // Send the call and close the client before reading the result.
-    let body = serde_json::to_vec(&call(2, "publish_artifact", create.clone())).unwrap();
+    let body = serde_json::to_vec(&call(2, "create_artifact", create.clone())).unwrap();
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(format!("POST /mcp/{} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", lease_a.token, lease_a.token, body.len()).as_bytes()).await.unwrap();
     stream.write_all(&body).await.unwrap();
@@ -5832,7 +5184,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     .unwrap();
 
     let (_, replayed) =
-        mcp_post_json(addr, &lease_a.token, call(3, "publish_artifact", create)).await;
+        mcp_post_json(addr, &lease_a.token, call(3, "create_artifact", create)).await;
     let publication = &replayed["result"]["structuredContent"];
     assert_eq!(replayed["result"]["isError"], false);
     assert_eq!(publication["artifact"]["artifact_id"], artifact_id);
@@ -5857,15 +5209,16 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         })
         .unwrap();
     assert_eq!(published_event_count, 1);
-    let task = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
+    let linked = harness
+        .content
+        .list_artifacts(&ListArtifactsRequest {
             workspace_id: workspace_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
+            ..Default::default()
         })
         .unwrap();
-    assert_eq!(task.artifacts.len(), 1);
-    assert_eq!(task.artifacts[0].relation, "produced");
+    assert_eq!(linked.artifacts.len(), 1);
+    assert_eq!(linked.artifacts[0].artifact_id, artifact_id);
 
     harness
         .mcp
@@ -5879,12 +5232,12 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .unwrap();
     let revise = json!({
         "tool_call_id": "publish-report", "artifact_id": artifact_id, "expected_rev": 1,
-        "title": "Task report", "mime_type": "text/html", "content": "<p>Revised</p>"
+        "title": "Session report", "mime_type": "text/html", "content": "<p>Revised</p>"
     });
     let (status, fenced) = mcp_post_json(
         addr,
         &lease_a.token,
-        call(4, "publish_artifact", revise.clone()),
+        call(4, "update_artifact", revise.clone()),
     )
     .await;
     assert_eq!(status, 403);
@@ -5896,20 +5249,20 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let session = harness.mcp.register_session(
         &workspace_id,
         &conversation_id,
-        "task_main",
-        Some(task_id.clone()),
+        "session_main",
+        Some(session_id.clone()),
     );
     let (_, denied) = mcp_post_json(
         addr,
         &session.token,
-        call(5, "publish_artifact", revise.clone()),
+        call(5, "update_artifact", revise.clone()),
     )
     .await;
     assert_eq!(denied["error"]["code"], -32601);
     let (_, revised) = mcp_post_json(
         addr,
         &lease_b.token,
-        call(6, "publish_artifact", revise.clone()),
+        call(6, "update_artifact", revise.clone()),
     )
     .await;
     assert_eq!(revised["result"]["structuredContent"]["revision"]["rev"], 2);
@@ -5936,7 +5289,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .mcp
         .register_attempt(McpAttemptContext {
             conversation_id: "report-review".to_owned(),
-            conversation_kind: "task_review".to_owned(),
+            conversation_kind: "session_review".to_owned(),
             attempt_id: "report-review-attempt".to_owned(),
             ..context
         })
@@ -5986,8 +5339,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         out_of_scope["result"]["structuredContent"]["error"]["code"],
         "not_found"
     );
-    let (_, denied) =
-        mcp_post_json(addr, &review.token, call(11, "publish_artifact", revise)).await;
+    let (_, denied) = mcp_post_json(addr, &review.token, call(11, "update_artifact", revise)).await;
     assert_eq!(denied["error"]["code"], -32601);
 }
 
@@ -6054,741 +5406,6 @@ fn create_scripted_profile(harness: &HostHarness) -> (String, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mcp_protocol_scoping_and_idempotency_across_workspace_chat_tools() {
-    let harness = HostHarness::new();
-    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-    let init_api_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-
-    // Add a feature branch in the upstream `api` origin so workspace_chat can switch to it.
-    git_in(&api_src, &["checkout", "-b", "feature/auth"]);
-    fs::write(api_src.join("auth.txt"), "auth v1\n").unwrap();
-    git_in(&api_src, &["add", "auth.txt"]);
-    git_in(&api_src, &["commit", "-m", "Add auth"]);
-    let feature_api_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-    git_in(&api_src, &["checkout", "main"]);
-
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-mcp-ws".to_owned(),
-            profile_id,
-            name: "MCP Exploration WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    // Create an active Task BEFORE workspace_chat runs to prove workspace_chat git ops never
-    // disturb active task checkouts.
-    let existing_task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-mcp-existing-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Active background task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let existing_task_id = existing_task.summary.unwrap().task_id;
-    let existing_task_api = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("tasks")
-        .join(&existing_task_id)
-        .join("repos/api");
-    let existing_task_api_before_oid = git_in(&existing_task_api, &["rev-parse", "HEAD"]);
-    let existing_task_api_before_branch =
-        git_in(&existing_task_api, &["rev-parse", "--abbrev-ref", "HEAD"]);
-
-    // Advance upstream `api` `main` AFTER workspace creation so `sync_repo` has commits to pull!
-    fs::write(api_src.join("upstream.txt"), "new upstream commit\n").unwrap();
-    git_in(&api_src, &["add", "upstream.txt"]);
-    git_in(&api_src, &["commit", "-m", "Upstream main update"]);
-    let upstream_main_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-
-    // Create a workspace_chat and start an attempt paused on a permission request so its MCP
-    // endpoint stays live while we exercise all Streamable HTTP methods and tools.
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-mcp-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Explore auth".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-
-    let hold_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        requests: vec![ScriptRequest {
-            native_request_id: "req-hold-chat".to_owned(),
-            kind: "permission".to_owned(),
-            title: "Pause workspace_chat".to_owned(),
-            detail: "hold open for MCP tests".to_owned(),
-            options: vec!["approve".to_owned()],
-            duplicate_once: false,
-            delay_ms: 0,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-mcp-chat-turn1".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec,
-            prompt: "Explore workspace repos".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att_id = enq.attempt.unwrap().attempt_id;
-    let snap = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-    let rr_id = snap.pending_requests[0].runtime_request_id.clone();
-
-    let (_url, token) = harness
-        .mcp
-        .active_endpoint_for_attempt(&att_id)
-        .expect("active MCP endpoint registered for workspace_chat attempt");
-
-    // 1. Auth & Streamable HTTP transport checks.
-    let (unauth_status, _, unauth_body) = send_raw_mcp_http(
-        mcp_addr,
-        "POST",
-        "/mcp/not-a-valid-token",
-        &[],
-        Some(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
-    )
-    .await;
-    assert_eq!(unauth_status, 401);
-    let unauth_json: serde_json::Value = serde_json::from_slice(&unauth_body).unwrap();
-    assert_eq!(unauth_json["error"]["code"], -32001);
-
-    // Conflicting URL token vs Authorization header must be rejected with 401.
-    let (conflict_status, _, _) = send_raw_mcp_http(
-        mcp_addr,
-        "POST",
-        &format!("/mcp/{token}"),
-        &[("Authorization", "Bearer wrong-other-token")],
-        Some(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
-    )
-    .await;
-    assert_eq!(conflict_status, 401);
-
-    // `initialize` + `notifications/initialized` + `GET` (405) + `DELETE` (204).
-    let (init_status, init_body) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": "2025-03-26" }
-        }),
-    )
-    .await;
-    assert_eq!(init_status, 200);
-    assert_eq!(init_body["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(
-        init_body["result"]["serverInfo"]["name"],
-        "devcroft-next-host"
-    );
-
-    let (notif_status, notif_body) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-    )
-    .await;
-    assert_eq!(notif_status, 202);
-    assert!(notif_body.is_null());
-
-    let (get_status, _, _) =
-        send_raw_mcp_http(mcp_addr, "GET", &format!("/mcp/{token}"), &[], None).await;
-    assert_eq!(get_status, 405);
-
-    let (del_status, _, _) =
-        send_raw_mcp_http(mcp_addr, "DELETE", &format!("/mcp/{token}"), &[], None).await;
-    assert_eq!(del_status, 204);
-
-    // 2. Per-conversation-kind tool scoping (`workspace_chat` vs `task_main`).
-    let (list_status, list_body) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
-    )
-    .await;
-    assert_eq!(list_status, 200);
-    let tool_names: Vec<&str> = list_body["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        tool_names,
-        vec![
-            "search_wiki",
-            "read_wiki_entry",
-            "upsert_wiki_entry",
-            "delete_wiki_entry",
-            "query_repo_index",
-            "refresh_repo_index",
-            "git_status",
-            "sync_repo",
-            "checkout_ref",
-            "draft_task",
-            "create_task",
-            "list_artifacts",
-            "read_artifact",
-            "read_artifact_asset",
-            "publish_artifact",
-        ]
-    );
-
-    // Register a synthetic `task_main` attempt lease to verify strict tool filtering.
-    let task_main_lease = harness
-        .mcp
-        .register_attempt(McpAttemptContext {
-            provider: "scripted".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: None,
-            pull_request_id: None,
-            conversation_id: existing_task.main_conversation_id.clone(),
-            conversation_kind: "task_main".to_owned(),
-            task_id: Some(existing_task_id.clone()),
-            attempt_id: "att-task-main-scope-check".to_owned(),
-        })
-        .unwrap();
-    let (_, tm_list) = mcp_post_json(
-        mcp_addr,
-        &task_main_lease.token,
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
-    )
-    .await;
-    let tm_tools: Vec<&str> = tm_list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        tm_tools,
-        vec![
-            "search_wiki",
-            "read_wiki_entry",
-            "upsert_wiki_entry",
-            "delete_wiki_entry",
-            "query_repo_index",
-            "acquire_repo_write_lock",
-            "delegate_child",
-            "start_review",
-            "list_child_threads",
-            "read_child_result",
-            "list_artifacts",
-            "read_artifact",
-            "read_artifact_asset",
-            "publish_artifact",
-        ]
-    );
-    let (_, tm_denied) = mcp_post_json(
-        mcp_addr,
-        &task_main_lease.token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "main" } }
-        }),
-    )
-    .await;
-    assert_eq!(tm_denied["error"]["code"], -32601);
-    harness.mcp.fence_attempt_immediate(
-        &existing_task.main_conversation_id,
-        "att-task-main-scope-check",
-        true,
-    );
-
-    // 3. `query_repo_index` -> `refresh_repo_index` (+ idempotency).
-    let (_, q1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": { "name": "query_repo_index", "arguments": {} }
-        }),
-    )
-    .await;
-    assert_eq!(q1["result"]["isError"], false);
-    assert_eq!(q1["result"]["structuredContent"]["stale"], true);
-
-    let (_, ref1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(ref1["result"]["isError"], false);
-    assert_eq!(ref1["result"]["structuredContent"]["stale"], false);
-    assert_eq!(ref1["result"]["structuredContent"]["deduplicated"], false);
-    let updated_at_1 = ref1["result"]["structuredContent"]["repo_index_updated_at_ms"]
-        .as_i64()
-        .unwrap();
-
-    let (_, ref1_replay) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(
-        ref1_replay["result"]["structuredContent"]["deduplicated"],
-        true
-    );
-    assert_eq!(
-        ref1_replay["result"]["structuredContent"]["repo_index_updated_at_ms"]
-            .as_i64()
-            .unwrap(),
-        updated_at_1
-    );
-
-    // 4. `git_status` + `sync_repo` (+ idempotency + conflict check).
-    let (_, gs1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": { "name": "git_status", "arguments": { "repo": "api" } }
-        }),
-    )
-    .await;
-    assert_eq!(gs1["result"]["structuredContent"]["branch"], "main");
-    assert_eq!(gs1["result"]["structuredContent"]["dirty"], false);
-    assert_eq!(gs1["result"]["structuredContent"]["head_oid"], init_api_oid);
-
-    let (_, sync1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": { "name": "sync_repo", "arguments": { "repo": "api", "tool_call_id": "tc-sync-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(sync1["result"]["isError"], false);
-    assert_eq!(sync1["result"]["structuredContent"]["updated"], true);
-    assert_eq!(
-        sync1["result"]["structuredContent"]["head_oid"],
-        upstream_main_oid
-    );
-    assert_eq!(sync1["result"]["structuredContent"]["deduplicated"], false);
-
-    // Replaying the earlier refresh after `sync_repo` moved `api` must not claim a fresh index:
-    // the deduplicated result reuses the old index, so it reports live staleness.
-    let (_, ref1_stale_replay) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 71,
-            "method": "tools/call",
-            "params": { "name": "refresh_repo_index", "arguments": { "tool_call_id": "tc-idx-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(
-        ref1_stale_replay["result"]["structuredContent"]["deduplicated"],
-        true
-    );
-    assert_eq!(
-        ref1_stale_replay["result"]["structuredContent"]["stale"], true,
-        "replayed refresh must report the index as stale after sync moved HEAD: {ref1_stale_replay}"
-    );
-
-    let (_, sync1_replay) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 8,
-            "method": "tools/call",
-            "params": { "name": "sync_repo", "arguments": { "repo": "api", "tool_call_id": "tc-sync-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(
-        sync1_replay["result"]["structuredContent"]["deduplicated"],
-        true
-    );
-    assert_eq!(
-        sync1_replay["result"]["structuredContent"]["head_oid"],
-        upstream_main_oid
-    );
-
-    let (_, sync1_conflict) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": { "name": "sync_repo", "arguments": { "repo": "web", "tool_call_id": "tc-sync-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(sync1_conflict["result"]["isError"], true);
-    assert_eq!(
-        sync1_conflict["result"]["structuredContent"]["error"]["code"],
-        "command_conflict"
-    );
-
-    // Reusing the exact same `(attempt_id, tool_call_id)` across DIFFERENT mutating tools MUST
-    // also produce `command_conflict` (shared per-attempt receipt namespace).
-    for (rpc_id, tool_name, arguments) in [
-        (
-            901,
-            "checkout_ref",
-            json!({ "repo": "api", "ref": "feature/auth", "tool_call_id": "tc-sync-1" }),
-        ),
-        (
-            902,
-            "refresh_repo_index",
-            json!({ "tool_call_id": "tc-sync-1" }),
-        ),
-        (
-            903,
-            "create_task",
-            json!({ "title": "Cross-tool reuse must fail", "tool_call_id": "tc-sync-1" }),
-        ),
-        (
-            904,
-            "publish_artifact",
-            json!({ "title": "Cross-tool reuse must fail", "mime_type": "text/markdown", "content": "# Conflict", "tool_call_id": "tc-sync-1" }),
-        ),
-    ] {
-        let (_, cross_conflict) = mcp_post_json(
-            mcp_addr,
-            &token,
-            json!({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "method": "tools/call",
-                "params": { "name": tool_name, "arguments": arguments }
-            }),
-        )
-        .await;
-        assert_eq!(
-            cross_conflict["result"]["isError"], true,
-            "expected command_conflict when reusing tc-sync-1 on {tool_name}"
-        );
-        assert_eq!(
-            cross_conflict["result"]["structuredContent"]["error"]["code"], "command_conflict",
-            "unexpected error for {tool_name}: {cross_conflict}"
-        );
-    }
-
-    // 5. `checkout_ref` (+ strict missing ref error + dirty tree protection + task isolation).
-    let (_, co_bad) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "does-not-exist" } }
-        }),
-    )
-    .await;
-    assert_eq!(co_bad["result"]["isError"], true);
-    assert_eq!(
-        co_bad["result"]["structuredContent"]["error"]["code"],
-        "invalid_argument"
-    );
-
-    let (_, co1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "tools/call",
-            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "feature/auth", "tool_call_id": "tc-co-1" } }
-        }),
-    )
-    .await;
-    assert_eq!(co1["result"]["isError"], false);
-    assert_eq!(
-        co1["result"]["structuredContent"]["ref_name"],
-        "feature/auth"
-    );
-    assert_eq!(
-        co1["result"]["structuredContent"]["head_oid"],
-        feature_api_oid
-    );
-    assert_eq!(co1["result"]["structuredContent"]["detached"], false);
-    assert_eq!(co1["result"]["structuredContent"]["deduplicated"], false);
-
-    // Existing active task checkout must be completely unaffected by workspace_chat branch switch.
-    assert_eq!(
-        git_in(&existing_task_api, &["rev-parse", "HEAD"]),
-        existing_task_api_before_oid
-    );
-    assert_eq!(
-        git_in(&existing_task_api, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        existing_task_api_before_branch
-    );
-
-    // Verify `workspace_chat_repo_refs` preserves `turn_start_oid` while updating `discussed_*`.
-    let ws_db = harness.registry.open(&ws_id).unwrap();
-    let (turn_start_oid, discussed_ref, discussed_oid): (String, String, String) = ws_db
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT wcr.turn_start_oid, wcr.discussed_ref_name, wcr.discussed_oid
-                 FROM workspace_chat_repo_refs wcr
-                 JOIN workspace_repos wr ON wr.workspace_repo_id = wcr.workspace_repo_id
-                 WHERE wcr.conversation_id = ?1 AND wcr.attempt_id = ?2 AND wr.repo_name = 'api'",
-                rusqlite::params![chat_id, att_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(Into::into)
-        })
-        .unwrap();
-    assert_eq!(turn_start_oid, init_api_oid);
-    assert_eq!(discussed_ref, "feature/auth");
-    assert_eq!(discussed_oid, feature_api_oid);
-
-    // Dirty tree protection: never clobber uncommitted changes in `<workspace>/repos/api`.
-    let discovery_api = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("repos/api");
-    let dirty_file = discovery_api.join("uncommitted.tmp");
-    fs::write(&dirty_file, "keep me safe\n").unwrap();
-    let (_, co_dirty) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 12,
-            "method": "tools/call",
-            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "main" } }
-        }),
-    )
-    .await;
-    assert_eq!(co_dirty["result"]["isError"], true);
-    assert_eq!(
-        co_dirty["result"]["structuredContent"]["error"]["code"],
-        "failed_precondition"
-    );
-    let (_, sync_dirty) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 13,
-            "method": "tools/call",
-            "params": { "name": "sync_repo", "arguments": { "repo": "api" } }
-        }),
-    )
-    .await;
-    assert_eq!(sync_dirty["result"]["isError"], true);
-    assert_eq!(
-        sync_dirty["result"]["structuredContent"]["error"]["code"],
-        "failed_precondition"
-    );
-    assert_eq!(fs::read_to_string(&dirty_file).unwrap(), "keep me safe\n");
-
-    // 6. `create_task` via MCP (idempotency + conflict + live dirty drift disclosure + 0..N tasks).
-    let (_, ct1) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 14,
-            "method": "tools/call",
-            "params": {
-                "name": "create_task",
-                "arguments": {
-                    "title": "Auth Task 1",
-                    "description": "Wire OAuth flow",
-                    "tool_call_id": "tc-task-1"
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(ct1["result"]["isError"], false);
-    assert_eq!(ct1["result"]["structuredContent"]["deduplicated"], false);
-    let task1_id = ct1["result"]["structuredContent"]["task_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let disclosures1 = ct1["result"]["structuredContent"]["drift_disclosures"]
-        .as_array()
-        .unwrap();
-    assert_eq!(disclosures1.len(), 1);
-    assert_eq!(disclosures1[0]["repo_name"], "api");
-    assert_eq!(disclosures1[0]["head_moved"], false);
-    assert_eq!(disclosures1[0]["has_uncommitted_changes"], true);
-
-    // Replay same `(attempt_id, tc-task-1)` -> deduplicated without creating a 2nd task.
-    let (_, ct1_replay) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 15,
-            "method": "tools/call",
-            "params": {
-                "name": "create_task",
-                "arguments": {
-                    "title": "Auth Task 1",
-                    "description": "Wire OAuth flow",
-                    "tool_call_id": "tc-task-1"
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(
-        ct1_replay["result"]["structuredContent"]["deduplicated"],
-        true
-    );
-    assert_eq!(
-        ct1_replay["result"]["structuredContent"]["task_id"],
-        task1_id
-    );
-    assert_eq!(
-        ct1_replay["result"]["structuredContent"]["drift_disclosures"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // Same `tool_call_id` with conflicting payload must fail cleanly.
-    let (_, ct1_conflict) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 16,
-            "method": "tools/call",
-            "params": {
-                "name": "create_task",
-                "arguments": {
-                    "title": "Different Title",
-                    "tool_call_id": "tc-task-1"
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(ct1_conflict["result"]["isError"], true);
-    assert_eq!(
-        ct1_conflict["result"]["structuredContent"]["error"]["code"],
-        "command_conflict"
-    );
-
-    // Spawn a 2nd task from the SAME open workspace_chat turn (`0..N` tasks).
-    let (_, ct2) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 17,
-            "method": "tools/call",
-            "params": {
-                "name": "create_task",
-                "arguments": {
-                    "title": "Auth Task 2",
-                    "tool_call_id": "tc-task-2"
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(ct2["result"]["isError"], false);
-    assert_ne!(ct2["result"]["structuredContent"]["task_id"], task1_id);
-
-    // Finish the workspace_chat turn cleanly.
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-mcp-chat-approve".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: rr_id,
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-    harness.mcp.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_next_attempt() {
     use std::sync::{Condvar, Mutex as StdMutex};
 
@@ -6815,21 +5432,9 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-fence-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Fence chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
+    let chat_id = harness
+        .session_with_checkouts(ws_id.clone(), "fence-session".into(), "MCP session".into())
+        .main_conversation_id;
 
     // Install a barrier hook on `query_repo_index` so Attempt A has a genuinely in-flight MCP
     // handler when Attempt A's provider completes!
@@ -6940,9 +5545,12 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
 
     // Register a session-scoped token on the same conversation to test idle/drain rejection and
     // revocation on non-clean stop.
-    let session_lease = harness
-        .mcp
-        .register_session(&ws_id, &chat_id, "workspace_chat", None);
+    let session_lease = harness.mcp.register_session(
+        &ws_id,
+        &chat_id,
+        "session_main",
+        Some("fence-session".into()),
+    );
 
     // Start an in-flight MCP call on Attempt A and wait until it enters the barrier.
     let inflight_call = tokio::spawn({
@@ -7115,8 +5723,19 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     .await;
     assert_eq!(delayed_status, 403);
     assert_eq!(delayed_body["error"]["code"], -32001);
+    let tasks = devcroft_next_host::tasks::TaskManager::new(
+        harness.registry.clone(),
+        harness.events.clone(),
+    );
     assert!(
-        harness.workspaces.get(&ws_id).unwrap().tasks.is_empty(),
+        tasks
+            .list_tasks(devcroft_next_protocol::v1::ListTasksRequest {
+                workspace_id: ws_id.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .tasks
+            .is_empty(),
         "delayed Attempt A MCP call must never create a task during Attempt B"
     );
 
@@ -7255,1064 +5874,6 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn workspace_chat_turn_scoped_repo_refs_and_live_drift_disclosure() {
-    let harness = HostHarness::new();
-    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-    let main_oid_1 = git_in(&api_src, &["rev-parse", "HEAD"]);
-
-    git_in(&api_src, &["checkout", "-b", "feature-a"]);
-    fs::write(api_src.join("feat_a.txt"), "feature a\n").unwrap();
-    git_in(&api_src, &["add", "feat_a.txt"]);
-    git_in(&api_src, &["commit", "-m", "Feature A"]);
-    let feat_a_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-    git_in(&api_src, &["checkout", "main"]);
-
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-drift-ws".to_owned(),
-            profile_id,
-            name: "Drift Disclosure WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-drift-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Drift chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-
-    // Turn 1: starts at main_oid_1, switches `api` to `feature-a` via MCP, then completes.
-    let hold_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        requests: vec![ScriptRequest {
-            native_request_id: "req-drift-t1".to_owned(),
-            kind: "permission".to_owned(),
-            title: "Hold T1".to_owned(),
-            detail: "hold".to_owned(),
-            options: vec!["approve".to_owned()],
-            duplicate_once: false,
-            delay_ms: 0,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq1 = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-drift-t1".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec,
-            prompt: "Inspect feature-a".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att1_id = enq1.attempt.unwrap().attempt_id;
-    let snap1 = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att1_id,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-    let (_u1, tok1) = harness.mcp.active_endpoint_for_attempt(&att1_id).unwrap();
-
-    let (co_status, co_body) = mcp_post_json(
-        mcp_addr,
-        &tok1,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "checkout_ref", "arguments": { "repo": "api", "ref": "feature-a" } }
-        }),
-    )
-    .await;
-    assert_eq!(co_status, 200);
-    assert_eq!(
-        co_body["result"]["structuredContent"]["head_oid"],
-        feat_a_oid
-    );
-
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-drift-t1-done".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: snap1.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att1_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-
-    // Externally move `<workspace>/repos/api` to `main` with a new commit AND dirty a file!
-    let discovery_api = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("repos/api");
-    git_in(&discovery_api, &["checkout", "main"]);
-    fs::write(discovery_api.join("external_commit.txt"), "external\n").unwrap();
-    git_in(&discovery_api, &["add", "external_commit.txt"]);
-    git_in(&discovery_api, &["commit", "-m", "External move on main"]);
-    let main_oid_2 = git_in(&discovery_api, &["rev-parse", "HEAD"]);
-    fs::write(discovery_api.join("local_dirty.txt"), "uncommitted edit\n").unwrap();
-
-    // Run Turn 2 on the same chat (completes immediately on main_oid_2). Verify Turn 1's
-    // `workspace_chat_repo_refs` row was NEVER overwritten by external switches or Turn 2!
-    let quick_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        chunks: vec![ScriptChunk {
-            text: "Turn 2 complete".to_owned(),
-            delay_ms: 5,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq2 = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-drift-t2".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi,
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: quick_spec,
-            prompt: "Check main".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att2_id = enq2.attempt.unwrap().attempt_id;
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att2_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-
-    // Spawn Task 1 from Turn 1 explicitly -> must pin `api` to `feat_a_oid`, disclose BOTH
-    // `head_moved = true` AND `has_uncommitted_changes = true`, carry `description`, and
-    // replay identically!
-    let req_t1 = CreateTaskRequest {
-        command_id: "cmd-drift-create-t1".to_owned(),
-        workspace_id: ws_id.clone(),
-        title: "Task from Turn 1".to_owned(),
-        source_chat_id: chat_id.clone(),
-        source_attempt_id: att1_id.clone(),
-        base_pins: Vec::new(),
-        artifact_ids: Vec::new(),
-        description: "Carry feature-a context into main thread".to_owned(),
-    };
-    let task1 = harness.workspaces.create_task(req_t1.clone()).unwrap();
-    let task1_id = task1.summary.as_ref().unwrap().task_id.clone();
-    let task1_api = task1.repos.iter().find(|r| r.repo_name == "api").unwrap();
-    assert_eq!(task1_api.base_ref, "feature-a");
-    assert_eq!(task1_api.base_oid, feat_a_oid);
-    assert_eq!(task1_api.checkout_phase, "ready");
-
-    let task1_api_path = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join(&task1_api.canonical_rel_path);
-    assert_eq!(git_in(&task1_api_path, &["rev-parse", "HEAD"]), feat_a_oid);
-    assert!(
-        !task1_api_path.join("local_dirty.txt").exists(),
-        "dirty workspace clone edits must not leak into clean task checkout"
-    );
-
-    assert_eq!(task1.drift_disclosures.len(), 1);
-    let d1 = &task1.drift_disclosures[0];
-    assert_eq!(d1.repo_name, "api");
-    assert_eq!(d1.discussed_ref_name, "feature-a");
-    assert_eq!(d1.discussed_oid, feat_a_oid);
-    assert_eq!(d1.live_ref_name, "main");
-    assert_eq!(d1.live_oid, main_oid_2);
-    assert!(d1.head_moved);
-    assert!(d1.has_uncommitted_changes);
-    assert!(d1.summary.contains("feature-a"));
-    assert!(d1.summary.contains("uncommitted"));
-
-    // Idempotent replay returns identical task_id AND identical drift disclosures.
-    let task1_replay = harness.workspaces.create_task(req_t1).unwrap();
-    assert_eq!(task1_replay.summary.unwrap().task_id, task1_id);
-    assert_eq!(task1_replay.drift_disclosures.len(), 1);
-    assert_eq!(task1_replay.drift_disclosures[0].discussed_oid, feat_a_oid);
-    assert_eq!(task1_replay.drift_disclosures[0].live_oid, main_oid_2);
-
-    assert_eq!(
-        task1.description,
-        "Carry feature-a context into main thread"
-    );
-    let main_snap = harness
-        .threads
-        .get_conversation(&GetConversationRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task1.main_conversation_id.clone(),
-            before_item_seq: 0,
-            limit: 10,
-        })
-        .unwrap();
-    assert!(main_snap.items.is_empty());
-    assert!(main_snap.work_requests.is_empty());
-
-    // Spawn Task 2 with empty `source_attempt_id` (UI "Create Task" referencing latest completed
-    // Turn 2) -> pins `api` to `main_oid_2`, discloses dirty working tree (`head_moved == false`),
-    // and proves Turn 1's `turn_start_oid == main_oid_1` stayed intact.
-    let task2 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-drift-create-t2".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task from latest Turn 2".to_owned(),
-            source_chat_id: chat_id.clone(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task2_api = task2.repos.iter().find(|r| r.repo_name == "api").unwrap();
-    assert_eq!(task2_api.base_ref, "main");
-    assert_eq!(task2_api.base_oid, main_oid_2);
-    assert_eq!(task2.drift_disclosures.len(), 1);
-    assert!(!task2.drift_disclosures[0].head_moved);
-    assert!(task2.drift_disclosures[0].has_uncommitted_changes);
-
-    // Explicit `base_pin` with unresolvable ref fails strictly with InvalidArgument.
-    let err = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-drift-bad-pin".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Bad pin".to_owned(),
-            source_chat_id: chat_id.clone(),
-            source_attempt_id: String::new(),
-            base_pins: vec![RepoBasePin {
-                workspace_repo_id: task2_api.workspace_repo_id.clone(),
-                base_ref: "nonexistent-branch-xyz".to_owned(),
-            }],
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap_err();
-    assert!(matches!(err, HostError::InvalidArgument(_)));
-
-    // Confirm Turn 1's original `turn_start_oid` and `discussed_oid` are completely unchanged.
-    let ws_db = harness.registry.open(&ws_id).unwrap();
-    let (t1_start, t1_discussed): (String, String) = ws_db
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT wcr.turn_start_oid, wcr.discussed_oid
-                 FROM workspace_chat_repo_refs wcr
-                 JOIN workspace_repos wr ON wr.workspace_repo_id = wcr.workspace_repo_id
-                 WHERE wcr.conversation_id = ?1 AND wcr.attempt_id = ?2 AND wr.repo_name = 'api'",
-                rusqlite::params![chat_id, att1_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(Into::into)
-        })
-        .unwrap();
-    assert_eq!(t1_start, main_oid_1);
-    assert_eq!(t1_discussed, feat_a_oid);
-
-    harness.mcp.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn m2_5_review_checkout_and_sync_preserve_ignored_local_files() {
-    let harness = HostHarness::new();
-    let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-
-    // Ignore `local.env` on `main`.
-    fs::write(api_src.join(".gitignore"), "local.env\n").unwrap();
-    git_in(&api_src, &["add", ".gitignore"]);
-    git_in(&api_src, &["commit", "-m", "Ignore local.env"]);
-    let base_main_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-
-    // Create branch `feature/tracked-env` where `local.env` is tracked!
-    git_in(&api_src, &["checkout", "-b", "feature/tracked-env"]);
-    fs::write(api_src.join("local.env"), "tracked-from-branch\n").unwrap();
-    git_in(&api_src, &["add", "-f", "local.env"]);
-    git_in(&api_src, &["commit", "-m", "Track local.env on branch"]);
-    git_in(&api_src, &["checkout", "main"]);
-
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ignore-ws".to_owned(),
-            profile_id,
-            name: "Ignore Protection WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    // Advance upstream `main` with a commit that ALSO tracks `local.env`!
-    fs::write(api_src.join("local.env"), "tracked-from-upstream-main\n").unwrap();
-    git_in(&api_src, &["add", "-f", "local.env"]);
-    git_in(
-        &api_src,
-        &["commit", "-m", "Track local.env on upstream main"],
-    );
-
-    // Write an ignored local `local.env` inside `<workspace>/repos/api`.
-    let discovery_api = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("repos/api");
-    let local_env = discovery_api.join("local.env");
-    fs::write(&local_env, "my-secret-local-env\n").unwrap();
-
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-ignore-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Ignore check chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-
-    let hold_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        requests: vec![ScriptRequest {
-            native_request_id: "req-ignore-hold".to_owned(),
-            kind: "permission".to_owned(),
-            title: "Hold".to_owned(),
-            detail: "hold".to_owned(),
-            options: vec!["approve".to_owned()],
-            duplicate_once: false,
-            delay_ms: 0,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-ignore-enq".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi,
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec,
-            prompt: "Test ignored file safety".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att_id = enq.attempt.unwrap().attempt_id;
-    let snap = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-    let (_u, token) = harness.mcp.active_endpoint_for_attempt(&att_id).unwrap();
-
-    // `git_status` reports clean because `local.env` is gitignored.
-    let (_, gs) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "git_status", "arguments": { "repo": "api" } }
-        }),
-    )
-    .await;
-    assert_eq!(gs["result"]["structuredContent"]["dirty"], false);
-
-    // 1. `checkout_ref` MUST refuse to overwrite ignored `local.env` (`--no-overwrite-ignore`).
-    let (_, co_res) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "checkout_ref",
-                "arguments": { "repo": "api", "ref": "feature/tracked-env", "tool_call_id": "tc-ign-co" }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(co_res["result"]["isError"], true);
-    assert_eq!(
-        co_res["result"]["structuredContent"]["error"]["code"],
-        "failed_precondition"
-    );
-    assert_eq!(
-        fs::read_to_string(&local_env).unwrap(),
-        "my-secret-local-env\n"
-    );
-    assert_eq!(
-        git_in(&discovery_api, &["rev-parse", "HEAD"]),
-        base_main_oid
-    );
-
-    // 2. `sync_repo` MUST refuse to overwrite ignored `local.env` (`--no-overwrite-ignore`).
-    let (_, sync_res) = mcp_post_json(
-        mcp_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "sync_repo",
-                "arguments": { "repo": "api", "tool_call_id": "tc-ign-sync" }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(sync_res["result"]["isError"], true);
-    assert_eq!(
-        sync_res["result"]["structuredContent"]["error"]["code"],
-        "failed_precondition"
-    );
-    assert_eq!(
-        fs::read_to_string(&local_env).unwrap(),
-        "my-secret-local-env\n"
-    );
-    assert_eq!(
-        git_in(&discovery_api, &["rev-parse", "HEAD"]),
-        base_main_oid
-    );
-
-    // Finish turn cleanly.
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-ignore-done".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-    harness.mcp.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn m2_5_review_create_task_reads_discussed_refs_under_repo_locks() {
-    use std::sync::{Condvar, Mutex as StdMutex};
-
-    let harness = HostHarness::new();
-    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-
-    git_in(&api_src, &["checkout", "-b", "feature/concurrent"]);
-    fs::write(api_src.join("conc.txt"), "concurrent checkout\n").unwrap();
-    git_in(&api_src, &["add", "conc.txt"]);
-    git_in(&api_src, &["commit", "-m", "Concurrent branch"]);
-    let feature_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-    git_in(&api_src, &["checkout", "main"]);
-
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-conc-ws".to_owned(),
-            profile_id,
-            name: "Concurrent Ref WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let api_repo_id = ws
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-conc-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Concurrent chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-
-    let hold_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        requests: vec![ScriptRequest {
-            native_request_id: "req-conc-hold".to_owned(),
-            kind: "permission".to_owned(),
-            title: "Hold".to_owned(),
-            detail: "hold".to_owned(),
-            options: vec!["approve".to_owned()],
-            duplicate_once: false,
-            delay_ms: 0,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-conc-enq".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi,
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec,
-            prompt: "Explore".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att_id = enq.attempt.unwrap().attempt_id;
-    let snap = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-
-    // Hold `api`'s `workspace_repo_locks` mutex to simulate a same-attempt `checkout_ref` in
-    // progress while `create_task` begins, runs its pre-lock validation, and waits on the lock!
-    let lock_acquired = Arc::new((StdMutex::new(false), Condvar::new()));
-    let release_lock = Arc::new((StdMutex::new(false), Condvar::new()));
-    let lock_thread = {
-        let workspaces = Arc::clone(&harness.workspaces);
-        let registry = Arc::clone(&harness.registry);
-        let ws_id = ws_id.clone();
-        let api_repo_id = api_repo_id.clone();
-        let chat_id = chat_id.clone();
-        let att_id = att_id.clone();
-        let discovery_api = harness
-            .data_root
-            .join("workspaces")
-            .join(&ws_id)
-            .join("repos/api");
-        let feature_oid = feature_oid.clone();
-        let lock_acquired = Arc::clone(&lock_acquired);
-        let release_lock = Arc::clone(&release_lock);
-        thread::spawn(move || {
-            workspaces.hold_repo_lock_for_test(&ws_id, &api_repo_id, || {
-                {
-                    let (l, cv) = &*lock_acquired;
-                    *l.lock().unwrap() = true;
-                    cv.notify_all();
-                }
-                {
-                    let (rl, rcv) = &*release_lock;
-                    let mut g = rl.lock().unwrap();
-                    while !*g {
-                        g = rcv.wait(g).unwrap();
-                    }
-                }
-                // Simulate same-attempt `checkout_ref` finishing git checkout + updating
-                // `workspace_chat_repo_refs` right before releasing `workspace_repo_locks`!
-                git_in(
-                    &discovery_api,
-                    &[
-                        "checkout",
-                        "-b",
-                        "feature/concurrent",
-                        "origin/feature/concurrent",
-                    ],
-                );
-                let ws_db = registry.open(&ws_id).unwrap();
-                ws_db
-                    .with_tx(|tx| {
-                        tx.execute(
-                            "UPDATE workspace_chat_repo_refs
-                             SET discussed_ref_name = 'feature/concurrent',
-                                 discussed_oid = ?1,
-                                 updated_at_ms = 999999
-                             WHERE conversation_id = ?2
-                               AND attempt_id = ?3
-                               AND workspace_repo_id = ?4",
-                            rusqlite::params![feature_oid, chat_id, att_id, api_repo_id],
-                        )?;
-                        Ok(())
-                    })
-                    .unwrap();
-            });
-        })
-    };
-
-    // Wait until the repo lock is held.
-    tokio::task::spawn_blocking({
-        let lock_acquired = Arc::clone(&lock_acquired);
-        move || {
-            let (l, cv) = &*lock_acquired;
-            let mut g = l.lock().unwrap();
-            while !*g {
-                g = cv.wait(g).unwrap();
-            }
-        }
-    })
-    .await
-    .unwrap();
-
-    // Launch `create_task` while `workspace_chat_repo_refs` STILL points at `main`!
-    let create_task_handle = tokio::task::spawn_blocking({
-        let workspaces = Arc::clone(&harness.workspaces);
-        let ws_id = ws_id.clone();
-        let chat_id = chat_id.clone();
-        let att_id = att_id.clone();
-        move || {
-            workspaces
-                .create_task(CreateTaskRequest {
-                    command_id: "cmd-conc-create-task".to_owned(),
-                    workspace_id: ws_id,
-                    title: "Concurrent Task".to_owned(),
-                    source_chat_id: chat_id,
-                    source_attempt_id: att_id,
-                    base_pins: Vec::new(),
-                    artifact_ids: Vec::new(),
-                    description: String::new(),
-                })
-                .unwrap()
-        }
-    });
-
-    // Give `create_task` time to finish its pre-lock DB reads and block on `workspace_repo_locks`.
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    {
-        let (rl, rcv) = &*release_lock;
-        *rl.lock().unwrap() = true;
-        rcv.notify_all();
-    }
-    lock_thread.join().unwrap();
-
-    let created = create_task_handle.await.unwrap();
-    let created_api = created.repos.iter().find(|r| r.repo_name == "api").unwrap();
-    assert_eq!(
-        created_api.base_ref, "feature/concurrent",
-        "create_task must read updated discussed_ref_name under workspace_repo_locks"
-    );
-    assert_eq!(
-        created_api.base_oid, feature_oid,
-        "create_task must pin updated discussed_oid under workspace_repo_locks"
-    );
-    assert!(
-        created.drift_disclosures.is_empty(),
-        "create_task must not report same-attempt checkout as external drift: {:?}",
-        created.drift_disclosures
-    );
-
-    // Finish turn cleanly.
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-conc-done".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-    harness.mcp.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn m2_5_review_concurrent_conflicting_call_ids_leave_losing_repo_unchanged() {
-    let harness = HostHarness::new();
-    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-    for src in [&api_src, &web_src] {
-        git_in(src, &["checkout", "-qb", "feature/x"]);
-        fs::write(src.join("x.txt"), "x\n").unwrap();
-        git_in(src, &["add", "x.txt"]);
-        git_in(src, &["commit", "-qm", "Feature x"]);
-        git_in(src, &["checkout", "-q", "main"]);
-    }
-
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-cmdlock-ws".to_owned(),
-            profile_id,
-            name: "Command Lock WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let api_repo_id = ws
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-    let repos_dir = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("repos");
-    let web_before = git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]);
-
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-cmdlock-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Command lock chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-    let hold_spec = serde_json::to_string(&ScriptSpec {
-        ack_delay_ms: 5,
-        requests: vec![ScriptRequest {
-            native_request_id: "req-cmdlock-hold".to_owned(),
-            kind: "permission".to_owned(),
-            title: "Hold".to_owned(),
-            detail: "hold".to_owned(),
-            options: vec!["approve".to_owned()],
-            duplicate_once: false,
-            delay_ms: 0,
-        }],
-        ..ScriptSpec::default()
-    })
-    .unwrap();
-    let enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-cmdlock-enq".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: scripted_pi,
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec,
-            prompt: "Explore".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att_id = enq.attempt.unwrap().attempt_id;
-    let snap = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-
-    let shared_command_id = format!("mcp:{att_id}:tc-shared");
-    let turn_ctx = WorkspaceChatTurnContext {
-        conversation_id: chat_id.clone(),
-        attempt_id: att_id.clone(),
-    };
-    let checkout = |repo: &'static str| {
-        let workspaces = Arc::clone(&harness.workspaces);
-        let ws_id = ws_id.clone();
-        let command_id = shared_command_id.clone();
-        let turn_ctx = turn_ctx.clone();
-        move || {
-            workspaces.workspace_chat_checkout_ref(
-                &ws_id,
-                repo,
-                "feature/x",
-                &command_id,
-                &turn_ctx,
-            )
-        }
-    };
-
-    // Hold `api`'s repo lock so the first call (api) is stuck mid-operation after claiming the
-    // shared command key; the conflicting second call (web) must wait on that key rather than
-    // mutate `web` through its own, disjoint repo lock.
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
-    let lock_thread = {
-        let workspaces = Arc::clone(&harness.workspaces);
-        let ws_id = ws_id.clone();
-        let api_repo_id = api_repo_id.clone();
-        thread::spawn(move || {
-            workspaces.hold_repo_lock_for_test(&ws_id, &api_repo_id, || {
-                held_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-            });
-        })
-    };
-    held_rx.recv().unwrap();
-
-    let api_call = tokio::task::spawn_blocking(checkout("api"));
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let web_call = tokio::task::spawn_blocking(checkout("web"));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(
-        !web_call.is_finished(),
-        "conflicting call must wait for the in-flight call sharing its command key"
-    );
-    assert_eq!(
-        git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]),
-        web_before
-    );
-
-    release_tx.send(()).unwrap();
-    lock_thread.join().unwrap();
-
-    let api_out = api_call.await.unwrap().expect("first call wins");
-    assert_eq!(api_out.ref_name, "feature/x");
-    assert!(!api_out.detached);
-    let web_err = web_call
-        .await
-        .unwrap()
-        .expect_err("second call must conflict");
-    assert!(
-        matches!(web_err, HostError::CommandConflict(_)),
-        "unexpected error: {web_err:?}"
-    );
-    assert_eq!(
-        git_in(&repos_dir.join("web"), &["rev-parse", "HEAD"]),
-        web_before,
-        "losing repository must stay unchanged"
-    );
-    assert_eq!(
-        git_in(&repos_dir.join("web"), &["symbolic-ref", "HEAD"]),
-        "refs/heads/main"
-    );
-
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-cmdlock-done".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: snap.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &chat_id,
-        &att_id,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-    harness.mcp.shutdown();
-}
-
-#[test]
-fn m2_5_review_checkout_ref_honors_resolved_local_branch_kind() {
-    let root = tempfile::tempdir().unwrap();
-    let src = init_source_repo(root.path(), "src");
-    git_in(&src, &["checkout", "-qb", "topic"]);
-    fs::write(src.join("topic.txt"), "topic\n").unwrap();
-    git_in(&src, &["add", "topic.txt"]);
-    git_in(&src, &["commit", "-qm", "Topic"]);
-    git_in(&src, &["checkout", "-qb", "remote-only"]);
-    fs::write(src.join("remote.txt"), "remote\n").unwrap();
-    git_in(&src, &["add", "remote.txt"]);
-    git_in(&src, &["commit", "-qm", "Remote only"]);
-    git_in(&src, &["checkout", "-q", "main"]);
-
-    let clone = root.path().join("clone");
-    let out = Command::new("git")
-        .args(["clone", "-q"])
-        .arg(&src)
-        .arg(&clone)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    git_in(&clone, &["config", "user.name", "Test User"]);
-    git_in(&clone, &["config", "user.email", "test@devcroft.local"]);
-
-    // Local branch named like an abbreviated object ID, on a distinct commit.
-    git_in(&clone, &["checkout", "-qb", "2026"]);
-    fs::write(clone.join("year.txt"), "2026\n").unwrap();
-    git_in(&clone, &["add", "year.txt"]);
-    git_in(&clone, &["commit", "-qm", "Year branch"]);
-    let year_oid = git_in(&clone, &["rev-parse", "HEAD"]);
-    // Local branch named like a remote-tracking ref, on a commit distinct from `origin/topic`.
-    git_in(&clone, &["checkout", "-qb", "origin/topic", "main"]);
-    fs::write(clone.join("local-topic.txt"), "local\n").unwrap();
-    git_in(&clone, &["add", "local-topic.txt"]);
-    git_in(&clone, &["commit", "-qm", "Local origin/topic"]);
-    let local_topic_oid = git_in(&clone, &["rev-parse", "refs/heads/origin/topic"]);
-    git_in(&clone, &["checkout", "-q", "main"]);
-
-    let all_oids = git_in(&clone, &["rev-list", "--all"]);
-    assert!(
-        all_oids.lines().all(|oid| !oid.starts_with("2026")),
-        "precondition: no commit abbreviation may match '2026'"
-    );
-
-    let symbolic_head = || git_in(&clone, &["symbolic-ref", "-q", "HEAD"]);
-
-    let year = checkout_discovery_repo_ref(&clone, "2026", None).unwrap();
-    assert!(!year.detached, "local branch `2026` must not detach HEAD");
-    assert_eq!(year.head_oid, year_oid);
-    assert_eq!(symbolic_head(), "refs/heads/2026");
-
-    let full = checkout_discovery_repo_ref(&clone, "refs/heads/main", None).unwrap();
-    assert!(!full.detached);
-    assert_eq!(symbolic_head(), "refs/heads/main");
-
-    let local_topic = checkout_discovery_repo_ref(&clone, "origin/topic", None).unwrap();
-    assert!(
-        !local_topic.detached,
-        "local branch `origin/topic` must not detach HEAD"
-    );
-    assert_eq!(local_topic.head_oid, local_topic_oid);
-    assert_eq!(symbolic_head(), "refs/heads/origin/topic");
-
-    // A remote-only branch requested by bare name creates a tracking branch.
-    let remote_only = checkout_discovery_repo_ref(&clone, "remote-only", None).unwrap();
-    assert!(!remote_only.detached);
-    assert_eq!(symbolic_head(), "refs/heads/remote-only");
-    assert_eq!(
-        git_in(&clone, &["rev-parse", "--abbrev-ref", "remote-only@{u}"]),
-        "origin/remote-only"
-    );
-
-    // An explicit `origin/<branch>` with no same-named local branch inspects it detached.
-    let remote_explicit = checkout_discovery_repo_ref(&clone, "origin/remote-only", None).unwrap();
-    assert!(remote_explicit.detached);
-    assert_eq!(
-        remote_explicit.head_oid,
-        git_in(&clone, &["rev-parse", "refs/remotes/origin/remote-only"])
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
     use std::sync::{Condvar, Mutex as StdMutex};
 
@@ -8339,21 +5900,13 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-cancel-reg-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Cancel reg chat".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
+    let chat_id = harness
+        .session_with_checkouts(
+            ws_id.clone(),
+            "mcp-start-cancel-session".into(),
+            "MCP session".into(),
+        )
+        .main_conversation_id;
 
     // Pause `spawn_dispatched_attempt` right BEFORE `mcp.register_attempt` (at
     // `before_provider_dispatch`) so `cancel_attempt` runs and fences `att_id` BEFORE `att_id`
@@ -8455,8 +6008,8 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
                 profile_id: None,
                 pull_request_id: None,
                 conversation_id: chat_id.clone(),
-                conversation_kind: "workspace_chat".to_owned(),
-                task_id: None,
+                conversation_kind: "session_main".to_owned(),
+                session_id: None,
                 attempt_id: att_id.clone(),
             })
             .is_err(),
@@ -8486,181 +6039,6 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
     harness.mcp.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires live Codex CLI and ~/.codex/auth.json"]
-async fn live_codex_workspace_chat_mcp_smoke() {
-    let harness = HostHarness::new();
-    let _mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
-    let source_dir = tempfile::tempdir().unwrap();
-    let api_src = init_source_repo(source_dir.path(), "api");
-    let web_src = init_source_repo(source_dir.path(), "web");
-    let shared_src = init_source_repo(source_dir.path(), "shared");
-
-    git_in(&api_src, &["checkout", "-b", "feature-live-mcp"]);
-    fs::write(
-        api_src.join("live_mcp.txt"),
-        "hello from feature-live-mcp\n",
-    )
-    .unwrap();
-    git_in(&api_src, &["add", "live_mcp.txt"]);
-    git_in(&api_src, &["commit", "-m", "Add live mcp marker"]);
-    let feature_oid = git_in(&api_src, &["rev-parse", "HEAD"]);
-    git_in(&api_src, &["checkout", "main"]);
-
-    let codex_home = harness.data_root.join("live-codex-home");
-    fs::create_dir_all(&codex_home).unwrap();
-    let home = std::env::var("HOME").expect("HOME set");
-    let user_auth = PathBuf::from(&home).join(".codex/auth.json");
-    assert!(user_auth.is_file(), "expected ~/.codex/auth.json");
-    fs::copy(&user_auth, codex_home.join("auth.json")).unwrap();
-
-    let profile = harness
-        .profiles
-        .upsert(UpsertProfileRequest {
-            command_id: "cmd-live-mcp-prof".to_owned(),
-            profile_id: String::new(),
-            name: "Live Codex MCP".to_owned(),
-            gh_config_dir: String::new(),
-            use_managed_github_config: false,
-            git_author_name: "Devcroft Probe".to_owned(),
-            git_author_email: "probe@devcroft.local".to_owned(),
-            ssh_command: String::new(),
-            instructions_md: "Be very concise and follow MCP tool instructions directly."
-                .to_owned(),
-            skills_dir: String::new(),
-            provider_instances: vec![ProviderInstanceInput {
-                provider_instance_id: String::new(),
-                provider: ProviderKind::Codex as i32,
-                display_name: "Codex Live".to_owned(),
-                default_model: String::new(),
-                default_effort: "low".to_owned(),
-                config_json: r#"{"approval_policy":"never"}"#.to_owned(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })
-        .unwrap();
-    let codex_pi = profile.provider_instances[0].provider_instance_id.clone();
-    let managed = harness
-        .data_root
-        .join("profiles")
-        .join(&profile.directory_name)
-        .join(&codex_pi)
-        .join("codex/.codex");
-    fs::copy(codex_home.join("auth.json"), managed.join("auth.json")).unwrap();
-
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-live-mcp-ws".to_owned(),
-            profile_id: profile.profile_id,
-            name: "Live MCP WS".to_owned(),
-            clone_urls: vec![
-                api_src.to_string_lossy().into_owned(),
-                web_src.to_string_lossy().into_owned(),
-                shared_src.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    let chat = harness
-        .threads
-        .create_conversation(CreateConversationRequest {
-            command_id: "cmd-live-mcp-chat".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            task_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::WorkspaceChat as i32,
-            title: "Live MCP Exploration".to_owned(),
-            provider_instance_id: codex_pi.clone(),
-        })
-        .unwrap();
-    let chat_id = chat.summary.unwrap().conversation_id;
-
-    let enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-live-mcp-enq".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: chat_id.clone(),
-            provider_instance_id: codex_pi,
-            model: String::new(),
-            effort: "low".to_owned(),
-            options_json: "{}".to_owned(),
-            prompt: "Use the devcroft MCP tools to: (1) call checkout_ref on repo 'api' with ref 'feature-live-mcp', and (2) call create_task with title 'Live MCP Task'. Then reply with the created task_id.".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let att_id = enq.attempt.unwrap().attempt_id;
-
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let snap = loop {
-        let s = harness
-            .threads
-            .get_conversation(&GetConversationRequest {
-                workspace_id: ws_id.clone(),
-                profile_id: String::new(),
-                conversation_id: chat_id.clone(),
-                before_item_seq: 0,
-                limit: 50,
-            })
-            .unwrap();
-        if let Some(a) = s.attempts.iter().find(|a| a.attempt_id == att_id)
-            && matches!(
-                a.status,
-                x if x == AttemptStatus::Completed as i32
-                    || x == AttemptStatus::Failed as i32
-                    || x == AttemptStatus::Cancelled as i32
-            )
-        {
-            break s;
-        }
-        assert!(Instant::now() < deadline, "live Codex MCP turn timed out");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
-    let att = snap
-        .attempts
-        .iter()
-        .find(|a| a.attempt_id == att_id)
-        .unwrap();
-    eprintln!(
-        "LIVE CODEX MCP RESULT: status={:?}, error='{}', summary='{}'",
-        AttemptStatus::try_from(att.status),
-        att.error_message,
-        att.summary
-    );
-    assert_eq!(att.status, AttemptStatus::Completed as i32);
-
-    let ws_after = harness.workspaces.get(&ws_id).unwrap();
-    assert_eq!(
-        ws_after.tasks.len(),
-        1,
-        "expected Codex to create 1 task via embedded MCP server; got {:?}",
-        ws_after.tasks
-    );
-    let task_id = ws_after.tasks[0].task_id.clone();
-    let task = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id,
-        })
-        .unwrap();
-    let api_repo = task.repos.iter().find(|r| r.repo_name == "api").unwrap();
-    assert_eq!(api_repo.base_ref, "feature-live-mcp");
-    assert_eq!(api_repo.base_oid, feature_oid);
-
-    harness.mcp.shutdown();
-}
-
 #[test]
 fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     let harness = HostHarness::new();
@@ -8685,24 +6063,16 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
         .workspace_repo_id
         .clone();
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m26-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "M2.6 File Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m26-task".to_owned(),
+        "M2.6 File Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let task_api_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: "README.md".to_owned(),
     };
@@ -8787,8 +6157,8 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     //    and fails with FailedPrecondition when expected_content_sha256 is non-empty.
     let new_file_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: "src/nested/new.rs".to_owned(),
     };
@@ -8828,7 +6198,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     let agents_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "AGENTS.md".to_owned(),
     };
@@ -8856,7 +6226,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::WorkspaceRoot as i32,
-                task_id: String::new(),
+                session_id: String::new(),
                 workspace_repo_id: api_id.clone(),
                 rel_path: "README.md".to_owned(),
             }),
@@ -8866,7 +6236,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
 
     // 8. Security guards: reject internal workspace paths, `.git`, `..`, and symlinks.
     for bad_rel in [
-        format!("tasks/{task_id}/repos/api/README.md"),
+        format!("sessions/{session_id}/repos/api/README.md"),
         "workspace.db".to_owned(),
         "workspace.db-wal".to_owned(),
         ".devcroft-workspace-creation".to_owned(),
@@ -8878,7 +6248,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
                 file_ref: Some(WorkspaceFileRef {
                     workspace_id: ws_id.clone(),
                     scope: FileScope::WorkspaceRoot as i32,
-                    task_id: String::new(),
+                    session_id: String::new(),
                     workspace_repo_id: String::new(),
                     rel_path: bad_rel.clone(),
                 }),
@@ -8894,8 +6264,8 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
         .read_file(&ReadFileRequest {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: api_id.clone(),
                 rel_path: ".git/config".to_owned(),
             }),
@@ -8910,15 +6280,15 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
     std::os::unix::fs::symlink(&outside_secret, task_api_dir.join("escape.txt")).unwrap();
     let sym_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: "escape.txt".to_owned(),
     };
@@ -8948,10 +6318,10 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     // 9. Entering cleanup_phase = 'confirming' makes task files read-only and blocks SaveFile.
     let preview = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m26-arch-preview".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
@@ -9000,26 +6370,18 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
         .workspace_repo_id
         .clone();
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m26-race-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "M2.6 Race Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m26-race-task".to_owned(),
+        "M2.6 Race Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
 
     let api_readme_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: "README.md".to_owned(),
     };
@@ -9122,9 +6484,9 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
         let lock_holder: Option<String> = ws_db
             .with_conn(|conn| {
                 conn.query_row(
-                    "SELECT write_lock_attempt_id FROM task_repos
-                     WHERE task_id = ?1 AND workspace_repo_id = ?2",
-                    rusqlite::params![task_id, api_id],
+                    "SELECT write_lock_attempt_id FROM session_repos
+                     WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                    rusqlite::params![session_id, api_id],
                     |r| r.get(0),
                 )
                 .map_err(HostError::from)
@@ -9211,7 +6573,7 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::WorkspaceRoot as i32,
-                task_id: String::new(),
+                session_id: String::new(),
                 workspace_repo_id: String::new(),
                 rel_path: "AGENTS.md".to_owned(),
             }),
@@ -9291,10 +6653,10 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     // to `agent-after-editor` — proving `checkout_io_lock` serialized SaveFile before `before` capture!
     let cp_diff = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id,
-            task_id,
-            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            session_id,
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
             attempt_id: att_id,
             workspace_repo_id: String::new(),
         })
@@ -9354,49 +6716,33 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
         .workspace_repo_id
         .clone();
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m26-diff-t1".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task 1".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m26-diff-t1".to_owned(),
+        "Session 1".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
 
-    let task2 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m26-diff-t2".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Task 2".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task2_id = task2.summary.unwrap().task_id;
+    let task2 = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m26-diff-t2".to_owned(),
+        "Session 2".to_owned(),
+    );
+    let task2_id = task2.summary.unwrap().session_id;
 
     // 1. Clean task: all diff modes return empty, GetTask reports unmodified repos.
     let clean_base = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::Unspecified as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::Unspecified as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
         .unwrap();
-    assert_eq!(clean_base.mode, TaskDiffMode::AgainstBase as i32);
+    assert_eq!(clean_base.mode, SessionDiffMode::AgainstBase as i32);
     assert!(clean_base.repos.is_empty());
 
     // 2. Make a committed change in `api`, uncommitted SaveFile + untracked file in `client`,
@@ -9405,8 +6751,8 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
     fs::write(api_dir.join("README.md"), "# api\nline1\nline2\n").unwrap();
@@ -9432,8 +6778,8 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             command_id: "cmd-m26-diff-client-1".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: client_id.clone(),
                 rel_path: "README.md".to_owned(),
             }),
@@ -9447,8 +6793,8 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             command_id: "cmd-m26-diff-client-2".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: client_id.clone(),
                 rel_path: "untracked.txt".to_owned(),
             }),
@@ -9461,10 +6807,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // excluding untouched `shared`.
     let against_base = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AgainstBase as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -9492,9 +6838,9 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // GetTask live repo stats match auto-discovered diff state!
     let refreshed_task = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     let tr_api = refreshed_task
@@ -9519,10 +6865,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // UNCOMMITTED returns ONLY `client` (not committed `api`, not untouched `shared`).
     let uncommitted = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -9534,10 +6880,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // Single-repo filtering works for modified and unmodified repos.
     let api_only = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AgainstBase as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
             attempt_id: String::new(),
             workspace_repo_id: api_id.clone(),
         })
@@ -9547,10 +6893,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
 
     let shared_only = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AgainstBase as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
             attempt_id: String::new(),
             workspace_repo_id: shared_id,
         })
@@ -9618,8 +6964,8 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             command_id: "cmd-m26-diff-later".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: api_id,
                 rel_path: "later.txt".to_owned(),
             }),
@@ -9630,10 +6976,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
 
     let cp_diff = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
             attempt_id: att_id.clone(),
             workspace_repo_id: String::new(),
         })
@@ -9649,10 +6995,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     assert!(matches!(
         harness
             .workspaces
-            .get_task_diff(&GetTaskDiffRequest {
+            .get_session_diff(&GetSessionDiffRequest {
                 workspace_id: ws_id.clone(),
-                task_id: task_id.clone(),
-                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                session_id: session_id.clone(),
+                mode: SessionDiffMode::AttemptCheckpoint as i32,
                 attempt_id: String::new(),
                 workspace_repo_id: String::new(),
             })
@@ -9662,10 +7008,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     assert!(matches!(
         harness
             .workspaces
-            .get_task_diff(&GetTaskDiffRequest {
+            .get_session_diff(&GetSessionDiffRequest {
                 workspace_id: ws_id.clone(),
-                task_id: task_id.clone(),
-                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                session_id: session_id.clone(),
+                mode: SessionDiffMode::AttemptCheckpoint as i32,
                 attempt_id: "att-nonexistent".to_owned(),
                 workspace_repo_id: String::new(),
             })
@@ -9675,10 +7021,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     assert!(matches!(
         harness
             .workspaces
-            .get_task_diff(&GetTaskDiffRequest {
+            .get_session_diff(&GetSessionDiffRequest {
                 workspace_id: ws_id.clone(),
-                task_id: task2_id,
-                mode: TaskDiffMode::AttemptCheckpoint as i32,
+                session_id: task2_id,
+                mode: SessionDiffMode::AttemptCheckpoint as i32,
                 attempt_id: att_id,
                 workspace_repo_id: String::new(),
             })
@@ -9689,20 +7035,20 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // Archiving removes checkouts -> GetTaskDiff rejects with FailedPrecondition.
     harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m26-diff-arch-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
         .unwrap();
     harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m26-diff-arch-2".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: true,
             delete_artifacts: false,
         })
@@ -9710,10 +7056,10 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     assert!(matches!(
         harness
             .workspaces
-            .get_task_diff(&GetTaskDiffRequest {
+            .get_session_diff(&GetSessionDiffRequest {
                 workspace_id: ws_id,
-                task_id,
-                mode: TaskDiffMode::AgainstBase as i32,
+                session_id,
+                mode: SessionDiffMode::AgainstBase as i32,
                 attempt_id: String::new(),
                 workspace_repo_id: String::new(),
             })
@@ -9753,25 +7099,17 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         .workspace_repo_id
         .clone();
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m26-rev-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Review Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m26-rev-task".to_owned(),
+        "Review Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
 
     // 1. [P0] Case-insensitive bypasses on macOS APFS MUST be rejected.
     for bad_ws_rel in [
-        format!("TASKS/{task_id}/repos/api/README.md"),
+        format!("SESSIONS/{session_id}/repos/api/README.md"),
         "WORKSPACE.DB".to_owned(),
         "Workspace.db-wal".to_owned(),
         "REPOS/api/README.md".to_owned(),
@@ -9785,7 +7123,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
                 file_ref: Some(WorkspaceFileRef {
                     workspace_id: ws_id.clone(),
                     scope: FileScope::WorkspaceRoot as i32,
-                    task_id: String::new(),
+                    session_id: String::new(),
                     workspace_repo_id: String::new(),
                     rel_path: bad_ws_rel.clone(),
                 }),
@@ -9801,8 +7139,8 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         .read_file(&ReadFileRequest {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: api_id.clone(),
                 rel_path: ".GIT/config".to_owned(),
             }),
@@ -9816,15 +7154,15 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     fs::write(outside_dir.join("secret.txt"), b"SECRET").unwrap();
     let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
     let task_api_dir = ws_dir
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
     std::os::unix::fs::symlink(&outside_dir, task_api_dir.join("linked_dir")).unwrap();
     let linked_dir_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: "linked_dir/secret.txt".to_owned(),
     };
@@ -9856,7 +7194,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     let agents_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "AGENTS.md".to_owned(),
     };
@@ -9914,7 +7252,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     let ws_client_file = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "repos/client/note.txt".to_owned(),
     };
@@ -9975,7 +7313,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             .open(&OpenTerminalRequest {
                 scope: TerminalScope::WorkspaceRoot as i32,
                 workspace_id: ws_id.clone(),
-                task_id: String::new(),
+                session_id: String::new(),
                 repo_name: "symrepo".to_owned(),
                 cwd: String::new(),
                 cols: 80,
@@ -9989,8 +7327,8 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     std::os::unix::fs::symlink(
         &outside_dir,
         ws_dir
-            .join("tasks")
-            .join(&task_id)
+            .join("sessions")
+            .join(&session_id)
             .join("repos")
             .join("symtask"),
     )
@@ -9999,9 +7337,9 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         harness
             .terminals
             .open(&OpenTerminalRequest {
-                scope: TerminalScope::TaskScoped as i32,
+                scope: TerminalScope::SessionScoped as i32,
                 workspace_id: ws_id.clone(),
-                task_id: task_id.clone(),
+                session_id: session_id.clone(),
                 repo_name: "symtask".to_owned(),
                 cwd: String::new(),
                 cols: 80,
@@ -10015,8 +7353,8 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     fs::remove_file(ws_dir.join("repos").join("symrepo")).unwrap();
     fs::remove_file(
         ws_dir
-            .join("tasks")
-            .join(&task_id)
+            .join("sessions")
+            .join(&session_id)
             .join("repos")
             .join("symtask"),
     )
@@ -10029,7 +7367,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             .open(&OpenTerminalRequest {
                 scope: TerminalScope::WorkspaceRoot as i32,
                 workspace_id: ws_id.clone(),
-                task_id: String::new(),
+                session_id: String::new(),
                 repo_name: "shared".to_owned(),
                 cwd: ws_dir
                     .join("repos")
@@ -10044,7 +7382,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             .unwrap_err(),
         HostError::InvalidArgument(_)
     ));
-    // WorkspaceRoot targeting `tasks/<task_id>/repos/api` or `<ws>` root:
+    // WorkspaceRoot targeting `tasks/<session_id>/repos/api` or `<ws>` root:
     for bad_ws_cwd in [task_api_dir.clone(), ws_dir.clone()] {
         assert!(matches!(
             harness
@@ -10052,7 +7390,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
                 .open(&OpenTerminalRequest {
                     scope: TerminalScope::WorkspaceRoot as i32,
                     workspace_id: ws_id.clone(),
-                    task_id: String::new(),
+                    session_id: String::new(),
                     repo_name: String::new(),
                     cwd: bad_ws_cwd.to_string_lossy().into_owned(),
                     cols: 80,
@@ -10076,10 +7414,10 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     // Against-base and uncommitted both succeed even with a root file named `HEAD`!
     let edge_diff = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: api_id.clone(),
         })
@@ -10158,10 +7496,10 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
 
     let unfinalized_untouched = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
             attempt_id: att_id.clone(),
             workspace_repo_id: String::new(),
         })
@@ -10213,20 +7551,20 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     // 7. [P2 #12] ReadFile on archived task returns FailedPrecondition (not NotFound with host path).
     harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m26-rev-arch-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: false,
             delete_artifacts: false,
         })
         .unwrap();
     harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m26-rev-arch-2".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             confirm: true,
             delete_artifacts: false,
         })
@@ -10236,8 +7574,8 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         .read_file(&ReadFileRequest {
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id,
-                scope: FileScope::TaskRepo as i32,
-                task_id,
+                scope: FileScope::SessionRepo as i32,
+                session_id,
                 workspace_repo_id: api_id,
                 rel_path: "agent_change.txt".to_owned(),
             }),
@@ -10273,7 +7611,7 @@ fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
         .open(&OpenTerminalRequest {
             scope: TerminalScope::WorkspaceRoot as i32,
             workspace_id: ws_id,
-            task_id: String::new(),
+            session_id: String::new(),
             repo_name: "api".to_owned(),
             cwd: String::new(),
             cols: 80,
@@ -10322,25 +7660,17 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
         .unwrap()
         .workspace_repo_id
         .clone();
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-ynj-save-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Save Recovery Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-ynj-save-task".to_owned(),
+        "Save Recovery Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
 
     let agents_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "AGENTS.md".to_owned(),
     };
@@ -10349,18 +7679,18 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
     // `UpdateTaskState` with the same `command_id` MUST fail with `CommandConflict` while `SaveFile` succeeds.
     let ws_mgr = Arc::clone(&harness.workspaces);
     let ws_id_hook = ws_id.clone();
-    let task_id_hook = task_id.clone();
+    let task_id_hook = session_id.clone();
     let competing_result = Arc::new(std::sync::Mutex::new(None));
     let competing_result_hook = Arc::clone(&competing_result);
     harness
         .content
         .set_test_hooks(Some(Arc::new(ContentTestHooks {
             before_save_write: Some(Arc::new(move |_t, _r, _p| {
-                let res = ws_mgr.update_task_state(UpdateTaskStateRequest {
+                let res = ws_mgr.rename_session(RenameSessionRequest {
                     command_id: "cmd-ynj-collision-a".to_owned(),
                     workspace_id: ws_id_hook.clone(),
-                    task_id: task_id_hook.clone(),
-                    user_state: "in_progress".to_owned(),
+                    session_id: task_id_hook.clone(),
+                    title: "in_progress".to_owned(),
                 });
                 *competing_result_hook.lock().unwrap() = Some(res);
             })),
@@ -10392,11 +7722,11 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
     // then `SaveFile` with `cmd-ynj-collision-b` MUST fail with `CommandConflict` WITHOUT mutating disk!
     harness
         .workspaces
-        .update_task_state(UpdateTaskStateRequest {
+        .rename_session(RenameSessionRequest {
             command_id: "cmd-ynj-collision-b".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            user_state: "in_progress".to_owned(),
+            session_id: session_id.clone(),
+            title: "in_progress".to_owned(),
         })
         .unwrap();
     let save_b_err = harness
@@ -10421,8 +7751,8 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
     // Retry with the same `command_id` and ORIGINAL `expected_content_sha256` MUST recover cleanly!
     let readme_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id,
+        scope: FileScope::SessionRepo as i32,
+        session_id,
         workspace_repo_id: api_id,
         rel_path: "README.md".to_owned(),
     };
@@ -10523,26 +7853,18 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
         .unwrap()
         .workspace_repo_id
         .clone();
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-ynj-ws-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Whitespace Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-ynj-ws-task".to_owned(),
+        "Whitespace Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let task_api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
 
@@ -10552,8 +7874,8 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
 
     let leading_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
-        scope: FileScope::TaskRepo as i32,
-        task_id: task_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: session_id.clone(),
         workspace_repo_id: api_id.clone(),
         rel_path: " notes.txt".to_owned(),
     };
@@ -10587,8 +7909,8 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
 
     let trailing_ref = WorkspaceFileRef {
         workspace_id: ws_id,
-        scope: FileScope::TaskRepo as i32,
-        task_id,
+        scope: FileScope::SessionRepo as i32,
+        session_id,
         workspace_repo_id: api_id,
         rel_path: "notes.txt ".to_owned(),
     };
@@ -10618,26 +7940,18 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-ynj-staged-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Opposing Staged Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-ynj-staged-task".to_owned(),
+        "Opposing Staged Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let task_api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
 
@@ -10649,10 +7963,10 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
 
     let uncommitted = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -10670,10 +7984,10 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
 
     let against_base = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AgainstBase as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -10686,9 +8000,9 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
 
     let refreshed = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id,
-            task_id,
+            session_id,
         })
         .unwrap();
     let api_tr = refreshed
@@ -10731,32 +8045,24 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
         .unwrap()
         .workspace_repo_id
         .clone();
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-ynj-cp-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Checkpoint Race Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-ynj-cp-task".to_owned(),
+        "Checkpoint Race Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
 
     let ws_db = harness.registry.open(&ws_id).unwrap();
     let task_repos_dir = ws_db
         .workspace_dir()
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos");
     let api_dir = task_repos_dir.join("api");
     let client_dir = task_repos_dir.join("client");
-    let api_rel = format!("tasks/{task_id}/repos/api");
-    let client_rel = format!("tasks/{task_id}/repos/client");
+    let api_rel = format!("sessions/{session_id}/repos/api");
+    let client_rel = format!("sessions/{session_id}/repos/client");
 
     // Seed an active work_request + attempt with unfinalized checkpoints (`after_oid = NULL`)
     // on both `api` (will be finalized) and `client` (will be pruned as no-op).
@@ -10811,25 +8117,25 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
     // completes its outer query (seeing both rows with `after_oid = NULL`), and blocks on the lock!
     let mutexes = harness.checkout_io_locks.repo_io_mutexes(
         &ws_id,
-        &task_id,
+        &session_id,
         &[api_id.clone(), client_id.clone()],
     );
     let guards: Vec<_> = mutexes.iter().map(|m| m.lock().unwrap()).collect();
 
     let ws_mgr = Arc::clone(&harness.workspaces);
     let ws_id_bg = ws_id.clone();
-    let task_id_bg = task_id.clone();
+    let task_id_bg = session_id.clone();
     let diff_handle = thread::spawn(move || {
-        ws_mgr.get_task_diff(&GetTaskDiffRequest {
+        ws_mgr.get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id_bg,
-            task_id: task_id_bg,
-            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            session_id: task_id_bg,
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
             attempt_id: att_id.to_owned(),
             workspace_repo_id: String::new(),
         })
     });
 
-    // Wait until `get_task_diff` has executed its outer query and is waiting on `checkout_io_lock`.
+    // Wait until `get_session_diff` has executed its outer query and is waiting on `checkout_io_lock`.
     thread::sleep(Duration::from_millis(100));
 
     // Simulate settlement finalizing `api`'s checkpoint and pruning `client`'s no-op row,
@@ -10864,7 +8170,7 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
     fs::write(api_dir.join("post_settlement.txt"), b"must not leak\n").unwrap();
     fs::write(client_dir.join("post_prune.txt"), b"must not leak\n").unwrap();
 
-    // Release locks -> waiting `get_task_diff` MUST reload fresh checkpoint state inside the lock!
+    // Release locks -> waiting `get_session_diff` MUST reload fresh checkpoint state inside the lock!
     drop(guards);
 
     let resp = diff_handle.join().unwrap().unwrap();
@@ -10911,7 +8217,7 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
     let client_notes_ref = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "repos/client/notes.txt".to_owned(),
     };
@@ -11016,7 +8322,7 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
     let api_notes_ref = WorkspaceFileRef {
         workspace_id: ws_id,
         scope: FileScope::WorkspaceRoot as i32,
-        task_id: String::new(),
+        session_id: String::new(),
         workspace_repo_id: String::new(),
         rel_path: "repos/api/notes.txt".to_owned(),
     };
@@ -11071,26 +8377,18 @@ fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-89z-glob-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Literal Pathspecs Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-89z-glob-task".to_owned(),
+        "Literal Pathspecs Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
 
@@ -11121,10 +8419,10 @@ fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
 
     let uncommitted = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id,
-            task_id,
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id,
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -11170,26 +8468,18 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-89z-ren-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Staged Rename Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-89z-ren-task".to_owned(),
+        "Staged Rename Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let api_dir = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos")
         .join("api");
 
@@ -11215,10 +8505,10 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
     // First check normal staged rename (no opposing worktree restore): no duplication!
     let normal_ren = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -11240,10 +8530,10 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
 
     let restored_ren = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id,
-            task_id,
-            mode: TaskDiffMode::Uncommitted as i32,
+            session_id,
+            mode: SessionDiffMode::Uncommitted as i32,
             attempt_id: String::new(),
             workspace_repo_id: String::new(),
         })
@@ -11286,23 +8576,15 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-task-1".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Parallel child work".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-task-1".to_owned(),
+        "Parallel child work".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id.clone();
 
-    // Start `task_main` Turn 1 paused on a permission request so it holds all 3 repo locks while
+    // Start `session_main` Turn 1 paused on a permission request so it holds all 3 repo locks while
     // calling `delegate_child` via live HTTP MCP. Also attach `next_wake_options` so the automatic
     // `child_completion_wake` turn completes cleanly without blocking on a default script request.
     let main_options = json!({
@@ -11368,9 +8650,9 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     let (_url, main_token) = harness
         .mcp
         .active_endpoint_for_attempt(&main_att_id)
-        .expect("task_main MCP token");
+        .expect("session_main MCP token");
 
-    // Verify tool scoping: `task_main` cannot call child-only `report_progress` or `report_blocker`.
+    // Verify tool scoping: `session_main` cannot call child-only `report_progress` or `report_blocker`.
     let (_, denied_prog) = mcp_post_json(
         mcp_addr,
         &main_token,
@@ -11592,19 +8874,19 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         .unwrap()
         .to_owned();
 
-    // Verify NO mid-turn lock handoff: while `task_main` is still running, all 3 children remain
-    // queued with 0 attempts, and `task_main` still owns all 3 repo locks!
+    // Verify NO mid-turn lock handoff: while `session_main` is still running, all 3 children remain
+    // queued with 0 attempts, and `session_main` still owns all 3 repo locks!
     let task_mid = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     for repo in &task_mid.repos {
         assert_eq!(
             repo.write_lock_attempt_id, main_att_id,
-            "task_main must retain lock on {} mid-turn",
+            "session_main must retain lock on {} mid-turn",
             repo.repo_name
         );
     }
@@ -11651,7 +8933,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         3
     );
 
-    // Finish `task_main` Turn 1 -> locks release and `schedule_task` admits Child A (`api`) and
+    // Finish `session_main` Turn 1 -> locks release and `schedule_task` admits Child A (`api`) and
     // Child B (`web`) IN PARALLEL while Child C (`api`) stays queued!
     harness
         .threads
@@ -11717,9 +8999,9 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     // Confirm disjoint parallel repo locks AND same-repo serialization of Child C.
     let task_parallel = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     let api_lock = &task_parallel
@@ -11760,7 +9042,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         "Child C must stay queued while Child A holds api lock"
     );
 
-    // Confirm pending child approvals surfaced inline in `task_main` + Inbox without waking `task_main`.
+    // Confirm pending child approvals surfaced inline in `session_main` + Inbox without waking `session_main`.
     let main_during = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -11784,7 +9066,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
             >= 2
     );
 
-    // Confirm `task_child` tool scoping denies `delegate_child` and `list_child_threads`,
+    // Confirm `session_child` tool scoping denies `delegate_child` and `list_child_threads`,
     // and record a delegated progress update on Child A so we can verify `read_child_result`
     // scopes progress/messages/blockers strictly to the selected delegated request.
     let (_, child_a_token) = harness
@@ -11839,7 +9121,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     wait_child_state(child_a_conv.clone(), AttemptStatus::Completed).await;
     wait_child_state(child_c_conv.clone(), AttemptStatus::Completed).await;
 
-    // Still NO wake on `task_main` because Child B is still waiting for approval!
+    // Still NO wake on `session_main` because Child B is still waiting for approval!
     let main_before_b = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -11853,7 +9135,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     assert_eq!(
         main_before_b.work_requests.len(),
         1,
-        "task_main must not wake while Child B is still pending approval"
+        "session_main must not wake while Child B is still pending approval"
     );
     assert_eq!(
         main_before_b.pending_child_request_ids,
@@ -11861,7 +9143,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     );
 
     // Approve Child B -> Child B completes -> all 3 delegations in `b-par` succeeded ->
-    // `task_main` wakes automatically at `wake_depth = 1` and finishes!
+    // `session_main` wakes automatically at `wake_depth = 1` and finishes!
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -11895,7 +9177,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for task_main wake_depth=1 completion, got {:?}",
+            "timed out waiting for session_main wake_depth=1 completion, got {:?}",
             snap.work_requests
         );
         tokio::time::sleep(Duration::from_millis(15)).await;
@@ -11923,7 +9205,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     assert!(del_a_record.settled_at_ms > 0);
 
     // Direct user follow-up inside Child A (`source_kind = 'user'`) must run and complete
-    // WITHOUT re-settling Child A's delegation, waking `task_main`, or polluting
+    // WITHOUT re-settling Child A's delegation, waking `session_main`, or polluting
     // `read_child_result` for the original `del_a_id` with follow-up messages/blockers/progress!
     let followup_opts = serde_json::to_string(&ScriptSpec {
         ack_delay_ms: 5,
@@ -12024,8 +9306,8 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 profile_id: None,
                 pull_request_id: None,
                 conversation_id: main_conv_id.clone(),
-                conversation_kind: "task_main".to_owned(),
-                task_id: Some(task_id.clone()),
+                conversation_kind: "session_main".to_owned(),
+                session_id: Some(session_id.clone()),
                 attempt_id: main_att_id.clone(),
             },
             None,
@@ -12062,7 +9344,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     )
     .await;
 
-    // Verify Child A's delegation record & `task_main` were completely untouched by the user follow-up.
+    // Verify Child A's delegation record & `session_main` were completely untouched by the user follow-up.
     let main_after_followup = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -12076,7 +9358,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     assert_eq!(
         main_after_followup.work_requests.len(),
         2,
-        "direct user follow-up in child must NEVER wake task_main"
+        "direct user follow-up in child must NEVER wake session_main"
     );
     assert_eq!(
         main_after_followup
@@ -12107,8 +9389,8 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 profile_id: None,
                 pull_request_id: None,
                 conversation_id: main_conv_id.clone(),
-                conversation_kind: "task_main".to_owned(),
-                task_id: Some(task_id.clone()),
+                conversation_kind: "session_main".to_owned(),
+                session_id: Some(session_id.clone()),
                 attempt_id: main_att_id,
             },
             None,
@@ -12161,20 +9443,12 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-task-2".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Blockers and dynamic locks".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-task-2".to_owned(),
+        "Blockers and dynamic locks".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id.clone();
 
     let hold_opts = |req_id: &str, text: &str| {
@@ -12198,7 +9472,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .unwrap()
     };
 
-    // Start `task_main` and delegate two read-only children in batch `b-blk` (so both can run in
+    // Start `session_main` and delegate two read-only children in batch `b-blk` (so both can run in
     // parallel and exercise `report_progress`, `report_blocker`, and dynamic `acquire_repo_write_lock`).
     let enq_main = harness
         .threads
@@ -12292,7 +9566,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .unwrap()
         .to_owned();
 
-    // Release `task_main` so both children admit in parallel.
+    // Release `session_main` so both children admit in parallel.
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -12525,8 +9799,8 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             command_id: "cmd-m28-save-blocked".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
-                scope: FileScope::TaskRepo as i32,
-                task_id: task_id.clone(),
+                scope: FileScope::SessionRepo as i32,
+                session_id: session_id.clone(),
                 workspace_repo_id: shared_repo.workspace_repo_id.clone(),
                 rel_path: "README.md".to_owned(),
             }),
@@ -12548,7 +9822,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     )
     .unwrap();
 
-    // 3. Child 1 reports a blocker -> marks delegation `blocked`, posts card to `task_main`,
+    // 3. Child 1 reports a blocker -> marks delegation `blocked`, posts card to `session_main`,
     //    and upserts `delegation_blocker` into Inbox.
     let (_, blk) = mcp_post_json(
         mcp_addr,
@@ -12575,7 +9849,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     // Finish BOTH Child 1 and Child 2 cleanly:
     // - Child 1's dynamically acquired lock on `shared` MUST be released and checkpoint finalized.
     // - Child 1's delegation MUST STAY `blocked` (never overwritten by `completed`)!
-    // - `task_main` MUST NOT auto-wake because batch `b-blk` contains a blocked child!
+    // - `session_main` MUST NOT auto-wake because batch `b-blk` contains a blocked child!
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -12605,9 +9879,9 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
 
     let task_after = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert!(
@@ -12619,10 +9893,10 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     );
     let diff_cp = harness
         .workspaces
-        .get_task_diff(&GetTaskDiffRequest {
+        .get_session_diff(&GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            mode: TaskDiffMode::AttemptCheckpoint as i32,
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
             attempt_id: c1_att.clone(),
             workspace_repo_id: shared_repo.workspace_repo_id.clone(),
         })
@@ -12643,7 +9917,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     assert_eq!(
         main_after.work_requests.len(),
         1,
-        "blocked batch must NOT auto-wake task_main"
+        "blocked batch must NOT auto-wake session_main"
     );
     assert!(main_after.items.iter().any(|i| i.kind == "child_blocker"));
     let del1 = main_after
@@ -12672,7 +9946,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         "expected delegation_blocker in Inbox, got {inbox_items:?}"
     );
 
-    // 4. Test failure + RetryAttempt on a delegated child: failure must surface in `task_main` +
+    // 4. Test failure + RetryAttempt on a delegated child: failure must surface in `session_main` +
     //    Inbox without waking, and `RetryAttempt` must resolve the failure Inbox notice and
     //    complete cleanly without firing a stale batch auto-wake!
     let enq_main2 = harness
@@ -12780,7 +10054,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     .await;
 
     // Deny attempt 1 -> child fails -> `delegations.status = 'failed'`, Inbox has `delegation_failed`,
-    // no wake on `task_main`.
+    // no wake on `session_main`.
     let r_snap1 = wait_child(retry_conv.clone(), AttemptStatus::WaitingForInput).await;
     let r_rr1 = r_snap1.pending_requests[0].runtime_request_id.clone();
     harness
@@ -13068,20 +10342,12 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-task-3".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Wake depth boundary".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let _task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-task-3".to_owned(),
+        "Wake depth boundary".to_owned(),
+    );
+    let _task_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id.clone();
 
     let hold_main_spec = |step: usize| {
@@ -13145,7 +10411,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
 
     let mut last_child_conv = String::new();
     for depth in 0..=3 {
-        // Wait for `task_main` work_request at `depth` to reach `WaitingForInput`.
+        // Wait for `session_main` work_request at `depth` to reach `WaitingForInput`.
         let deadline = Instant::now() + Duration::from_secs(5);
         let snap = loop {
             let s = harness
@@ -13294,7 +10560,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
             .iter()
             .any(|i| i.kind == "wake_limit_reached"
                 && i.content == "Children finished — automatic wake limit reached; review in Main"),
-        "expected wake_limit_reached card in task_main, got {:?}",
+        "expected wake_limit_reached card in session_main, got {:?}",
         main_final.items
     );
 
@@ -13320,20 +10586,12 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
 
     // Cleanup-phase pause: verify a `wake_parent = 1` child settling while `tasks.cleanup_phase != 'active'`
     // NEVER enqueues a parent wake inside the settlement transaction!
-    let task2 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-task-cleanup-wake".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Cleanup pause wake".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let t2_id = task2.summary.unwrap().task_id;
+    let task2 = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-task-cleanup-wake".to_owned(),
+        "Cleanup pause wake".to_owned(),
+    );
+    let t2_id = task2.summary.unwrap().session_id;
     let t2_main = task2.main_conversation_id;
     let t2_enq = harness
         .threads
@@ -13459,7 +10717,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE tasks SET cleanup_op = 'archive', cleanup_phase = 'confirming' WHERE task_id = ?1",
+                "UPDATE sessions SET cleanup_op = 'archive', cleanup_phase = 'confirming' WHERE session_id = ?1",
                 rusqlite::params![t2_id],
             )?;
             Ok(())
@@ -13525,20 +10783,12 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-nb-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Nonblocking checkout_io_lock".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-nb-task".to_owned(),
+        "Nonblocking checkout_io_lock".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let shared_repo_id = task
         .repos
         .iter()
@@ -13564,17 +10814,17 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
         .unwrap()
     };
 
-    // Spawn two direct `task_child` threads: Child 1 holds `shared`; Child 2 starts read-only.
+    // Spawn two direct `session_child` threads: Child 1 holds `shared`; Child 2 starts read-only.
     let c1_conv = harness
         .threads
         .create_conversation(CreateConversationRequest {
             command_id: "cmd-m28-nb-c1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             parent_conversation_id: task.main_conversation_id.clone(),
             pull_request_id: String::new(),
-            kind: ConversationKind::TaskChild as i32,
+            kind: ConversationKind::SessionChild as i32,
             title: "Writer on shared".to_owned(),
             provider_instance_id: scripted_pi.clone(),
         })
@@ -13588,10 +10838,10 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
             command_id: "cmd-m28-nb-c2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             parent_conversation_id: task.main_conversation_id.clone(),
             pull_request_id: String::new(),
-            kind: ConversationKind::TaskChild as i32,
+            kind: ConversationKind::SessionChild as i32,
             title: "Challenger".to_owned(),
             provider_instance_id: scripted_pi.clone(),
         })
@@ -13665,7 +10915,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     //    mutex is released with `status = "locked_by"` naming Child 1!
     let repo_mutex = harness
         .checkout_io_locks
-        .repo_io_mutexes(&ws_id, &task_id, std::slice::from_ref(&shared_repo_id))
+        .repo_io_mutexes(&ws_id, &session_id, std::slice::from_ref(&shared_repo_id))
         .into_iter()
         .next()
         .unwrap();
@@ -13813,20 +11063,12 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m28-rec-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Crash reconciliation for failure and wake limit".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m28-rec-task".to_owned(),
+        "Crash reconciliation for failure and wake limit".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id.clone();
 
     let hold_main = serde_json::to_string(&ScriptSpec {
@@ -13915,7 +11157,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         .unwrap()
         .to_owned();
 
-    // Release `task_main` and wait for the delegated child to settle as Failed.
+    // Release `session_main` and wait for the delegated child to settle as Failed.
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -13959,7 +11201,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
 
-    // Also persist a durable `wake_limit_reached` timeline item in `task_main` (as written by
+    // Also persist a durable `wake_limit_reached` timeline item in `session_main` (as written by
     // depth-4 suppression inside the workspace settlement transaction) WITHOUT projecting it to
     // `host.db.inbox_items`, and DELETE `delegation_failed` from `host.db.inbox_items` —
     // simulating a crash right between the `workspace.db` commit and the `host.db` Inbox upsert!
@@ -14025,7 +11267,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
             .any(|i| i.source_kind == "delegation_failed" && i.source_id == fail_del_id),
         "reconcile_on_startup must recreate missing delegation_failed notice, got {inbox1:?}"
     );
-    let expected_wake_source_id = format!("{task_id}:b-wake-4");
+    let expected_wake_source_id = format!("{session_id}:b-wake-4");
     assert!(
         inbox1.iter().any(|i| {
             i.source_kind == "wake_limit_reached"
@@ -14069,15 +11311,20 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         })
         .await
         .unwrap();
-    let att2_id = retried.attempt.unwrap().attempt_id;
-    wait_for_attempt_status_in_harness(
+    let retry_request = retried.work_request.unwrap();
+    let retried_snapshot = wait_for_request_status_in_harness(
         &restarted1,
         &ws_id,
         &fail_child_conv,
-        &att2_id,
-        &[AttemptStatus::Completed],
+        &retry_request.request_id,
+        &[WorkRequestStatus::Completed],
     )
     .await;
+    assert!(retried_snapshot.attempts.iter().any(|attempt| {
+        attempt.request_id == retry_request.request_id
+            && attempt.attempt_no == 2
+            && attempt.status == AttemptStatus::Completed as i32
+    }));
 
     // Simulate crash that left the obsolete `delegation_failed` row unresolved in `host.db`.
     restarted1
@@ -14092,7 +11339,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         })
         .unwrap();
 
-    // Also send a new user prompt in `task_main`, then simulate crash leaving `wake_limit_reached`
+    // Also send a new user prompt in `session_main`, then simulate crash leaving `wake_limit_reached`
     // unresolved in `host.db` so reconciliation proves it resolves obsolete wake-limit notices too!
     let next_user = restarted1
         .threads
@@ -14120,13 +11367,12 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         })
         .await
         .unwrap();
-    let next_att = next_user.attempt.unwrap().attempt_id;
-    wait_for_attempt_status_in_harness(
+    wait_for_request_status_in_harness(
         &restarted1,
         &ws_id,
         &main_conv_id,
-        &next_att,
-        &[AttemptStatus::Completed],
+        &next_user.work_request.unwrap().request_id,
+        &[WorkRequestStatus::Completed],
     )
     .await;
 
@@ -14190,20 +11436,12 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-pin-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "M2.9 Pinning Matrix Task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-pin-task".to_owned(),
+        "M2.9 Pinning Matrix Session".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
     let api_id = task
         .repos
@@ -14231,13 +11469,13 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id);
+        .join("sessions")
+        .join(&session_id);
     let api_dir = task_root.join("repos/api");
     let web_dir = task_root.join("repos/web");
     let shared_dir = task_root.join("repos/shared");
 
-    // 1. Complete a canonical checkpoint in `api` via `task_main`.
+    // 1. Complete a canonical checkpoint in `api` via `session_main`.
     let cp1_enq = harness
         .threads
         .enqueue_work(EnqueueWorkRequest {
@@ -14279,9 +11517,9 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     .await;
     let task_after_cp1 = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     let api_cp1_oid = task_after_cp1
@@ -14301,10 +11539,10 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             command_id: "cmd-m29-pin-child".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             parent_conversation_id: main_conv_id.clone(),
             pull_request_id: String::new(),
-            kind: ConversationKind::TaskChild as i32,
+            kind: ConversationKind::SessionChild as i32,
             title: "Hold api lock".to_owned(),
             provider_instance_id: scripted_pi.clone(),
         })
@@ -14379,7 +11617,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-start-review-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Verify pinned matrix".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -14392,7 +11630,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     let rev_snap = started.conversation.expect("review snapshot");
     let rev_summary = rev_snap.summary.expect("review summary");
     let rev_conv_id = rev_summary.conversation_id.clone();
-    assert_eq!(rev_summary.kind, ConversationKind::TaskReview as i32);
+    assert_eq!(rev_summary.kind, ConversationKind::SessionReview as i32);
 
     // Idempotent replay with same command_id returns deduplicated = true.
     let replayed = harness
@@ -14400,7 +11638,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-start-review-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Verify pinned matrix".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -14426,7 +11664,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-start-review-1".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Different prompt".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -14485,7 +11723,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     );
 
     // Review runs immediately with ScriptedProvider's default WorkspaceWrite approval pause —
-    // inspect the live disposable snapshot AND exercise MCP `tools/list` + `read_task_diff`!
+    // inspect the live disposable snapshot AND exercise MCP `tools/list` + `read_session_diff`!
     let rev_att = rev_snap.attempts[0].attempt_id.clone();
     let rev_paused = wait_for_attempt_status_in_harness(
         &harness,
@@ -14520,12 +11758,12 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         "untracked-manual-file\n"
     );
 
-    // Verify `task_review` holds NO canonical repo write locks and wrote NO attempt_checkpoints.
+    // Verify `session_review` holds NO canonical repo write locks and wrote NO attempt_checkpoints.
     let task_during_rev = harness
         .workspaces
-        .get_task(&GetTaskRequest {
+        .get_session(&GetSessionRequest {
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
         })
         .unwrap();
     assert_eq!(
@@ -14549,7 +11787,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     let ws_db = harness.registry.open(&ws_id).unwrap();
     assert!(ws_db.list_attempt_checkpoints(&rev_att).unwrap().is_empty());
 
-    // Exercise MCP `tools/list` and `read_task_diff` on the live `task_review` attempt!
+    // Exercise MCP `tools/list` and `read_session_diff` on the live `session_review` attempt!
     let (_, rev_tok) = harness.mcp.active_endpoint_for_attempt(&rev_att).unwrap();
     let (_, rev_tools_body) = mcp_post_json(
         mcp_addr,
@@ -14570,7 +11808,10 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             "read_wiki_entry",
             "upsert_wiki_entry",
             "delete_wiki_entry",
-            "read_task_diff",
+            "list_tasks",
+            "get_task",
+            "add_task_comment",
+            "read_session_diff",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset"
@@ -14584,7 +11825,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": { "name": "read_task_diff", "arguments": {} }
+            "params": { "name": "read_session_diff", "arguments": {} }
         }),
     )
     .await;
@@ -14625,7 +11866,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     );
 
     // Approve & finish the review turn -> snapshot working dir MUST be deleted while review refs
-    // remain intact and `task_main` receives `review_started` + `review_completed` cards!
+    // remain intact and `session_main` receives `review_started` + `review_completed` cards!
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -14699,20 +11940,12 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     .await;
 
     // Subcheck: locked repo with NO prior completed checkpoint pins strictly to `base_oid`!
-    let task2 = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-pin-task2".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Locked without checkpoint".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task2_id = task2.summary.unwrap().task_id;
+    let task2 = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-pin-task2".to_owned(),
+        "Locked without checkpoint".to_owned(),
+    );
+    let task2_id = task2.summary.unwrap().session_id;
     let task2_main = task2.main_conversation_id;
     let task2_api = task2
         .repos
@@ -14767,7 +12000,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-rev2".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task2_id.clone(),
+            session_id: task2_id.clone(),
             prompt: "Review locked without checkpoint".to_owned(),
             provider_instance_id: scripted_pi,
             model: "scripted".to_owned(),
@@ -14847,10 +12080,10 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     // local-commit warnings when archiving task2!
     let warn_check = harness
         .workspaces
-        .archive_task(CleanupTaskRequest {
+        .archive_session(CleanupSessionRequest {
             command_id: "cmd-m29-t2-arch-1".to_owned(),
             workspace_id: ws_id,
-            task_id: task2_id,
+            session_id: task2_id,
             confirm: false,
             delete_artifacts: false,
         })
@@ -14882,26 +12115,18 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-fup-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Follow-up rematerialization".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-fup-task".to_owned(),
+        "Follow-up rematerialization".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let task_root = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id);
+        .join("sessions")
+        .join(&session_id);
     let api_dir = task_root.join("repos/api");
     let web_dir = task_root.join("repos/web");
     let web_base_oid = task
@@ -14924,7 +12149,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-fup-start".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Initial review pass".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -14980,7 +12205,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     fs::write(api_dir.join("different.txt"), "post-review-api-change\n").unwrap();
     git_in(&api_dir, &["gc", "--prune=now"]);
 
-    // EnqueueWork with non-empty `target_repos` on `task_review` must be rejected.
+    // EnqueueWork with non-empty `target_repos` on `session_review` must be rejected.
     let bad_target = harness
         .threads
         .enqueue_work(EnqueueWorkRequest {
@@ -15001,7 +12226,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
         .unwrap_err();
     assert!(matches!(bad_target, HostError::InvalidArgument(_)));
 
-    // Turn 2: follow-up prompt on `task_review` MUST cleanly re-materialize the EXACT original
+    // Turn 2: follow-up prompt on `session_review` MUST cleanly re-materialize the EXACT original
     // pinned manifest (including `web` v1, `api` dirty v1, and sibling `shared`)!
     let fup = harness
         .threads
@@ -15060,7 +12285,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     assert!(!snapshot_dir.join("api/different.txt").exists());
     assert!(snapshot_dir.join("shared/README.md").is_file());
 
-    // `read_task_diff` on Turn 2 still returns the original pinned diff!
+    // `read_session_diff` on Turn 2 still returns the original pinned diff!
     let (_, rev_tok2) = harness.mcp.active_endpoint_for_attempt(&att2_id).unwrap();
     let (_, diff2) = mcp_post_json(
         mcp_addr,
@@ -15069,7 +12294,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
             "jsonrpc": "2.0",
             "id": 9,
             "method": "tools/call",
-            "params": { "name": "read_task_diff", "arguments": { "repo": "web" } }
+            "params": { "name": "read_session_diff", "arguments": { "repo": "web" } }
         }),
     )
     .await;
@@ -15126,26 +12351,18 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-rec-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Orphan & uncertain review recovery".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-rec-task".to_owned(),
+        "Orphan & uncertain review recovery".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let task_root = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id);
+        .join("sessions")
+        .join(&session_id);
     fs::write(task_root.join("repos/api/edit.txt"), "dirty-for-review\n").unwrap();
 
     // Start a review and let it pause, then simulate host crash before PID persistence (forcing
@@ -15155,7 +12372,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-rec-start".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Uncertain review".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -15312,22 +12529,14 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-mcp-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "MCP Start Review".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-mcp-task".to_owned(),
+        "MCP Start Review".to_owned(),
+    );
     let main_conv_id = task.main_conversation_id;
 
-    // Seed `task_main` with a secret implementation message that MUST NEVER leak into `task_review`.
+    // Seed `session_main` with a secret implementation message that MUST NEVER leak into `session_review`.
     let main_enq = harness
         .threads
         .enqueue_work(EnqueueWorkRequest {
@@ -15371,7 +12580,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
     let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
     let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
 
-    // Call `start_review` via MCP while `task_main` is STILL active (holding all locks)!
+    // Call `start_review` via MCP while `session_main` is STILL active (holding all locks)!
     let review_opts = serde_json::to_string(&ScriptSpec {
         ack_delay_ms: 5,
         chunks: vec![ScriptChunk {
@@ -15460,7 +12669,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
         "command_conflict"
     );
 
-    // Review MUST complete IN PARALLEL while `task_main` is STILL paused on approval!
+    // Review MUST complete IN PARALLEL while `session_main` is STILL paused on approval!
     let rev_done = wait_for_attempt_status_in_harness(
         &harness,
         &ws_id,
@@ -15474,7 +12683,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
             .items
             .iter()
             .any(|item| item.content.contains("IMPL_SECRET_HISTORY_DO_NOT_LEAK")),
-        "task_review must start with zero implementation history"
+        "session_review must start with zero implementation history"
     );
     let main_still_waiting = harness
         .threads
@@ -15491,7 +12700,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
         AttemptStatus::WaitingForInput as i32
     );
 
-    // Release `task_main` cleanly.
+    // Release `session_main` cleanly.
     harness
         .threads
         .answer_request(AnswerRequestRequest {
@@ -15535,27 +12744,19 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-rev-p2-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Retry admission task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
+    let task = harness.session_with_checkouts(
+        ws_id.clone(),
+        "cmd-m29-rev-p2-task".to_owned(),
+        "Retry admission task".to_owned(),
+    );
+    let session_id = task.summary.unwrap().session_id;
     let main_conv_id = task.main_conversation_id;
     let task_root = harness
         .data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id);
+        .join("sessions")
+        .join(&session_id);
 
     // Subtest A: Drop the StartReview RPC future while its blocking worker is active ->
     // host-owned execution still finishes persisting AND admitting the review, and retrying with
@@ -15584,7 +12785,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     let drop_req = StartReviewRequest {
         command_id: "cmd-m29-drop-rpc".to_owned(),
         workspace_id: ws_id.clone(),
-        task_id: task_id.clone(),
+        session_id: session_id.clone(),
         prompt: "Drop mid-pinning".to_owned(),
         provider_instance_id: scripted_pi.clone(),
         model: "scripted".to_owned(),
@@ -15611,7 +12812,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-drop-rpc".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Drop mid-pinning".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -15671,7 +12872,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-prep-fail-rpc".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Recoverable prep failure".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -15692,7 +12893,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-prep-fail-rpc".to_owned(),
             workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
+            session_id: session_id.clone(),
             prompt: "Recoverable prep failure".to_owned(),
             provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
@@ -15881,241 +13082,6 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     harness.mcp.shutdown();
 }
 
-#[tokio::test]
-async fn m2_9_review_pending_sibling_from_add_workspace_repo_during_root_writable_turn() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "web", "shared"]);
-    let (profile_id, scripted_pi) = create_scripted_profile(&harness);
-
-    // Create workspace with 2 repos (`api`, `web`) first; `shared` will be added while a
-    // root-writable `task_main` turn is active!
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-m29-pend-ws".to_owned(),
-            profile_id,
-            name: "M2.9 Pending Sibling WS".to_owned(),
-            clone_urls: urls[..2].to_vec(),
-            routing_rules_json: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness
-        .workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-m29-pend-task".to_owned(),
-            workspace_id: ws_id.clone(),
-            title: "Pending sibling task".to_owned(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: Vec::new(),
-            artifact_ids: Vec::new(),
-            description: String::new(),
-        })
-        .unwrap();
-    let task_id = task.summary.unwrap().task_id;
-    let main_conv_id = task.main_conversation_id;
-
-    // Start a live root-writable `task_main` turn (holds locks on all current repos).
-    let main_enq = harness
-        .threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m29-pend-main".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: main_conv_id.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            options_json: serde_json::to_string(&ScriptSpec {
-                ack_delay_ms: 5,
-                requests: vec![ScriptRequest {
-                    native_request_id: "pend-hold".to_owned(),
-                    kind: "permission".to_owned(),
-                    title: "Hold root lease".to_owned(),
-                    detail: "Keep root lease active while AddWorkspaceRepo defers shared"
-                        .to_owned(),
-                    options: vec!["approve".to_owned()],
-                    duplicate_once: false,
-                    delay_ms: 0,
-                }],
-                ..ScriptSpec::default()
-            })
-            .unwrap(),
-            prompt: "Hold root lease".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap();
-    let main_att = main_enq.attempt.unwrap().attempt_id;
-    let main_paused = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &main_conv_id,
-        &main_att,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-
-    // AddWorkspaceRepo(`shared`) while root-writable turn is active -> `shared` stays `pending`!
-    harness
-        .workspaces
-        .add_repo(AddWorkspaceRepoRequest {
-            command_id: "cmd-m29-pend-add-shared".to_owned(),
-            workspace_id: ws_id.clone(),
-            clone_url: urls[2].clone(),
-        })
-        .unwrap();
-    let task_during = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-        })
-        .unwrap();
-    assert_eq!(
-        task_during
-            .repos
-            .iter()
-            .find(|r| r.repo_name == "shared")
-            .unwrap()
-            .checkout_phase,
-        "pending"
-    );
-
-    // Starting a review while sibling `shared` is still `pending` MUST fail cleanly — both with
-    // no explicit targets AND when targeting only `api` — rather than persisting a partial manifest!
-    for (cmd_id, targets) in [
-        ("cmd-m29-pend-rev-all", Vec::new()),
-        ("cmd-m29-pend-rev-api", vec!["api".to_owned()]),
-    ] {
-        let err = harness
-            .threads
-            .start_review(StartReviewRequest {
-                command_id: cmd_id.to_owned(),
-                workspace_id: ws_id.clone(),
-                task_id: task_id.clone(),
-                prompt: "Should reject while sibling pending".to_owned(),
-                provider_instance_id: scripted_pi.clone(),
-                model: "scripted".to_owned(),
-                effort: String::new(),
-                target_repos: targets,
-            })
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, HostError::FailedPrecondition(_)),
-            "StartReview must reject while sibling checkout is pending, got {err:?}"
-        );
-    }
-
-    // Confirm zero partial `task_review` conversations were persisted!
-    let task_no_partial = harness
-        .workspaces
-        .get_task(&GetTaskRequest {
-            workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-        })
-        .unwrap();
-    assert!(task_no_partial.review_conversations.is_empty());
-
-    // Finish the root-writable `task_main` turn -> `shared` auto-materializes to `ready`!
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-pend-main-ans".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: main_paused.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &main_conv_id,
-        &main_att,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-
-    // Now calling `StartReview` (even reusing the same command_id!) succeeds and includes ALL 3
-    // repositories (`api`, `web`, AND `shared`) in `pinned_refs_json` and the snapshot!
-    let started = harness
-        .threads
-        .start_review(StartReviewRequest {
-            command_id: "cmd-m29-pend-rev-api".to_owned(),
-            workspace_id: ws_id.clone(),
-            task_id: task_id.clone(),
-            prompt: "Full layout after pending sibling materialized".to_owned(),
-            provider_instance_id: scripted_pi,
-            model: "scripted".to_owned(),
-            effort: String::new(),
-            target_repos: vec!["api".to_owned()],
-        })
-        .await
-        .unwrap();
-    assert!(!started.deduplicated);
-    let rev_snap = started.conversation.unwrap();
-    let rev_sum = rev_snap.summary.unwrap();
-    let manifest: serde_json::Value = serde_json::from_str(&rev_sum.pinned_refs_json).unwrap();
-    let mut repo_names: Vec<&str> = manifest
-        .as_object()
-        .unwrap()
-        .values()
-        .map(|v| v["repo_name"].as_str().unwrap())
-        .collect();
-    repo_names.sort();
-    assert_eq!(repo_names, vec!["api", "shared", "web"]);
-
-    let rev_att = rev_snap.attempts[0].attempt_id.clone();
-    let rev_paused = wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &rev_sum.conversation_id,
-        &rev_att,
-        &[AttemptStatus::WaitingForInput],
-    )
-    .await;
-    let snapshot_dir = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
-        .join("review-snapshots")
-        .join(&rev_sum.conversation_id);
-    assert!(snapshot_dir.join("api/README.md").is_file());
-    assert!(snapshot_dir.join("web/README.md").is_file());
-    assert!(snapshot_dir.join("shared/README.md").is_file());
-
-    harness
-        .threads
-        .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-pend-rev-ans".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: rev_paused.pending_requests[0].runtime_request_id.clone(),
-            decision: "approve".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_for_attempt_status_in_harness(
-        &harness,
-        &ws_id,
-        &rev_sum.conversation_id,
-        &rev_att,
-        &[AttemptStatus::Completed],
-    )
-    .await;
-    harness.mcp.shutdown();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
     let harness = HostHarness::new();
@@ -16125,9 +13091,9 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
         workspace_id: "ws-wiki".into(),
         profile_id: None,
         pull_request_id: None,
-        task_id: Some("task-wiki".into()),
+        session_id: Some("task-wiki".into()),
         conversation_id: "conv-wiki".into(),
-        conversation_kind: "task_review".into(),
+        conversation_kind: "session_review".into(),
         attempt_id: "attempt-wiki".into(),
     };
     let lease = harness.mcp.register_attempt(context.clone()).unwrap();
@@ -16175,7 +13141,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
         "Devcroft-Author-Kind: agent",
         "Devcroft-Provider: scripted",
         "Devcroft-Workspace-Id: ws-wiki",
-        "Devcroft-Task-Id: task-wiki",
+        "Devcroft-Session-Id: task-wiki",
         "Devcroft-Conversation-Id: conv-wiki",
         "Devcroft-Attempt-Id: attempt-wiki",
     ] {
@@ -16210,10 +13176,9 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
     );
 
     for kind in [
-        "workspace_chat",
-        "task_main",
-        "task_child",
-        "task_review",
+        "session_main",
+        "session_child",
+        "session_review",
         "general",
         "pr_review",
     ] {
@@ -16252,7 +13217,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             command_id: "cmd-gc-create".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
-            task_id: String::new(),
+            session_id: String::new(),
             parent_conversation_id: String::new(),
             pull_request_id: String::new(),
             kind: ConversationKind::General as i32,
@@ -16592,9 +13557,9 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             )?;
             tx.execute(
                 "INSERT INTO general_attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+                     attempt_id, request_id, attempt_no, status, cwd,
                      created_at_ms, launch_started_at_ms
-                 ) VALUES ('att-gc-crash', 'gwr-crash', 1, 'dispatching', '/tmp', '', 9999, 9999)",
+                 ) VALUES ('att-gc-crash', 'gwr-crash', 1, 'dispatching', '/tmp', 9999, 9999)",
                 [],
             )?;
             Ok(())
@@ -16643,7 +13608,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             pull_request_id: None,
             conversation_id: conv_id.clone(),
             conversation_kind: "general".into(),
-            task_id: None,
+            session_id: None,
             attempt_id: "att-gc-wiki".into(),
         })
         .unwrap();
@@ -16697,4 +13662,192 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         })
         .unwrap();
     assert!(prof_del.deleted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_linked_tasks() {
+    use devcroft_next_protocol::v1::{CreateSessionRequest, CreateTaskRequest, GetTaskRequest};
+
+    let harness = HostHarness::new();
+    let addr = harness.mcp.start().await.unwrap();
+    let (profile_id, provider_id) = harness.create_scripted_profile("Lazy sessions");
+    let workspace = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "create-workspace".into(),
+            profile_id,
+            name: "Lazy session test".into(),
+            clone_urls: harness.seed_repos(&["api", "web"]),
+            ..Default::default()
+        })
+        .unwrap();
+    let workspace_id = workspace.summary.unwrap().workspace_id;
+    let tasks = devcroft_next_host::tasks::TaskManager::new(
+        Arc::clone(&harness.registry),
+        Arc::clone(&harness.events),
+    );
+    let task = tasks
+        .create_task(CreateTaskRequest {
+            command_id: "create-task".into(),
+            workspace_id: workspace_id.clone(),
+            title: "Ship the API".into(),
+            description: "- [x] Design\n- [ ] Implement".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap();
+    assert_eq!(task.task_number, 1);
+    let task_id = task.task_id;
+    assert_eq!(task.progress.unwrap().checklist_done, 1);
+
+    let request = CreateSessionRequest {
+        command_id: "first-prompt".into(),
+        workspace_id: workspace_id.clone(),
+        initial_prompt: "Implement the API".into(),
+        task_ids: vec![task_id.clone()],
+        provider_instance_id: provider_id.clone(),
+        options_json: serde_json::to_string(&ScriptSpec {
+            requests: vec![ScriptRequest {
+                native_request_id: "hold".into(),
+                kind: "permission".into(),
+                title: "Hold first turn".into(),
+                detail: String::new(),
+                options: vec!["approve".into()],
+                duplicate_once: false,
+                delay_ms: 0,
+            }],
+            ..Default::default()
+        })
+        .unwrap(),
+        ..Default::default()
+    };
+    let mut rejected = request.clone();
+    rejected.task_ids.push("missing-task".into());
+    assert!(matches!(
+        harness.orchestrator.create_session(rejected).await,
+        Err(HostError::NotFound(_))
+    ));
+    assert!(
+        harness
+            .workspaces
+            .get(&workspace_id)
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+
+    let session = harness
+        .orchestrator
+        .create_session(request.clone())
+        .await
+        .unwrap();
+    let session_id = session.summary.unwrap().session_id;
+    let conversation_id = session.main_conversation_id;
+    assert!(session.repos.is_empty());
+    assert_eq!(session.linked_tasks.len(), 1);
+    assert_eq!(session.linked_tasks[0].task_id, task_id);
+    let replay = harness.orchestrator.create_session(request).await.unwrap();
+    assert_eq!(replay.summary.unwrap().session_id, session_id);
+    let snapshot = harness
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: workspace_id.clone(),
+            conversation_id: conversation_id.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(snapshot.work_requests.len(), 1);
+    let attempt = snapshot.attempts.first().unwrap().attempt_id.clone();
+    let snapshot = wait_for_attempt_status_in_harness(
+        &harness,
+        &workspace_id,
+        &conversation_id,
+        &attempt,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let ws = harness.registry.open(&workspace_id).unwrap();
+    let repos_dir = ws
+        .workspace_dir()
+        .join("sessions")
+        .join(&session_id)
+        .join("repos");
+    assert_eq!(
+        Path::new(&snapshot.attempts[0].cwd),
+        repos_dir.canonicalize().unwrap()
+    );
+    assert_eq!(fs::read_dir(&repos_dir).unwrap().count(), 0);
+    let (_, token) = harness.mcp.active_endpoint_for_attempt(&attempt).unwrap();
+    let (_, result) = mcp_post_json(addr, &token, json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "checkout_repo", "arguments": {"repos": ["api"], "branch_name": "feature/lazy-api"}
+        }
+    })).await;
+    assert_eq!(result["result"]["isError"], false, "{result}");
+    let checkout = &result["result"]["structuredContent"]["repos"][0];
+    assert_eq!(checkout["write_lock"]["status"], "acquired");
+    assert_eq!(checkout["branch_name"], "feature/lazy-api");
+    assert!(repos_dir.join("api/README.md").is_file());
+    fs::write(repos_dir.join("api/IMPLEMENTED.txt"), "done").unwrap();
+
+    let (_, comment) = mcp_post_json(addr, &token, json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "add_task_comment", "arguments": {"task_id": task_id, "body": "Started implementation"}
+        }
+    })).await;
+    assert_eq!(comment["result"]["isError"], false, "{comment}");
+    let (_, delegated) = mcp_post_json(addr, &token, json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "delegate_child", "arguments": {
+                "prompt": "Check the web repo", "target_repos": ["web"], "provider_instance_id": provider_id
+            }
+        }
+    })).await;
+    assert_eq!(delegated["result"]["isError"], false, "{delegated}");
+    assert!(repos_dir.join("web/README.md").is_file());
+    harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            command_id: "finish-first-turn".into(),
+            workspace_id: workspace_id.clone(),
+            runtime_request_id: snapshot.pending_requests[0].runtime_request_id.clone(),
+            decision: "approve".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &harness,
+        &workspace_id,
+        &conversation_id,
+        &attempt,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    let diff = harness
+        .workspaces
+        .get_session_diff(&GetSessionDiffRequest {
+            workspace_id: workspace_id.clone(),
+            session_id: session_id.clone(),
+            attempt_id: attempt,
+            mode: SessionDiffMode::AttemptCheckpoint as i32,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        diff.repos
+            .iter()
+            .any(|repo| repo.unified_patch.contains("IMPLEMENTED.txt"))
+    );
+    let task = tasks
+        .get_task(GetTaskRequest {
+            workspace_id,
+            task_id,
+        })
+        .unwrap();
+    assert_eq!(task.sessions[0].session_id, session_id);
+    assert_eq!(task.comments[0].author_kind, "agent");
+    assert_eq!(task.comments[0].conversation_id, conversation_id);
+    harness.mcp.shutdown();
 }

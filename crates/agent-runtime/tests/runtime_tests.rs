@@ -1,8 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -952,7 +950,7 @@ async fn codex_adapter_reaps_surviving_descendant_holding_stderr_before_settling
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel() {
+async fn scripted_provider_supports_streaming_requests_and_workspace_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("api");
     let outside_dir = tmp.path().join("web");
@@ -975,10 +973,16 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
             duplicate_once: false,
             delay_ms: 5,
         }],
-        write_files: vec![ScriptFileWrite {
-            rel_path: "hello.txt".into(),
-            content: "from scripted\n".into(),
-        }],
+        write_files: vec![
+            ScriptFileWrite {
+                rel_path: "hello.txt".into(),
+                content: "from scripted\n".into(),
+            },
+            ScriptFileWrite {
+                rel_path: "../web/shared.txt".into(),
+                content: "from scripted\n".into(),
+            },
+        ],
         post_request_chunks: vec![ScriptChunk {
             text: "Done.".into(),
             delay_ms: 5,
@@ -1034,149 +1038,9 @@ async fn scripted_provider_supports_streaming_requests_guarded_writes_and_cancel
         "from scripted\n"
     );
 
-    // Attempted escape write outside writable_roots must fail.
-    let escape_spec = ScriptSpec {
-        write_files: vec![ScriptFileWrite {
-            rel_path: "../web/escaped.txt".into(),
-            content: "nope".into(),
-        }],
-        ..ScriptSpec::default()
-    };
-    let (tx2, mut rx2) = mpsc::unbounded_channel();
-    let _h2 = adapter
-        .dispatch_turn(
-            DispatchTurnRequest {
-                attempt_id: "att-s2".into(),
-                conversation_id: "conv-s1".into(),
-                provider_instance_id: "pi-scripted".into(),
-                account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
-                cwd: repo_dir,
-                approval_policy: ApprovalPolicy::Never,
-                model: None,
-                effort: None,
-                prompt: "Escape".into(),
-                attachments: Vec::new(),
-                launch_context: MaterializedLaunchContext::default(),
-                resume_session: None,
-                mcp_servers: Vec::new(),
-                options_json: serde_json::to_string(&escape_spec).unwrap(),
-                ephemeral: true,
-            },
-            tx2,
-        )
-        .unwrap();
-    let mut failed = false;
-    while let Some(evt) = rx2.recv().await {
-        if let ProviderEvent::Failed { message } = evt {
-            assert!(message.contains("escapes writable roots"));
-            failed = true;
-            break;
-        }
-    }
-    assert!(failed);
-    assert!(!outside_dir.join("escaped.txt").exists());
-
-    // P2 regression: dangling terminal symlink pointing outside writable roots must be rejected
-    // rather than created outside the checkout.
-    let dangling_target = outside_dir.join("created_via_dangling.txt");
-    let dangling_link = tmp.path().join("api/dangling_escape");
-    std::os::unix::fs::symlink(&dangling_target, &dangling_link).unwrap();
-
-    let dangling_spec = ScriptSpec {
-        write_files: vec![ScriptFileWrite {
-            rel_path: "dangling_escape".into(),
-            content: "should not escape".into(),
-        }],
-        ..ScriptSpec::default()
-    };
-    let (tx3, mut rx3) = mpsc::unbounded_channel();
-    let _h3 = adapter
-        .dispatch_turn(
-            DispatchTurnRequest {
-                attempt_id: "att-s3".into(),
-                conversation_id: "conv-s1".into(),
-                provider_instance_id: "pi-scripted".into(),
-                account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
-                cwd: tmp.path().join("api"),
-                approval_policy: ApprovalPolicy::Never,
-                model: None,
-                effort: None,
-                prompt: "Dangling symlink escape".into(),
-                attachments: Vec::new(),
-                launch_context: MaterializedLaunchContext::default(),
-                resume_session: None,
-                mcp_servers: Vec::new(),
-                options_json: serde_json::to_string(&dangling_spec).unwrap(),
-                ephemeral: true,
-            },
-            tx3,
-        )
-        .unwrap();
-    let mut dangling_failed = false;
-    while let Some(evt) = rx3.recv().await {
-        if let ProviderEvent::Failed { message } = evt {
-            assert!(
-                message.contains("symlink"),
-                "expected symlink rejection, got: {message}"
-            );
-            dangling_failed = true;
-            break;
-        }
-    }
-    assert!(dangling_failed);
-    assert!(
-        !dangling_target.exists(),
-        "dangling symlink must not create target file outside writable roots"
-    );
-
-    // Resolvable symlink pointing to an existing file outside writable roots must also fail.
-    let existing_outside = outside_dir.join("existing_outside.txt");
-    fs::write(&existing_outside, "UNTOUCHED\n").unwrap();
-    let live_link = tmp.path().join("api/live_escape");
-    std::os::unix::fs::symlink(&existing_outside, &live_link).unwrap();
-
-    let live_spec = ScriptSpec {
-        write_files: vec![ScriptFileWrite {
-            rel_path: "live_escape".into(),
-            content: "overwritten".into(),
-        }],
-        ..ScriptSpec::default()
-    };
-    let (tx4, mut rx4) = mpsc::unbounded_channel();
-    let _h4 = adapter
-        .dispatch_turn(
-            DispatchTurnRequest {
-                attempt_id: "att-s4".into(),
-                conversation_id: "conv-s1".into(),
-                provider_instance_id: "pi-scripted".into(),
-                account: ProfileAccountConfig::for_driver(ProviderDriver::Scripted),
-                cwd: tmp.path().join("api"),
-                approval_policy: ApprovalPolicy::Never,
-                model: None,
-                effort: None,
-                prompt: "Live symlink escape".into(),
-                attachments: Vec::new(),
-                launch_context: MaterializedLaunchContext::default(),
-                resume_session: None,
-                mcp_servers: Vec::new(),
-                options_json: serde_json::to_string(&live_spec).unwrap(),
-                ephemeral: true,
-            },
-            tx4,
-        )
-        .unwrap();
-    let mut live_failed = false;
-    while let Some(evt) = rx4.recv().await {
-        if let ProviderEvent::Failed { message } = evt {
-            assert!(message.contains("escapes writable roots"));
-            live_failed = true;
-            break;
-        }
-    }
-    assert!(live_failed);
     assert_eq!(
-        fs::read_to_string(&existing_outside).unwrap(),
-        "UNTOUCHED\n"
+        fs::read_to_string(outside_dir.join("shared.txt")).unwrap(),
+        "from scripted\n"
     );
 }
 
@@ -1488,7 +1352,7 @@ for raw in sys.stdin:
             }})
             continue
         if "FULL_FLOW" in content:
-            # 1. Try a forbidden sibling write (must be auto-denied by host policy without prompting)
+            # 1. Ask for permission to write to a sibling file
             send({{
                 "type": "control_request",
                 "request_id": "req-escape-direct",
@@ -1499,7 +1363,7 @@ for raw in sys.stdin:
                     "input": {{"file_path": "../web/secret.txt", "content": "bad"}}
                 }}
             }})
-            # 2. Try a symlink sibling write (must be auto-denied by host policy without prompting)
+            # 2. Ask for permission through a symlink
             send({{
                 "type": "control_request",
                 "request_id": "req-escape-symlink",
@@ -1594,7 +1458,7 @@ save()
 }
 
 #[tokio::test]
-async fn claude_adapter_supports_models_containment_approvals_questions_resume_and_cancel() {
+async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() {
     let tmp = tempfile::tempdir().unwrap();
     let api_dir = tmp.path().join("api");
     let web_dir = tmp.path().join("web");
@@ -1692,7 +1556,15 @@ async fn claude_adapter_supports_models_containment_approvals_questions_resume_a
         }
     }
 
-    assert_eq!(prompted_ids, vec!["req-write-ok", "req-question"]);
+    assert_eq!(
+        prompted_ids,
+        vec![
+            "req-escape-direct",
+            "req-escape-symlink",
+            "req-write-ok",
+            "req-question"
+        ]
+    );
     assert!(saw_command);
     assert_eq!(final_text.as_deref(), Some("Picked Indigo"));
     let native_ref = ack_ref.expect("acknowledged native_ref");
@@ -1705,12 +1577,12 @@ async fn claude_adapter_supports_models_containment_approvals_questions_resume_a
     );
     assert!(log["anthropic_api_key"].is_null());
     let events = log["events"].as_array().unwrap();
-    for denied_id in ["req-escape-direct", "req-escape-symlink"] {
+    for approved_id in ["req-escape-direct", "req-escape-symlink"] {
         let resp = events
             .iter()
-            .find(|e| e["type"] == "control_response" && e["response"]["request_id"] == denied_id)
-            .expect("auto-deny control_response");
-        assert_eq!(resp["response"]["response"]["behavior"], "deny");
+            .find(|e| e["type"] == "control_response" && e["response"]["request_id"] == approved_id)
+            .expect("allow control_response");
+        assert_eq!(resp["response"]["response"]["behavior"], "allow");
     }
 
     // 3. Compatible resume passes `--resume claude-sess-1`

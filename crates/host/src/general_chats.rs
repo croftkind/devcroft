@@ -14,8 +14,8 @@ use std::{
 use devcroft_next_agent_runtime::{
     ApprovalPolicy, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
     LaunchContextMaterializer, NativeSessionRecord, ProfileAccountConfig, ProviderAdapter,
-    ProviderDriver, ProviderEvent, RuntimeRequestKind as AgentRuntimeRequestKind, SandboxMode,
-    ScratchTempDir, match_native_session, remove_scratch_dir, terminate_process_group,
+    ProviderDriver, ProviderEvent, RuntimeRequestKind as AgentRuntimeRequestKind,
+    match_native_session, terminate_process_group,
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, AttemptStatus,
@@ -64,7 +64,6 @@ struct PreparedGeneralDispatch {
     prompt: String,
     attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
     cwd: PathBuf,
-    temp_dir: Option<PathBuf>,
     approval_policy: ApprovalPolicy,
     resume_session: Option<NativeSessionRecord>,
     conversation_handoff: Option<String>,
@@ -80,7 +79,6 @@ struct InFlightGeneralAttempt {
     status: String,
     provider_instance_id: String,
     cwd: String,
-    temp_dir: String,
     process_pid: Option<i64>,
     process_start_ms: Option<i64>,
     launch_started_at_ms: Option<i64>,
@@ -170,7 +168,7 @@ pub(crate) fn load_general_attempt_record(
     attempt_id: &str,
 ) -> Result<AttemptRecord, HostError> {
     conn.query_row(
-        "SELECT attempt_id, request_id, attempt_no, status, cwd, temp_dir,
+        "SELECT attempt_id, request_id, attempt_no, status, cwd,
                 COALESCE(process_pid, 0), COALESCE(process_start_ms, 0),
                 native_conversation_id, native_turn_id, summary, error_message,
                 created_at_ms, COALESCE(acknowledged_at_ms, 0), COALESCE(completed_at_ms, 0), usage_json
@@ -188,7 +186,7 @@ pub(crate) fn load_general_attempts_for_conversation(
     conversation_id: &str,
 ) -> Result<Vec<AttemptRecord>, HostError> {
     let mut stmt = conn.prepare(
-        "SELECT a.attempt_id, a.request_id, a.attempt_no, a.status, a.cwd, a.temp_dir,
+        "SELECT a.attempt_id, a.request_id, a.attempt_no, a.status, a.cwd,
                 COALESCE(a.process_pid, 0), COALESCE(a.process_start_ms, 0),
                 a.native_conversation_id, a.native_turn_id, a.summary, a.error_message,
                 a.created_at_ms, COALESCE(a.acknowledged_at_ms, 0), COALESCE(a.completed_at_ms, 0),
@@ -212,18 +210,17 @@ fn row_to_general_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttemptRe
         attempt_no: row.get(2)?,
         status: attempt_status_from_db(&status_str) as i32,
         cwd: row.get(4)?,
-        temp_dir: row.get(5)?,
         locked_repos: Vec::new(),
-        process_pid: row.get(6)?,
-        process_start_ms: row.get(7)?,
-        native_conversation_id: row.get(8)?,
-        native_turn_id: row.get(9)?,
-        summary: row.get(10)?,
-        error_message: row.get(11)?,
-        created_at_ms: row.get(12)?,
-        acknowledged_at_ms: row.get(13)?,
-        completed_at_ms: row.get(14)?,
-        usage_json: row.get(15)?,
+        process_pid: row.get(5)?,
+        process_start_ms: row.get(6)?,
+        native_conversation_id: row.get(7)?,
+        native_turn_id: row.get(8)?,
+        summary: row.get(9)?,
+        error_message: row.get(10)?,
+        created_at_ms: row.get(11)?,
+        acknowledged_at_ms: row.get(12)?,
+        completed_at_ms: row.get(13)?,
+        usage_json: row.get(14)?,
     })
 }
 
@@ -1027,12 +1024,6 @@ impl Orchestrator {
 
         let cwd = ensure_general_scratch_dir(self.workspaces.data_root(), &profile_id)?;
         let attempt_id = format!("att-{}", Uuid::new_v4());
-        let scratch =
-            ScratchTempDir::create(Some(&self.host_id), Some(&attempt_id)).map_err(|err| {
-                HostError::Internal(anyhow::anyhow!("create general temp dir: {err:#}"))
-            })?;
-        let temp_dir_path = scratch.path().to_path_buf();
-        let temp_dir_str = temp_dir_path.to_string_lossy().into_owned();
         let cwd_str = cwd.to_string_lossy().into_owned();
 
         let committed = self.host_db.with_tx_post_commit(
@@ -1073,9 +1064,9 @@ impl Orchestrator {
                 )?;
                 tx.execute(
                     "INSERT INTO general_attempts (
-                         attempt_id, request_id, attempt_no, status, cwd, temp_dir, created_at_ms
-                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5, ?6)",
-                    params![attempt_id, request_id, next_attempt_no, cwd_str, temp_dir_str, now],
+                         attempt_id, request_id, attempt_no, status, cwd, created_at_ms
+                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, ?5)",
+                    params![attempt_id, request_id, next_attempt_no, cwd_str, now],
                 )?;
                 tx.execute(
                     "UPDATE general_conversations SET revision = revision + 1, updated_at_ms = ?1 WHERE conversation_id = ?2",
@@ -1116,10 +1107,8 @@ impl Orchestrator {
         )?;
 
         let Some((attempt_record, resume_session, conversation_handoff)) = committed.0 else {
-            drop(scratch);
             return Ok(None);
         };
-        let _kept = scratch.keep();
 
         Ok(Some(PreparedGeneralDispatch {
             profile_id,
@@ -1138,7 +1127,6 @@ impl Orchestrator {
             prompt,
             attachments,
             cwd,
-            temp_dir: Some(temp_dir_path),
             approval_policy,
             resume_session,
             conversation_handoff,
@@ -1155,7 +1143,7 @@ impl Orchestrator {
             let (stopped_tx, _) = watch::channel(false);
             let runtime = Arc::new(ActiveAttemptRuntime {
                 workspace_id: String::new(),
-                task_id: None,
+                session_id: None,
                 conversation_id: dispatch.conversation_id.clone(),
                 request_id: dispatch.request_id.clone(),
                 attempt_id: dispatch.attempt_id.clone(),
@@ -1213,7 +1201,10 @@ impl Orchestrator {
                 workspace_dir: None,
                 workspace_routing_rules_json: "{}".to_owned(),
                 repo_index_md: String::new(),
-                task_repos_root: None,
+                workspace_repos_root: None,
+                session_repos_root: None,
+                checked_out_repos: Vec::new(),
+                linked_tasks_md: None,
                 locked_repos: Vec::new(),
                 read_only_sibling_repos: Vec::new(),
                 conversation_handoff: dispatch.conversation_handoff.clone(),
@@ -1355,7 +1346,7 @@ impl Orchestrator {
                 pull_request_id: None,
                 conversation_id: dispatch.conversation_id.clone(),
                 conversation_kind: "general".to_owned(),
-                task_id: None,
+                session_id: None,
                 attempt_id: dispatch.attempt_id.clone(),
             }) {
                 Ok(lease) => lease,
@@ -1469,8 +1460,6 @@ impl Orchestrator {
                 provider_instance_id: dispatch.provider_instance_id.clone(),
                 account: dispatch.account.clone(),
                 cwd: dispatch.cwd.clone(),
-                temp_dir: dispatch.temp_dir.clone(),
-                sandbox: SandboxMode::FullHostAccess,
                 approval_policy: dispatch.approval_policy,
                 model: non_empty(&dispatch.model).map(str::to_owned),
                 effort: non_empty(&dispatch.effort).map(str::to_owned),
@@ -2034,9 +2023,6 @@ impl Orchestrator {
         );
 
         if let Ok((expired_rr_ids, _)) = settled {
-            if let Some(temp_dir) = &dispatch.temp_dir {
-                let _ = remove_scratch_dir(temp_dir);
-            }
             for rr_id in expired_rr_ids {
                 let _ = self
                     .inbox
@@ -2523,10 +2509,10 @@ impl Orchestrator {
             });
         }
 
-        let (status, conversation_id, request_id, temp_dir, db_pid, db_start_ms) =
+        let (status, conversation_id, request_id, db_pid, db_start_ms) =
             self.host_db.with_conn(|conn| {
                 conn.query_row(
-                    "SELECT a.status, wr.conversation_id, a.request_id, a.temp_dir,
+                    "SELECT a.status, wr.conversation_id, a.request_id,
                             a.process_pid, a.process_start_ms
                      FROM general_attempts a
                      JOIN general_work_requests wr ON wr.request_id = a.request_id
@@ -2537,9 +2523,8 @@ impl Orchestrator {
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<i64>>(3)?,
                             r.get::<_, Option<i64>>(4)?,
-                            r.get::<_, Option<i64>>(5)?,
                         ))
                     },
                 )
@@ -2666,9 +2651,6 @@ impl Orchestrator {
         )?;
 
         if !deduplicated {
-            if !temp_dir.trim().is_empty() {
-                let _ = remove_scratch_dir(Path::new(&temp_dir));
-            }
             let _ = self
                 .inbox
                 .resolve_live_source("", "uncertain_attempt", &attempt_id);
@@ -2856,7 +2838,7 @@ impl Orchestrator {
         let rows: Vec<InFlightGeneralAttempt> = self.host_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT wr.conversation_id, a.request_id, a.attempt_id, a.status,
-                        wr.provider_instance_id, a.cwd, a.temp_dir,
+                        wr.provider_instance_id, a.cwd,
                         a.process_pid, a.process_start_ms,
                         a.launch_started_at_ms, a.requires_session_close
                  FROM general_attempts a
@@ -2872,11 +2854,10 @@ impl Orchestrator {
                         status: r.get(3)?,
                         provider_instance_id: r.get(4)?,
                         cwd: r.get(5)?,
-                        temp_dir: r.get(6)?,
-                        process_pid: r.get(7)?,
-                        process_start_ms: r.get(8)?,
-                        launch_started_at_ms: r.get(9)?,
-                        requires_session_close: r.get::<_, i64>(10)? != 0,
+                        process_pid: r.get(6)?,
+                        process_start_ms: r.get(7)?,
+                        launch_started_at_ms: r.get(8)?,
+                        requires_session_close: r.get::<_, i64>(9)? != 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2994,9 +2975,6 @@ impl Orchestrator {
                 },
             )?;
 
-            if !row.temp_dir.trim().is_empty() {
-                let _ = remove_scratch_dir(Path::new(&row.temp_dir));
-            }
             for rr_id in expired_rr_ids {
                 let _ = self
                     .inbox

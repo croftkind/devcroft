@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use tonic::{Status, Streaming};
 
-use super::{require_task_artifact, revision_path_components};
+use super::{require_session_artifact, revision_path_components};
 use crate::{
     content::{
         ContentManager, open_regular_file_nofollow, parse_safe_rel_path,
@@ -222,7 +222,7 @@ impl ContentManager {
     pub(crate) fn get_scoped_artifact_asset(
         &self,
         req: &GetArtifactAssetRequest,
-        task_id: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<GetArtifactAssetResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
@@ -234,8 +234,8 @@ impl ContentManager {
         validate_logical_path(&req.logical_path)?;
         let ws = self.registry.open(workspace_id)?;
         ws.with_conn(|conn| {
-            if let Some(task_id) = task_id {
-                require_task_artifact(conn, task_id, artifact_id, None)?;
+            if let Some(session_id) = session_id {
+                require_session_artifact(conn, session_id, artifact_id, None)?;
             }
             let (body_path, asset, sha256, slot): (String, ArtifactAsset, String, u32) = conn
                 .query_row(

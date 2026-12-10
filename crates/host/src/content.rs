@@ -31,8 +31,8 @@ use crate::{
 
 mod artifacts;
 pub(crate) use artifacts::{
-    MessageAnchor, TaskArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx,
-    extract_prompt_attachments, link_task_artifact_in_tx, materialize_file_attachments,
+    MessageAnchor, SessionArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx,
+    extract_prompt_attachments, link_session_artifact_in_tx, materialize_file_attachments,
     parse_message_anchors, prepare_artifact_assets, prompt_with_artifact_anchors,
     receive_artifact_upload, remove_deleted_artifact_storage, validate_artifact_anchor,
     validate_provider_attachments,
@@ -71,7 +71,7 @@ struct StoredSaveFileReceipt {
     resolved_workspace_repo_id: Option<String>,
     workspace_id: String,
     scope: i32,
-    task_id: String,
+    session_id: String,
     workspace_repo_id: String,
     rel_path: String,
 }
@@ -83,9 +83,9 @@ enum SaveReceiptLookup {
 }
 
 enum ParsedFileTarget {
-    TaskRepo {
+    SessionRepo {
         normalized_ref: WorkspaceFileRef,
-        task_id: String,
+        session_id: String,
         workspace_repo_id: String,
         rel_components: Vec<String>,
     },
@@ -108,7 +108,7 @@ enum ParsedFileTarget {
 impl ParsedFileTarget {
     fn normalized_ref(&self) -> &WorkspaceFileRef {
         match self {
-            Self::TaskRepo { normalized_ref, .. }
+            Self::SessionRepo { normalized_ref, .. }
             | Self::WorkspaceRepoById { normalized_ref, .. }
             | Self::WorkspaceRepoByPath { normalized_ref, .. }
             | Self::WorkspaceRootOther { normalized_ref, .. } => normalized_ref,
@@ -209,26 +209,26 @@ impl ContentManager {
         let ws_db = self.registry.open(&workspace_id)?;
 
         match target {
-            ParsedFileTarget::TaskRepo {
+            ParsedFileTarget::SessionRepo {
                 normalized_ref,
-                task_id,
+                session_id,
                 workspace_repo_id,
                 rel_components,
             } => self.checkout_io_locks.with_repo_io_locks(
                 &workspace_id,
-                &task_id,
+                &session_id,
                 std::slice::from_ref(&workspace_repo_id),
                 || {
-                    let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                    let state = load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
                     if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task '{task_id}' checkouts are unavailable while cleanup_phase is '{}'",
+                            "session '{session_id}' checkouts are unavailable while cleanup_phase is '{}'",
                             state.cleanup_phase
                         )));
                     }
                     if state.checkout_phase != "ready" {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                            "session repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
                             state.checkout_phase
                         )));
                     }
@@ -353,10 +353,12 @@ impl ContentManager {
 
         match scope {
             FileScope::Unspecified => unreachable!(),
-            FileScope::TaskRepo => {
-                let task_id =
-                    require_text(&req.task_id, "task_id is required for FILE_SCOPE_TASK_REPO")?
-                        .to_owned();
+            FileScope::SessionRepo => {
+                let session_id = require_text(
+                    &req.session_id,
+                    "session_id is required for FILE_SCOPE_TASK_REPO",
+                )?
+                .to_owned();
                 let workspace_repo_id = require_text(
                     &req.workspace_repo_id,
                     "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
@@ -364,19 +366,19 @@ impl ContentManager {
                 .to_owned();
                 self.checkout_io_locks.with_repo_io_locks(
                     &workspace_id,
-                    &task_id,
+                    &session_id,
                     std::slice::from_ref(&workspace_repo_id),
                     || {
-                        let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                        let state = load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
                         if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
                             return Err(HostError::FailedPrecondition(format!(
-                                "task '{task_id}' checkouts are unavailable while cleanup_phase is '{}'",
+                                "session '{session_id}' checkouts are unavailable while cleanup_phase is '{}'",
                                 state.cleanup_phase
                             )));
                         }
                         if state.checkout_phase != "ready" {
                             return Err(HostError::FailedPrecondition(format!(
-                                "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                                "session repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
                                 state.checkout_phase
                             )));
                         }
@@ -404,9 +406,9 @@ impl ContentManager {
                 )
             }
             FileScope::WorkspaceRoot => {
-                if !req.task_id.trim().is_empty() {
+                if !req.session_id.trim().is_empty() {
                     return Err(HostError::InvalidArgument(
-                        "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                        "session_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
                     ));
                 }
                 let repo_id_trimmed = req.workspace_repo_id.trim();
@@ -488,23 +490,25 @@ impl ContentManager {
 
         let targets: Vec<(String, String, PathBuf)> = match scope {
             FileScope::Unspecified => unreachable!(),
-            FileScope::TaskRepo => {
-                let task_id =
-                    require_text(&req.task_id, "task_id is required for FILE_SCOPE_TASK_REPO")?
-                        .to_owned();
+            FileScope::SessionRepo => {
+                let session_id = require_text(
+                    &req.session_id,
+                    "session_id is required for FILE_SCOPE_TASK_REPO",
+                )?
+                .to_owned();
                 ws_db.with_conn(|conn| {
                     let mut stmt = conn.prepare(
                         "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path
-                         FROM task_repos tr
+                         FROM session_repos tr
                          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                         JOIN tasks t ON t.task_id = tr.task_id
-                         WHERE tr.task_id = ?1
+                         JOIN sessions t ON t.session_id = tr.session_id
+                         WHERE tr.session_id = ?1
                            AND t.cleanup_phase IN ('active', 'confirming')
                            AND tr.checkout_phase = 'ready'
                          ORDER BY wr.repo_name ASC",
                     )?;
                     let rows = stmt
-                        .query_map(params![task_id], |row| {
+                        .query_map(params![session_id], |row| {
                             Ok((
                                 row.get::<_, String>(0)?,
                                 row.get::<_, String>(1)?,
@@ -520,9 +524,9 @@ impl ContentManager {
                 })?
             }
             FileScope::WorkspaceRoot => {
-                if !req.task_id.trim().is_empty() {
+                if !req.session_id.trim().is_empty() {
                     return Err(HostError::InvalidArgument(
-                        "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                        "session_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
                     ));
                 }
                 ws_db.with_conn(|conn| {
@@ -620,26 +624,26 @@ impl ContentManager {
         let ws_db = self.registry.open(&workspace_id)?;
 
         match target {
-            ParsedFileTarget::TaskRepo {
+            ParsedFileTarget::SessionRepo {
                 normalized_ref,
-                task_id,
+                session_id,
                 workspace_repo_id,
                 rel_components,
             } => self.checkout_io_locks.with_repo_io_locks(
                 &workspace_id,
-                &task_id,
+                &session_id,
                 std::slice::from_ref(&workspace_repo_id),
                 || {
-                    let state = load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                    let state = load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
                     if state.cleanup_phase != "active" {
                         return Err(HostError::FailedPrecondition(format!(
-                            "cannot modify files while task '{task_id}' cleanup_phase is '{}'",
+                            "cannot modify files while session '{session_id}' cleanup_phase is '{}'",
                             state.cleanup_phase
                         )));
                     }
                     if state.checkout_phase != "ready" {
                         return Err(HostError::FailedPrecondition(format!(
-                            "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                            "session repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
                             state.checkout_phase
                         )));
                     }
@@ -819,7 +823,7 @@ impl ContentManager {
         let payload_hash = hash_payload(&json!({
             "workspace_id": normalized_ref.workspace_id,
             "scope": normalized_ref.scope,
-            "task_id": normalized_ref.task_id,
+            "session_id": normalized_ref.session_id,
             "workspace_repo_id": normalized_ref.workspace_repo_id,
             "rel_path": normalized_ref.rel_path,
             "content_sha256": new_sha,
@@ -827,7 +831,7 @@ impl ContentManager {
         }));
 
         self.with_command_lock(&workspace_id, &command_id, || {
-            // Check idempotency receipt BEFORE inspecting live repo/task rows so retries of an
+            // Check idempotency receipt BEFORE inspecting live repo/session rows so retries of an
             // already-committed `SaveFile` still deduplicate cleanly after repo removal or archive,
             // and retries of a pending path-addressed repo save stay pinned to the original repo ID.
             let initial_receipt = lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
@@ -838,14 +842,14 @@ impl ContentManager {
             };
 
             match target {
-                ParsedFileTarget::TaskRepo {
+                ParsedFileTarget::SessionRepo {
                     normalized_ref,
-                    task_id,
+                    session_id,
                     workspace_repo_id,
                     rel_components,
                 } => self.checkout_io_locks.with_repo_io_locks(
                     &workspace_id,
-                    &task_id,
+                    &session_id,
                     std::slice::from_ref(&workspace_repo_id),
                     || {
                         let receipt_state =
@@ -860,7 +864,7 @@ impl ContentManager {
                         };
 
                         let state =
-                            load_task_repo_file_state(&ws_db, &task_id, &workspace_repo_id)?;
+                            load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
                         let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
 
                         // If recovering from a post-rename failure and the disk already contains
@@ -881,7 +885,7 @@ impl ContentManager {
                                         &command_id,
                                         normalized_ref,
                                         new_sha,
-                                        &task_id,
+                                        &session_id,
                                         &workspace_repo_id,
                                     );
                                 }
@@ -890,13 +894,13 @@ impl ContentManager {
 
                         if state.cleanup_phase != "active" {
                             return Err(HostError::FailedPrecondition(format!(
-                                "cannot save file in task '{task_id}' while cleanup_phase is '{}'",
+                                "cannot save file in session '{session_id}' while cleanup_phase is '{}'",
                                 state.cleanup_phase
                             )));
                         }
                         if state.checkout_phase != "ready" {
                             return Err(HostError::FailedPrecondition(format!(
-                                "task repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
+                                "session repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
                                 state.checkout_phase
                             )));
                         }
@@ -922,7 +926,7 @@ impl ContentManager {
                             expected_sha.as_deref(),
                             new_sha,
                             pending,
-                            &task_id,
+                            &session_id,
                             &workspace_repo_id,
                         )
                     },
@@ -1071,7 +1075,7 @@ impl ContentManager {
         expected_sha: Option<&str>,
         new_sha: String,
         pending: Option<StoredSaveFileReceipt>,
-        hook_task_id: &str,
+        hook_session_id: &str,
         hook_repo_id: &str,
     ) -> Result<SaveFileResponse, HostError> {
         let target_path = resolve_writable_file_path(ws_db, root_dir, rel_components)?;
@@ -1093,7 +1097,7 @@ impl ContentManager {
                     command_id,
                     normalized_ref,
                     new_sha,
-                    hook_task_id,
+                    hook_session_id,
                     hook_repo_id,
                 );
             }
@@ -1106,7 +1110,7 @@ impl ContentManager {
         } else {
             verify_expected_sha(current_sha.as_deref(), expected_sha)?;
             // Atomically reserve `command_id` in `workspace.db.command_receipts` BEFORE mutating
-            // disk so any competing RPC (e.g., `UpdateTaskState` with the same `command_id`)
+            // disk so any competing RPC (e.g., `UpdateSessionState` with the same `command_id`)
             // is strictly serialized via SQLite's PRIMARY KEY constraint.
             let pending_record = StoredSaveFileReceipt {
                 status: "pending".to_owned(),
@@ -1115,7 +1119,7 @@ impl ContentManager {
                 resolved_workspace_repo_id: resolved_repo_id.clone(),
                 workspace_id: normalized_ref.workspace_id.clone(),
                 scope: normalized_ref.scope,
-                task_id: normalized_ref.task_id.clone(),
+                session_id: normalized_ref.session_id.clone(),
                 workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
                 rel_path: normalized_ref.rel_path.clone(),
             };
@@ -1146,7 +1150,7 @@ impl ContentManager {
                         command_id,
                         normalized_ref,
                         new_sha,
-                        hook_task_id,
+                        hook_session_id,
                         hook_repo_id,
                     );
                 }
@@ -1154,7 +1158,7 @@ impl ContentManager {
         }
 
         if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_write.clone()) {
-            hook(hook_task_id, hook_repo_id, &normalized_ref.rel_path);
+            hook(hook_session_id, hook_repo_id, &normalized_ref.rel_path);
         }
 
         if let Err(err) = atomic_write_file(root_dir, rel_components, content) {
@@ -1185,7 +1189,7 @@ impl ContentManager {
             command_id,
             normalized_ref,
             new_sha,
-            hook_task_id,
+            hook_session_id,
             hook_repo_id,
         )
     }
@@ -1198,11 +1202,11 @@ impl ContentManager {
         command_id: &str,
         normalized_ref: WorkspaceFileRef,
         content_sha256: String,
-        hook_task_id: &str,
+        hook_session_id: &str,
         hook_repo_id: &str,
     ) -> Result<SaveFileResponse, HostError> {
         if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_commit.clone()) {
-            hook(hook_task_id, hook_repo_id, &normalized_ref.rel_path)?;
+            hook(hook_session_id, hook_repo_id, &normalized_ref.rel_path)?;
         }
 
         let stored = StoredSaveFileReceipt {
@@ -1212,7 +1216,7 @@ impl ContentManager {
             resolved_workspace_repo_id: (!hook_repo_id.is_empty()).then(|| hook_repo_id.to_owned()),
             workspace_id: normalized_ref.workspace_id.clone(),
             scope: normalized_ref.scope,
-            task_id: normalized_ref.task_id.clone(),
+            session_id: normalized_ref.session_id.clone(),
             workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
             rel_path: normalized_ref.rel_path.clone(),
         };
@@ -1220,7 +1224,7 @@ impl ContentManager {
         let event_payload = json!({
             "workspace_id": normalized_ref.workspace_id,
             "scope": normalized_ref.scope,
-            "task_id": normalized_ref.task_id,
+            "session_id": normalized_ref.session_id,
             "workspace_repo_id": normalized_ref.workspace_repo_id,
             "rel_path": normalized_ref.rel_path,
             "content_sha256": content_sha256,
@@ -1261,7 +1265,7 @@ impl ContentManager {
     }
 }
 
-struct TaskRepoFileState {
+struct SessionRepoFileState {
     cleanup_phase: String,
     canonical_rel_path: String,
     checkout_phase: String,
@@ -1317,33 +1321,33 @@ fn resolve_active_repo_id_by_name(
     }
 }
 
-fn load_task_repo_file_state(
+fn load_session_repo_file_state(
     ws_db: &WorkspaceDb,
-    task_id: &str,
+    session_id: &str,
     workspace_repo_id: &str,
-) -> Result<TaskRepoFileState, HostError> {
+) -> Result<SessionRepoFileState, HostError> {
     ws_db.with_conn(|conn| {
         let cleanup_phase: Option<String> = conn
             .query_row(
-                "SELECT cleanup_phase FROM tasks WHERE task_id = ?1",
-                params![task_id],
+                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                params![session_id],
                 |row| row.get(0),
             )
             .optional()?;
         let Some(cleanup_phase) = cleanup_phase else {
             return Err(HostError::NotFound(format!(
-                "task '{task_id}' was not found"
+                "session '{session_id}' was not found"
             )));
         };
 
         let row: Option<(String, String, Option<String>, Option<String>)> = conn
             .query_row(
                 "SELECT tr.canonical_rel_path, tr.checkout_phase, tr.write_lock_attempt_id, wr.conversation_id
-                 FROM task_repos tr
+                 FROM session_repos tr
                  LEFT JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
                  LEFT JOIN work_requests wr ON wr.request_id = a.request_id
-                 WHERE tr.task_id = ?1 AND tr.workspace_repo_id = ?2",
-                params![task_id, workspace_repo_id],
+                 WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
+                params![session_id, workspace_repo_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
@@ -1355,11 +1359,11 @@ fn load_task_repo_file_state(
         )) = row
         else {
             return Err(HostError::NotFound(format!(
-                "repository '{workspace_repo_id}' was not found in task '{task_id}'"
+                "repository '{workspace_repo_id}' was not found in session '{session_id}'"
             )));
         };
 
-        Ok(TaskRepoFileState {
+        Ok(SessionRepoFileState {
             cleanup_phase,
             canonical_rel_path,
             checkout_phase,
@@ -1374,7 +1378,7 @@ fn stored_to_dedup_response(stored: StoredSaveFileReceipt) -> SaveFileResponse {
         file_ref: Some(WorkspaceFileRef {
             workspace_id: stored.workspace_id,
             scope: stored.scope,
-            task_id: stored.task_id,
+            session_id: stored.session_id,
             workspace_repo_id: stored.workspace_repo_id,
             rel_path: stored.rel_path,
         }),
@@ -1415,32 +1419,32 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
         FileScope::Unspecified => Err(HostError::InvalidArgument(
             "file_ref.scope must be FILE_SCOPE_WORKSPACE_ROOT or FILE_SCOPE_TASK_REPO".to_owned(),
         )),
-        FileScope::TaskRepo => {
-            let task_id = require_text(
-                &file_ref.task_id,
-                "task_id is required for FILE_SCOPE_TASK_REPO",
+        FileScope::SessionRepo => {
+            let session_id = require_text(
+                &file_ref.session_id,
+                "session_id is required for FILE_SCOPE_TASK_REPO",
             )?;
             let workspace_repo_id = require_text(
                 &file_ref.workspace_repo_id,
                 "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
             )?;
-            Ok(ParsedFileTarget::TaskRepo {
+            Ok(ParsedFileTarget::SessionRepo {
                 normalized_ref: WorkspaceFileRef {
                     workspace_id: workspace_id.to_owned(),
-                    scope: FileScope::TaskRepo as i32,
-                    task_id: task_id.to_owned(),
+                    scope: FileScope::SessionRepo as i32,
+                    session_id: session_id.to_owned(),
                     workspace_repo_id: workspace_repo_id.to_owned(),
                     rel_path: normalized_rel,
                 },
-                task_id: task_id.to_owned(),
+                session_id: session_id.to_owned(),
                 workspace_repo_id: workspace_repo_id.to_owned(),
                 rel_components,
             })
         }
         FileScope::WorkspaceRoot => {
-            if !file_ref.task_id.trim().is_empty() {
+            if !file_ref.session_id.trim().is_empty() {
                 return Err(HostError::InvalidArgument(
-                    "task_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
+                    "session_id must be empty for FILE_SCOPE_WORKSPACE_ROOT".to_owned(),
                 ));
             }
             let repo_id_trimmed = file_ref.workspace_repo_id.trim();
@@ -1449,7 +1453,7 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
                     normalized_ref: WorkspaceFileRef {
                         workspace_id: workspace_id.to_owned(),
                         scope: FileScope::WorkspaceRoot as i32,
-                        task_id: String::new(),
+                        session_id: String::new(),
                         workspace_repo_id: repo_id_trimmed.to_owned(),
                         rel_path: normalized_rel,
                     },
@@ -1483,7 +1487,7 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
                     normalized_ref: WorkspaceFileRef {
                         workspace_id: workspace_id.to_owned(),
                         scope: FileScope::WorkspaceRoot as i32,
-                        task_id: String::new(),
+                        session_id: String::new(),
                         workspace_repo_id: String::new(),
                         rel_path: normalized_rel,
                     },
@@ -1496,7 +1500,7 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
                 normalized_ref: WorkspaceFileRef {
                     workspace_id: workspace_id.to_owned(),
                     scope: FileScope::WorkspaceRoot as i32,
-                    task_id: String::new(),
+                    session_id: String::new(),
                     workspace_repo_id: String::new(),
                     rel_path: normalized_rel,
                 },
@@ -1510,7 +1514,7 @@ fn is_forbidden_workspace_root_entry(first_component: &str) -> bool {
     let lower = first_component.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "tasks" | "pr-checkouts" | "artifacts" | "attachments"
+        "sessions" | "pr-checkouts" | "artifacts" | "attachments"
     ) || lower == "workspace.db"
         || lower.starts_with("workspace.db-")
         || lower.starts_with(".devcroft-")

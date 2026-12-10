@@ -11,18 +11,18 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{db::WorkspaceDb, error::HostError, profiles::ProfileGitIdentity};
 
-/// Shared in-memory serialization locks protecting task checkout layout transitions
+/// Shared in-memory serialization locks protecting session checkout layout transitions
 /// (`AddWorkspaceRepo` materialization vs. root-writable attempt admission) and per-repo
 /// working-tree I/O (`SaveFile`, agent lock admission + baseline `before` checkpoint capture,
 /// and post-stop `after` checkpoint finalization + lock release).
 ///
 /// Lock hierarchy:
-/// 1. `task_layout_lock(workspace_id, task_id)`
-/// 2. `repo_io_lock(workspace_id, task_id, workspace_repo_id)` in sorted `workspace_repo_id` order
+/// 1. `session_layout_lock(workspace_id, session_id)`
+/// 2. `repo_io_lock(workspace_id, session_id, workspace_repo_id)` in sorted `workspace_repo_id` order
 /// 3. `WorkspaceDb` SQLite transaction lock
 #[derive(Default)]
 pub struct CheckoutIoLocks {
-    task_layout: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
+    session_layout: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
     repo_io: Mutex<HashMap<(String, String, String), Arc<Mutex<()>>>>,
 }
 
@@ -31,9 +31,12 @@ impl CheckoutIoLocks {
         Arc::new(Self::default())
     }
 
-    pub fn task_layout_mutex(&self, workspace_id: &str, task_id: &str) -> Arc<Mutex<()>> {
-        let mut map = self.task_layout.lock().expect("task_layout_locks map");
-        map.entry((workspace_id.to_owned(), task_id.to_owned()))
+    pub fn session_layout_mutex(&self, workspace_id: &str, session_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self
+            .session_layout
+            .lock()
+            .expect("session_layout_locks map");
+        map.entry((workspace_id.to_owned(), session_id.to_owned()))
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }
@@ -41,7 +44,7 @@ impl CheckoutIoLocks {
     pub fn repo_io_mutexes(
         &self,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         repo_ids: &[String],
     ) -> Vec<Arc<Mutex<()>>> {
         let mut unique: Vec<String> = repo_ids.to_vec();
@@ -52,32 +55,32 @@ impl CheckoutIoLocks {
         unique
             .into_iter()
             .map(|repo_id| {
-                map.entry((workspace_id.to_owned(), task_id.to_owned(), repo_id))
+                map.entry((workspace_id.to_owned(), session_id.to_owned(), repo_id))
                     .or_insert_with(|| Arc::new(Mutex::new(())))
                     .clone()
             })
             .collect()
     }
 
-    pub fn with_task_layout_lock<R>(
+    pub fn with_session_layout_lock<R>(
         &self,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         f: impl FnOnce() -> R,
     ) -> R {
-        let mutex = self.task_layout_mutex(workspace_id, task_id);
-        let _guard = mutex.lock().expect("task layout lock");
+        let mutex = self.session_layout_mutex(workspace_id, session_id);
+        let _guard = mutex.lock().expect("session layout lock");
         f()
     }
 
     pub fn with_repo_io_locks<R>(
         &self,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         repo_ids: &[String],
         f: impl FnOnce() -> R,
     ) -> R {
-        let mutexes = self.repo_io_mutexes(workspace_id, task_id, repo_ids);
+        let mutexes = self.repo_io_mutexes(workspace_id, session_id, repo_ids);
         let _guards: Vec<MutexGuard<'_, ()>> = mutexes
             .iter()
             .map(|m| m.lock().expect("checkout io lock"))
@@ -91,12 +94,12 @@ impl CheckoutIoLocks {
     pub fn try_with_repo_io_lock<R>(
         &self,
         workspace_id: &str,
-        task_id: &str,
+        session_id: &str,
         repo_id: &str,
         f: impl FnOnce() -> R,
     ) -> Option<R> {
         let mutex = self
-            .repo_io_mutexes(workspace_id, task_id, &[repo_id.to_owned()])
+            .repo_io_mutexes(workspace_id, session_id, &[repo_id.to_owned()])
             .into_iter()
             .next()?;
         let _guard = match mutex.try_lock() {
@@ -131,7 +134,7 @@ const CHECKOUT_CREATION_MARKER: &str = ".devcroft-checkout-creation";
 
 #[derive(Debug, Clone)]
 pub struct CheckoutSpec {
-    pub task_id: String,
+    pub session_id: String,
     pub workspace_repo_id: String,
     pub repo_name: String,
     pub discovery_path: PathBuf,
@@ -149,6 +152,7 @@ pub struct RepoSelection {
     pub discovery_path: PathBuf,
     pub default_branch: String,
     pub requested_base_ref: Option<String>,
+    pub requested_branch: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -360,7 +364,7 @@ fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bool) -> Resu
         "An existing checkout occupies {}",
         spec.canonical_path.display()
     );
-    fs::rename(staged_repo, &spec.canonical_path).context("publish task checkout")?;
+    fs::rename(staged_repo, &spec.canonical_path).context("publish session checkout")?;
     Ok(())
 }
 
@@ -704,34 +708,7 @@ fn validate_checkout_git_state(
 pub fn resolve_explicit_base_ref(
     discovery_path: &Path,
     explicit_ref: &str,
-    ssh_command: Option<&str>,
 ) -> Result<(String, String), HostError> {
-    resolve_explicit_ref(discovery_path, explicit_ref, ssh_command).map(|r| (r.display_ref, r.oid))
-}
-
-/// Which namespace an explicit ref resolved in, so callers act on the resolution rather than
-/// re-guessing from the spelling (a local branch may be named `2026` or `origin/topic`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ResolvedRefKind {
-    /// `HEAD`, an object ID, or a non-branch full ref: check out detached at the OID.
-    Detached,
-    /// Local branch `refs/heads/<name>`.
-    LocalBranch(String),
-    /// Remote-tracking branch `refs/remotes/origin/<name>`.
-    RemoteBranch(String),
-}
-
-struct ResolvedRef {
-    display_ref: String,
-    oid: String,
-    kind: ResolvedRefKind,
-}
-
-fn resolve_explicit_ref(
-    discovery_path: &Path,
-    explicit_ref: &str,
-    ssh_command: Option<&str>,
-) -> Result<ResolvedRef, HostError> {
     let explicit = explicit_ref.trim();
     if explicit.is_empty() || explicit.starts_with('-') {
         return Err(HostError::InvalidArgument(
@@ -739,20 +716,13 @@ fn resolve_explicit_ref(
         ));
     }
 
-    // Offline-tolerant fetch so newly pushed remote refs are visible when online.
-    let _ = git_output_with_ssh(discovery_path, ["fetch", "--quiet", "origin"], ssh_command);
-
     // 1. Exact OID / detached HEAD.
     if explicit == "HEAD" {
         if let Ok(oid) = git_checked(
             discovery_path,
             ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         ) {
-            return Ok(ResolvedRef {
-                display_ref: "HEAD".to_owned(),
-                oid: oid.trim().to_owned(),
-                kind: ResolvedRefKind::Detached,
-            });
+            return Ok(("HEAD".to_owned(), oid.trim().to_owned()));
         }
     } else if looks_like_hex_oid(explicit) {
         let target = format!("{explicit}^{{commit}}");
@@ -762,11 +732,7 @@ fn resolve_explicit_ref(
         ) {
             let oid = oid.trim().to_owned();
             if oid.starts_with(&explicit.to_ascii_lowercase()) {
-                return Ok(ResolvedRef {
-                    display_ref: oid.clone(),
-                    oid,
-                    kind: ResolvedRefKind::Detached,
-                });
+                return Ok((oid.clone(), oid));
             }
         }
     }
@@ -778,15 +744,7 @@ fn resolve_explicit_ref(
             discovery_path,
             ["rev-parse", "--verify", "--quiet", &target],
         ) {
-            let kind = match explicit.strip_prefix("refs/heads/") {
-                Some(branch) => ResolvedRefKind::LocalBranch(branch.to_owned()),
-                None => ResolvedRefKind::Detached,
-            };
-            return Ok(ResolvedRef {
-                display_ref: explicit.to_owned(),
-                oid: oid.trim().to_owned(),
-                kind,
-            });
+            return Ok((explicit.to_owned(), oid.trim().to_owned()));
         }
         return Err(HostError::InvalidArgument(format!(
             "unable to resolve explicit base_ref '{explicit}' in {}",
@@ -798,11 +756,7 @@ fn resolve_explicit_ref(
         discovery_path,
         ["rev-parse", "--verify", "--quiet", &local_target],
     ) {
-        return Ok(ResolvedRef {
-            display_ref: explicit.to_owned(),
-            oid: oid.trim().to_owned(),
-            kind: ResolvedRefKind::LocalBranch(explicit.to_owned()),
-        });
+        return Ok((explicit.to_owned(), oid.trim().to_owned()));
     }
 
     // 3. Remote branch `refs/remotes/origin/<ref>`.
@@ -812,11 +766,7 @@ fn resolve_explicit_ref(
         discovery_path,
         ["rev-parse", "--verify", "--quiet", &remote_target],
     ) {
-        return Ok(ResolvedRef {
-            display_ref: format!("origin/{remote_branch}"),
-            oid: oid.trim().to_owned(),
-            kind: ResolvedRefKind::RemoteBranch(remote_branch.to_owned()),
-        });
+        return Ok((format!("origin/{remote_branch}"), oid.trim().to_owned()));
     }
 
     Err(HostError::InvalidArgument(format!(
@@ -830,10 +780,7 @@ fn resolve_explicit_ref(
 pub fn resolve_default_base_ref(
     discovery_path: &Path,
     default_branch: &str,
-    ssh_command: Option<&str>,
 ) -> Result<(String, String), HostError> {
-    let _ = git_output_with_ssh(discovery_path, ["fetch", "--quiet", "origin"], ssh_command);
-
     let candidates = [
         (
             format!("origin/{default_branch}"),
@@ -889,28 +836,24 @@ impl<'a> CheckoutManager<'a> {
         default_branch: &str,
         requested_base_ref: Option<&str>,
     ) -> Result<(String, String), HostError> {
-        let ssh_command = self
-            .git_identity
-            .as_ref()
-            .and_then(ProfileGitIdentity::ssh_command);
         if let Some(explicit) = requested_base_ref.filter(|r| !r.trim().is_empty()) {
-            resolve_explicit_base_ref(discovery_path, explicit, ssh_command)
+            resolve_explicit_base_ref(discovery_path, explicit)
         } else {
-            resolve_default_base_ref(discovery_path, default_branch, ssh_command)
+            resolve_default_base_ref(discovery_path, default_branch)
         }
     }
 
-    pub fn prepare_task_checkouts(
+    pub fn prepare_session_checkouts(
         &self,
-        task_id: &str,
-        task_root: &Path,
+        session_id: &str,
+        session_root: &Path,
         repos: &[RepoSelection],
         strategy: &dyn CheckoutStrategy,
         fail_on_repo: Option<&str>,
     ) -> Result<PrepareOutcome> {
-        let repos_dir = task_root.join("repos");
+        let repos_dir = session_root.join("repos");
         fs::create_dir_all(&repos_dir)?;
-        let existing_rows = self.db.list_task_repos(task_id)?;
+        let existing_rows = self.db.list_session_repos(session_id)?;
 
         let mut specs = Vec::with_capacity(repos.len());
         let mut failed_repos = Vec::new();
@@ -920,10 +863,21 @@ impl<'a> CheckoutManager<'a> {
                 .find(|row| row.workspace_repo_id == repo.workspace_repo_id);
 
             let canonical_path = repos_dir.join(&repo.repo_name);
-            let canonical_rel_path = format!("tasks/{task_id}/repos/{}", repo.repo_name);
+            let canonical_rel_path = format!("sessions/{session_id}/repos/{}", repo.repo_name);
             let branch_name = existing
+                .filter(|row| !row.base_oid.is_empty())
                 .map(|row| row.branch_name.clone())
-                .unwrap_or_else(|| format!("devcroft-next/{task_id}"));
+                .or_else(|| repo.requested_branch.clone())
+                .unwrap_or_else(|| {
+                    format!(
+                        "devcroft/{}",
+                        session_id
+                            .trim_start_matches("ses-")
+                            .chars()
+                            .take(12)
+                            .collect::<String>()
+                    )
+                });
             let base = match existing {
                 Some(row) if !row.base_oid.is_empty() => {
                     Ok((row.base_ref.clone(), row.base_oid.clone()))
@@ -937,13 +891,13 @@ impl<'a> CheckoutManager<'a> {
             let (base_ref, base_oid) = match base {
                 Ok(base) => base,
                 Err(error) => {
-                    self.db.upsert_task_repo(
-                        task_id,
+                    self.db.upsert_session_repo(
+                        session_id,
                         &repo.workspace_repo_id,
                         strategy.id(),
                         &canonical_rel_path,
                         &branch_name,
-                        "",
+                        repo.requested_base_ref.as_deref().unwrap_or_default(),
                         "",
                         "failed",
                         Some(&error.to_string()),
@@ -953,7 +907,7 @@ impl<'a> CheckoutManager<'a> {
                 }
             };
             let spec = CheckoutSpec {
-                task_id: task_id.to_owned(),
+                session_id: session_id.to_owned(),
                 workspace_repo_id: repo.workspace_repo_id.clone(),
                 repo_name: repo.repo_name.clone(),
                 discovery_path: repo.discovery_path.clone(),
@@ -965,8 +919,8 @@ impl<'a> CheckoutManager<'a> {
             };
 
             if !existing.is_some_and(|row| row.checkout_phase == "ready") {
-                self.db.upsert_task_repo(
-                    task_id,
+                self.db.upsert_session_repo(
+                    session_id,
                     &spec.workspace_repo_id,
                     strategy.id(),
                     &spec.canonical_rel_path,
@@ -988,7 +942,7 @@ impl<'a> CheckoutManager<'a> {
                 if checkout_path_exists(&spec.canonical_path)? {
                     ensure!(
                         strategy.validate(&spec)?,
-                        "The existing {} checkout differs from its recorded branch or base. Move it out of the task or restore its branch before retrying.",
+                        "The existing {} checkout differs from its recorded branch or base. Move it out of the session or restore its branch before retrying.",
                         spec.repo_name
                     );
                     if let Some(identity) = &self.git_identity {
@@ -1013,8 +967,8 @@ impl<'a> CheckoutManager<'a> {
             };
             match prepare() {
                 Ok(reused) => {
-                    self.db.upsert_task_repo(
-                        task_id,
+                    self.db.upsert_session_repo(
+                        session_id,
                         &spec.workspace_repo_id,
                         strategy.id(),
                         &spec.canonical_rel_path,
@@ -1032,8 +986,8 @@ impl<'a> CheckoutManager<'a> {
                 }
                 Err(error) => {
                     let msg = format!("{error:#}");
-                    self.db.upsert_task_repo(
-                        task_id,
+                    self.db.upsert_session_repo(
+                        session_id,
                         &spec.workspace_repo_id,
                         strategy.id(),
                         &spec.canonical_rel_path,
@@ -1055,32 +1009,6 @@ impl<'a> CheckoutManager<'a> {
             materialized_repos,
             failed_repos,
         })
-    }
-
-    pub fn add_repo_to_task(
-        &self,
-        task_id: &str,
-        task_root: &Path,
-        repo: RepoSelection,
-        strategy: &dyn CheckoutStrategy,
-    ) -> Result<PrepareOutcome> {
-        let mut selected = Vec::new();
-        for existing in self.db.list_task_repos(task_id)? {
-            selected.push(RepoSelection {
-                workspace_repo_id: existing.workspace_repo_id,
-                repo_name: existing.repo_name,
-                discovery_path: self.db.workspace_dir().join(&existing.discovery_rel_path),
-                default_branch: existing.default_branch,
-                requested_base_ref: Some(existing.base_ref),
-            });
-        }
-        if !selected
-            .iter()
-            .any(|item| item.workspace_repo_id == repo.workspace_repo_id)
-        {
-            selected.push(repo);
-        }
-        self.prepare_task_checkouts(task_id, task_root, &selected, strategy, None)
     }
 
     /// Captures a hidden Git ref (`refs/devcroft/checkpoints/<attempt_id>/<phase>`) covering
@@ -1289,7 +1217,7 @@ pub struct ReviewSnapshotRepoSpec {
 
 const REVIEW_SNAPSHOT_STAGING_MARKER: &str = ".devcroft-review-snapshot-staging";
 
-/// Pins an IDLE task repository (`write_lock_attempt_id IS NULL`) for an independent `task_review`
+/// Pins an IDLE session repository (`write_lock_attempt_id IS NULL`) for an independent `session_review`
 /// without mutating `.git/index` or the canonical working tree:
 /// - Dirty working tree (staged, unstaged, or untracked edits): captures a synthetic commit under
 ///   `refs/devcroft/reviews/<conversation_id>/<repo_name>` parented on `HEAD` and pins that OID.
@@ -1414,7 +1342,7 @@ pub fn materialize_review_snapshot(
         let src_git = repo.canonical_path.join(".git");
         ensure!(
             fs::symlink_metadata(&src_git).is_ok_and(|m| m.is_dir()),
-            "canonical task repository '{}' at {} must contain a self-contained .git directory",
+            "canonical session repository '{}' at {} must contain a self-contained .git directory",
             repo.repo_name,
             repo.canonical_path.display()
         );
@@ -1472,9 +1400,9 @@ pub fn materialize_review_snapshot(
     Ok(())
 }
 
-/// Removes a disposable review snapshot working directory (`tasks/<task_id>/review-snapshots/<id>`)
+/// Removes a disposable review snapshot working directory (`sessions/<session_id>/review-snapshots/<id>`)
 /// after validating that `snapshot_rel_path` stays strictly within `review-snapshots/`.
-/// Never touches `refs/devcroft/reviews/*` inside canonical task checkouts.
+/// Never touches `refs/devcroft/reviews/*` inside canonical session checkouts.
 pub fn remove_review_snapshot_dir(ws_dir: &Path, snapshot_rel_path: &str) -> Result<()> {
     validate_review_snapshot_rel_path(snapshot_rel_path)?;
     let full_path = ws_dir.join(snapshot_rel_path);
@@ -1493,28 +1421,28 @@ pub fn remove_review_snapshot_dir(ws_dir: &Path, snapshot_rel_path: &str) -> Res
 }
 
 /// Sweeps orphaned disposable review snapshot directories (and interrupted `.snapshot-*` staging
-/// directories) under `<ws_dir>/tasks/*/review-snapshots/*` whose relative path is not in
+/// directories) under `<ws_dir>/sessions/*/review-snapshots/*` whose relative path is not in
 /// `active_snapshot_rel_paths` (active or `uncertain` review attempts).
 pub fn reconcile_orphaned_review_snapshots_in_workspace(
     ws_dir: &Path,
     active_snapshot_rel_paths: &HashSet<String>,
 ) -> Result<usize> {
-    let tasks_dir = ws_dir.join("tasks");
+    let tasks_dir = ws_dir.join("sessions");
     if !fs::symlink_metadata(&tasks_dir).is_ok_and(|m| m.is_dir()) {
         return Ok(0);
     }
 
     let mut removed = 0;
-    for task_entry in fs::read_dir(&tasks_dir)? {
-        let task_entry = task_entry?;
-        if !task_entry.file_type()?.is_dir() {
+    for session_entry in fs::read_dir(&tasks_dir)? {
+        let session_entry = session_entry?;
+        if !session_entry.file_type()?.is_dir() {
             continue;
         }
-        let task_name = task_entry.file_name();
-        let Some(task_id) = task_name.to_str() else {
+        let session_name = session_entry.file_name();
+        let Some(session_id) = session_name.to_str() else {
             continue;
         };
-        let snapshots_dir = task_entry.path().join("review-snapshots");
+        let snapshots_dir = session_entry.path().join("review-snapshots");
         if !fs::symlink_metadata(&snapshots_dir).is_ok_and(|m| m.is_dir()) {
             continue;
         }
@@ -1523,7 +1451,7 @@ pub fn reconcile_orphaned_review_snapshots_in_workspace(
             let entry_name = snap_entry.file_name();
             let rel_path = entry_name
                 .to_str()
-                .map(|name| format!("tasks/{task_id}/review-snapshots/{name}"));
+                .map(|name| format!("sessions/{session_id}/review-snapshots/{name}"));
             if let Some(rel) = rel_path.as_deref()
                 && active_snapshot_rel_paths.contains(rel)
             {
@@ -1563,7 +1491,7 @@ fn validate_review_snapshot_rel_path(rel_path: &str) -> Result<()> {
     let comps: Vec<Component<'_>> = Path::new(rel_path).components().collect();
     ensure!(
         comps.len() == 4
-            && matches!(comps[0], Component::Normal(s) if s == "tasks")
+            && matches!(comps[0], Component::Normal(s) if s == "sessions")
             && matches!(comps[1], Component::Normal(_))
             && matches!(comps[2], Component::Normal(s) if s == "review-snapshots")
             && matches!(comps[3], Component::Normal(_)),
@@ -1697,9 +1625,9 @@ fn git_path_exists_on_disk(repo_path: &Path, raw_path: &[u8]) -> bool {
     }
 }
 
-/// Inspects a task checkout for uncommitted changes (staged, unstaged, untracked) and
+/// Inspects a session checkout for uncommitted changes (staged, unstaged, untracked) and
 /// unpushed local-only commits across `HEAD` and all user-owned refs (`refs/heads/*`,
-/// `refs/tags/*`, `refs/stash`, etc.) ahead of remotes and the task's pinned `base_oid`,
+/// `refs/tags/*`, `refs/stash`, etc.) ahead of remotes and the session's pinned `base_oid`,
 /// while excluding internal `refs/devcroft/*` checkpoint/review refs.
 pub fn inspect_repo_cleanup_warnings(repo_path: &Path, base_oid: &str) -> Result<(i32, i32)> {
     if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
@@ -1819,36 +1747,6 @@ pub struct RepoRefState {
     pub detached: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoGitStatus {
-    pub branch: String,
-    pub detached: bool,
-    pub head_oid: String,
-    pub upstream: Option<String>,
-    pub ahead: i32,
-    pub behind: i32,
-    pub dirty: bool,
-    pub entries: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoSyncResult {
-    pub ref_name: String,
-    pub previous_oid: String,
-    pub head_oid: String,
-    pub updated: bool,
-    pub fetched: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoCheckoutResult {
-    pub ref_name: String,
-    pub previous_ref_name: String,
-    pub previous_oid: String,
-    pub head_oid: String,
-    pub detached: bool,
-}
-
 pub fn inspect_repo_head(repo_path: &Path) -> Result<RepoRefState> {
     let head_oid = repo_head_oid(repo_path)?;
     match git_output(repo_path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) {
@@ -1876,74 +1774,10 @@ pub fn inspect_repo_head(repo_path: &Path) -> Result<RepoRefState> {
     }
 }
 
-pub fn inspect_repo_git_status(repo_path: &Path) -> Result<RepoGitStatus> {
-    let head = inspect_repo_head(repo_path)?;
-    let upstream = if head.detached {
-        None
-    } else {
-        git_output(
-            repo_path,
-            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-        )
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    };
-    let (ahead, behind) = if let Some(up) = upstream.as_deref() {
-        git_output(
-            repo_path,
-            [
-                "rev-list",
-                "--left-right",
-                "--count",
-                &format!("HEAD...{up}"),
-            ],
-        )
-        .ok()
-        .and_then(|s| {
-            let mut parts = s.split_whitespace();
-            let a = parts.next()?.parse::<i32>().ok()?;
-            let b = parts.next()?.parse::<i32>().ok()?;
-            Some((a, b))
-        })
-        .unwrap_or((0, 0))
-    } else {
-        (0, 0)
-    };
-    let porcelain = repo_status_porcelain(repo_path)?;
-    let entries: Vec<String> = porcelain
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
-        .collect();
-    let dirty = !entries.is_empty();
-    Ok(RepoGitStatus {
-        branch: head.ref_name,
-        detached: head.detached,
-        head_oid: head.head_oid,
-        upstream,
-        ahead,
-        behind,
-        dirty,
-        entries,
-    })
-}
-
-/// Fetches from `origin` (`--prune`) and fast-forwards the current branch on a workspace discovery
-/// clone. Never clobbers uncommitted edits or performs non-fast-forward merges.
-pub fn sync_discovery_repo(
+pub(crate) fn fetch_discovery_repo(
     repo_path: &Path,
     ssh_command: Option<&str>,
-) -> Result<RepoSyncResult, HostError> {
-    let before = inspect_repo_head(repo_path)?;
-    let porcelain = repo_status_porcelain(repo_path)?;
-    if !porcelain.trim().is_empty() {
-        return Err(HostError::FailedPrecondition(
-            "repository has uncommitted changes; refusing to sync and risk clobbering edits"
-                .to_owned(),
-        ));
-    }
-
+) -> Result<(), HostError> {
     git_output_with_ssh(
         repo_path,
         [
@@ -1956,130 +1790,7 @@ pub fn sync_discovery_repo(
         ssh_command,
     )
     .map_err(|err| HostError::FailedPrecondition(format!("git fetch origin failed: {err:#}")))?;
-
-    if before.detached {
-        return Err(HostError::FailedPrecondition(
-            "repository is in detached HEAD state; use checkout_ref to switch to a branch before syncing"
-                .to_owned(),
-        ));
-    }
-
-    let ff_target = if git_output(
-        repo_path,
-        ["rev-parse", "--verify", "--quiet", "@{u}^{commit}"],
-    )
-    .is_ok()
-    {
-        Some("@{u}".to_owned())
-    } else {
-        let remote_ref = format!("refs/remotes/origin/{}", before.ref_name);
-        if git_output(
-            repo_path,
-            [
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{remote_ref}^{{commit}}"),
-            ],
-        )
-        .is_ok()
-        {
-            Some(remote_ref)
-        } else {
-            None
-        }
-    };
-
-    if let Some(target) = ff_target {
-        git_output(
-            repo_path,
-            [
-                "-c",
-                "core.hooksPath=/dev/null",
-                "merge",
-                "--ff-only",
-                "--no-overwrite-ignore",
-                target.as_str(),
-            ],
-        )
-        .map_err(|err| {
-            HostError::FailedPrecondition(format!(
-                "cannot fast-forward branch '{}' from '{target}': {err:#}",
-                before.ref_name
-            ))
-        })?;
-    }
-
-    let after = inspect_repo_head(repo_path)?;
-    Ok(RepoSyncResult {
-        ref_name: after.ref_name,
-        updated: after.head_oid != before.head_oid,
-        previous_oid: before.head_oid,
-        head_oid: after.head_oid,
-        fetched: true,
-    })
-}
-
-/// Switches a workspace discovery clone to `target_ref` using strict explicit ref resolution
-/// (exact OID / detached `HEAD`, local `refs/heads/<ref>`, remote `refs/remotes/origin/<ref>`).
-/// Refuses to clobber uncommitted or ignored local files and disables repository checkout hooks.
-pub fn checkout_discovery_repo_ref(
-    repo_path: &Path,
-    target_ref: &str,
-    ssh_command: Option<&str>,
-) -> Result<RepoCheckoutResult, HostError> {
-    let explicit = target_ref.trim();
-    if explicit.is_empty() || explicit.starts_with('-') {
-        return Err(HostError::InvalidArgument(
-            "ref must not be empty or start with '-'".to_owned(),
-        ));
-    }
-
-    let before = inspect_repo_head(repo_path)?;
-    let porcelain = repo_status_porcelain(repo_path)?;
-    if !porcelain.trim().is_empty() {
-        return Err(HostError::FailedPrecondition(
-            "repository has uncommitted changes; refusing to switch refs and clobber edits"
-                .to_owned(),
-        ));
-    }
-
-    let resolved = resolve_explicit_ref(repo_path, explicit, ssh_command)?;
-    let checkout = |extra: &[&str]| -> Result<(), HostError> {
-        let mut args = vec![
-            "-c",
-            "core.hooksPath=/dev/null",
-            "checkout",
-            "--no-overwrite-ignore",
-        ];
-        args.extend_from_slice(extra);
-        git_output(repo_path, args)
-            .map(|_| ())
-            .map_err(|err| HostError::FailedPrecondition(format!("git checkout failed: {err:#}")))
-    };
-
-    match &resolved.kind {
-        ResolvedRefKind::Detached => checkout(&["--detach", resolved.oid.as_str()])?,
-        // Trailing `--` keeps git from reinterpreting the branch name as a path or abbreviation.
-        ResolvedRefKind::LocalBranch(branch) => checkout(&[branch.as_str(), "--"])?,
-        // Explicit `origin/<branch>` requests inspect the remote commit detached; a bare name
-        // that only exists remotely creates a local tracking branch (no local branch exists, or
-        // the resolver would have returned `LocalBranch`).
-        ResolvedRefKind::RemoteBranch(branch) if !explicit.starts_with("origin/") => {
-            let remote_tracking = format!("refs/remotes/origin/{branch}");
-            checkout(&["-b", branch.as_str(), "--track", remote_tracking.as_str()])?
-        }
-        ResolvedRefKind::RemoteBranch(_) => checkout(&["--detach", resolved.oid.as_str()])?,
-    }
-
-    let after = inspect_repo_head(repo_path)?;
-    Ok(RepoCheckoutResult {
-        ref_name: after.ref_name,
-        previous_ref_name: before.ref_name,
-        previous_oid: before.head_oid,
-        head_oid: after.head_oid,
-        detached: after.detached,
-    })
+    Ok(())
 }
 
 pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {

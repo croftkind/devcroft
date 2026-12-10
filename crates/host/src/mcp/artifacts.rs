@@ -16,7 +16,7 @@ pub(super) fn tool_schema(name: &str) -> Value {
     let string = json!({"type": "string"});
     let (description, properties, required) = match name {
         "list_artifacts" => (
-            "List current workspace artifacts, restricted to linked artifacts in a task.",
+            "List current workspace artifacts, restricted to linked artifacts in a session.",
             json!({"include_archived": {"type": "boolean", "default": false}}),
             json!([]),
         ),
@@ -30,11 +30,8 @@ pub(super) fn tool_schema(name: &str) -> Value {
             json!({"artifact_id": string, "rev": {"type": "integer", "minimum": 1}, "logical_path": string}),
             json!(["artifact_id", "rev", "logical_path"]),
         ),
-        "publish_artifact" => (
-            "Create or revise a Markdown or HTML artifact. Task conversations can revise artifacts produced by their task. Send the complete body and asset manifest for each revision.",
-            json!({
-                "artifact_id": {"type": "string", "description": "Omit to create an artifact."},
-                "expected_rev": {"type": "integer", "minimum": 0, "description": "Zero for creation. Required when revising."},
+        "create_artifact" | "update_artifact" => {
+            let mut properties = json!({
                 "title": string,
                 "mime_type": {"enum": ["text/markdown", "text/html"]},
                 "summary": string,
@@ -46,9 +43,18 @@ pub(super) fn tool_schema(name: &str) -> Value {
                     "additionalProperties": false
                 }},
                 "tool_call_id": {"type": "string", "description": "Reuse this ID to retry the same publication."}
-            }),
-            json!(["title", "mime_type", "content"]),
-        ),
+            });
+            let mut required = vec!["title", "mime_type", "content"];
+            let description = if name == "update_artifact" {
+                properties["artifact_id"] = string;
+                properties["expected_rev"] = json!({"type": "integer", "minimum": 1});
+                required.extend(["artifact_id", "expected_rev"]);
+                "Revise an artifact produced by this session. Send the complete body and asset manifest."
+            } else {
+                "Create a Markdown or HTML artifact in this session."
+            };
+            (description, properties, json!(required))
+        }
         _ => unreachable!("unknown artifact tool"),
     };
     json!({"name": name, "description": description, "inputSchema": {
@@ -116,19 +122,16 @@ pub(super) fn execute(
     args: &Value,
     command_id: String,
 ) -> Result<Value, HostError> {
-    let task_id = if matches!(
-        ctx.conversation_kind.as_str(),
-        "workspace_chat" | "pr_review"
-    ) {
+    let session_id = if matches!(ctx.conversation_kind.as_str(), "pr_review") {
         None
     } else {
         Some(
-            ctx.task_id
+            ctx.session_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| {
                     HostError::FailedPrecondition(
-                        "artifact tool requires a task-scoped attempt".to_owned(),
+                        "artifact tool requires a session-scoped attempt".to_owned(),
                     )
                 })?,
         )
@@ -138,7 +141,7 @@ pub(super) fn execute(
             let input: ListInput = parse_input(args)?;
             let result = content.list_artifacts(&ListArtifactsRequest {
                 workspace_id: ctx.workspace_id.clone(),
-                task_id: task_id.unwrap_or_default().to_owned(),
+                session_id: session_id.unwrap_or_default().to_owned(),
                 include_archived: input.include_archived,
             })?;
             Ok(
@@ -153,7 +156,7 @@ pub(super) fn execute(
                     artifact_id: input.artifact_id,
                     rev: input.rev,
                 },
-                task_id,
+                session_id,
             )?;
             Ok(revision_json(response, true))
         }
@@ -166,7 +169,7 @@ pub(super) fn execute(
                     rev: input.rev,
                     logical_path: input.logical_path,
                 },
-                task_id,
+                session_id,
             )?;
             let asset = response
                 .asset
@@ -175,8 +178,22 @@ pub(super) fn execute(
                 json!({"asset": asset_json(&asset), "content_base64": STANDARD.encode(response.content)}),
             )
         }
-        "publish_artifact" => {
+        "create_artifact" | "update_artifact" => {
             let input: PublishInput = parse_input(args)?;
+            if tool_name == "create_artifact"
+                && (args.get("artifact_id").is_some() || args.get("expected_rev").is_some())
+            {
+                return Err(HostError::InvalidArgument(
+                    "artifact_id and expected_rev belong to update_artifact".to_owned(),
+                ));
+            }
+            if tool_name == "update_artifact"
+                && (input.artifact_id.trim().is_empty() || input.expected_rev < 1)
+            {
+                return Err(HostError::InvalidArgument(
+                    "artifact_id and a positive expected_rev are required".to_owned(),
+                ));
+            }
             let assets = input
                 .assets
                 .into_iter()
@@ -210,7 +227,7 @@ pub(super) fn execute(
                 prepare_artifact_assets(assets)?,
                 &ctx.conversation_id,
                 &ctx.attempt_id,
-                task_id,
+                session_id,
             )?;
             Ok(revision_json(response, false))
         }

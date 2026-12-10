@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -17,11 +19,12 @@ use devcroft_next_host::{
     profiles::ProfileManager,
     pull_requests::PullRequestManager,
     terminal::TerminalManager,
-    workspaces::{WorkspaceChatTurnContext, WorkspaceManager},
+    workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
-    CreateTaskRequest, CreateWorkspaceRequest, GetTaskRequest, MaterializePrCheckoutRequest,
-    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, TerminalScope, UpsertProfileRequest,
+    CheckoutSessionReposRequest, CreateWorkspaceRequest, GetSessionRequest,
+    MaterializePrCheckoutRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
+    TerminalScope, UpsertProfileRequest,
 };
 
 fn run_git(cwd: &Path, args: &[&str]) -> String {
@@ -308,88 +311,47 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         Some("DEADBEEF12345678")
     );
 
-    // 4. Push a new commit to work origin, verify WorkspaceManager::workspace_chat_sync_repo
-    //    looks up the workspace profile and uses work-key, then push another commit and create
-    //    a task; verify fetch uses work-key and the materialized task checkout receives Work's
-    //    local `.git/config`.
+    // Fetch a new upstream commit with the Work identity, leaving the mirror worktree in place.
     let push_scratch = temp.path().join("push-scratch");
     fs::create_dir_all(&push_scratch).unwrap();
-    let synced_work_oid = push_commit_to_bare(&work_bare, &push_scratch, "synced.txt", "main");
-    work_ws_db
-        .with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO conversations (
-                     conversation_id, kind, title, created_at_ms, updated_at_ms
-                 ) VALUES ('conv-sync', 'workspace_chat', 'Sync chat', 1000, 1000)",
-                [],
-            )?;
-            conn.execute(
-                "INSERT INTO work_requests (
-                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                     model, effort, prompt, status, created_at_ms, updated_at_ms
-                 ) VALUES (
-                     'req-sync', 'cmd-req-sync', 'conv-sync', 'user', ?1,
-                     'gpt-5', 'high', 'sync', 'running', 1000, 1000
-                 )",
-                rusqlite::params![work_profile.provider_instances[0].provider_instance_id],
-            )?;
-            conn.execute(
-                "INSERT INTO attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, created_at_ms
-                 ) VALUES ('att-sync', 'req-sync', 1, 'running', ?1, 1000)",
-                rusqlite::params![work_discovery.to_string_lossy().as_ref()],
-            )?;
-            Ok(())
+    let mirror_oid = run_git(&work_discovery, &["rev-parse", "HEAD"]);
+    let new_work_oid = push_commit_to_bare(&work_bare, &push_scratch, "feature.txt", "main");
+    fs::write(&ssh_log, "").unwrap();
+    workspaces
+        .refresh_repo_index(devcroft_next_protocol::v1::RefreshRepoIndexRequest {
+            command_id: "fetch-work".into(),
+            workspace_id: work_ws_id.clone(),
         })
         .unwrap();
-    fs::write(&ssh_log, "").unwrap();
-    let sync_res = workspaces
-        .workspace_chat_sync_repo(
-            &work_ws_id,
-            &work_ws.repos[0].repo_name,
-            "cmd-sync-work-repo",
-            &WorkspaceChatTurnContext {
-                conversation_id: "conv-sync".into(),
-                attempt_id: "att-sync".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(sync_res.head_oid, synced_work_oid);
-    assert!(sync_res.updated);
+    assert_eq!(run_git(&work_discovery, &["rev-parse", "HEAD"]), mirror_oid);
     assert!(
         fs::read_to_string(&ssh_log)
             .unwrap()
             .lines()
-            .any(|l| l == "work-key"),
-        "workspace_chat_sync_repo must use Work profile GIT_SSH_COMMAND"
+            .any(|line| line == "work-key")
     );
 
-    let new_work_oid = push_commit_to_bare(&work_bare, &push_scratch, "feature.txt", "main");
-    fs::write(&ssh_log, "").unwrap();
-
-    let work_task = workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-work".into(),
-            workspace_id: work_ws_id.clone(),
-            title: "Work task".into(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: vec![],
-            artifact_ids: vec![],
-            description: String::new(),
-        })
-        .unwrap();
+    let checkout = |workspace_id: &str, session_id: &str| {
+        let repos = support::seed_idle_session(
+            &registry.workspace_dir(workspace_id).unwrap(),
+            workspace_id,
+            session_id,
+            session_id,
+        );
+        workspaces
+            .checkout_session_repos(CheckoutSessionReposRequest {
+                command_id: format!("checkout-{session_id}"),
+                workspace_id: workspace_id.to_owned(),
+                session_id: session_id.to_owned(),
+                repos,
+            })
+            .unwrap()
+    };
+    let work_task = checkout(&work_ws_id, "work-session");
     let work_task_repo_path = work_ws_db
         .workspace_dir()
         .join(&work_task.repos[0].canonical_rel_path);
     assert_eq!(work_task.repos[0].base_oid, new_work_oid);
-    assert!(
-        fs::read_to_string(&ssh_log)
-            .unwrap()
-            .lines()
-            .any(|l| l == "work-key"),
-        "task base_ref fetch must use Work profile GIT_SSH_COMMAND"
-    );
     assert_eq!(
         git_config_local(&work_task_repo_path, "user.email").as_deref(),
         Some("work@corp.example")
@@ -398,20 +360,8 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         git_config_local(&work_task_repo_path, "core.sshCommand").as_deref(),
         Some(work_ssh_cmd.as_str())
     );
-
-    let personal_task = workspaces
-        .create_task(CreateTaskRequest {
-            command_id: "cmd-task-personal".into(),
-            workspace_id: personal_ws_id.clone(),
-            title: "Personal task".into(),
-            source_chat_id: String::new(),
-            source_attempt_id: String::new(),
-            base_pins: vec![],
-            artifact_ids: vec![],
-            description: String::new(),
-        })
-        .unwrap();
-    let personal_task_id = personal_task.summary.as_ref().unwrap().task_id.clone();
+    let personal_task = checkout(&personal_ws_id, "personal-session");
+    let personal_task_id = personal_task.summary.as_ref().unwrap().session_id.clone();
 
     // 5. Materialize a PR checkout for Work and verify GIT_SSH_COMMAND is passed on fetch.
     let pr_head_oid = push_commit_to_bare(&work_bare, &push_scratch, "pr-change.txt", "pr-branch");
@@ -619,30 +569,27 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         "previously locked discovery clone must be repaired on retry after lock removal"
     );
 
-    // Verify the task checkout reuse path in `prepare_task_checkouts` also reapplies identity
+    // Verify the task checkout reuse path in `prepare_session_checkouts` also reapplies identity
     // when retrying a task whose checkout already exists on disk.
     run_git(
         &work_task_repo_path,
         &["config", "--local", "user.email", "stale-reuse@old.example"],
     );
-    let work_task_id = work_task.summary.as_ref().unwrap().task_id.clone();
+    let work_task_id = work_task.summary.as_ref().unwrap().session_id.clone();
     work_ws_db
         .with_conn(|conn| {
             conn.execute(
-                "UPDATE task_repos SET checkout_phase = 'failed' WHERE task_id = ?1",
+                "UPDATE session_repos SET checkout_phase = 'failed' WHERE session_id = ?1",
                 rusqlite::params![work_task_id],
             )?;
             Ok(())
         })
         .unwrap();
-    let _ = workspaces
-        .prepare_task(
-            &GetTaskRequest {
-                workspace_id: work_ws_id.clone(),
-                task_id: work_task_id,
-            },
-            &[],
-        )
+    workspaces
+        .retry_session_checkouts(&GetSessionRequest {
+            workspace_id: work_ws_id.clone(),
+            session_id: work_task_id,
+        })
         .unwrap();
     assert_eq!(
         git_config_local(&work_task_repo_path, "user.email").as_deref(),
@@ -687,7 +634,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         .open_terminal(OpenTerminalRequest {
             scope: TerminalScope::WorkspaceRoot as i32,
             workspace_id: work_ws_id.clone(),
-            task_id: String::new(),
+            session_id: String::new(),
             repo_name: work_ws.repos[0].repo_name.clone(),
             cwd: String::new(),
             cols: 80,
@@ -709,9 +656,9 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     let personal_env_out = temp.path().join("personal-term-env.txt");
     let _personal_term = term_client
         .open_terminal(OpenTerminalRequest {
-            scope: TerminalScope::TaskScoped as i32,
+            scope: TerminalScope::SessionScoped as i32,
             workspace_id: personal_ws_id.clone(),
-            task_id: personal_task_id.clone(),
+            session_id: personal_task_id.clone(),
             repo_name: personal_ws.repos[0].repo_name.clone(),
             cwd: String::new(),
             cols: 80,

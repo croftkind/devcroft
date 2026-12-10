@@ -11,6 +11,8 @@ pub mod profiles;
 pub mod pull_requests;
 pub mod seed;
 pub mod server;
+pub mod tasks;
+
 pub mod terminal;
 pub mod threads;
 pub mod wiki;

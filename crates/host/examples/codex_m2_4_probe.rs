@@ -18,8 +18,8 @@ use devcroft_next_host::{
     workspaces::WorkspaceManager,
 };
 use devcroft_next_protocol::v1::{
-    AttemptStatus, CreateTaskRequest, CreateWorkspaceRequest, EnqueueWorkRequest,
-    GetConversationRequest, GetTaskRequest, ProviderInstanceInput, ProviderKind,
+    AttemptStatus, CreateSessionRequest, CreateWorkspaceRequest, EnqueueWorkRequest,
+    GetConversationRequest, GetSessionRequest, ProviderInstanceInput, ProviderKind,
     UpsertProfileRequest,
 };
 use serde::Serialize;
@@ -110,9 +110,12 @@ async fn main() -> Result<()> {
         content,
         devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
         pull_requests,
+        Arc::new(devcroft_next_host::tasks::TaskManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&events),
+        )),
     );
     let orchestrator = Orchestrator::new(
-        "live-m24-probe".to_owned(),
         Arc::clone(&host_db),
         Arc::clone(&registry),
         Arc::clone(&profiles),
@@ -171,27 +174,40 @@ async fn main() -> Result<()> {
     })?;
     let ws_id = ws.summary.context("ws summary")?.workspace_id;
 
-    let task = workspaces.create_task(CreateTaskRequest {
-        command_id: "cmd-live-task".to_owned(),
+    let task = orchestrator
+        .create_session(CreateSessionRequest {
+            command_id: "cmd-live-session".into(),
+            workspace_id: ws_id.clone(),
+            title: "Live Codex single & multi-repo edits".into(),
+            initial_prompt: "Reply ready without making changes.".into(),
+            provider_instance_id: codex_pi.clone(),
+            ..Default::default()
+        })
+        .await?;
+    let session_id = task.summary.context("session summary")?.session_id;
+    workspaces.checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
+        command_id: "cmd-live-checkout".into(),
         workspace_id: ws_id.clone(),
-        title: "Live Codex single & multi-repo edits".to_owned(),
-        source_chat_id: String::new(),
-        source_attempt_id: String::new(),
-        base_pins: Vec::new(),
-        artifact_ids: Vec::new(),
-        description: String::new(),
+        session_id: session_id.clone(),
+        repos: ws
+            .repos
+            .into_iter()
+            .map(|repo| devcroft_next_protocol::v1::CheckoutRepoSpec {
+                workspace_repo_id: repo.workspace_repo_id,
+                ..Default::default()
+            })
+            .collect(),
     })?;
-    let task_id = task.summary.context("task summary")?.task_id;
     let main_conv = task.main_conversation_id;
     let task_repos_dir = data_root
         .join("workspaces")
         .join(&ws_id)
-        .join("tasks")
-        .join(&task_id)
+        .join("sessions")
+        .join(&session_id)
         .join("repos");
     let ws_db = registry.open(&ws_id)?;
 
-    // 1. Single-repo direct edit via task_main targeting ONLY `api` (subset-repo lock).
+    // 1. Single-repo direct edit via session_main targeting ONLY `api` (subset-repo lock).
     let single_resp = threads
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-live-single".to_owned(),
@@ -220,7 +236,7 @@ async fn main() -> Result<()> {
         .map(|c| c.canonical_rel_path.clone())
         .collect();
 
-    // 2. Multi-repo direct edit via task_main unlocked-repo lease (all 3 repos locked at task root):
+    // 2. Multi-repo direct edit via session_main unlocked-repo lease (all 3 repos locked at task root):
     //    edit `api/MULTI_API.txt` and `shared/MULTI_SHARED.txt`, leave `client` untouched!
     let multi_resp = threads
         .enqueue_work(EnqueueWorkRequest {
@@ -259,9 +275,9 @@ async fn main() -> Result<()> {
         .iter()
         .any(|c| c.canonical_rel_path.ends_with("/client"));
 
-    let final_task = workspaces.get_task(&GetTaskRequest {
+    let final_task = workspaces.get_session(&GetSessionRequest {
         workspace_id: ws_id,
-        task_id,
+        session_id,
     })?;
     let all_locks_released = final_task
         .repos

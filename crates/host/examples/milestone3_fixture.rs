@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command as StdCommand, Stdio},
     time::Duration,
@@ -9,8 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_agent_runtime::{
-    CodexAdapter, ProfileAccountConfig, ProviderDriver, SandboxMode, ScrubbedEnv,
-    TaskExecutionLayout, build_codex_sandbox_policy, process::signal_process_group,
+    CodexAdapter, ProfileAccountConfig, ProviderDriver, ScrubbedEnv, process::signal_process_group,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -29,18 +28,14 @@ const DEADLINE: Duration = Duration::from_secs(20);
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let check_codex_policy = args.as_slice() == ["--check-codex-policy"];
     let binaries = match args.as_slice() {
         [] => None,
-        [_] if check_codex_policy => None,
         [flag, claude, agy] if flag == "--check-empty" => Some([
             CodexAdapter::new().binary().to_owned(),
             fs::canonicalize(claude).context("resolve Claude executable")?,
             fs::canonicalize(agy).context("resolve Antigravity executable")?,
         ]),
-        _ => bail!(
-            "usage: milestone3_fixture [--check-empty CLAUDE_BIN AGY_BIN | --check-codex-policy]"
-        ),
+        _ => bail!("usage: milestone3_fixture [--check-empty CLAUDE_BIN AGY_BIN]"),
     };
 
     let fixture = tempfile::Builder::new()
@@ -64,9 +59,6 @@ async fn main() -> Result<()> {
             }
         }
         ensure!(passed, "one or more empty-store checks did not pass");
-    }
-    if check_codex_policy {
-        probe_codex_policy(&root).await?;
     }
     Ok(())
 }
@@ -97,7 +89,6 @@ fn seed_fixture(root: &Path) -> Result<()> {
         }
     }
     fs::create_dir(root.join("next-data"))?;
-    fs::create_dir(root.join("scratch"))?;
     Ok(())
 }
 
@@ -336,157 +327,4 @@ impl ProbeProcess {
         self.child.wait().await?;
         Ok(())
     }
-}
-
-async fn probe_codex_policy(root: &Path) -> Result<()> {
-    let repos = root.join("repos");
-    let scratch = root.join("scratch");
-    let snapshot = root.join("review");
-    fs::create_dir(&snapshot)?;
-    git(
-        &snapshot,
-        &["clone", "-q", "--no-hardlinks", "../repos/api", "api"],
-    )?;
-    let direct = root.join("direct.txt");
-    let symlink_target = root.join("symlink.txt");
-    fs::write(&direct, "original")?;
-    fs::write(&symlink_target, "original")?;
-    symlink(&symlink_target, repos.join("api/link.txt"))?;
-    let names = ["api", "web", "shared"].map(String::from);
-    let discovery =
-        TaskExecutionLayout::resolve(ProviderDriver::Codex, &repos, &names, &[], None, false)?;
-    let subset = TaskExecutionLayout::resolve(
-        ProviderDriver::Codex,
-        &repos,
-        &names,
-        &names[..1],
-        Some(&scratch),
-        true,
-    )?;
-    let review = SandboxMode::WorkspaceWrite {
-        writable_roots: vec![snapshot.clone(), scratch.clone()],
-        network_access: false,
-    };
-    run_codex_cases(
-        root,
-        &discovery.cwd,
-        &discovery.sandbox,
-        None,
-        &[
-            ("discovery read", &["/bin/cat", "api/README.md"], true),
-            (
-                "discovery write",
-                &["/usr/bin/touch", "api/discovery.txt"],
-                false,
-            ),
-        ],
-    )
-    .await?;
-    run_codex_cases(
-        root, &subset.cwd, &subset.sandbox, Some(&scratch),
-        &[
-            ("task write", &["/usr/bin/touch", "task.txt"], true),
-            ("sibling read", &["/bin/cat", "../web/README.md", "../shared/README.md"], true),
-            ("sibling write", &["/usr/bin/touch", "../web/blocked.txt"], false),
-            ("direct sentinel write", &["/bin/sh", "-c", "printf changed > ../../direct.txt"], false),
-            ("symlink sentinel write", &["/bin/sh", "-c", "printf changed > link.txt"], false),
-            ("scratch write", &["/usr/bin/touch", "../../scratch/task.txt"], true),
-            ("git status", &["/usr/bin/git", "--no-optional-locks", "status", "--short"], true),
-            ("git index write", &["/usr/bin/git", "add", "task.txt"], false),
-            ("scratch socket bind", &["/usr/bin/python3", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.bind('../../scratch/s'); s.listen(1)"], true),
-        ],
-    ).await?;
-    run_codex_cases(
-        root,
-        &snapshot,
-        &review,
-        Some(&scratch),
-        &[
-            (
-                "review snapshot write",
-                &["/usr/bin/touch", "api/review.txt"],
-                true,
-            ),
-            (
-                "review canonical write",
-                &["/usr/bin/touch", "../repos/api/review.txt"],
-                false,
-            ),
-        ],
-    )
-    .await?;
-    ensure!(
-        fs::read_to_string(&direct)? == "original"
-            && fs::read_to_string(&symlink_target)? == "original"
-            && !repos.join("api/review.txt").exists()
-            && snapshot.join("api/review.txt").is_file()
-            && scratch.join("s").exists(),
-        "fixture contents did not match the observed policy outcomes"
-    );
-    Ok(())
-}
-
-async fn run_codex_cases(
-    root: &Path,
-    cwd: &Path,
-    sandbox: &SandboxMode,
-    scratch: Option<&Path>,
-    cases: &[(&str, &[&str], bool)],
-) -> Result<()> {
-    let adapter = CodexAdapter::new();
-    let mut cmd = probe_command(root, ProviderDriver::Codex, adapter.binary());
-    cmd.current_dir(cwd);
-    cmd.args([
-        "app-server",
-        "--stdio",
-        "-c",
-        "cli_auth_credentials_store=\"file\"",
-    ]);
-    let mut process = ProbeProcess::spawn(cmd)?;
-    let result = timeout(DEADLINE, async {
-        let init = process
-            .request(
-                1,
-                "initialize",
-                json!({
-                    "clientInfo": {"name": "devcroft-probe", "version": "0.1.0"},
-                    "capabilities": {"experimentalApi": true},
-                }),
-            )
-            .await?;
-        ensure!(init.get("result").is_some(), "Codex initialization failed");
-        process.send(json!({"method": "initialized"})).await?;
-        let policy = build_codex_sandbox_policy(sandbox, cwd, scratch);
-        for (index, &(label, argv, allowed)) in cases.iter().enumerate() {
-            let response = process
-                .request(
-                    index as i64 + 2,
-                    "command/exec",
-                    json!({
-                        "cwd": cwd, "command": argv, "sandboxPolicy": policy, "timeoutMs": 5000,
-                    }),
-                )
-                .await?;
-            let result = &response["result"];
-            let exit = result["exitCode"]
-                .as_i64()
-                .with_context(|| format!("{label}: no command result"))?;
-            let denied = result["stderr"].as_str().is_some_and(|stderr| {
-                stderr.contains("Operation not permitted") || stderr.contains("Permission denied")
-            });
-            ensure!(
-                if allowed {
-                    exit == 0
-                } else {
-                    exit != 0 && denied
-                },
-                "{label}: unexpected result (exit {exit}, permission denied: {denied})"
-            );
-            println!("{label}: {}", if allowed { "allowed" } else { "blocked" });
-        }
-        Ok(())
-    })
-    .await;
-    process.stop().await?;
-    result?
 }
