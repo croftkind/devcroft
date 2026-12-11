@@ -1,6 +1,7 @@
 import { Scroll, View, computed, effect, signal, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Collapsible, MenuButton } from "nsh/base";
+import { titleBar } from "nsh/desktop";
 import {
   HostBridge,
   ContentHost,
@@ -23,7 +24,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -305,6 +306,8 @@ function ThreadRow(props: {
   );
 }
 
+export const SESSION_INSPECTOR_WIDTH = 322;
+
 export function SessionInspector(props: {
   workspaceId: string;
   session: SessionDto;
@@ -315,6 +318,7 @@ export function SessionInspector(props: {
   instances: readonly ProviderInstanceDto[];
   collapsed: ReadonlySet<SessionInspectorSection>;
   overlay: boolean;
+  columnHeader: boolean;
   onToggleSection: (section: SessionInspectorSection) => void;
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
@@ -600,21 +604,25 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`w-[322px] max-w-full shrink-0 bg-[#1c1c1e] ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "min-h-0"}`}
+      class={`max-w-full shrink-0 ${props.columnHeader ? "border-l border-[#26262a] bg-[#121216]" : "bg-[#1c1c1e]"} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "min-h-0"}`}
+      style={{ width: SESSION_INSPECTOR_WIDTH }}
       onFocusIn={() => setActivePane("inspector")}
     >
-      <View class="shrink-0 flex-row items-center gap-1 border-b border-[#303032] px-2.5 py-2">
-        <View role="toolbar" accessibilityLabel="Session inspector tabs" class={`${segmentedToolbarClass} min-w-0 flex-1 justify-around`} style={glassStyle}>
+      <View desktop={{ windowDrag: props.columnHeader && !props.overlay }}
+        class={`shrink-0 flex-row items-center gap-1 px-2.5 ${props.columnHeader ? "h-[52px] justify-center" : "border-b border-[#303032] py-2"}`}
+        style={props.columnHeader && !props.overlay ? { minHeight: titleBar().height, paddingRight: titleBar().right + 10 } : undefined}>
+        <View role="toolbar" accessibilityLabel="Session inspector tabs"
+          class={`${sidebarTabsClass} min-w-0 flex-1 ${props.columnHeader ? "max-w-[220px]" : ""}`}>
           {tabs.map(({ id, label, icon, count }) => (
-            <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={`${toolbarButtonClass} h-6 px-2`}
+            <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
               onPress={() => {
                 tab.set(id);
                 setCursorByIndex(0);
                 scrollRef?.scrollTo({ y: 0 });
                 setActivePane("inspector");
               }}>
-              <Icon name={icon} size={13} />
-              <Text class="text-[11px] text-[#c5c5cd]">{count()}</Text>
+              <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
+              <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
             </Button>
           ))}
         </View>
@@ -626,8 +634,8 @@ export function SessionInspector(props: {
           invalidateHintsOnScroll();
           scrollY = offset.y;
         }}
-        class="min-h-0 flex-1 overflow-hidden border-l border-[#303032]"
-        style={paneBorderStyle("inspector")}
+        class={`min-h-0 flex-1 overflow-hidden ${props.columnHeader ? "" : "border-l border-[#303032]"}`}
+        style={props.columnHeader ? undefined : paneBorderStyle("inspector")}
         scrollbar={false}
       >
         {tab() === "tasks" && (

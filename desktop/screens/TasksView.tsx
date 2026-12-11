@@ -10,7 +10,7 @@ import { artifactFormat } from "./ArtifactView";
 import { formatRelativeTime, nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { messageMarkdownClasses } from "./RichMessage";
 import { pullRequestCheckSummary } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass } from "./workspaceUI";
 
 const statuses = [
   { id: "todo", label: "To Do" },
@@ -482,12 +482,12 @@ export function TasksView(props: {
             <View accessibilityLabel="Task inspector"
               class={`min-h-0 w-[322px] max-w-full shrink-0 border-l border-[#303032] bg-[#1c1c1e] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
               <View role="toolbar" accessibilityLabel="Task inspector tabs"
-                class={`${segmentedToolbarClass} mx-2 my-2 justify-around`} style={glassStyle}>
+                class={`${sidebarTabsClass} mx-2 my-2`}>
                 {tabs.map(({ id, label, icon, count }) => (
-                  <Button accessibilityLabel={`${label} task tab`} class={`${toolbarButtonClass} h-6 px-2`}
+                  <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
                     selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
-                    <Icon name={icon} size={13} />
-                    <Text class={mutedClass}>{count()}</Text>
+                    <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
+                    <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
                   </Button>
                 ))}
               </View>

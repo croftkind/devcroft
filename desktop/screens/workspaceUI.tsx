@@ -6,6 +6,10 @@ export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
 export const glassControlClass = `${toolbarButtonClass} border-[#ffffff20] bg-[#25252766]`;
 export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-[#ffffff20] bg-[#25252766] p-0.5";
+export const sidebarControlSurfaceClass = "rounded-[10px] border border-[#2a2a30] bg-[#1b1b20]";
+export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-0.5`;
+export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#ffffff0c] selected:bg-[#3a3a3e] focus-visible:border-[#729ce3]";
+export const sidebarIconColor = "#777783";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
@@ -152,6 +156,7 @@ export function IconButton(props: {
   icon: IconName;
   class?: string;
   size?: number;
+  color?: string;
   selected?: boolean;
   disabled?: boolean;
   badgeColor?: string;
@@ -167,7 +172,7 @@ export function IconButton(props: {
       disabled={props.disabled}
       class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
     >
-      <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : undefined} />
+      <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : props.color} />
       {props.badgeColor && (
         <View
           accessibilityElementsHidden
@@ -179,11 +184,11 @@ export function IconButton(props: {
   );
 }
 
-export function WorkspaceMark(props: { initials: string; color: string; size?: "large" }) {
+export function WorkspaceMark(props: { initials: string; color: string; size?: "large"; round?: boolean }) {
   const large = props.size === "large";
   return (
     <View
-      class={`shrink-0 items-center justify-center ${large ? "h-10 w-10 rounded-[10px]" : "h-[19px] w-[19px] rounded-[5px]"}`}
+      class={`shrink-0 items-center justify-center ${large ? "h-10 w-10" : "h-[19px] w-[19px]"} ${props.round ? "rounded-full" : large ? "rounded-[10px]" : "rounded-[5px]"}`}
       style={{ backgroundColor: props.color }}
     >
       <Text class={`font-bold text-[#f5f6ff] ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>

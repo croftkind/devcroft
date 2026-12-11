@@ -10,7 +10,7 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta } from "./workspaceModels";
-import { Icon, IconButton, StatusDot, WorkspaceBadge, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, WorkspaceBadge, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -120,7 +120,8 @@ export function UsageLimitsPopover(props: {
         <IconButton
           label="Usage & Limits"
           icon="barChart"
-          size={16}
+          size={props.aboveTrigger ? 13 : 16}
+          color={props.aboveTrigger ? sidebarIconColor : undefined}
           class={props.aboveTrigger ? "h-7 w-7" : undefined}
           selected={open()}
           badgeColor={hasLowCapacity() ? "#e59a38" : undefined}

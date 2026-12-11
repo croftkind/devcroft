@@ -5,7 +5,7 @@ import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
 import { formatRelativeTime } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
 
 type Tab = "inbox" | "agents" | "all";
 
@@ -250,36 +250,35 @@ export function WorkspaceInbox(props: {
           accessibilityHint={triggerHint()}
           selected={props.open}
           style={props.aboveTrigger ? undefined : glassControlStyle}
-          class={`${props.aboveTrigger ? "h-7 shrink-0 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff18]" : glassControlClass} ${
-            otherBlockedCount() > 0
+          class={props.aboveTrigger
+            ? "h-7 min-w-0 shrink flex-row items-center gap-1 rounded-full border border-transparent px-1.5 hover:bg-[#ffffff0c] selected:bg-[#ffffff14] focus-visible:border-[#729ce3]"
+            : `${glassControlClass} ${otherBlockedCount() > 0
               ? "border-[#775218] bg-[#2c2110]"
               : otherFinishedCount() > 0
                 ? "border-[#1f5641] bg-[#12261e]"
-                : ""
-          }`}
+                : ""}`}
         >
           <Icon
             name="inbox"
             size={13}
-            color={otherBlockedCount() > 0 ? "#f6b64b" : otherFinishedCount() > 0 ? "#44c797" : undefined}
+            color={otherBlockedCount() > 0 ? "#f6b64b" : otherFinishedCount() > 0 ? "#44c797" : props.aboveTrigger ? sidebarIconColor : undefined}
           />
-          {props.aboveTrigger && <Text class="text-[11px] font-medium text-[#d4d4dc]">Inbox</Text>}
+          {props.aboveTrigger && <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#aaaab6]">Inbox</Text>}
           {props.aboveTrigger && otherBlockedCount() > 0 && (
-            <View class="flex-row items-center gap-1 rounded bg-[#4a3210] px-1.5 py-0.5">
-              <View class="h-1.5 w-1.5 rounded-full bg-[#f6b64b]" />
-              <Text class="text-[10px] font-semibold text-[#f6b64b]">{otherBlockedCount()}</Text>
-            </View>
+            <Text class="shrink-0 rounded-full bg-[#463319] px-1 text-[10px] text-[#f6b64b]">{otherBlockedCount()}</Text>
           )}
           {props.aboveTrigger && otherFinishedCount() > 0 && (
-            <View class="flex-row items-center gap-1 rounded bg-[#14392b] px-1.5 py-0.5">
-              <View class="h-1.5 w-1.5 rounded-full bg-[#44c797]" />
-              <Text class="text-[10px] font-semibold text-[#44c797]">{otherFinishedCount()}</Text>
-            </View>
+            <Text class="shrink-0 rounded-full bg-[#1a362d] px-1 text-[10px] text-[#62c79f]">{otherFinishedCount()}</Text>
           )}
           {props.aboveTrigger && globalUnreadCount() > 0 && (
             <Text class="rounded bg-[#303036] px-1 text-[10px] font-semibold text-[#dddde5]">{globalUnreadCount()}</Text>
           )}
-          {otherRunningCount() > 0 && <Spinner size={10} color="#71a9fe" />}
+          {otherRunningCount() > 0 && (
+            <View class="shrink-0 flex-row items-center gap-0.5">
+              <Spinner size={props.aboveTrigger ? 8 : 10} color="#71a9fe" />
+              {props.aboveTrigger && <Text class="text-[9px] text-[#71a9fe]">{otherRunningCount()}</Text>}
+            </View>
+          )}
         </Button>
       }>
       <View>

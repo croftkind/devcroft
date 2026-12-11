@@ -216,6 +216,7 @@ export function PullRequestView(props: {
   target?: PullRequestTarget;
   width: number;
   sidebarOpen: boolean;
+  workspaceHeader: JSX.Element;
   sidebarHeader: JSX.Element;
   sidebarFooter: JSX.Element;
   onSidebarOpen: (open: boolean) => void;
@@ -3249,6 +3250,7 @@ export function PullRequestView(props: {
         >
           {() => sidebarDocked() && props.sidebarOpen && (
             <View class="min-h-0 flex-1">
+              {props.workspaceHeader}
               {selectedPrId() ? renderFileNavigator() : renderIndexSidebar()}
             </View>
           )}

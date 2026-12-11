@@ -920,6 +920,7 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
+  inChatColumn?: boolean;
   emptyState?: JSX.Element;
   composerActions?: JSX.Element;
   composerFocusRequest?: number;
@@ -1640,8 +1641,8 @@ export function WorkspaceConversation(props: {
     <View
       ref={(node) => { paneContainerRef = node; }}
       focusable
-      class={`min-h-0 min-w-0 flex-1 border ${isPaneFocused(paneId()) ? "border-[#4f7ce0]" : "border-transparent"}`}
-      style={paneBorderStyle(paneId())}
+      class="min-h-0 min-w-0 flex-1 border border-transparent"
+      style={props.inChatColumn ? (isPaneFocused(paneId()) ? { borderLeftColor: "#4f7ce05c" } : undefined) : paneBorderStyle(paneId())}
       onFocusIn={() => setActivePane(paneId())}
     >
       {isSessionChild() && (

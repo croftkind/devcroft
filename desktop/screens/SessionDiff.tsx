@@ -144,6 +144,7 @@ export function SessionDiff(props: {
   onOpenEditor: (workspaceRepoId?: string) => void;
   onBack: () => void;
   sidebarOpen: boolean;
+  sidebarHeader: JSX.Element;
   sidebarFooter: JSX.Element;
 }) {
   const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
@@ -538,6 +539,7 @@ export function SessionDiff(props: {
               class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
               style={{ ...paneBorderStyle("diff-files"), width: appSidebarWidth() }}
             >
+              {sidebarDocked() && props.sidebarHeader}
               <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
                 <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files Changed</Text>
                 <Text class="font-mono text-[10px] text-[#6d6d7b]">{loading() ? "…" : allFiles().length}</Text>

@@ -1671,7 +1671,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   const inboxTrigger = app.layout("label:Inbox")!;
   const workspaceTerminal = app.layout("label:Open terminal")!;
   expect(inboxTrigger.x).toBeLessThan(workspaceTerminal.x);
-  expect(inboxTrigger.y).toBeGreaterThan(app.layout("label:Command Palette")!.y);
+  expect(inboxTrigger.y).toBeGreaterThan(app.layout("label:Window actions")!.y);
   expect(Math.abs(inboxTrigger.y - workspaceTerminal.y)).toBeLessThan(6);
 
   await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
@@ -2108,6 +2108,10 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
 
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Edit task title");
+  const workspacePicker = app.layout("label:Workspace")!;
+  const workspaceSections = app.layout("label:Workspace sections")!;
+  expect(workspacePicker.x + workspacePicker.width).toBeLessThanOrEqual(workspaceSections.x + workspaceSections.width);
+  expect(workspacePicker.y + workspacePicker.height).toBeLessThanOrEqual(workspaceSections.y);
   await app.press("label:Filter task status");
   await app.chooseMenuItem("Done");
   await app.waitFor("No matching tasks.");
@@ -2218,7 +2222,12 @@ test("toggles the session terminal and switches between session checkout shells"
   });
 
   await app.waitFor("Add rate limiting");
-  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Terminal");
+  const terminalAction = app.layout("label:Terminal")!;
+  const sessionActions = app.layout("label:Session actions")!;
+  expect(terminalAction.width).toBe(sessionActions.width);
+  expect(terminalAction.height).toBe(sessionActions.height);
+  await app.press("label:Terminal");
   await app.waitFor("label:Session terminal panel");
   await app.waitFor("label:Session terminal tab session #1");
   await app.waitFor("label:Session terminal agent lock badge");
@@ -2355,7 +2364,7 @@ test("archive task dialog previews dirty repo warnings before confirming", async
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Session actions");
-  await app.press("label:Archive Session…");
+  await app.press("label:Archive Session");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Confirm Archive Session");
   expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[1] === true)).toBe(true);
@@ -2530,14 +2539,14 @@ test("cancelling Archive or Delete cleanup dialog calls CancelSessionCleanup to 
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Session actions");
-  await app.press("label:Archive Session…");
+  await app.press("label:Archive Session");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Cancel cleanup");
   await app.waitFor("label:Session actions");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(1);
 
   await app.press("label:Session actions");
-  await app.press("label:Delete Session…");
+  await app.press("label:Delete Session");
   await app.waitFor("All session checkouts are clean with no local-only commits.");
   await app.press("label:Cancel cleanup");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(2);
@@ -2566,12 +2575,14 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
   });
 
   await app.press("label:Session actions");
+  await app.waitFor("label:Archive Session");
+  expect(app.shows("label:Add child thread")).toBe(false);
+  expect(app.shows("label:Start Review")).toBe(false);
   expect(app.shows("label:Inspector new child thread")).toBe(false);
   expect(app.shows("label:Inspector start review")).toBe(false);
   expect(app.shows("label:Archive session")).toBe(false);
   expect(app.shows("label:Delete session")).toBe(false);
-  await app.waitFor("label:Archive Session…");
-  await app.press("label:Delete Session…");
+  await app.press("label:Delete Session");
   await app.waitFor("1 uncommitted file · 2 local commits");
   await app.waitFor("Generated design notes");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([
@@ -6127,6 +6138,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
 
   // 1. Default preset: zero modal chrome, legacy Cmd+J retired, Space / ':' do not intercept.
   expect(app.shows("label:Navigation mode: NORMAL")).toBe(false);
+  expect(app.shows("label:Command Palette")).toBe(false);
   await app.keyboard.press("mod+j");
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.keyboard.press("space");
@@ -6158,6 +6170,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   // 3. Settings -> Keybindings: switch to Neovim, customize leader & terminal escape, validate reserved chords.
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(app.layout("label:Window actions")!.y);
   expect(storageMap.get("devcroft.nav.preset")).toBe("neovim");
 
   await app.press("label:Terminal escape preset: ctrl+escape");
@@ -6913,8 +6926,19 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   });
 
   await narrowApp.waitFor("Add rate limiting");
-  await narrowApp.waitFor("label:Navigation mode: NORMAL");
+  await narrowApp.waitFor("label:Show sidebar");
+  expect(narrowApp.shows("label:Workspace utilities")).toBe(false);
+  expect(narrowApp.shows("label:Navigation mode: NORMAL")).toBe(false);
+  await narrowApp.keyboard.press("space");
+  await narrowApp.keyboard.press("i");
+  await narrowApp.waitFor("label:Inbox tab");
+  await narrowApp.keyboard.press("escape");
+  await narrowApp.waitUntil(() => !narrowApp.shows("label:Inbox tab"));
   await narrowApp.keyboard.press("mod+b");
+  await narrowApp.waitFor("label:Show sidebar");
+  expect(narrowApp.shows("label:Workspace utilities")).toBe(false);
+  await narrowApp.keyboard.press("mod+b");
+  await narrowApp.waitFor("label:Navigation mode: NORMAL");
   await narrowApp.waitFor("label:Search sessions");
   await narrowApp.keyboard.press("ctrl+h");
   await narrowApp.keyboard.press("/");
@@ -6936,13 +6960,23 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
     },
   });
   await btnApp.waitFor("Add rate limiting");
-  await btnApp.waitFor("label:Hide sidebar");
-  // Tab past the workspace selector to the sidebar toggle. Return activates the focused button.
+  await btnApp.waitFor("label:Workspace");
+  // Tab through the root and sidebar focus targets to the workspace selector.
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("enter");
+  await btnApp.waitFor("label:Workspace Settings");
+  await btnApp.keyboard.press("escape");
+  await btnApp.press("label:Hide sidebar");
   await btnApp.waitFor("label:Show sidebar");
+  expect(btnApp.shows("label:Workspace utilities")).toBe(false);
+  expect(btnApp.shows("label:Workspace sections")).toBe(false);
+  await btnApp.press("label:Workspace");
+  await btnApp.waitFor("label:Workspace Settings");
+  await btnApp.keyboard.press("escape");
+  await btnApp.press("label:Show sidebar");
+  await btnApp.waitFor("label:Workspace utilities");
 });
 
 test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ctrl+Q/Cmd+Left after Ctrl+\\, artifact format filter parity, and offscreen sidebar/inspector reveal", async () => {
@@ -7437,13 +7471,13 @@ test("Navigation Phase 3 review regressions: yf approval disambiguation, stale s
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(app.openedUrls()).toEqual(["https://example.test/rate-limit"]);
 
-  // --- Finding 3 (P2): 'F' preserves ordinary focus targets (Command Palette) alongside dedicated secondary targets ---
+  // 'F' includes the inspector toggle alongside dedicated secondary targets.
   await app.keyboard.press("shift+f");
   await app.waitFor("label:Navigation mode: FLASH");
   await app.waitFor("label:Flash hints overlay");
   const secondaryHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
   expect(secondaryHints.some((h) => h.label === "Add rate limiting")).toBe(true);
-  expect(secondaryHints.some((h) => h.label === "Command Palette")).toBe(true);
+  expect(secondaryHints.some((h) => h.label === "Toggle session inspector")).toBe(true);
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
@@ -7573,21 +7607,22 @@ test("Navigation Phase 3 follow-up regressions: slow yf does not approve, scroll
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // --- Finding 3 (P2): 'F' on Command Palette focuses the actual Button so pressing Enter opens it ---
+  // 'F' focuses the inspector button so pressing Enter toggles the panel.
+  await app.waitFor("label:Session inspector");
   await app.keyboard.press("shift+f");
   await app.waitFor("label:Navigation mode: FLASH");
   await app.waitFor("label:Flash hints overlay");
-  const paletteFocusHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Command Palette");
-  expect(paletteFocusHint).toBeDefined();
-  for (const ch of paletteFocusHint!.tag) {
+  const inspectorFocusHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
+    .find((h) => h.label === "Toggle session inspector");
+  expect(inspectorFocusHint).toBeDefined();
+  for (const ch of inspectorFocusHint!.tag) {
     await app.keyboard.press(ch);
   }
   await app.waitFor("label:Navigation mode: NORMAL");
   await app.keyboard.press("enter");
-  await app.waitFor("label:Search Command Palette");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+  await app.waitUntil(() => !app.shows("label:Session inspector"));
+  await app.press("label:Toggle session inspector");
+  await app.waitFor("label:Session inspector");
 
   // Refocus center pane and verify Allow is visible at bottom before scroll test.
   await app.keyboard.press("ctrl+l");

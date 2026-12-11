@@ -26,6 +26,7 @@ export function SessionEditor(props: {
   onCheckoutRepo: (repoId: string) => Promise<void>;
   onBack: () => void;
   sidebarOpen: boolean;
+  sidebarHeader: JSX.Element;
   sidebarFooter: JSX.Element;
 }) {
   const externalStatus = signal("");
@@ -365,6 +366,7 @@ export function SessionEditor(props: {
               class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
               style={{ ...paneBorderStyle("editor-tree"), width: appSidebarWidth() }}
             >
+              {sidebarDocked() && props.sidebarHeader}
               <View class="border-b border-[#222228] p-2">
                 {activeRepo() ? (
                   <Menu

@@ -8,7 +8,7 @@ import { Icon, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlSty
 const newWorkspaceShortcut = "shift+w";
 
 export function WorkspaceSwitcher(props: {
-  compact?: boolean;
+  inToolbar?: boolean;
   workspace: WorkspaceSummaryDto | null;
   workspaces: WorkspaceSummaryDto[];
   profiles: ProfileDto[];
@@ -27,13 +27,15 @@ export function WorkspaceSwitcher(props: {
   });
 
   const profileLabel = (profileId: string) =>
-    props.profiles.find((p) => p.profileId === profileId)?.name ?? "Profile";
+    props.profiles.find((p) => p.profileId === profileId)?.name;
 
   return (
-    <View class={props.compact ? "min-w-0 max-w-[185px] shrink justify-center" : "h-10 shrink-0 justify-center px-2"}>
+    <View class="min-w-0 shrink justify-center">
       <Menu
         open={open()}
         onOpenChange={({ open: next }) => open.set(next)}
+        placement="bottom"
+        align="start"
         offset={4}
         popupClass={`${glassPopupClass} w-[249px] p-1.5`}
         popupStyle={glassStyle}
@@ -41,32 +43,24 @@ export function WorkspaceSwitcher(props: {
           <View
             role="button"
             accessibilityLabel="Workspace"
-            class={props.compact ? `${glassControlClass} min-w-0 shrink` : "h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-1.5 hover:bg-[#ffffff14] focus-visible:border-[#729ce3]"}
-            style={props.compact ? glassControlStyle : undefined}
+            class={props.inToolbar
+              ? `${glassControlClass} h-8 w-[174px] min-w-0 max-w-full shrink justify-start pl-1.5 pr-2`
+              : "h-7 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1 hover:bg-[#ffffff0c] focus-visible:border-[#729ce3]"}
+            style={props.inToolbar ? glassControlStyle : undefined}
           >
-            {props.workspace ? (
-              <>
-                <WorkspaceMark
-                  initials={workspaceInitials(props.workspace.name)}
-                  color={workspaceAccentColor(props.workspace.workspaceId)}
-                />
-                <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">
-                  {props.workspace.name}
-                </Text>
-                {!props.compact && (
-                  <>
-                    <WorkspaceBadge label={profileLabel(props.workspace.profileId)} />
-                    <View class="flex-1" />
-                    <Text class="text-[10px] text-[#858591]">
-                      {props.workspace.repoCount} {props.workspace.repoCount === 1 ? "repo" : "repos"}
-                    </Text>
-                  </>
-                )}
-              </>
-            ) : (
-              <Text class="min-w-0 flex-1 text-[12.5px] font-semibold text-[#b8b8c4]">No workspace</Text>
+            {props.inToolbar && props.workspace && (
+              <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={workspaceAccentColor(props.workspace.workspaceId)} />
             )}
-            <Icon name="chevron" size={12} />
+            <Text class={`min-w-0 line-clamp-1 text-[13px] text-[#e7e7ed] ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
+              {props.workspace?.name ?? "No workspace"}
+            </Text>
+            {!props.inToolbar && (() => {
+              const profile = props.workspace && profileLabel(props.workspace.profileId);
+              return profile && (
+                <Text class="min-w-0 max-w-[72px] shrink line-clamp-1 text-[10px] text-[#858591]">{profile}</Text>
+              );
+            })}
+            <Icon name="chevron" size={9} color="#777783" />
           </View>
         )}
       >
@@ -89,7 +83,7 @@ export function WorkspaceSwitcher(props: {
             <View class="min-w-0 flex-1">
               <View class="flex-row items-center gap-1.5">
                 <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#e8e8ed]">{ws.name}</Text>
-                <WorkspaceBadge label={profileLabel(ws.profileId)} />
+                <WorkspaceBadge label={profileLabel(ws.profileId) ?? "Profile"} />
               </View>
               <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">
                 {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeSessionCount} active {ws.activeSessionCount === 1 ? "session" : "sessions"}
