@@ -779,6 +779,7 @@ function buildNativeMocks(state: MockState) {
     }),
 
     "WorkspaceHost.list": async () => clone(state.workspaces.map((w) => w.summary)),
+    "WorkspaceHost.listDirtySessions": async () => [],
     "WorkspaceHost.get": async (wsId: string) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
       if (!ws) throw new Error(`workspace ${wsId} not found`);
@@ -1610,7 +1611,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     ...approval, inboxItemId: "inb-completion", sourceKind: "attempt_completion", sourceId: "att-1",
     title: "Turn completed", body: "The result is ready.", createdAtMs: 19, updatedAtMs: 19, readAtMs: 0,
   };
-  const notification = {
+  let notification = {
     ...approval, inboxItemId: "inb-pr", sourceKind: "pull_request_check", conversationId: "",
     title: "PR checks passed",
   };
@@ -1623,7 +1624,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   const mocks = {
     ...buildNativeMocks(state),
     "InboxHost.list": async (global: boolean, before?: InboxCursorDto) => global
-      ? { items: [notification], unreadCount: 1, highWaterSeq: 5 }
+      ? { items: [notification], unreadCount: notification.readAtMs ? 0 : 1, highWaterSeq: 5 }
       : { items: before ? [history] : [committed, completion], unreadCount: (committed.readAtMs ? 0 : 1) + (completion.readAtMs ? 0 : 1),
         highWaterSeq: 5, nextPage: before ? undefined : older },
     "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed, currentWsApproval] }),
@@ -1641,7 +1642,8 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
         completion = { ...completion, readAtMs: read ? 31 : 0, updatedAtMs: 31 };
         return completion;
       }
-      return approval;
+      notification = { ...notification, readAtMs: read ? 32 : 0, updatedAtMs: 32 };
+      return notification;
     },
     "ContentHost.listArtifacts": async () => [],
     "ContentHost.listPullRequests": async () => [],
@@ -1679,20 +1681,35 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     .map((call) => call.args[1])).toEqual([5, 5]);
 
   await app.press("label:Inbox");
-  // Default filter shows other-workspace stuck + finished agents and global unread updates, hiding current workspace agent state.
+  // Inbox groups unread completions with global updates, below items that need attention.
   await app.waitFor("PR checks passed");
   await app.waitFor("Approve workspace test run");
   await app.waitFor("Turn completed");
-  expect(app.shows("Current workspace approval")).toBe(false);
+  const updatesHeading = app.layout("UNREAD")!;
+  expect(updatesHeading.y).toBeGreaterThan(app.layout("Approve workspace test run")!.y);
+  expect(app.layout("Turn completed")!.y).toBeGreaterThan(updatesHeading.y);
+  expect(app.shows("RECENTLY FINISHED")).toBe(false);
+  expect(app.shows("Current workspace approval")).toBe(true);
+  const inboxScrollHeight = app.layout("label:Inbox notifications")!.height;
 
-  // Toggling "Other workspaces only" off reveals current-workspace agent items marked (current).
-  await app.press("label:Other workspaces only");
-  await app.waitFor("Current workspace approval");
-  await app.press("label:Other workspaces only");
-  expect(app.shows("Current workspace approval")).toBe(false);
+  await app.hover("label:PR checks passed");
+  await app.press("label:Mark PR checks passed as read");
+  await app.waitUntil(() => notification.readAtMs === 32);
+  await app.host.send("devcroft:inbox_event", {
+    seq: 6,
+    scope: "global-inbox",
+    kind: "inbox_item_updated",
+    payloadJson: JSON.stringify({ item: notification, unreadCount: 0 }),
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => !app.shows("PR checks passed"));
+  expect(app.shows("Turn completed")).toBe(true);
 
-  // Agents tab shows running sessions with Stop, plus paging older agent history.
-  await app.press("label:Agents tab");
+  await app.press("label:Running tab");
+  await app.waitFor("RECENTLY FINISHED");
+  expect(app.layout("label:Inbox notifications")!.height).toBe(inboxScrollHeight);
+  expect(app.shows("Current workspace approval")).toBe(false);
+  await app.hover("label:Jump to thread: Run workspace checks");
   await app.waitFor("label:Stop Run workspace checks");
   expect(app.shows("PR checks passed")).toBe(false);
   await app.press("label:Stop Run workspace checks");
@@ -1702,13 +1719,12 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("label:Jump to thread: Previous run");
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
+  await app.press("label:Inbox tab");
   await app.press("label:Review: Approve workspace test run");
   await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
   expect(committed.readAtMs).toBe(30);
 
-  // Now active workspace is ws-inbox; toggle Other workspaces off to jump to the completion in ws-inbox.
   await app.press("label:Inbox");
-  await app.press("label:Other workspaces only");
   await app.press("label:Jump to thread: Turn completed");
   await app.waitFor("id:inbox-conversation-target >> text:Adding token bucket limiter in src/limiter.rs.");
   expect(app.shows("The result is ready.")).toBe(false);
@@ -1962,6 +1978,17 @@ test("loads historical messages and keeps them when the live tail refreshes", as
 
   await app.waitFor("Load earlier messages");
   await app.scroll("label:Conversation messages", -10000);
+  const sessionTitle = "label:Rename session Add rate limiting";
+  const stickyTitle = "id:sticky-chat-title";
+  await app.waitFor(sessionTitle);
+  expect(app.shows(stickyTitle)).toBe(false);
+  await app.scroll("label:Conversation messages", 500);
+  await app.waitFor(stickyTitle);
+  const pinnedY = app.layout(stickyTitle)!.y;
+  await app.scroll("label:Conversation messages", 500);
+  expect(app.layout(stickyTitle)!.y).toBe(pinnedY);
+  await app.scroll("label:Conversation messages", -10000);
+  await app.waitUntil(() => !app.shows(stickyTitle));
   const before = app.layout("text:Fixture entry 4")!.y;
   await app.press("Load earlier messages");
   await app.waitFor("Fixture entry 1");
@@ -2125,7 +2152,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
     seq: 1, scope: "workspace:ws-1", kind: "task_updated", payloadJson: "{}", resnapshotRequired: false,
   });
   await app.press("label:Workspace");
-  await app.waitFor("3 repos · 1 active session");
+  await app.waitFor("3 repos");
   await app.keyboard.press("escape");
   expect(app.value("label:Task description")).toBe("Wait for the rollout.");
   await app.press("Save description");
@@ -3677,6 +3704,65 @@ test("ignores stale out-of-order model discovery response after forced refresh",
   expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
 });
 
+test("session sidebar moves viewed results to Recent and refreshes uncommitted changes", async () => {
+  const state = createFixtureState();
+  const workspace = state.workspaces[0];
+  const original = workspace.sessions[0];
+  const title = "Latency trend summary";
+  const sessionId = "sidebar-unread";
+  const conversationId = "conv-sidebar-unread";
+  const summary = {
+    ...original,
+    sessionId,
+    title,
+    linkedTasks: [],
+    runningThreadCount: 0,
+    pendingApprovalCount: 0,
+    updatedAtMs: original.updatedAtMs - 1,
+  };
+  workspace.sessions = [{ ...original, runningThreadCount: 0, pendingApprovalCount: 0 }, summary];
+  state.sessions[sessionId] = { ...state.sessions[original.sessionId], summary, mainConversationId: conversationId };
+  const originalThread = state.conversations[state.sessions[original.sessionId].mainConversationId];
+  state.conversations[conversationId] = {
+    ...originalThread,
+    summary: { ...originalThread.summary, conversationId, sessionId, title },
+    items: [],
+    pendingRequests: [],
+  };
+  let result: InboxItemDto = {
+    inboxItemId: "sidebar-completion", workspaceId: workspace.summary.workspaceId, sessionId, conversationId,
+    sourceKind: "attempt_completion", sourceId: "sidebar-attempt", severity: "info",
+    title: "Turn completed", body: "Latency held steady.", readAtMs: 0, resolvedAtMs: 0,
+    createdAtMs: Date.now(), updatedAtMs: Date.now(),
+  };
+  let dirtySessionIds = [sessionId];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "WorkspaceHost.listDirtySessions": async () => dirtySessionIds,
+        "InboxHost.list": async (global: boolean) => ({
+          items: global ? [] : [result], unreadCount: !global && !result.readAtMs ? 1 : 0, highWaterSeq: 1,
+        }),
+        "InboxHost.markRead": async (_commandId: string, id: string) => {
+          expect(id).toBe(result.inboxItemId);
+          result = { ...result, readAtMs: Date.now() };
+          return result;
+        },
+      },
+    },
+  });
+  await app.waitFor("ACTIVE");
+  await app.waitFor("RECENT");
+  await app.waitFor("uncommitted changes");
+  await app.press(`label:${title}`);
+  await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
+  expect(app.shows("RECENT")).toBe(true);
+  dirtySessionIds = [];
+  await app.waitUntil(() => !app.shows("uncommitted changes"), { timeout: 5000 });
+});
+
 test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination cards, pinned headers, and Right Inspector", async () => {
   const state = createFixtureState();
   const now = Date.now();
@@ -4928,7 +5014,8 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.press("label:Pull Requests");
   await app.waitFor("label:Sync pull requests");
   await app.press("label:Workspace");
-  await app.press("label:General Chats");
+  await app.waitFor("Scratch chats across profiles");
+  await app.press("label:General Chat");
   await app.waitFor("Host access (unsandboxed)");
   await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "wiki");
@@ -5237,7 +5324,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
-  await app.press("label:General Chats");
+  await app.press("label:General Chat");
   await app.waitFor("Host access (unsandboxed)");
   await app.waitFor("No general chats in this profile yet.");
 
@@ -6138,6 +6225,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
 
   // 1. Default preset: zero modal chrome, legacy Cmd+J retired, Space / ':' do not intercept.
   expect(app.shows("label:Navigation mode: NORMAL")).toBe(false);
+  expect(app.shows("id:navigation-status-bar")).toBe(false);
   expect(app.shows("label:Command Palette")).toBe(false);
   await app.keyboard.press("mod+j");
   expect(app.shows("label:Search Command Palette")).toBe(false);
@@ -6170,7 +6258,12 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   // 3. Settings -> Keybindings: switch to Neovim, customize leader & terminal escape, validate reserved chords.
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
-  expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(app.layout("label:Window actions")!.y);
+  const statusBar = app.layout("id:navigation-status-bar")!;
+  expect(statusBar.x).toBe(0);
+  expect(statusBar.width).toBe(1280);
+  expect(statusBar.height).toBe(24);
+  expect(statusBar.y + statusBar.height).toBe(820);
+  expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(statusBar.y);
   expect(storageMap.get("devcroft.nav.preset")).toBe("neovim");
 
   await app.press("label:Terminal escape preset: ctrl+escape");
@@ -6390,7 +6483,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
 
   // Finding 1 (Wiki): Restore empty Wiki destination by clearing selection on Back.
   await app.press("label:Workspace");
-  await app.press("label:Wiki");
+  await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
   await app.press("Sidebar Wiki Page");
   await app.waitFor("label:Wiki rich editor");
@@ -6493,6 +6586,8 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
 
   // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Shortcut r: Rename");
+  expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("r");
   await app.waitFor("Rename Session");
   await app.keyboard.press("escape");
@@ -6514,8 +6609,11 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
 
   // 4. Center conversation: Ctrl-h -> center -> i focuses composer (INSERT) -> Esc returns to NORMAL.
   await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Shortcut i: Insert");
+  expect(app.shows("label:Shortcut r: Rename")).toBe(false);
   await app.keyboard.press("i");
   await app.waitFor("label:Navigation mode: INSERT");
+  expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
@@ -6532,8 +6630,8 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
     state.calls.some((c) => c.name === "ThreadHost.answerRequest" && c.args[4] === "allow"),
   );
 
-  // 6. TERMINAL mode: <Space>t opens TaskTerminal -> Ctrl-j focuses terminal -> TERMINAL mode.
-  await app.keyboard.press("space");
+  // 6. The status bar's t shortcut opens the session terminal.
+  await app.waitFor("label:Shortcut t: Terminal");
   await app.keyboard.press("t");
   await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
@@ -6928,7 +7026,10 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await narrowApp.waitFor("Add rate limiting");
   await narrowApp.waitFor("label:Show sidebar");
   expect(narrowApp.shows("label:Workspace utilities")).toBe(false);
-  expect(narrowApp.shows("label:Navigation mode: NORMAL")).toBe(false);
+  await narrowApp.waitFor("label:Navigation mode: NORMAL");
+  const narrowStatusBar = narrowApp.layout("id:navigation-status-bar")!;
+  expect(narrowStatusBar.width).toBe(720);
+  expect(narrowStatusBar.y + narrowStatusBar.height).toBe(800);
   await narrowApp.keyboard.press("space");
   await narrowApp.keyboard.press("i");
   await narrowApp.waitFor("label:Inbox tab");

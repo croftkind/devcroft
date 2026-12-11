@@ -28,7 +28,8 @@ use crate::{
         compute_repo_diff_uncommitted, compute_repo_diff_worktree_against_oid,
         compute_repo_stat_against_base, discard_file_changes, discard_hunk_changes,
         fetch_discovery_repo, inspect_repo_cleanup_warnings, inspect_repo_head,
-        inspect_repo_index_entry, repo_head_oid, resolve_explicit_base_ref, strategy_by_id,
+        inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
+        strategy_by_id,
     },
     content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
@@ -724,6 +725,37 @@ impl WorkspaceManager {
     pub fn get(&self, workspace_id: &str) -> Result<Workspace, HostError> {
         let db = self.registry.open(workspace_id)?;
         db.with_conn(load_workspace)
+    }
+
+    pub fn list_dirty_sessions(&self, workspace_id: &str) -> Result<Vec<String>, HostError> {
+        let db = self.registry.open(workspace_id)?;
+        let repos = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT r.session_id, r.canonical_rel_path
+                 FROM session_repos r JOIN sessions s USING (session_id)
+                 WHERE r.checkout_phase = 'ready' AND s.cleanup_phase IN ('active', 'confirming')
+                 ORDER BY r.session_id, r.workspace_repo_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+
+        let mut dirty = Vec::new();
+        for (session_id, rel_path) in repos {
+            if dirty.last() == Some(&session_id) {
+                continue;
+            }
+            let path = db.workspace_dir().join(rel_path);
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+                && path.join(".git").exists()
+                && repo_status_porcelain(&path).is_ok_and(|status| !status.is_empty())
+            {
+                dirty.push(session_id);
+            }
+        }
+        Ok(dirty)
     }
 
     pub fn create(&self, req: CreateWorkspaceRequest) -> Result<Workspace, HostError> {

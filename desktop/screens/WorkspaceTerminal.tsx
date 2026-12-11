@@ -146,7 +146,7 @@ export function WorkspaceTerminal(props: {
     >
       <View
         class={glassPopupClass}
-        style={{ ...glassStyle, width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
+        style={{ ...glassStyle, ...paneBorderStyle("terminal"), width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
       >
         <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
           <View role="toolbar" accessibilityLabel="Terminal scope" class={segmentedToolbarClass} style={glassStyle}>
@@ -357,7 +357,7 @@ export function RepositoryTerminal(props: {
       {props.open && (
         <TerminalPaneContainer
           accessibilityLabel="Repository terminal panel"
-          class="min-h-0 min-w-0 flex-1 border-t border-transparent bg-[#0b0b0e]"
+          class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
         >
           <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
             <Icon name="terminal" size={12} color="#858594" />
@@ -574,7 +574,7 @@ export function SessionTerminal(props: {
       {visible() && (
         <TerminalPaneContainer
           accessibilityLabel="Session terminal panel"
-          class="min-h-0 min-w-0 flex-1 border-t border-transparent bg-[#0e0e11]"
+          class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0e0e11]"
         >
           <View class="h-[38px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#121215] px-2.5">
             <Menu

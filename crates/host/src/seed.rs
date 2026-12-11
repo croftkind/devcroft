@@ -11,10 +11,11 @@ use devcroft_next_protocol::v1::{
     AddTaskCommentRequest, AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus,
     CheckoutRepoSpec, CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest,
     CreateSessionRequest, CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest,
-    EnqueueWorkRequest, FileScope, GetConversationRequest, ListProfilesRequest,
-    ListWorkspacesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
-    RuntimeRequestStatus, SaveFileRequest, StartReviewRequest, UpsertArtifactRequest,
-    UpsertProfileRequest, UpsertWikiEntryRequest, Workspace, WorkspaceFileRef,
+    EnqueueWorkRequest, FileScope, GetConversationRequest, ListInboxRequest, ListProfilesRequest,
+    ListWorkspacesRequest, MarkInboxReadRequest, ProviderInstanceInput, ProviderKind,
+    ReadFileRequest, RuntimeRequestStatus, SaveFileRequest, StartReviewRequest,
+    UpsertArtifactRequest, UpsertProfileRequest, UpsertWikiEntryRequest, Workspace,
+    WorkspaceFileRef,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -862,8 +863,91 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     .await?;
 
     seed_interaction_examples(&client, &work_ws_id, &work_fast_id).await?;
+    seed_sidebar_examples(&client, &work_ws_id, &work_fast_id, &arch_chat_id).await?;
 
     println!("Seeded dev data at {}.", paths.root.display());
+    Ok(())
+}
+
+async fn seed_sidebar_examples(
+    client: &HostClient,
+    workspace_id: &str,
+    provider_instance_id: &str,
+    viewed_conversation_id: &str,
+) -> Result<()> {
+    // Architecture exploration represents a finished result the user already opened.
+    let deadline = Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let feed = client
+            .inbox_service()
+            .list_inbox_feed(ListInboxRequest {
+                workspace_id: workspace_id.to_owned(),
+                ..Default::default()
+            })
+            .await?
+            .into_inner();
+        if let Some(item) = feed.items.into_iter().find(|item| {
+            item.conversation_id == viewed_conversation_id
+                && item.source_kind == "attempt_completion"
+        }) {
+            client
+                .inbox_service()
+                .mark_inbox_read(MarkInboxReadRequest {
+                    command_id: cmd_id("seed-sidebar-read"),
+                    inbox_item_id: item.inbox_item_id,
+                    read: true,
+                })
+                .await?;
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "seeded completion did not reach Agent Activity"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let unread = client
+        .workspace_service()
+        .create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-sidebar-unread"),
+            workspace_id: workspace_id.to_owned(),
+            title: "Summarize request latency trends".to_owned(),
+            provider_instance_id: provider_instance_id.to_owned(),
+            initial_prompt: "Summarize the request latency trends from the last preview run."
+                .to_owned(),
+            options_json: script_response_with_usage(
+                "Median latency held steady. The remaining tail spikes line up with cold starts.",
+                &[],
+                None,
+            ),
+            ..Default::default()
+        })
+        .await?
+        .into_inner();
+    wait_conversation_idle(client, workspace_id, "", &unread.main_conversation_id).await?;
+
+    // Start last so the preview opens on a running session and leaves the other result unread.
+    client
+        .workspace_service()
+        .create_session(CreateSessionRequest {
+            command_id: cmd_id("seed-sidebar-running"),
+            workspace_id: workspace_id.to_owned(),
+            title: "Add Prometheus latency histograms".to_owned(),
+            provider_instance_id: provider_instance_id.to_owned(),
+            initial_prompt: "Add a latency histogram to the API request middleware.".to_owned(),
+            options_json: json!({
+                "script_spec": {
+                    "chunks": [
+                        { "text": "Checking the existing request metrics before choosing histogram buckets…" },
+                        { "text": "\n\nI identified the middleware and the buckets to use.", "delay_ms": 900_000 }
+                    ]
+                }
+            }).to_string(),
+            ..Default::default()
+        })
+        .await?;
+
     Ok(())
 }
 

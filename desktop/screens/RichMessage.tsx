@@ -29,12 +29,20 @@ export const messageMarkdownClasses = {
   blockquote: "border-l-2 border-[#363640] pl-3",
 };
 
-export const userMessageMarkdownClasses = {
-  root: "gap-1.5 text-[16px]",
-  paragraph: "m-0 text-[16px] leading-[25px] text-[#eef3ff]",
+const chatMessageMarkdownClasses = {
+  ...messageMarkdownClasses,
+  root: "gap-2.5 text-[14px]",
+  paragraph: "m-0 text-[14px] leading-[22px] text-[#e2e2e9]",
+  listMarker: "text-[14px] text-[#b0b0bb]",
+  code: "rounded-[5px] bg-[#17171a] px-[5px] py-0.5 font-mono text-[12px] text-[#e0e0e9]",
+};
+
+const userMessageMarkdownClasses = {
+  root: "gap-1.5 text-[14px]",
+  paragraph: "m-0 text-[14px] leading-[21px] text-[#eff3ff]",
   orderedList: "gap-1",
-  listMarker: "text-[15px] text-[#c7dafc]",
-  code: "font-mono text-[14px] text-[#e2ecff] rounded border border-[#3d63a6] bg-[#1b3461]",
+  listMarker: "text-[14px] text-[#c7dafc]",
+  code: "rounded-[5px] bg-[#2b4472] px-[5px] py-0.5 font-mono text-[12px] text-[#e1e8fa]",
   blockquote: "border-l-2 border-[#4d74ba] pl-3",
 };
 
@@ -352,8 +360,8 @@ export function RichMessage(props: {
   return (
     <TextView
       selectable
-      class={props.class ?? (props.variant === "user" ? "text-[#eef3ff]" : "text-[#d8d8e0]")}
-      classes={props.variant === "user" ? userMessageMarkdownClasses : messageMarkdownClasses}
+      class={props.class ?? (props.variant === "user" ? "text-[#eff3ff]" : "text-[#e2e2e9]")}
+      classes={props.variant === "user" ? userMessageMarkdownClasses : chatMessageMarkdownClasses}
       document={parsedDoc()}
       options={{ html: false, math: false, streaming: props.streaming }}
       extensions={mermaidExtension}

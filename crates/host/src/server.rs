@@ -34,10 +34,10 @@ use devcroft_next_protocol::{
         GetWorkspaceRequest, HealthRequest, HealthResponse, InboxItem, ListAgentSessionsRequest,
         ListAgentSessionsResponse, ListArtifactRevisionsRequest, ListArtifactRevisionsResponse,
         ListArtifactsRequest, ListArtifactsResponse, ListConversationsRequest,
-        ListConversationsResponse, ListFilesRequest, ListFilesResponse, ListInboxRequest,
-        ListInboxResponse, ListPrDraftCommentsRequest, ListPrDraftCommentsResponse,
-        ListProfilesRequest, ListProfilesResponse, ListProviderModelsRequest,
-        ListProviderModelsResponse, ListPullRequestCommentsRequest,
+        ListConversationsResponse, ListDirtySessionsResponse, ListFilesRequest, ListFilesResponse,
+        ListInboxRequest, ListInboxResponse, ListPrDraftCommentsRequest,
+        ListPrDraftCommentsResponse, ListProfilesRequest, ListProfilesResponse,
+        ListProviderModelsRequest, ListProviderModelsResponse, ListPullRequestCommentsRequest,
         ListPullRequestCommentsResponse, ListPullRequestsRequest, ListPullRequestsResponse,
         ListTerminalsRequest, ListTerminalsResponse, ListWorkspacesRequest, ListWorkspacesResponse,
         MarkInboxReadRequest, MaterializePrCheckoutRequest, MaterializePrCheckoutResponse,
@@ -678,6 +678,19 @@ impl WorkspaceService for WorkspaceServiceImpl {
         let workspace_id = request.into_inner().workspace_id;
         self.execute(move |manager| manager.get(&workspace_id))
             .await
+    }
+
+    async fn list_dirty_sessions(
+        &self,
+        request: Request<GetWorkspaceRequest>,
+    ) -> Result<Response<ListDirtySessionsResponse>, Status> {
+        let workspace_id = request.into_inner().workspace_id;
+        self.execute(move |manager| {
+            Ok(ListDirtySessionsResponse {
+                session_ids: manager.list_dirty_sessions(&workspace_id)?,
+            })
+        })
+        .await
     }
 
     async fn create_workspace(

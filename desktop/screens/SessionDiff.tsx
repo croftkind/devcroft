@@ -13,6 +13,7 @@ import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } fr
 import { appSidebarWidth, Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { createDiffVisualController } from "./navigation/vimDiff";
@@ -493,6 +494,8 @@ export function SessionDiff(props: {
         if (diffContextExpanded) ref.expandAll();
         else ref.collapseAll();
       },
+      itemShortcutLabels: { v: "Select lines", c: "Reference" },
+      canItemAction: { v: () => Boolean(activeFile()?.patch), c: () => Boolean(activeFile()) },
       itemActions: {
         v: () => diffVisual.start(),
         V: () => diffVisual.start(),
@@ -536,9 +539,10 @@ export function SessionDiff(props: {
               focusable
               onFocusIn={() => setActivePane("diff-files")}
               accessibilityLabel="Diff changed files"
-              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
-              style={{ ...paneBorderStyle("diff-files"), width: appSidebarWidth() }}
+              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              style={{ width: appSidebarWidth() }}
             >
+              <PaneFocusRing pane="diff-files" />
               {sidebarDocked() && props.sidebarHeader}
               <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
                 <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files Changed</Text>

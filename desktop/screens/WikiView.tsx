@@ -492,7 +492,7 @@ export function WikiView(props: {
         minSize={SIDEBAR_MIN_WIDTH}
         maxSize={SIDEBAR_MAX_WIDTH}
         onResize={({ size }) => setAppSidebarWidth(size)}
-        class="min-h-0 gap-2 border-r border-transparent bg-[#131317] p-3"
+        class="min-h-0 gap-2 border border-transparent bg-[#131317] p-3"
         style={paneBorderStyle("wiki-tree")}
       >
         <View

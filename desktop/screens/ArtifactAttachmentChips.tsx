@@ -55,13 +55,13 @@ export function ArtifactAttachmentChips(props: {
           );
         }
         return (
-          <View class="max-w-full flex-row items-center rounded-lg border border-[#343c56] bg-[#1b2130]">
+          <View class="max-w-full flex-row items-center rounded-md border border-[#282831] bg-[#121217]">
             <Button
               accessibilityLabel={`Open artifact selection, revision ${anchor.rev}`}
-              class="min-w-0 max-w-[300px] flex-row items-center gap-1.5 px-2 py-1 hover:bg-[#29334b]"
+              class="min-w-0 max-w-[300px] flex-row items-center gap-1.5 px-2 py-1 hover:bg-[#1b202d]"
               onPress={() => props.onOpen(anchor)}
             >
-              <Icon name="file" size={12} color="#9bb3f1" />
+              <Icon name="layers" size={12} color="#86aff3" />
               <Text class="shrink-0 font-mono text-[10px] text-[#b1c5f5]">r{anchor.rev}</Text>
               <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#e0e6f6]">{anchor.selection.quote}</Text>
             </Button>

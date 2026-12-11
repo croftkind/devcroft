@@ -1796,7 +1796,12 @@ pub(crate) fn fetch_discovery_repo(
 pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {
     git_checked(
         repo_path,
-        ["status", "--porcelain=v1", "--untracked-files=all"],
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
     )
 }
 

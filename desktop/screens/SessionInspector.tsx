@@ -28,10 +28,10 @@ import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass
 import {
   getPaneCursor,
   isPaneFocused,
-  paneBorderStyle,
   registerPane,
   setPaneCursor,
 } from "./navigation/paneRegistry";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
@@ -604,10 +604,11 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`max-w-full shrink-0 ${props.columnHeader ? "border-l border-[#26262a] bg-[#121216]" : "bg-[#1c1c1e]"} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "min-h-0"}`}
+      class={`max-w-full shrink-0 bg-[#101016] ${props.columnHeader ? "border-l border-[#26262a]" : ""} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "relative min-h-0"}`}
       style={{ width: SESSION_INSPECTOR_WIDTH }}
       onFocusIn={() => setActivePane("inspector")}
     >
+      <PaneFocusRing pane="inspector" />
       <View desktop={{ windowDrag: props.columnHeader && !props.overlay }}
         class={`shrink-0 flex-row items-center gap-1 px-2.5 ${props.columnHeader ? "h-[52px] justify-center" : "border-b border-[#303032] py-2"}`}
         style={props.columnHeader && !props.overlay ? { minHeight: titleBar().height, paddingRight: titleBar().right + 10 } : undefined}>
@@ -635,7 +636,6 @@ export function SessionInspector(props: {
           scrollY = offset.y;
         }}
         class={`min-h-0 flex-1 overflow-hidden ${props.columnHeader ? "" : "border-l border-[#303032]"}`}
-        style={props.columnHeader ? undefined : paneBorderStyle("inspector")}
         scrollbar={false}
       >
         {tab() === "tasks" && (

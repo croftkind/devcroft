@@ -84,14 +84,14 @@ import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./nav
 import { HintOverlay } from "./navigation/HintOverlay";
 import { KeybindingsHelpModal } from "./navigation/KeybindingsHelpModal";
 import { cancelHintSession, hintRef, invalidateHintsOnScroll, startHintSession } from "./navigation/hintRegistry";
-import { ModeStatusPill } from "./navigation/ModeStatusPill";
+import { NavigationStatusBar } from "./navigation/NavigationStatusBar";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { WhichKeyHud } from "./navigation/WhichKeyHud";
 import { createActionRegistry } from "./navigation/actionRegistry";
 import { mountKeymapEngine } from "./navigation/keymapEngine";
 import {
   beginJumpRestore,
   clearActiveDiffVisual,
-  isNeovimPreset,
   jumpAlternate,
   jumpBack,
   jumpForward,
@@ -110,7 +110,6 @@ import {
   getPaneController,
   getPaneCursor,
   isPaneFocused,
-  paneBorderStyle,
   registerPane,
   setPaneCursor,
 } from "./navigation/paneRegistry";
@@ -150,9 +149,9 @@ import {
 
 const globalDestinations = [
   { id: "sessions", label: "Workspaces", icon: "grid" },
-  { id: "general-chats", label: "General Chats", icon: "chat" },
-  { id: "wiki", label: "Wiki", icon: "book" },
-  { id: "tools", label: "Tools", icon: "tool" },
+  { id: "general-chats", label: "General Chats", icon: "chat", menuLabel: "General Chat", description: "Scratch chats across profiles" },
+  { id: "wiki", label: "Wiki", icon: "book", menuLabel: "Knowledge Wiki", description: "Local markdown vault" },
+  { id: "tools", label: "Tools", icon: "tool", menuLabel: "Tools", description: "JSON · Base64 · JWT" },
   { id: "settings", label: "Settings", icon: "settings" },
 ] as const;
 
@@ -185,6 +184,29 @@ type ArtifactChatDraft = {
 
 type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
 
+function sidebarSessionStatus(session: SessionSummaryDto, unread: boolean) {
+  if (session.cleanupPhase === "archived") return "archived";
+  if (session.uncertainCount || session.blockerCount) return "attention";
+  if (session.pendingApprovalCount) return "approval";
+  if (session.checkoutFailedCount) return "attention";
+  if (session.runningThreadCount) return "running";
+  return unread ? "unread" : "inactive";
+}
+
+type SidebarSessionStatus = ReturnType<typeof sidebarSessionStatus>;
+
+const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
+  approval: "Waiting for approval",
+  attention: "Needs attention",
+  running: "Agent running",
+  unread: "Unread agent result",
+  inactive: "Inactive",
+  archived: "Archived",
+};
+
+const hasLiveCheckout = (session: SessionSummaryDto) =>
+  session.checkoutReadyCount > 0 && (session.cleanupPhase === "active" || session.cleanupPhase === "confirming");
+
 const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-[#7c7c8a]";
 const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-[#729ce3]";
 const sidebarRowTone = (selected: boolean, cursor: boolean) =>
@@ -216,7 +238,8 @@ function SidebarConversationRow(props: {
   entry: SidebarEntry;
   selected: boolean;
   cursor?: boolean;
-  ready?: boolean;
+  status: SidebarSessionStatus;
+  hasUncommittedChanges: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
   onPress: () => void;
@@ -225,12 +248,6 @@ function SidebarConversationRow(props: {
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
-  const session = props.entry.session;
-  const isRunning = session.runningThreadCount > 0;
-  const hasApproval = session.pendingApprovalCount > 0;
-  const isDone = session.cleanupPhase === "archived";
-  const hasWarning = session.uncertainCount > 0 || session.checkoutFailedCount > 0;
-  const isReady = !!props.ready && !isRunning && !isDone;
   const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
 
   let primaryButtonRef: ViewRef | undefined;
@@ -249,7 +266,7 @@ function SidebarConversationRow(props: {
     props.rowRef,
   );
 
-  const t = session;
+  const t = props.entry.session;
   const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
     if (t.uncertainCount > 0) return { text: "uncertain", tone: "warn" };
     if (t.blockerCount > 0) {
@@ -263,55 +280,53 @@ function SidebarConversationRow(props: {
     return null;
   };
   const secondary = secondaryNote();
-  const emphasized = props.selected || isRunning || isReady || hasApproval || hasWarning;
+  const emphasized = props.selected || props.status === "unread";
+  const quiet = props.status === "inactive" || props.status === "archived";
 
   return (
     <View
       ref={bindHintRowRef()}
-      class={`group min-w-0 gap-0.5 rounded-[9px] border px-2 py-1.5 ${
+      class={`group min-w-0 gap-0.5 rounded-[10px] border px-2 py-1.5 ${
         props.cursor
           ? "border-[#4f7ce0] bg-[#162034]"
           : props.selected
-            ? "border-[#2c2c35] bg-[#17171d]"
-            : "border-transparent hover:bg-[#141419]"
-      } ${isDone && !props.selected ? "opacity-65" : ""}`}
+            ? "border-[#2d2d32] bg-[#252529]"
+            : "border-transparent hover:bg-[#19191e]"
+      }`}
     >
       <View class="relative h-5 flex-row items-center gap-1.5">
         <Button
           ref={(node) => { primaryButtonRef = node; }}
           accessibilityLabel={props.entry.title}
+          accessibilityHint={props.hasUncommittedChanges
+            ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
+            : sidebarSessionStatusLabels[props.status]}
           selected={props.selected}
           onPress={props.onPress}
-          class="h-full min-w-0 flex-1 flex-row items-center gap-2"
+          class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
         >
-          {isRunning ? (
-            <Spinner size={12} color={hasApproval ? "#eab854" : "#7eaaf7"} label="Agent running" />
-          ) : hasWarning ? (
-            <Icon name="alert" size={12} color="#d9a441" />
-          ) : isReady ? (
-            <Icon name="mail" size={12} color="#5cc494" />
-          ) : isDone ? (
-            <Icon name="checkCircle" size={12} color="#5cc494" />
-          ) : (
-            <Icon name="circle" size={11} color="#6f707d" />
-          )}
+          <View accessibilityElementsHidden class="w-3 shrink-0 items-center justify-center">
+            {props.status === "approval" || props.status === "running" ? (
+              <Spinner size={10} color={props.status === "approval" ? "#eab854" : "#7eaaf7"} label={sidebarSessionStatusLabels[props.status]} />
+            ) : props.status === "attention" ? (
+              <Icon name="alert" size={12} color="#d9a441" />
+            ) : props.status === "unread" ? (
+              <Icon name="mail" size={12} color="#66cda0" />
+            ) : (
+              <Icon name="circle" size={9} color="#484852" />
+            )}
+          </View>
           <Text
-            class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${
-              isDone
-                ? "text-[#8a8a96]"
-                : emphasized
-                  ? "font-medium text-[#f2f2f7]"
-                  : "text-[#c8c8d4]"
+            class={`min-w-0 flex-1 line-clamp-1 text-[13px] ${
+              emphasized ? "font-medium text-[#f2f2f7]"
+                : quiet ? "text-[#aeafbd]" : "text-[#d0d0da]"
             }`}
           >
             {props.entry.title}
           </Text>
         </Button>
 
-        {session.linkedTasks.slice(0, 1).map((task) => (
-          <Text class="shrink-0 rounded bg-[#1d2131] px-1 text-[10.5px] text-[#a4baf0]">#{task.taskNumber}</Text>
-        ))}
-        <Text class={`shrink-0 font-mono text-[10.5px] text-[#666674] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+        <Text class={`shrink-0 font-mono text-[10.5px] text-[#7d7d8c] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
           {formatRelativeTime(props.entry.updatedAtMs)}
         </Text>
 
@@ -348,16 +363,25 @@ function SidebarConversationRow(props: {
         )}
       </View>
 
-      {secondary && (
+      {(secondary || props.hasUncommittedChanges) && (
         <Button
           accessibilityLabel={`Open ${props.entry.title}`}
           selected={props.selected}
           onPress={props.onPress}
-          class="min-w-0 pl-5"
+          class="min-w-0 flex-row items-center gap-1.5 pl-[18px]"
         >
-          <Text class={`line-clamp-1 text-[11px] font-medium ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#7d7d8c]"}`}>
-            {secondary.text}
-          </Text>
+          {secondary && (
+            <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#898999]"}`}>
+              {secondary.text}
+            </Text>
+          )}
+          {secondary && props.hasUncommittedChanges && <Text class="text-[10px] text-[#555561]">·</Text>}
+          {props.hasUncommittedChanges && (
+            <View class="min-w-0 flex-row items-center gap-1">
+              <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
+              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-[#898999]">uncommitted changes</Text>
+            </View>
+          )}
         </Button>
       )}
     </View>
@@ -681,6 +705,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return ready;
   });
 
+  const sidebarStatusById = computed(() => {
+    const unread = unreadReadyEntryIds();
+    return new Map(sidebarEntries().map(({ id, session }) =>
+      [id, sidebarSessionStatus(session, unread.has(id))] as const));
+  });
+
   effect(() => {
     const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
     const wsId = activeWorkspace()?.summary.workspaceId;
@@ -727,6 +757,39 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const workspaceDashboard = computed(() => prSurface() || page() === "tasks");
   const sidebarOpen = computed(() => usesSidebar()
     && (sidebarOverride() ?? (sidebarDocked() && !onboardingActive())));
+  const dirtySessions = signal<{ workspaceId: string; ids: ReadonlySet<string> } | null>(null);
+  const dirtySessionWorkspace = computed(() => {
+    const workspace = activeWorkspace();
+    if (page() !== "sessions" || !sidebarOpen() || !workspace?.sessions.some(hasLiveCheckout)) {
+      return undefined;
+    }
+    return workspace.summary.workspaceId;
+  });
+  effect(() => {
+    const workspaceId = dirtySessionWorkspace();
+    if (!workspaceId) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const ids = new Set(await WorkspaceHost.listDirtySessions(workspaceId));
+        if (!cancelled) {
+          dirtySessions.update((previous) => previous?.workspaceId === workspaceId
+            && previous.ids.size === ids.size && [...ids].every((id) => previous.ids.has(id))
+            ? previous : { workspaceId, ids });
+        }
+      } catch {
+        // Keep the last successful status and retry on the next poll.
+      }
+      if (!cancelled) timer = setTimeout(refresh, 2500);
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  });
   const navigationInSidebar = computed(() => sidebarOpen() && sidebarDocked() && !onboardingActive());
   const utilityRailVisible = computed(() =>
     !navigationInSidebar() && (sidebarOpen() || !usesSidebar() || onboardingActive()));
@@ -739,6 +802,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   ));
   const sessionViewInColumnHeader = computed(() => chatColumnWidth() >= 720);
   const compactChatToolbar = computed(() => chatColumnWidth() < 450);
+  const hostUpdateVisible = computed(() =>
+    !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
+  );
+  const floatingChatToolbarHeight = computed(() =>
+    sessionChatColumns() && conversationLoaded() && !sessionDraft() && !hostUpdateVisible()
+      ? Math.max(52, titleBar().height) + (sessionViewInColumnHeader() ? 0 : 36)
+      : 0,
+  );
   const artifactIndexVisible = computed(() =>
     page() === "artifacts" || headerDialog() === "switcher",
   );
@@ -756,6 +827,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return () => { current = false; };
   });
   const sessionTerminalVisible = computed(() => isSessionSelected() && sessionTerminalOpen());
+  const focusRingInChatColumn = computed(() => sessionChatColumns() && !sessionTerminalVisible());
   const repoTerminalVisible = computed(() =>
     page() === "repositories" && selectedRepoId() !== null && !!activeWorkspace() && repoTerminalOpen(),
   );
@@ -785,6 +857,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const activeConversationId = computed(() => activeSnapshot()?.summary.conversationId ?? "");
+  const collapsedChatTitle = signal<string | null>(null);
+  const showChatTitlePill = computed(() =>
+    isSessionSelected() && !sessionSurfaceOpen() && conversationLoaded()
+    && collapsedChatTitle() === activeConversationId(),
+  );
 
   const currentSelectionForConversation = (snap: ConversationSnapshotDto): ThreadModelSelection => {
     const convId = snap.summary.conversationId;
@@ -2327,10 +2404,21 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // --- Sidebar & Settings-Nav PaneControllers ---
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
 
-  const filteredSidebarEntries = computed(() =>
-    sidebarEntries().filter((entry) => filterText(entry.title)
-      || entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))),
-  );
+  const sidebarGroups = computed(() => {
+    const statuses = sidebarStatusById();
+    const active: SidebarEntry[] = [];
+    const recent: SidebarEntry[] = [];
+    for (const entry of sidebarEntries()) {
+      if (!filterText(entry.title)
+        && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
+      const status = statuses.get(entry.id);
+      const group = status === "running" || status === "approval" || status === "attention" || status === "unread"
+        ? active : recent;
+      group.push(entry);
+    }
+    return [{ label: "Active", items: active }, { label: "Recent", items: recent }];
+  });
+  const filteredSidebarEntries = computed(() => sidebarGroups().flatMap(({ items }) => items));
 
   const sessionsHaveAttention = computed(() => {
     const ready = unreadReadyEntryIds();
@@ -2439,6 +2527,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (!sidebarOpen() || workspaceDashboard() || settingsPage() || sessionSurfaceOpen()) return;
 
     if (dest === "sessions" || dest === "artifacts" || dest === "repositories") {
+      const sessionAtCursor = () => page() === "sessions"
+        ? filteredSidebarEntries().find((entry) => entry.id === effectiveSidebarCursorId())
+        : undefined;
+      const hasSessionAtCursor = () => Boolean(sessionAtCursor());
       return registerPane({
         id: "sidebar",
         isVisible: () => sidebarOpen() && !prSurface() && (page() === "sessions" || page() === "artifacts" || page() === "repositories"),
@@ -2527,11 +2619,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           focusSearch();
           return true;
         },
+        itemShortcutLabels: { d: "Diff", r: "Rename", x: "Archive" },
+        canItemAction: { d: hasSessionAtCursor, r: hasSessionAtCursor, x: hasSessionAtCursor },
         itemActions: {
           d: () => {
-            if (page() !== "sessions") return false;
-            const items = filteredSidebarEntries();
-            const target = items.find((e) => e.id === effectiveSidebarCursorId());
+            const target = sessionAtCursor();
             if (!target) return false;
             if (selectedEntry()?.id !== target.id) {
               chooseEntry(target);
@@ -2541,16 +2633,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             return true;
           },
           r: () => {
-            if (page() !== "sessions") return false;
-            const items = filteredSidebarEntries();
-            const target = items.find((e) => e.id === effectiveSidebarCursorId());
+            const target = sessionAtCursor();
             if (!target) return false;
             openRenameSession(target.session);
             return true;
           },
           x: () => {
-            if (page() !== "sessions") return false;
-            const target = filteredSidebarEntries().find((entry) => entry.id === effectiveSidebarCursorId());
+            const target = sessionAtCursor();
             if (!target) return false;
             openSessionCleanup(target.session, "archive");
             return true;
@@ -3172,7 +3261,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Session",
         icon: "terminal",
         defaultShortcut: sessionTerminalShortcut,
-        neovimShortcut: "<Space>t",
+        neovimShortcut: "t",
         when: () => isSessionSelected() && Boolean(activeSession()),
         run: () => sessionTerminalOpen.update((v) => !v),
       },
@@ -3449,10 +3538,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     session: SessionDto | null;
     sidePane?: boolean;
     inSessionTool?: boolean;
-    inChatColumn?: boolean;
+    focusRingInColumn?: boolean;
   }) => {
     const convId = () => props.snapshot?.summary.conversationId ?? draftComposerId;
     const profileInstances = () => activeProfile()?.providerInstances ?? [];
+    const showTimelineTitle = () => !!props.session && !!props.snapshot && !props.sidePane;
     return (
       <WorkspaceConversation
         snapshot={props.snapshot}
@@ -3463,7 +3553,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenWiki={openWikiEntry}
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
         sidePane={props.sidePane}
-        inChatColumn={props.inChatColumn}
+        focusRingInColumn={props.focusRingInColumn}
+        timelineHeader={showTimelineTitle()
+          ? <SessionTitle session={props.session!} />
+          : undefined}
+        toolbarInset={showTimelineTitle() ? floatingChatToolbarHeight() : 0}
+        onTimelineHeaderHiddenChange={showTimelineTitle()
+          ? (hidden) => collapsedChatTitle.set(hidden ? convId() : null)
+          : undefined}
         instances={profileInstances()}
         selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : draftModelSelection()}
         executionOptions={executionOptionsByConv()[convId()]}
@@ -3691,8 +3788,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
       }}
       onSettings={() => navigate("workspace-settings")}
-      destinations={globalDestinations.filter(({ id }) => id !== "sessions" && id !== "settings")
-        .map((destination) => ({ ...destination, onSelect: () => navigate(destination.id) }))}
+      destinations={globalDestinations.filter((destination) => "menuLabel" in destination)
+        .map(({ id, menuLabel, description, icon }) => ({ label: menuLabel, description, icon, onSelect: () => navigate(id) }))}
       onNew={() => createWorkspaceOpen.set(true)}
     />
   );
@@ -3719,12 +3816,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </Button>
   );
 
-  const renderSidebarRow = (entry: SidebarEntry, readySet: ReadonlySet<string>) => (
+  const renderSidebarRow = (entry: SidebarEntry) => (
     <SidebarConversationRow
       entry={entry}
       selected={selectedEntry()?.id === entry.id}
-      cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id}
-      ready={readySet.has(entry.id)}
+      cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id && selectedEntry()?.id !== entry.id}
+      status={sidebarStatusById().get(entry.id) ?? "inactive"}
+      hasUncommittedChanges={hasLiveCheckout(entry.session)
+        && dirtySessions()?.workspaceId === entry.session.workspaceId
+        && !!dirtySessions()?.ids.has(entry.session.sessionId)}
       rowRef={bindMapRef(sidebarRowRefs, entry.id)}
       clipRef={() => sidebarScrollClipRef}
       onPress={() => chooseEntry(entry)}
@@ -3740,20 +3840,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   const renderThreadsSidebarList = () => {
-    const entries = filteredSidebarEntries();
-    const ready = unreadReadyEntryIds();
-    const isActive = ({ session }: SidebarEntry) => session.runningThreadCount > 0
-      || session.pendingApprovalCount > 0 || session.blockerCount > 0;
-    const groups = [
-      { label: "Active", items: entries.filter(isActive) },
-      { label: "Recent", items: entries.filter((entry) => !isActive(entry)) },
-    ];
-    return entries.length ? groups.filter(({ items }) => items.length > 0).map(({ label, items }) => (
-      <View class="gap-1">
-        <Text class="px-2 pb-0.5 pt-1 text-[11px] font-semibold text-[#a1a1a7]">{label}</Text>
-        {items.map((entry) => renderSidebarRow(entry, ready))}
+    const groups = sidebarGroups().filter(({ items }) => items.length > 0);
+    return groups.length ? (
+      <View class="gap-3">
+        {groups.map(({ label, items }) => (
+          <View class="gap-0.5">
+            <View class="flex-row items-center justify-between px-2 pb-1 pt-1.5">
+              <Text class="text-[10px] font-semibold tracking-widest text-[#7e7e8e]">{label.toUpperCase()}</Text>
+              <Text class="font-mono text-[10px] text-[#777786]">{items.length}</Text>
+            </View>
+            {items.map(renderSidebarRow)}
+          </View>
+        ))}
       </View>
-    )) : (
+    ) : (
       <Text class="px-2 py-2 text-xs text-[#9696a1]">
         {query() ? "No matching sessions." : "No sessions yet."}
       </Text>
@@ -3833,69 +3933,53 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       : <><WorkspaceSectionTabs /><WorkspaceSidebarSearch /></>
   );
 
-  const NavigationStatus = (status: { compact?: boolean }) => (
-    <ModeStatusPill compact={status.compact} onPress={() => batch(() => {
-      settingsSection.set("Keybindings");
-      navigate("settings");
-    })} />
-  );
-
   const WorkspaceUtilities = (utility: { docked?: boolean }) => (
-    <>
-      {utility.docked && isNeovimPreset() && (
-        <View class="mx-2 mb-1 shrink-0 flex-row justify-end">
-          <NavigationStatus />
-        </View>
+    <View
+      role="toolbar"
+      accessibilityLabel="Workspace utilities"
+      class={utility.docked
+        ? "mx-2 mb-2 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-[#27272c] bg-[#18181c] px-1"
+        : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-[#1c1c1e] pb-2"}
+    >
+      {connection() && (
+        <WorkspaceInbox
+          store={inbox}
+          agentStore={agentActivity}
+          currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
+          workspaceName={workspaceName}
+          notifications={props.notifications}
+          aboveTrigger={utility.docked}
+          open={headerDialog() === "inbox"}
+          onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
+          onOpenAgent={openAgentConversation}
+          onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)}
+        />
       )}
-      <View
-        role="toolbar"
-        accessibilityLabel="Workspace utilities"
-        class={utility.docked
-          ? "mx-2 mb-2 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-[#27272c] bg-[#18181c] px-1"
-          : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-[#1c1c1e] pb-2"}
-      >
-        {!utility.docked && <NavigationStatus compact />}
-        {connection() && (
-          <WorkspaceInbox
-            store={inbox}
-            agentStore={agentActivity}
-            currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
-            workspaceName={workspaceName}
-            workspaceProfileName={workspaceProfileName}
-            notifications={props.notifications}
-            aboveTrigger={utility.docked}
-            open={headerDialog() === "inbox"}
-            onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
-            onOpenAgent={openAgentConversation}
-            onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)}
-          />
-        )}
-        <View class={utility.docked ? "shrink-0 flex-row items-center" : "shrink-0 items-center gap-1.5"}>
-          <IconButton
-            buttonRef={hintRef({ id: "header:terminal", label: "Workspace Terminal", onActivate: () => toggleHeaderDialog("terminal") })}
-            label="Open terminal"
-            icon="terminal"
-            size={utility.docked ? 13 : 15}
-            color={utility.docked ? sidebarIconColor : undefined}
-            class={utility.docked ? "h-7 w-7" : undefined}
-            selected={headerDialog() === "terminal"}
-            onPress={() => toggleHeaderDialog("terminal")}
-          />
-          <UsageLimitsPopover
-            profiles={profiles()}
-            activeProfileId={activeWorkspace()?.summary.profileId}
-            aboveTrigger={utility.docked}
-            onManageProfiles={() => {
-              settingsSection.set("Profiles & Providers");
-              navigate("settings");
-            }}
-          />
-          <IconButton label="Settings" icon="settings" size={utility.docked ? 13 : 16}
-            color={utility.docked ? sidebarIconColor : undefined} class={utility.docked ? "h-7 w-7" : undefined}
-            selected={settingsPage() === "settings"} onPress={() => navigate("settings")} />
-        </View>
+      <View class={utility.docked ? "shrink-0 flex-row items-center" : "shrink-0 items-center gap-1.5"}>
+        <IconButton
+          buttonRef={hintRef({ id: "header:terminal", label: "Workspace Terminal", onActivate: () => toggleHeaderDialog("terminal") })}
+          label="Open terminal"
+          icon="terminal"
+          size={utility.docked ? 13 : 15}
+          color={utility.docked ? sidebarIconColor : undefined}
+          class={utility.docked ? "h-7 w-7" : undefined}
+          selected={headerDialog() === "terminal"}
+          onPress={() => toggleHeaderDialog("terminal")}
+        />
+        <UsageLimitsPopover
+          profiles={profiles()}
+          activeProfileId={activeWorkspace()?.summary.profileId}
+          aboveTrigger={utility.docked}
+          onManageProfiles={() => {
+            settingsSection.set("Profiles & Providers");
+            navigate("settings");
+          }}
+        />
+        <IconButton label="Settings" icon="settings" size={utility.docked ? 13 : 16}
+          color={utility.docked ? sidebarIconColor : undefined} class={utility.docked ? "h-7 w-7" : undefined}
+          selected={settingsPage() === "settings"} onPress={() => navigate("settings")} />
       </View>
-    </>
+    </View>
   );
 
   const returnToSessionChat = () => batch(() => {
@@ -3928,12 +4012,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
-  const SessionPicker = () => (
+  const SessionPicker = (props: { chatTitle?: boolean }) => (
     <Menu align="start" offset={5} popupClass={`${glassPopupClass} w-[250px] p-1`} popupStyle={glassStyle}
       trigger={
-        <View role="button" accessibilityLabel="Choose session" class={`${glassControlClass} max-w-[175px]`} style={glassControlStyle}>
+        <View role="button" accessibilityLabel="Choose session"
+          testID={props.chatTitle ? "sticky-chat-title" : undefined}
+          class={`${glassControlClass} ${props.chatTitle ? "min-w-0 max-w-[290px]" : "max-w-[175px]"}`}
+          style={props.chatTitle ? { ...glassControlStyle, flexShrink: 1 } : glassControlStyle}>
           <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#d2d2da]">{activeSession()?.summary.title}</Text>
-          <Icon name="chevron" size={10} />
+          {!props.chatTitle && <Icon name="chevron" size={10} />}
         </View>
       }>
       {sidebarEntries().map((entry) => (
@@ -3975,14 +4062,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const SessionTitle = (props: { session: SessionDto }) => (
-    <View class="w-full max-w-[780px] shrink-0 self-center gap-1.5 px-5 pb-2 pt-4">
+    <View class="min-w-0 gap-1.5 pb-2 pt-1">
       <Button
         accessibilityLabel={`Rename session ${props.session.summary.title}`}
         disabled={props.session.summary.cleanupPhase !== "active"}
         class="group flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-[#ffffff10]"
         onPress={() => openRenameSession(props.session.summary)}
       >
-        <Text class="min-w-0 shrink line-clamp-1 text-[22px] font-semibold text-[#efeff4]">{props.session.summary.title}</Text>
+        <Text class="min-w-0 shrink text-[22px] font-semibold text-[#efeff4]">{props.session.summary.title}</Text>
         <View class="shrink-0 opacity-0 group-hover:opacity-100"><Icon name="edit" size={13} /></View>
       </Button>
       <View class="flex-row flex-wrap items-center gap-2">
@@ -4073,7 +4160,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
         <View class="min-h-0 min-w-0 flex-1 flex-row">
           <View ref={(node) => { settingsNavigationRef = node; }} focusable onFocusIn={() => setActivePane("settings-nav")}
-            class="min-h-0 shrink-0 border-r border-[#353537] bg-[#242426]" style={{ width: windowSize().width >= 740 ? 212 : 158 }}>
+            class="relative min-h-0 shrink-0 border-r border-[#353537] bg-[#242426]" style={{ width: windowSize().width >= 740 ? 212 : 158 }}>
+            <PaneFocusRing pane="settings-nav" />
             {settingsPage() === "workspace-settings" && (
               <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mx-2 mt-2 justify-start`}
                 items={workspaces().map((workspace) => ({
@@ -4225,6 +4313,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           {!sidebarOpen() && <WorkspacePicker inToolbar />}
           <SidebarToggle />
           {sidebarOpen() && <DevBadge />}
+          {showChatTitlePill() && <SessionPicker chatTitle />}
         </View>
         {sessionViewInColumnHeader() && <SessionViewPicker />}
         <WindowActions balanced={sessionViewInColumnHeader()} compact={compactChatToolbar()} />
@@ -4239,7 +4328,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const HostUpdateBanner = () => (
     <>
-      {() => connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError() ? (
+      {() => hostUpdateVisible() ? (
         <View class="shrink-0 flex-row items-center justify-between gap-3 border-b border-[#5f471c] bg-[#241b0d] px-3 py-1.5">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <Icon name="alert" size={13} color="#f0b649" />
@@ -4289,6 +4378,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               ) : connection() && <WorkspacePicker inToolbar={usesSidebar() && !sidebarOpen() && !onboardingActive()} />}
               {usesSidebar() && !workspaceDashboard() && <SidebarToggle />}
               {(!usesSidebar() || sidebarOpen() || onboardingActive()) && <DevBadge />}
+              {showChatTitlePill() && <SessionPicker chatTitle />}
             </View>
             {sessionViewInTitleBar() && (
               <View class="shrink-0 flex-row items-center gap-2">
@@ -4348,9 +4438,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               ref={(node) => { sidebarContainerRef = node; }}
               focusable
               onFocusIn={() => setActivePane("sidebar")}
-              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] bg-[#1c1c1e] shadow-2xl"
-              style={{ width: appSidebarWidth() }}
+              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] shadow-2xl"
+              style={{ width: appSidebarWidth(), backgroundColor: isSessionSelected() ? "#101016" : "#1c1c1e" }}
             >
+              <PaneFocusRing pane="sidebar" />
               <WorkspaceSidebarControls />
               <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
@@ -4426,16 +4517,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && !workspaceDashboard() && !sessionSurfaceOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r ${sessionChatColumns() ? "border-[#26262a] bg-[#121216]" : "border-transparent bg-[#1c1c1e]"}`}
-              style={sessionChatColumns() ? undefined : paneBorderStyle("sidebar")}
+              class={`min-h-0 border-r ${sessionChatColumns() ? "border-[#26262a] bg-[#101016]" : "border-transparent bg-[#1c1c1e]"}`}
             >
               {() => sidebarOpen() && !workspaceDashboard() && !sessionSurfaceOpen() && sidebarDocked() && (
                 <View
                   ref={(node) => { sidebarContainerRef = node; }}
                   focusable
-                  class="min-h-0 flex-1"
+                  class="relative min-h-0 flex-1"
                   onFocusIn={() => setActivePane("sidebar")}
                 >
+              <PaneFocusRing pane="sidebar" />
               <WorkspaceSidebarHeader />
               <WorkspaceSidebarControls />
 
@@ -4688,8 +4779,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
             <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
               <View class="relative min-h-0 min-w-0 flex-1 flex-row">
-                <View class={`min-h-0 min-w-0 flex-1 ${sessionChatColumns() ? "bg-[#0c0c0e]" : ""}`}>
-                  {sessionChatColumns() && <><ChatColumnToolbar /><HostUpdateBanner /></>}
+                <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-[#08080a]" : ""}`}>
+                  {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
+                  {sessionChatColumns() && (
+                    <View
+                      class={floatingChatToolbarHeight() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0"}
+                      onFocusIn={() => setActivePane("center")}
+                    >
+                      <ChatColumnToolbar />
+                      <HostUpdateBanner />
+                    </View>
+                  )}
                   {() => !workspaceDashboard() && !isSessionSelected() && (page() !== "artifacts" || !hasArtifactSelection()) && (
                   <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
                     {() => {
@@ -5000,12 +5100,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         };
                         const currentSession = activeSession;
 
-                        return (
-                          <View class="min-h-0 min-w-0 flex-1">
-                            {currentSession() && <SessionTitle session={currentSession()!} />}
-                            <ConversationSurface workspaceId={workspaceId} snapshot={snap()} session={currentSession()} inChatColumn={sessionChatColumns()} />
-                          </View>
-                        );
+                        return <ConversationSurface workspaceId={workspaceId} snapshot={snap()} session={currentSession()} focusRingInColumn={focusRingInChatColumn()} />;
                       }}
                     </ResizablePanel>
 
@@ -5043,6 +5138,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </ResizablePanelGroup>
         </View>
       )}
+
+      <NavigationStatusBar
+        registry={actionRegistry}
+        settingsOpen={!!settingsPage()}
+        shortcutsBlocked={modalOpen() || !!headerDialog()}
+        onPress={() => batch(() => {
+          settingsSection.set("Keybindings");
+          navigate("settings");
+        })}
+      />
 
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />

@@ -184,11 +184,12 @@ export function IconButton(props: {
   );
 }
 
-export function WorkspaceMark(props: { initials: string; color: string; size?: "large"; round?: boolean }) {
+export function WorkspaceMark(props: { initials: string; color: string; size?: "large" | "small"; round?: boolean }) {
   const large = props.size === "large";
+  const dimensions = large ? "h-10 w-10" : props.size === "small" ? "h-4 w-4" : "h-[19px] w-[19px]";
   return (
     <View
-      class={`shrink-0 items-center justify-center ${large ? "h-10 w-10" : "h-[19px] w-[19px]"} ${props.round ? "rounded-full" : large ? "rounded-[10px]" : "rounded-[5px]"}`}
+      class={`shrink-0 items-center justify-center ${dimensions} ${props.round ? "rounded-full" : large ? "rounded-[10px]" : "rounded-[5px]"}`}
       style={{ backgroundColor: props.color }}
     >
       <Text class={`font-bold text-[#f5f6ff] ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
@@ -196,10 +197,10 @@ export function WorkspaceMark(props: { initials: string; color: string; size?: "
   );
 }
 
-export function WorkspaceBadge(props: { label: string }) {
+export function WorkspaceBadge(props: { label: string; compact?: boolean }) {
   const isWork = props.label.toLowerCase().includes("work");
   return (
-    <Text class={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${isWork
+    <Text class={`shrink-0 rounded border text-[10px] ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork
       ? "border-[#304569] bg-[#1a2940] text-[#8ab4fb]"
       : "border-[#493c64] bg-[#262035] text-[#bba4f6]"}`}>
       {props.label}

@@ -12,6 +12,7 @@ import {
   type ScrollRef,
   type ViewRef,
 } from "nsh";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
@@ -963,6 +964,11 @@ export function PullRequestView(props: {
       toggleFold: () => {
         const active = getActivePrDiffRefs();
         active?.refs?.toggleCollapse?.();
+      },
+      itemShortcutLabels: { v: "Select lines", c: "Attach" },
+      canItemAction: {
+        v: () => Boolean(activeFile()?.patch ?? filteredDiffFiles()[0]?.patch),
+        c: () => Boolean(selection()),
       },
       itemActions: {
         v: () => prDiffVisual.start(),
@@ -2352,8 +2358,9 @@ export function PullRequestView(props: {
       ref={(node) => { fileNavContainerRef = node; }}
       focusable
       onFocusIn={() => setActivePane("diff-files")}
-      class="min-h-0 flex-1"
+      class="relative min-h-0 flex-1"
     >
+      <PaneFocusRing pane="diff-files" />
       <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2">
         <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
           <Icon name="search" size={12} color="#797987" />

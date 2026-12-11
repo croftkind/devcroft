@@ -14,6 +14,8 @@ import {
   type PaneId,
 } from "./navigationStore";
 
+import { navigationModeStyle } from "./modeStyle";
+
 export type PaneDirection = "left" | "right" | "up" | "down";
 
 export type PaneController = {
@@ -42,6 +44,7 @@ export type PaneController = {
   toggleFold?: () => boolean | void;
   canItemAction?: Record<string, () => boolean>;
   itemActions?: Record<string, () => boolean | void>;
+  itemShortcutLabels?: Record<string, string>;
 };
 
 const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>> = {
@@ -268,5 +271,5 @@ export function isPaneFocused(id: PaneId): boolean {
 }
 
 export function paneBorderStyle(id: PaneId): { borderColor?: string } | undefined {
-  return isPaneFocused(id) ? { borderColor: "#4f7ce0" } : undefined;
+  return isPaneFocused(id) ? { borderColor: navigationModeStyle().text } : undefined;
 }

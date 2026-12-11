@@ -699,7 +699,7 @@ export function GeneralChatsView(props: {
         <View
           ref={(node) => { sidebarContainerRef = node; }}
           focusable
-          class="min-h-0 flex-1 border-r border-transparent"
+          class="min-h-0 flex-1 border border-transparent"
           style={paneBorderStyle("sidebar")}
           onFocusIn={() => setActivePane("sidebar")}
         >

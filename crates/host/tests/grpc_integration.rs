@@ -4141,6 +4141,42 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
         .await;
     let task2_id = task2.summary.unwrap().session_id;
 
+    let dirty_sessions = || async {
+        client
+            .workspace_service()
+            .list_dirty_sessions(devcroft_next_protocol::v1::GetWorkspaceRequest {
+                workspace_id: ws_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .session_ids
+    };
+    assert!(dirty_sessions().await.is_empty());
+    let task2_repo = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join(&task2.repos[0].canonical_rel_path);
+    fs::write(task2_repo.join("local.txt"), "local work").unwrap();
+    assert_eq!(dirty_sessions().await, [task2_id.clone()]);
+    git(&task2_repo, &["add", "local.txt"]);
+    assert_eq!(dirty_sessions().await, [task2_id.clone()]);
+    git(
+        &task2_repo,
+        &[
+            "-c",
+            "user.name=Dev",
+            "-c",
+            "user.email=dev@example.com",
+            "commit",
+            "-qm",
+            "Local commit",
+        ],
+    );
+    assert!(dirty_sessions().await.is_empty());
+    git(&task2_repo, &["reset", "--hard", "HEAD^"]);
+
     // 1. WorkspaceContentService: ReadFile / SaveFile + idempotency + workspace-root AGENTS.md.
     let mut content = client.content_service();
     let client_readme_ref = WorkspaceFileRef {
@@ -4171,6 +4207,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
         .unwrap()
         .into_inner();
     assert!(!s1.deduplicated);
+    assert_eq!(dirty_sessions().await, [task1_id.clone()]);
 
     let s1_dup = content
         .save_file(SaveFileRequest {

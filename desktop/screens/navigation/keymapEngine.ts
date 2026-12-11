@@ -281,6 +281,30 @@ export type KeymapEngineOptions = {
   onCloseHeaderDialog: (dialog: string) => void;
 };
 
+export function normalPaneShortcuts(
+  registry: ActionRegistry,
+  settingsOpen: boolean,
+): { key: string; label: string }[] {
+  const pane = getPaneController(activePane());
+  const shortcuts: { key: string; label: string }[] = [];
+  if (pane?.move) shortcuts.push({ key: "j/k", label: "Move" });
+  if (pane?.collapse || pane?.expand) shortcuts.push({ key: "h/l", label: "Fold" });
+  if (pane?.activate) shortcuts.push({ key: "o", label: "Open" });
+  if (pane?.focusFilter) shortcuts.push({ key: "/", label: "Filter" });
+  if (pane?.primaryInput) shortcuts.push({ key: "i", label: "Insert" });
+  for (const [key, label] of Object.entries(pane?.itemShortcutLabels ?? {})) {
+    if (pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
+      shortcuts.push({ key, label });
+    }
+  }
+  if (!settingsOpen) {
+    if (registry.canRun("session.terminal")) shortcuts.push({ key: "t", label: "Terminal" });
+    if (pane?.top) shortcuts.push({ key: "gg", label: "Top" });
+    shortcuts.push({ key: "f", label: "Flash" }, { key: ":", label: "Commands" });
+  }
+  return shortcuts;
+}
+
 /**
  * Mounts the central keyboard dispatch engine inside the current component scope.
  * Returns a dispose function (pass to `cleanup(...)`).
@@ -526,6 +550,10 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       o: () => {
         clearPendingKeys();
         getActivePaneController()?.activate?.();
+      },
+      t: () => {
+        clearPendingKeys();
+        runIfUnblocked("session.terminal");
       },
       i: () => {
         clearPendingKeys();

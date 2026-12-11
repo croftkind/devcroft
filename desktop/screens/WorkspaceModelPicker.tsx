@@ -331,7 +331,7 @@ export function CompactModelSelector(props: {
 
   const providerTriggerClass = () =>
     isComposer()
-      ? "h-7 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-45"
+      ? "h-6 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-45"
       : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#141418] px-2.5 hover:bg-[#1c1c23] selected:border-[#40404d] selected:bg-[#1c1c23] focus-visible:border-[#729ce3] disabled:opacity-45";
 
   return (

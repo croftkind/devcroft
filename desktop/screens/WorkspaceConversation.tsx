@@ -29,7 +29,7 @@ import {
   parseUsage,
   turnUsageLabels,
 } from "./providerUsage";
-import { RichMessage, messageMarkdownClasses } from "./RichMessage";
+import { RichMessage } from "./RichMessage";
 import {
   buildReviewRepoPills,
   extractFullReviewFindings,
@@ -53,7 +53,6 @@ import {
 import { Icon, StatusDot, glassPopupClass, glassStyle, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
-  isPaneFocused,
   paneBorderStyle,
   registerPane,
   setPaneCursor,
@@ -62,6 +61,8 @@ import { setActivePane, type PaneId } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 const chatColumnClass = "w-full max-w-[780px] self-center";
+const threadCardClass = "gap-1.5 rounded-[10px] border border-[#242429] bg-[#0e0e12] px-3 py-2.5";
+const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-[#34343b] bg-[#18181d] px-2 hover:bg-[#24242b] focus-visible:border-[#729ce3]";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
 
@@ -238,20 +239,20 @@ function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOp
         getYankText: () => props.artifact.artifactId,
       })}
       accessibilityLabel={`Open artifact: ${props.artifact.title}, revision ${props.artifact.rev}`}
-      class="my-1.5 gap-2 rounded-xl border border-[#39304e] bg-[#191522] p-3 hover:bg-[#211a2e] focus-visible:border-[#ae93eb]"
+      class={`my-1.5 ${threadCardClass} hover:bg-[#17171e] focus-visible:border-[#ae93eb]`}
       onPress={props.onOpen}
     >
       <View class="w-full flex-row items-center gap-2">
-        <View class="h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#2a203b]">
+        <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#20192c]">
           <Icon name="layers" size={13} color="#b89bf5" />
         </View>
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">{props.artifact.title}</Text>
-          <Text class="text-[11px] text-[#a99cbd]">{artifactFormat(props.artifact.mimeType)} · Revision {props.artifact.rev}</Text>
+          <Text class="font-mono text-[11px] text-[#92929f]">{artifactFormat(props.artifact.mimeType)} · Revision {props.artifact.rev}</Text>
         </View>
-        <Text class="shrink-0 rounded-md border border-[#483963] px-2 py-1 text-[10.5px] font-medium text-[#dac7ff]">Open artifact</Text>
+        <Text class="shrink-0 rounded-md border border-[#34343b] bg-[#18181d] px-2 py-0.5 text-[11px] font-medium text-[#ededf4]">Open artifact</Text>
       </View>
-      {!!props.artifact.summary && <Text class="self-start pl-8 text-[12px] text-[#c6c6d2]">{props.artifact.summary}</Text>}
+      {!!props.artifact.summary && <Text class="self-start pl-7 text-[12px] leading-[19px] text-[#c6c6d2]">{props.artifact.summary}</Text>}
     </Button>
   );
 }
@@ -289,9 +290,11 @@ function CoordinationCard(props: {
             {timestamp ? `${timestamp} · ` : ""}Child delegated
           </Text>
         </View>
-        <View class="gap-1.5 rounded-xl border border-[#24242c] bg-[#131317] px-3.5 py-2.5">
+        <View class={threadCardClass}>
           <View class="flex-row items-center gap-2">
-            <Icon name="chip" size={12} color="#7ea9f4" />
+            <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#191922]">
+              <Icon name="chip" size={14} color="#7ea9f4" />
+            </View>
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">
               {card.childTitle}
             </Text>
@@ -308,17 +311,17 @@ function CoordinationCard(props: {
                 })}
                 accessibilityLabel={`Open thread: ${card.childTitle}`}
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
-                class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
+                class={threadCardActionClass}
               >
-                <Text class="text-[10.5px] font-medium text-[#d4d4df]">Open thread</Text>
+                <Text class="text-[11px] font-medium text-[#ededf4]">Open thread</Text>
               </Button>
             )}
           </View>
           {metaLine() ? (
-            <Text class="pl-5 text-[11px] text-[#757584]">{metaLine()}</Text>
+            <Text class="pl-7 font-mono text-[11px] text-[#92929f]">{metaLine()}</Text>
           ) : null}
           {card.content ? (
-            <Text class="pl-5 text-[12px] leading-[18px] text-[#a8a8b6]">{card.content}</Text>
+            <Text class="pl-7 text-[12px] leading-[19px] text-[#c6c6d2]">{card.content}</Text>
           ) : null}
         </View>
       </View>
@@ -343,9 +346,11 @@ function CoordinationCard(props: {
             {timestamp ? `${timestamp} · ` : ""}Child completed
           </Text>
         </View>
-        <View class="gap-1.5 rounded-xl border border-[#24242c] bg-[#131317] px-3.5 py-2.5">
+        <View class={threadCardClass}>
           <View class="flex-row items-center gap-2">
-            <Icon name="check" size={12} color="#58b78f" />
+            <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#13211d]">
+              <Icon name="check" size={13} color="#58b78f" />
+            </View>
             <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-[#ececf4]">
               {card.childTitle}
             </Text>
@@ -383,17 +388,17 @@ function CoordinationCard(props: {
                 })}
                 accessibilityLabel={`Open thread: ${card.childTitle}`}
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
-                class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
+                class={threadCardActionClass}
               >
-                <Text class="text-[10.5px] font-medium text-[#d4d4df]">Open thread</Text>
+                <Text class="text-[11px] font-medium text-[#ededf4]">Open thread</Text>
               </Button>
             )}
           </View>
           {metaLine() ? (
-            <Text class="pl-5 text-[11px] text-[#757584]">{metaLine()}</Text>
+            <Text class="pl-7 font-mono text-[11px] text-[#92929f]">{metaLine()}</Text>
           ) : null}
           {card.summary ? (
-            <Text class="pl-5 text-[12px] leading-[18px] text-[#a8a8b6]">{card.summary}</Text>
+            <Text class="pl-7 text-[12px] leading-[19px] text-[#c6c6d2]">{card.summary}</Text>
           ) : null}
         </View>
       </View>
@@ -491,11 +496,11 @@ function CoordinationCard(props: {
           </Text>
         </View>
         <View
-          class={`gap-1.5 rounded-xl border px-3.5 py-2.5 ${
+          class={
             isFailed
-              ? "border-[#542a2e] bg-[#1c1113]"
-              : "border-[#24242c] bg-[#131317]"
-          }`}
+              ? "gap-1.5 rounded-[10px] border border-[#542a2e] bg-[#1c1113] px-3 py-2.5"
+              : threadCardClass
+          }
         >
           <View class="flex-row items-center gap-2">
             <Icon name="shield" size={12} color={isFailed ? "#f07178" : "#a78bfa"} />
@@ -537,15 +542,15 @@ function CoordinationCard(props: {
                 })}
                 accessibilityLabel={`Open review: ${card.title}`}
                 onPress={() => props.onOpenThread?.(card.reviewConversationId)}
-                class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#18181f] px-2.5 hover:bg-[#22222b]"
+                class={threadCardActionClass}
               >
-                <Text class="text-[10.5px] font-medium text-[#d4d4df]">Open thread</Text>
+                <Text class="text-[11px] font-medium text-[#ededf4]">Open thread</Text>
               </Button>
             )}
           </View>
 
           {(isFailed ? card.errorMessage : card.summary) ? (
-            <Text class={`pl-5 text-[12px] leading-[18px] ${isFailed ? "text-[#e3b2b6]" : "text-[#a8a8b6]"}`}>
+            <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-[#e3b2b6]" : "text-[#c6c6d2]"}`}>
               {isFailed ? card.errorMessage : card.summary}
             </Text>
           ) : null}
@@ -649,11 +654,11 @@ function TimelineEntry(props: {
         focusable={isFocused()}
         testID={isFocused() ? "inbox-conversation-target" : undefined}
         accessibilityLabel={props.inboxFocus?.item.title}
-        class={`max-w-[78%] self-end items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2.5"}`}
+        class={`max-w-[72%] self-end items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2.5"}`}
       >
         {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         <If when={hasContent()}>
-          <View class="rounded-2xl bg-[#244a80] px-4 py-2.5" style={{ borderCurve: "continuous" }}>
+          <View class="rounded-[20px] border border-[#304f85] bg-[#203a6a] px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
@@ -741,7 +746,7 @@ function TimelineEntry(props: {
       focusable={isFocused()}
       testID={isFocused() ? "inbox-conversation-target" : undefined}
       accessibilityLabel={props.inboxFocus?.item.title}
-      class={`gap-2 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-3"}`}
+      class={`gap-2.5 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-4"}`}
     >
       <If when={hasContent()}>
         <RichMessage
@@ -920,7 +925,10 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
-  inChatColumn?: boolean;
+  focusRingInColumn?: boolean;
+  timelineHeader?: JSX.Element;
+  toolbarInset?: number;
+  onTimelineHeaderHiddenChange?: (hidden: boolean) => void;
   emptyState?: JSX.Element;
   composerActions?: JSX.Element;
   composerFocusRequest?: number;
@@ -969,6 +977,7 @@ export function WorkspaceConversation(props: {
   let timeline: ScrollRef | undefined;
   let followingLatest = true;
   let scrollOffset = 0;
+  let timelineHeaderHeight = 0;
   let transcriptHeight = 0;
   let historyPosition: { firstSeq: number; height: number } | undefined;
   const turnRefs = new Map<string, ViewRef>();
@@ -978,10 +987,14 @@ export function WorkspaceConversation(props: {
   const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
   const firstSeq = computed(() => props.snapshot?.items[0]?.itemSeq ?? 0);
   const chatGutterClass = () => props.sidePane ? "px-2.5" : "px-5";
+  const reportTimelineHeaderVisibility = () =>
+    props.onTimelineHeaderHiddenChange?.(timelineHeaderHeight > 0 && scrollOffset >= timelineHeaderHeight + 12);
 
   effect(() => {
     conversationId();
     followingLatest = true;
+    scrollOffset = 0;
+    untracked(() => props.onTimelineHeaderHiddenChange?.(false));
     historyPosition = undefined;
     turnCursor.set(-1);
     loadingHistory.set(false);
@@ -1523,6 +1536,8 @@ export function WorkspaceConversation(props: {
     props.onSubmit(effectiveText);
     timeline?.scrollToEnd({ animated: false });
   };
+  const sendDisabled = () =>
+    props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
 
   const composerPlaceholder = () => {
     if (isPrReview()) return "Ask about this PR…";
@@ -1637,12 +1652,19 @@ export function WorkspaceConversation(props: {
     });
   });
 
+  // Keep pinned notices below the floating toolbar. Otherwise let the transcript scroll beneath it.
+  const toolbarAboveNotices = () =>
+    isSessionChild() || isSessionReview() || failedRepos().length > 0 || uncertainAttempts().length > 0;
+
   return (
     <View
       ref={(node) => { paneContainerRef = node; }}
       focusable
       class="min-h-0 min-w-0 flex-1 border border-transparent"
-      style={props.inChatColumn ? (isPaneFocused(paneId()) ? { borderLeftColor: "#4f7ce05c" } : undefined) : paneBorderStyle(paneId())}
+      style={{
+        ...(props.focusRingInColumn ? undefined : paneBorderStyle(paneId())),
+        paddingTop: toolbarAboveNotices() ? props.toolbarInset : undefined,
+      }}
       onFocusIn={() => setActivePane(paneId())}
     >
       {isSessionChild() && (
@@ -1819,11 +1841,13 @@ export function WorkspaceConversation(props: {
           invalidateHintsOnScroll();
           scrollOffset = offset.y;
           followingLatest = contentSize.height - offset.y - size.height <= 32;
+          reportTimelineHeaderVisibility();
         }}
       >
         {showEmptyState() && props.emptyState}
         <View
           class={showEmptyState() ? "hidden" : `${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
+          style={props.toolbarInset && !toolbarAboveNotices() ? { paddingTop: props.toolbarInset + 12 } : undefined}
           onLayout={({ bounds: { size: { height } } }) => {
             transcriptHeight = height;
             if (historyPosition && firstSeq() < historyPosition.firstSeq) {
@@ -1836,6 +1860,14 @@ export function WorkspaceConversation(props: {
             }
           }}
         >
+          {props.timelineHeader && (
+            <View onLayout={({ bounds }) => {
+              timelineHeaderHeight = bounds.size.height;
+              reportTimelineHeaderVisibility();
+            }}>
+              {props.timelineHeader}
+            </View>
+          )}
           {fallbackInboxFocus() && (
             <InboxTargetView target={props.inboxFocus!}>
               <View class="gap-1 p-3">
@@ -1993,7 +2025,11 @@ export function WorkspaceConversation(props: {
             ))}
           </View>
         )}
-        <View testID="conversation-composer" class="gap-1 rounded-2xl border border-[#ffffff20] bg-[#202022] px-3 pb-2 pt-2.5" style={{ borderCurve: "continuous" }}>
+        <View
+          testID="conversation-composer"
+          class="gap-0.5 rounded-[13px] border border-[#393940] bg-[linear-gradient(to_bottom,#1e1e23,#111115)] px-3 pb-1.5 pt-2 shadow-lg"
+          style={{ borderCurve: "continuous", borderTopColor: "#434349" }}
+        >
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
               anchors={props.draftAnchors}
@@ -2004,7 +2040,7 @@ export function WorkspaceConversation(props: {
           <Input
             ref={(node) => { input = node; }}
             autoFocus={Boolean(props.composerFocusRequest)}
-            class="h-10 text-[15px] leading-[22px] text-[#ededf1] placeholder:text-[#a2a2aa]"
+            class="h-8 text-[14px] leading-[20px] text-[#ededf4] placeholder:text-[#777785]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}
@@ -2027,7 +2063,7 @@ export function WorkspaceConversation(props: {
                   <Button
                     accessibilityLabel="Add context or attachment"
                     selected={insertMenuOpen()}
-                    class="h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+                    class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#ffffff0f] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
                   >
                     <Icon name="plus" size={14} color={insertMenuOpen() ? "#ededf2" : "#9a9aa8"} />
                   </Button>
@@ -2115,7 +2151,7 @@ export function WorkspaceConversation(props: {
                     <Button
                       accessibilityLabel="Turn approval policy"
                       selected={approvalMenuOpen()}
-                      class="h-7 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
                     >
                       <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
                       <Text class="text-[12px] font-medium text-[#b5b5c4]">
@@ -2220,11 +2256,11 @@ export function WorkspaceConversation(props: {
               />
               <Button
                 accessibilityLabel="Send message"
-                disabled={props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId}
-                class="h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ededf2] hover:bg-white disabled:opacity-40"
+                disabled={sendDisabled()}
+                class="h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent bg-[#ededf2] hover:bg-white focus-visible:border-[#729ce3] disabled:border-[#303037] disabled:bg-[#232328]"
                 onPress={() => submit(props.draft)}
               >
-                <Icon name="send" size={14} color="#141418" />
+                <Icon name="send" size={13} color={sendDisabled() ? "#777785" : "#141418"} />
               </Button>
             </View>
           </View>

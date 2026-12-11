@@ -128,6 +128,10 @@ message GetWorkspaceRequest {
   string workspace_id = 1;
 }
 
+message ListDirtySessionsResponse {
+  repeated string session_ids = 1;
+}
+
 message CreateWorkspaceRequest {
   string command_id = 1;
   string profile_id = 2;
@@ -258,6 +262,7 @@ message DiscardSessionChangesResponse {
 service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
+  rpc ListDirtySessions(GetWorkspaceRequest) returns (ListDirtySessionsResponse);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
   rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);

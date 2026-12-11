@@ -229,6 +229,19 @@ impl WorkspaceHost {
         workspace_dto(ws)
     }
 
+    /// Lists sessions with staged, unstaged, or untracked changes in their checkouts.
+    pub async fn list_dirty_sessions(workspace_id: String) -> Result<Vec<String>, String> {
+        call_host(move |client| async move {
+            client
+                .workspace_service()
+                .list_dirty_sessions(GetWorkspaceRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner().session_ids)
+                .map_err(|e| e.message().to_owned())
+        })
+        .await
+    }
+
     /// Creates a workspace under a profile and clones its initial repositories.
     pub async fn create(
         command_id: String,

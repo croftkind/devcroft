@@ -14,6 +14,7 @@ import { EditorFileList } from "./EditorFileList";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
 import { appSidebarWidth, Icon, StatusDot } from "./workspaceUI";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -363,9 +364,10 @@ export function SessionEditor(props: {
               focusable
               onFocusIn={() => setActivePane("editor-tree")}
               accessibilityLabel="Editor explorer"
-              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
-              style={{ ...paneBorderStyle("editor-tree"), width: appSidebarWidth() }}
+              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              style={{ width: appSidebarWidth() }}
             >
+              <PaneFocusRing pane="editor-tree" />
               {sidebarDocked() && props.sidebarHeader}
               <View class="border-b border-[#222228] p-2">
                 {activeRepo() ? (
