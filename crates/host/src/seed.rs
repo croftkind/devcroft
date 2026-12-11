@@ -8,15 +8,18 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_client::{HostClient, Paths, connect_or_start_async, stop_async};
 use devcroft_next_protocol::v1::{
-    AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus, CheckoutRepoSpec,
-    CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest, CreateSessionRequest,
-    CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest, EnqueueWorkRequest, FileScope,
-    GetConversationRequest, ListProfilesRequest, ProviderInstanceInput, ProviderKind,
-    ReadFileRequest, RuntimeRequestStatus, SaveFileRequest, StartReviewRequest,
-    UpsertArtifactRequest, UpsertProfileRequest, UpsertWikiEntryRequest, WorkspaceFileRef,
+    AddTaskCommentRequest, AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus,
+    CheckoutRepoSpec, CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest,
+    CreateSessionRequest, CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest,
+    EnqueueWorkRequest, FileScope, GetConversationRequest, ListProfilesRequest,
+    ListWorkspacesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    RuntimeRequestStatus, SaveFileRequest, StartReviewRequest, UpsertArtifactRequest,
+    UpsertProfileRequest, UpsertWikiEntryRequest, Workspace, WorkspaceFileRef,
 };
 use serde_json::json;
 use uuid::Uuid;
+
+pub(crate) mod pull_request;
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -56,26 +59,37 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     }
 
     let (client, _) = connect_or_start_async(paths).await?;
-    let existing = client
+    let remotes_root = paths.root.join("sample-remotes");
+    let profiles = client
         .profile_service()
         .list_profiles(ListProfilesRequest {})
         .await
         .context("list existing profiles")?
         .into_inner()
         .profiles;
-    if !existing.is_empty() {
-        println!(
-            "Dev data directory is already seeded ({} profile(s) at {}). Use --reset to recreate.",
-            existing.len(),
-            paths.root.display()
-        );
+    if let Some(profile) = profiles.first() {
+        let workspaces = client
+            .workspace_service()
+            .list_workspaces(ListWorkspacesRequest::default())
+            .await
+            .context("list existing workspaces")?
+            .into_inner()
+            .workspaces;
+        if workspaces.is_empty() {
+            seed_platform_workspace(&client, &remotes_root, &profile.profile_id).await?;
+            println!(
+                "Seeded cluster-platform workspace at {}.",
+                paths.root.display()
+            );
+        } else {
+            println!(
+                "Dev data directory is already seeded at {}.",
+                paths.root.display()
+            );
+        }
         return Ok(());
     }
 
-    let remotes_root = paths.root.join("sample-remotes");
-    let api_remote = seed_api_repo(&remotes_root)?;
-    let web_remote = seed_web_repo(&remotes_root)?;
-    let infra_remote = seed_infra_repo(&remotes_root)?;
     let notes_remote = seed_notes_repo(&remotes_root)?;
 
     // 1. Profiles (Work + Personal) using Scripted dev providers with full mock usage,
@@ -242,22 +256,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .clone();
 
     // 2. Primary Work workspace: `cluster-platform` (api + web + infra).
-    let work_ws = client
-        .workspace_service()
-        .create_workspace(CreateWorkspaceRequest {
-            command_id: cmd_id("seed-ws-platform"),
-            profile_id: work_profile.profile_id.clone(),
-            name: "cluster-platform".to_owned(),
-            clone_urls: vec![
-                api_remote.to_string_lossy().into_owned(),
-                web_remote.to_string_lossy().into_owned(),
-                infra_remote.to_string_lossy().into_owned(),
-            ],
-            routing_rules_json: String::new(),
-        })
-        .await
-        .context("create cluster-platform workspace")?
-        .into_inner();
+    let work_ws = seed_platform_workspace(&client, &remotes_root, &work_profile.profile_id).await?;
     let work_ws_id = work_ws
         .summary
         .as_ref()
@@ -401,7 +400,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             command_id: cmd_id("seed-session-rate-limit"),
             workspace_id: work_ws_id.clone(),
             title: "Add per-account rate limiting".to_owned(),
-            task_ids: vec![rate_task.task_id],
+            task_ids: vec![rate_task.task_id.clone()],
             provider_instance_id: work_think_id.clone(),
             initial_prompt: "Review the linked rate limit task.".to_owned(),
             options_json: script_response_with_usage(
@@ -529,7 +528,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         workspace_id: work_ws_id.clone(),
         scope: FileScope::SessionRepo as i32,
         session_id: rate_session_id.clone(),
-        workspace_repo_id: api_repo_id,
+        workspace_repo_id: api_repo_id.clone(),
         rel_path: "src/routes.rs".to_owned(),
     };
     let routes_file = client
@@ -550,6 +549,43 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         })
         .await
         .context("save api/src/routes.rs")?;
+
+    client
+        .task_service()
+        .create_task(CreateTaskRequest {
+            command_id: cmd_id("seed-task-rate-tests"),
+            workspace_id: work_ws_id.clone(),
+            title: "Cover token bucket refill and exhaustion".to_owned(),
+            description: "Verify that a new bucket starts full and replenishes over time."
+                .to_owned(),
+            status: "done".to_owned(),
+            parent_task_id: rate_task.task_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .context("seed completed subtask")?;
+    client
+        .task_service()
+        .add_task_comment(AddTaskCommentRequest {
+            command_id: cmd_id("seed-task-rate-comment"),
+            workspace_id: work_ws_id.clone(),
+            task_id: rate_task.task_id.clone(),
+            author_kind: "user".to_owned(),
+            author_label: "Ada Lovelace".to_owned(),
+            body: "The rollout plan and editor changes are ready to review.".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .context("seed task comment")?;
+    pull_request::seed(
+        &client,
+        paths,
+        &work_ws_id,
+        &api_repo_id,
+        &rate_session_id,
+        &rate_task.task_id,
+    )
+    .await?;
 
     // A pending issue in the same workspace.
     client
@@ -825,11 +861,128 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     )
     .await?;
 
-    println!(
-        "Seeded dev data at {}: 2 profiles (4 mock scripted accounts with usage/context), 2 workspaces, 3 sessions, 2 artifacts, 3 wiki entries, 2 general chats.",
-        paths.root.display()
-    );
+    seed_interaction_examples(&client, &work_ws_id, &work_fast_id).await?;
+
+    println!("Seeded dev data at {}.", paths.root.display());
     Ok(())
+}
+
+async fn seed_interaction_examples(
+    client: &HostClient,
+    workspace_id: &str,
+    provider_instance_id: &str,
+) -> Result<()> {
+    let examples = [
+        (
+            "Approve a proposed edit",
+            json!({
+                "chunks": [{ "text": "I have a documentation change ready. Please approve before I continue." }],
+                "requests": [{
+                    "native_request_id": "demo-approve-edit",
+                    "kind": "permission",
+                    "title": "Approve the README update?",
+                    "options": ["approve", "deny"]
+                }],
+                "post_request_chunks": [{ "text": "The approval flow is complete." }]
+            }),
+            true,
+        ),
+        (
+            "Answer an agent question",
+            json!({
+                "chunks": [{ "text": "Choose how to handle throttled requests." }],
+                "requests": [{
+                    "native_request_id": "demo-select-retry",
+                    "kind": "question",
+                    "title": "Which retry strategy should we use?",
+                    "options": ["Exponential backoff", "Fixed delay"]
+                }],
+                "post_request_chunks": [{ "text": "I recorded your choice." }]
+            }),
+            true,
+        ),
+        (
+            "Retry a failed turn",
+            json!({
+                "chunks": [{ "text": "Checking the integration tests…" }],
+                "fail_message": "Simulated failure while running the integration tests."
+            }),
+            false,
+        ),
+    ];
+    for (title, options, wait_for_input) in examples {
+        let session = client
+            .workspace_service()
+            .create_session(CreateSessionRequest {
+                command_id: cmd_id("seed-interaction"),
+                workspace_id: workspace_id.to_owned(),
+                title: title.to_owned(),
+                provider_instance_id: provider_instance_id.to_owned(),
+                initial_prompt: title.to_owned(),
+                options_json: json!({ "script_spec": options }).to_string(),
+                ..Default::default()
+            })
+            .await
+            .with_context(|| format!("seed session {title}"))?
+            .into_inner();
+        let conversation_id = session.main_conversation_id;
+        if !wait_for_input {
+            wait_conversation_idle(client, workspace_id, "", &conversation_id).await?;
+            continue;
+        }
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
+        loop {
+            let snapshot = client
+                .thread_service()
+                .get_conversation(GetConversationRequest {
+                    workspace_id: workspace_id.to_owned(),
+                    conversation_id: conversation_id.clone(),
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            if snapshot
+                .pending_requests
+                .iter()
+                .any(|request| request.status == RuntimeRequestStatus::Pending as i32)
+            {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "seeded session {title} never paused for input"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    Ok(())
+}
+
+async fn seed_platform_workspace(
+    client: &HostClient,
+    remotes_root: &Path,
+    profile_id: &str,
+) -> Result<Workspace> {
+    let remotes = [
+        seed_api_repo(remotes_root)?,
+        seed_web_repo(remotes_root)?,
+        seed_infra_repo(remotes_root)?,
+    ];
+    Ok(client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: cmd_id("seed-ws-platform"),
+            profile_id: profile_id.to_owned(),
+            name: "cluster-platform".to_owned(),
+            clone_urls: remotes
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            routing_rules_json: String::new(),
+        })
+        .await
+        .context("create cluster-platform workspace")?
+        .into_inner())
 }
 
 fn cmd_id(prefix: &str) -> String {
@@ -963,6 +1116,9 @@ async fn wait_conversation_idle(
 
 fn init_sample_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     let repo = root.join(name);
+    if repo.join(".git").is_dir() && run_git(&repo, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        return Ok(repo);
+    }
     fs::create_dir_all(&repo)?;
     run_git(&repo, &["init", "-q", "-b", "main", "--template="])?;
     for (rel, content) in files {
@@ -988,7 +1144,7 @@ fn init_sample_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> Result<P
     Ok(repo)
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> Result<()> {
+fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1004,7 +1160,7 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<()> {
         repo.display(),
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(())
+    String::from_utf8(output.stdout).context("seed git output is not UTF-8")
 }
 
 fn seed_api_repo(remotes_root: &Path) -> Result<PathBuf> {

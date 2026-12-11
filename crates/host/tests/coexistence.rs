@@ -410,6 +410,12 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
 
 #[test]
 fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
+    use devcroft_next_protocol::v1::{
+        ConversationKind, GetPullRequestDiffRequest, ListConversationsRequest, ListInboxRequest,
+        ListPrDraftCommentsRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
+        MaterializePrCheckoutRequest, SyncPullRequestsRequest,
+    };
+
     let fixture = Fixture::new();
 
     // Must refuse to seed without explicit DEVCROFT_NEXT_DATA_DIR.
@@ -472,6 +478,19 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
         // Every seeded mock scripted account reports observed usage, limits, tokens, and context.
         for profile in &profiles {
+            let general_chats = client
+                .thread_service()
+                .list_conversations(ListConversationsRequest {
+                    profile_id: profile.profile_id.clone(),
+                    kind: ConversationKind::General as i32,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .conversations;
+            assert_eq!(general_chats.len(), 1, "{}", profile.name);
+
             let usage = client
                 .profile_service()
                 .get_usage_summary(devcroft_next_protocol::v1::GetUsageSummaryRequest {
@@ -526,7 +545,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
         let snap = client
             .thread_service()
             .get_conversation(devcroft_next_protocol::v1::GetConversationRequest {
-                workspace_id: work_ws_id,
+                workspace_id: work_ws_id.clone(),
                 conversation_id: arch.conversation_id.clone(),
                 ..Default::default()
             })
@@ -539,6 +558,93 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
         assert_eq!(attempt_usage["turn"]["cachedReadTokens"], 61_200);
         assert_eq!(attempt_usage["context"]["capacityTokens"], 1_000_000);
 
+        let mut content = client.content_service();
+        let prs = content
+            .list_pull_requests(ListPullRequestsRequest {
+                workspace_id: work_ws_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .pull_requests;
+        let [pr] = prs.as_slice() else {
+            panic!("expected one sample PR")
+        };
+        assert_eq!(pr.pr_number, 42);
+        assert_eq!(pr.task_ids.len(), 1);
+        let diff = content
+            .get_pull_request_diff(GetPullRequestDiffRequest {
+                workspace_id: work_ws_id.clone(),
+                pull_request_id: pr.pull_request_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(diff.files[0].path, "src/routes.rs");
+        let comments = content
+            .list_pull_request_comments(ListPullRequestCommentsRequest {
+                workspace_id: work_ws_id.clone(),
+                pull_request_id: pr.pull_request_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(comments.comments.len(), 1);
+        let drafts = content
+            .list_pr_draft_comments(ListPrDraftCommentsRequest {
+                workspace_id: work_ws_id.clone(),
+                pull_request_id: pr.pull_request_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(drafts.drafts.len(), 1);
+        let checkout = content
+            .materialize_pr_checkout(MaterializePrCheckoutRequest {
+                command_id: "try-demo-pr-checkout".to_owned(),
+                workspace_id: work_ws_id.clone(),
+                pull_request_id: pr.pull_request_id.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(checkout.head_oid, pr.head_oid);
+        let routes =
+            fs::read_to_string(Path::new(&checkout.checkout_path).join("src/routes.rs")).unwrap();
+        assert!(routes.contains("/healthz"));
+        let synced = content
+            .sync_pull_requests(SyncPullRequestsRequest {
+                workspace_id: work_ws_id.clone(),
+                session_id: pr.session_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(synced.pull_requests, [pr.clone()]);
+
+        for (global_notifications, expected_title) in [
+            (false, "Approve the README update?"),
+            (false, "Which retry strategy should we use?"),
+            (true, pr.title.as_str()),
+        ] {
+            let inbox = client
+                .inbox_service()
+                .list_inbox_feed(ListInboxRequest {
+                    workspace_id: work_ws_id.clone(),
+                    global_notifications,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner();
+            assert!(
+                inbox.items.iter().any(|item| item.title == expected_title),
+                "missing inbox item {expected_title}"
+            );
+        }
+
         let wiki = client
             .wiki_service()
             .list_entries(devcroft_next_protocol::v1::ListWikiEntriesRequest::default())
@@ -550,4 +656,62 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
     });
 
     fixture.stop(&dev_root);
+}
+
+#[test]
+fn seed_creates_a_workspace_for_an_existing_profile() {
+    use devcroft_next_protocol::v1::{
+        ListProfilesRequest, ListWorkspacesRequest, UpsertProfileRequest,
+    };
+
+    let fixture = Fixture::new();
+    let dev_root = fixture.temporary.path().join("profile-only");
+    let _host = fixture.start(&dev_root);
+    fixture.wait_until_online(&dev_root);
+    let paths = Paths::resolve(&dev_root, &fixture.stable, None).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
+        let profile = client
+            .profile_service()
+            .upsert_profile(UpsertProfileRequest {
+                command_id: "create-dev-profile".to_owned(),
+                name: "Existing profile".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+
+        let seed = fixture.command(&dev_root).arg("seed").output().unwrap();
+        assert!(
+            seed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&seed.stderr)
+        );
+
+        let profiles = client
+            .profile_service()
+            .list_profiles(ListProfilesRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .profiles;
+        assert_eq!(profiles, [profile.clone()]);
+
+        let workspaces = client
+            .workspace_service()
+            .list_workspaces(ListWorkspacesRequest::default())
+            .await
+            .unwrap()
+            .into_inner()
+            .workspaces;
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].name, "cluster-platform");
+        assert_eq!(workspaces[0].profile_id, profile.profile_id);
+        assert_eq!(workspaces[0].repo_count, 3);
+    });
 }

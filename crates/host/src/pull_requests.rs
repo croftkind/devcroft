@@ -738,25 +738,29 @@ impl PullRequestManager {
         let pr = db
             .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
             .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))?;
-        let origin = db
-            .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
-            .ok_or_else(|| {
-                HostError::FailedPrecondition(
-                    "The repository is no longer registered in this workspace".into(),
-                )
-            })?;
-        let gh = self.gh_for_workspace(&db)?;
-        let repo = GitHubRepo::from_origin(&origin, gh.host())?;
-        let repo_arg = repo.repo_arg();
-        let output = run_gh_read(
-            self.registry.data_root(),
-            &gh,
-            &["pr", "diff", &pr.pr_number.to_string(), "--repo", &repo_arg],
-            MAX_GH_DIFF_OUTPUT,
-        )
-        .await
-        .map_err(HostError::FailedPrecondition)?;
-        let diff_text = String::from_utf8_lossy(&output).into_owned();
+        let diff_text = if crate::seed::pull_request::matches(&pr) {
+            crate::seed::pull_request::diff(self.registry.data_root(), &pr).await?
+        } else {
+            let origin = db
+                .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
+                .ok_or_else(|| {
+                    HostError::FailedPrecondition(
+                        "The repository is no longer registered in this workspace".into(),
+                    )
+                })?;
+            let gh = self.gh_for_workspace(&db)?;
+            let repo = GitHubRepo::from_origin(&origin, gh.host())?;
+            let repo_arg = repo.repo_arg();
+            let output = run_gh_read(
+                self.registry.data_root(),
+                &gh,
+                &["pr", "diff", &pr.pr_number.to_string(), "--repo", &repo_arg],
+                MAX_GH_DIFF_OUTPUT,
+            )
+            .await
+            .map_err(HostError::FailedPrecondition)?;
+            String::from_utf8_lossy(&output).into_owned()
+        };
         let files = parse_unified_diff(&diff_text);
         Ok(GetPullRequestDiffResponse {
             pull_request_id: pr.pull_request_id,
@@ -776,6 +780,11 @@ impl PullRequestManager {
         let pr = db
             .with_conn(|conn| find_pr_by_id(conn, db.workspace_id(), id))?
             .ok_or_else(|| HostError::NotFound(format!("Pull request '{id}' not found")))?;
+        if crate::seed::pull_request::matches(&pr) {
+            return Ok(ListPullRequestCommentsResponse {
+                comments: crate::seed::pull_request::comments(&pr),
+            });
+        }
         let origin = db
             .with_conn(|conn| registered_origin(conn, &pr.workspace_repo_id))?
             .ok_or_else(|| {
@@ -2157,6 +2166,9 @@ impl PullRequestManager {
         pr: PullRequestRecord,
         viewer: Option<&str>,
     ) -> Result<(), HostError> {
+        if crate::seed::pull_request::matches(&pr) {
+            return Ok(());
+        }
         let _guard = self
             .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
             .await;

@@ -3,14 +3,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root="$PWD"
+# Give each incompatible fixture set its own sandbox so older dev data stays accessible.
+dev_data_dir="$root/.dev-data/fixtures-v1"
 nsh="${NSH_BIN:-nsh}"
 if ! command -v "$nsh" >/dev/null 2>&1; then
-  echo "NSH 0.7.1 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
+  echo "NSH 0.9.0 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
   exit 1
 fi
 version=$("$nsh" --version)
-if [[ "$version" != "nsh 0.7.1" && "$version" != "nsh 0.7.1 "* ]]; then
-  echo "Devcroft Next expects NSH 0.7.1, found $version" >&2
+if [[ "$version" != "nsh 0.9.0" && "$version" != "nsh 0.9.0 "* ]]; then
+  echo "Devcroft Next expects NSH 0.9.0, found $version" >&2
   exit 1
 fi
 
@@ -23,13 +25,24 @@ esac
 # Default to a checkout-local target directory while honoring an explicit CARGO_TARGET_DIR
 # (for example, a shared cache across self-hosted task checkouts).
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
 export CARGO_TARGET_DIR="$target_dir"
 
 staged_out=""
 staged_bundle=""
 
+build_host() {
+  # NSH uses CARGO for its own builds. Use the pinned toolchain's Cargo for
+  # both builds so it writes to the target directory NSH reads from.
+  CARGO=$(rustup which cargo)
+  export CARGO
+  "$CARGO" build --locked -p devcroft-next-host "$@"
+}
+
 stage_bundle() {
-  cargo build --release --locked -p devcroft-next-host
+  build_host --release
   mkdir -p "$root/dist"
   staged_out=$(mktemp -d "$root/dist/preview.XXXXXX")
   (cd desktop && "$nsh" package --target "$platform" --out "$staged_out")
@@ -73,10 +86,18 @@ case "$cmd" in
   dev)
     # Isolate dev runs from the daily-driver data directory (~/devcroft-next) so
     # testing changes inside Devcroft Next never stops or mutates your live host.
-    export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$root/.dev-data}"
+    case "${1:-}" in
+      --fresh)
+        mkdir -p "$root/.dev-data"
+        DEVCROFT_NEXT_DATA_DIR=$(mktemp -d "$root/.dev-data/fixtures.XXXXXX")
+        export DEVCROFT_NEXT_DATA_DIR
+        ;;
+      "") export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$dev_data_dir}" ;;
+      *) echo "usage: mise run dev [-- --fresh]" >&2; exit 2 ;;
+    esac
     export DEVCROFT_NEXT_DEV="1"
     helper="$target_dir/debug/devcroft-next-host"
-    cargo build --locked -p devcroft-next-host
+    build_host
     printf 'Dev data dir: %s\nHost log: %s/logs/host.log\n' "$DEVCROFT_NEXT_DATA_DIR" "$DEVCROFT_NEXT_DATA_DIR"
     cd desktop
     export DEVCROFT_NEXT_HOST="$helper"
@@ -87,9 +108,9 @@ case "$cmd" in
     exec "$nsh" run --target "$platform"
     ;;
   seed-dev)
-    export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$root/.dev-data}"
+    export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$dev_data_dir}"
     helper="$target_dir/debug/devcroft-next-host"
-    cargo build --locked -p devcroft-next-host
+    build_host
     export DEVCROFT_NEXT_HOST="$helper"
     "$DEVCROFT_NEXT_HOST" seed "$@"
     ;;
@@ -145,7 +166,7 @@ case "$cmd" in
     printf 'Uninstalled Devcroft Next from %s (data directory preserved)\n' "$prefix"
     ;;
   *)
-    echo "usage: scripts/preview.sh dev | seed-dev [--reset] | package | install [--restart] [install-dir] | uninstall [install-dir]" >&2
+    echo "usage: scripts/preview.sh dev [--fresh] | seed-dev [--reset] | package | install [--restart] [install-dir] | uninstall [install-dir]" >&2
     exit 2
     ;;
 esac

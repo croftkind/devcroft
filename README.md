@@ -6,7 +6,7 @@ side-by-side with stable **Devcroft.app** without replacing it.
 ## Run an isolated dev sandbox (safe for self-hosting)
 
 The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0, and
-[NSH 0.7.1](https://github.com/longbridge/nsh/releases/tag/v0.7.1). On first
+[NSH 0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0). On first
 launch, mise downloads the toolchain for your platform. You can run
 `mise install` separately to set it up ahead of time.
 
@@ -14,16 +14,34 @@ launch, mise downloads the toolchain for your platform. You can run
 mise run dev
 ```
 
-`mise run dev` defaults to an isolated checkout-local data directory
-(`.dev-data/`), automatically seeds it with sample profiles, workspaces,
-tasks, diffs, artifacts, wiki pages, and general chats on first launch, and
-shows a `DEV` badge in the title bar. You can build and test changes to
-`devcroft-next` from inside your installed daily-driver **Devcroft Next.app**
-without stopping or mutating your live host.
+`mise run dev` starts in `cluster-platform` on the first launch and stores its
+sample data in `.dev-data/fixtures-v1/`. Later launches reuse that sandbox.
+The window displays `[DEV]`, and the script prints the data and host log paths.
+Previous dev data at the top level of `.dev-data/` stays on disk.
 
-- Run `mise run seed-dev -- --reset` to wipe and reseed `.dev-data/`.
-- Run `DEVCROFT_NEXT_SEED=0 mise run dev` against an empty directory to test onboarding.
-- Override the sandbox directory with `DEVCROFT_NEXT_DATA_DIR=/abs/path`.
+Use `mise run dev -- --fresh` for a new set of examples, including unanswered
+approvals and questions. Each fresh run uses a separate `.dev-data/fixtures.*`
+directory. Use `DEVCROFT_NEXT_SEED=0 mise run dev -- --fresh` to check onboarding.
+Set `DEVCROFT_NEXT_DATA_DIR=/abs/path` to reuse a specific sandbox.
+
+### Sample data by feature
+
+| Feature | Sample to open |
+| --- | --- |
+| Workspaces and repo switching | Switch between `cluster-platform` (three repos) and `personal-tools` (one repo). |
+| Sessions, chat, and review | Open **Architecture exploration** or **Add per-account rate limiting**. The latter includes a main thread, a delegated web thread, and a review. |
+| General Chats | Open **Daily scratchpad & release checklist** under Work or **Weekend reading & dotfiles notes** under Personal. |
+| Inbox and error handling | Open **Approve a proposed edit**, **Answer an agent question**, or **Retry a failed turn**. The Inbox also has an update for PR #42. |
+| Tasks | **Add per-account rate limiting** has a completed subtask, a comment, and links to a session, artifacts, and a PR. **Migrate health checks to structured JSON** is a todo. |
+| Editor, search, diffs, and terminal | Use **Add per-account rate limiting** to search for `TokenBucket`, inspect checkpoint and uncommitted changes, or open a shell in a checkout. |
+| Pull requests | Open **Keep health checks out of the rate limiter** (#42) for an offline checkout and diff, check statuses, a review comment, and an editable draft. Workspace settings include a watch rule. |
+| Artifacts | **Rate Limiter Rollout Plan** has two revisions. **Token Bucket Visual Explainer** opens in HTML preview. Select artifact text to try attaching it to a chat. |
+| Wiki | **Architecture Overview**, **Rate Limiting**, and **Local Dev Workflow** link to one another. **Rate Limiting** has revision history. |
+| Profiles, models, and usage | Switch between Work and Personal. The Scripted providers expose local responses and sample token, rate limit, and context data. |
+| Tools and navigation | Try `{"workspace":"cluster-platform","checks":["pass","fail"]}` in JSON Formatter or Base64. Paste two versions into Diff Checker. Use the populated lists and editor to try the command palette and Neovim keys. |
+
+GitHub sign-in, remote PR writes, and live provider authentication use a real
+test account. The bundled PR and Scripted providers are local fixtures.
 
 ## Install or upgrade on macOS
 

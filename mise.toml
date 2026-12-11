@@ -3,23 +3,23 @@ rust = { version = "1.98.0", profile = "default" }
 zig = "0.17.0"
 
 [tools."github:longbridge/nsh"]
-version = "0.7.1"
+version = "0.9.0"
 strip_components = 1
 bin_path = "bin"
 
 # Use the native desktop archive, which includes the CLI and its runtime.
 [tools."github:longbridge/nsh".platforms]
-macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:28e349b59c0b46e964010c8f858a78af5db4d26012d213c03d15ce28ddff0650" }
-macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:b0f42f8f586461edac9a00b02e2e4c4587f3b7a4039168c303b07dd1265162f7" }
-linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:011099329342bc961c9089de2c7c1ccdd60c0177b77d81284756866c2087ebbb" }
-linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3" }
+macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913" }
+macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:e27d99b9fc0570549ad4589099aa2162baebabd48396e5487ceb6a462c3ee061" }
+linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:5b9b3d87e7d710413bea63b3a50f16906da379d2f5180a9031a9e422ae5445a0" }
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200" }
 
 [tasks.dev]
-description = "Build and run an isolated Devcroft Next dev sandbox alongside the installed app"
+description = "Run the seeded Devcroft Next sandbox (pass --fresh for a new fixture copy)"
 run = "./scripts/preview.sh dev"
 
 [tasks.seed-dev]
-description = "Seed .dev-data with sample profiles, workspaces, tasks, diffs, artifacts, wiki, and chats (pass --reset to recreate)"
+description = "Seed the Devcroft Next fixture sandbox (pass --reset to recreate it)"
 run = "./scripts/preview.sh seed-dev"
 
 [tasks.package-preview]
