@@ -23,7 +23,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -332,6 +332,13 @@ export function SessionInspector(props: {
   const availableRepos = () => props.activeRepos.filter((repo) =>
     !props.session.repos.some((entry) => entry.workspaceRepoId === repo.workspaceRepoId && entry.checkoutPhase !== "failed"));
   const editable = () => props.session.summary.cleanupPhase === "active";
+  const tab = signal<"threads" | "prs" | "artifacts" | "tasks">("threads");
+  const tabs = [
+    { id: "threads", label: "Threads", icon: "bubble", count: () => totalThreads() },
+    { id: "prs", label: "Pull Requests", icon: "branch", count: () => props.session.pullRequests.length },
+    { id: "artifacts", label: "Artifacts", icon: "layers", count: () => artifacts().length },
+    { id: "tasks", label: "Linked Tasks", icon: "checkCircle", count: () => props.session.linkedTasks.length },
+  ] as const;
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const artifactError = signal("");
   const checkoutBusy = signal(false);
@@ -428,55 +435,57 @@ export function SessionInspector(props: {
 
   const navItems = computed<InspectorNavItem[]>(() => {
     const list: InspectorNavItem[] = [];
-    list.push({
-      id: "section:repositories",
-      section: "repositories",
-      isHeader: true,
-      isOpen: reposOpen(),
-      activate: () => props.onToggleSection("repositories"),
-    });
-    if (reposOpen()) {
-      for (const repo of checkedOutRepos()) {
-        list.push({
-          id: `repo:${repo.workspaceRepoId}`,
-          section: "repositories",
-          isOpen: true,
-          activate: () => props.onOpenRepoDiff(repo),
-        });
-      }
-    }
-    list.push({
-      id: "section:threads",
-      section: "threads",
-      isHeader: true,
-      isOpen: threadsOpen(),
-      activate: () => props.onToggleSection("threads"),
-    });
-    if (threadsOpen()) {
+    if (tab() === "threads") {
       list.push({
-        id: `thread:${props.session.mainConversationId}`,
+        id: "section:threads",
         section: "threads",
-        isOpen: true,
-        activate: () => props.onSelectConversation(props.session.mainConversationId),
+        isHeader: true,
+        isOpen: threadsOpen(),
+        activate: () => props.onToggleSection("threads"),
       });
-      for (const child of props.session.childConversations) {
+      if (threadsOpen()) {
         list.push({
-          id: `thread:${child.conversationId}`,
+          id: `thread:${props.session.mainConversationId}`,
           section: "threads",
           isOpen: true,
-          activate: () => props.onSelectConversation(child.conversationId),
+          activate: () => props.onSelectConversation(props.session.mainConversationId),
         });
+        for (const child of props.session.childConversations) {
+          list.push({
+            id: `thread:${child.conversationId}`,
+            section: "threads",
+            isOpen: true,
+            activate: () => props.onSelectConversation(child.conversationId),
+          });
+        }
+        for (const review of props.session.reviewConversations) {
+          list.push({
+            id: `thread:${review.conversationId}`,
+            section: "threads",
+            isOpen: true,
+            activate: () => props.onSelectConversation(review.conversationId),
+          });
+        }
       }
-      for (const review of props.session.reviewConversations) {
-        list.push({
-          id: `thread:${review.conversationId}`,
-          section: "threads",
-          isOpen: true,
-          activate: () => props.onSelectConversation(review.conversationId),
-        });
+      list.push({
+        id: "section:repositories",
+        section: "repositories",
+        isHeader: true,
+        isOpen: reposOpen(),
+        activate: () => props.onToggleSection("repositories"),
+      });
+      if (reposOpen()) {
+        for (const repo of checkedOutRepos()) {
+          list.push({
+            id: `repo:${repo.workspaceRepoId}`,
+            section: "repositories",
+            isOpen: true,
+            activate: () => props.onOpenRepoDiff(repo),
+          });
+        }
       }
     }
-    if (artifacts().length > 0) {
+    if (tab() === "artifacts" && artifacts().length > 0) {
       list.push({
         id: "section:artifacts",
         section: "artifacts",
@@ -495,27 +504,29 @@ export function SessionInspector(props: {
         }
       }
     }
-    list.push({
-      id: "section:prs",
-      section: "prs",
-      isHeader: true,
-      isOpen: prsOpen(),
-      activate: () => props.onToggleSection("prs"),
-    });
-    if (prsOpen()) {
-      for (const pr of props.session.pullRequests) {
-        list.push({
-          id: `pr:${pr.pullRequestId}`,
-          section: "prs",
-          isOpen: true,
-          activate: () => props.onOpenPullRequest?.(pr.pullRequestId),
-        });
+    if (tab() === "prs") {
+      list.push({
+        id: "section:prs",
+        section: "prs",
+        isHeader: true,
+        isOpen: prsOpen(),
+        activate: () => props.onToggleSection("prs"),
+      });
+      if (prsOpen()) {
+        for (const pr of props.session.pullRequests) {
+          list.push({
+            id: `pr:${pr.pullRequestId}`,
+            section: "prs",
+            isOpen: true,
+            activate: () => props.onOpenPullRequest?.(pr.pullRequestId),
+          });
+        }
       }
     }
     return list;
   });
 
-  const cursorId = signal<string>(getPaneCursor<string>("inspector") ?? "section:repositories");
+  const cursorId = signal<string>(getPaneCursor<string>("inspector") ?? "section:threads");
   let inspectorContainerRef: ViewRef | undefined;
   let scrollRef: ScrollRef | undefined;
   let scrollY = 0;
@@ -589,9 +600,26 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`w-[292px] shrink-0 bg-[#1c1c1e] ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "min-h-0"}`}
+      class={`w-[322px] max-w-full shrink-0 bg-[#1c1c1e] ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "min-h-0"}`}
       onFocusIn={() => setActivePane("inspector")}
     >
+      <View class="shrink-0 flex-row items-center gap-1 border-b border-[#303032] px-2.5 py-2">
+        <View role="toolbar" accessibilityLabel="Session inspector tabs" class={`${segmentedToolbarClass} min-w-0 flex-1 justify-around`} style={glassStyle}>
+          {tabs.map(({ id, label, icon, count }) => (
+            <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={`${toolbarButtonClass} h-6 px-2`}
+              onPress={() => {
+                tab.set(id);
+                setCursorByIndex(0);
+                scrollRef?.scrollTo({ y: 0 });
+                setActivePane("inspector");
+              }}>
+              <Icon name={icon} size={13} />
+              <Text class="text-[11px] text-[#c5c5cd]">{count()}</Text>
+            </Button>
+          ))}
+        </View>
+        {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
+      </View>
       <Scroll
         ref={(node) => { scrollRef = node; }}
         onScroll={({ offset }) => {
@@ -602,232 +630,233 @@ export function SessionInspector(props: {
         style={paneBorderStyle("inspector")}
         scrollbar={false}
       >
-        <View class="h-10 shrink-0 flex-row items-center justify-between border-b border-[#303032] px-3">
-          <Text class="text-[13px] font-semibold text-[#efeff2]">Session details</Text>
-          {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
-        </View>
-
-        <View class="gap-1.5 border-b border-[#1e1e24] px-3 py-2">
-          <View class="flex-row items-center gap-1">
-            <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase text-[#858595]">Linked Tasks</Text>
-            {editable() && (
-              <>
-                <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => void loadTaskChoices()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                  <Text class="text-[11px] text-[#a4baf0]">+ Link</Text>
-                </Button>
-                <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => createOpen.update((open) => !open)} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                  <Text class="text-[11px] text-[#a4baf0]">+ Create</Text>
-                </Button>
-              </>
-            )}
-          </View>
-          {linkChoices() !== null && (
-            <View class="gap-1 rounded-md border border-[#282833] p-1">
-              {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
-                <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
-                  <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
-                </Button>
-              ))}
-              {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
-                <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
-              )}
-              <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
-                <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
-              </Button>
-            </View>
-          )}
-          {createOpen() && (
+        {tab() === "tasks" && (
+          <View class="gap-1.5 border-b border-[#1e1e24] px-3 py-2">
             <View class="flex-row items-center gap-1">
-              <Input
-                autoFocus
-                accessibilityLabel="New task title"
-                class="min-w-0 flex-1 rounded border border-[#303039] px-1.5 py-1 text-[11px] text-[#e6e6ee]"
-                value={taskTitle()}
-                onChange={({ value }) => taskTitle.set(value)}
-                onSubmit={() => void createTask()}
-              />
-              <Button disabled={taskBusy() || !taskTitle().trim()} onPress={() => void createTask()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                <Text class="text-[11px] text-[#a4baf0]">Create</Text>
-              </Button>
+              <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase text-[#858595]">Linked Tasks</Text>
+              {editable() && (
+                <>
+                  <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => void loadTaskChoices()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                    <Text class="text-[11px] text-[#a4baf0]">+ Link</Text>
+                  </Button>
+                  <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => createOpen.update((open) => !open)} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                    <Text class="text-[11px] text-[#a4baf0]">+ Create</Text>
+                  </Button>
+                </>
+              )}
             </View>
-          )}
-          {props.session.linkedTasks.map((task) => {
-            const status = taskStateToLabel(task.status);
-            return (
-              <View class="min-w-0 flex-row items-center gap-1.5 rounded px-1 py-0.5">
-                <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
-                  accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
-                  <StatusDot color={taskStatusColors[status]} />
-                  <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
-                  <Text class={rowText}>{task.title}</Text>
+            {linkChoices() !== null && (
+              <View class="gap-1 rounded-md border border-[#282833] p-1">
+                {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
+                  <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                    <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
+                  </Button>
+                ))}
+                {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
+                  <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
+                )}
+                <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                  <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
                 </Button>
-                {editable() && <IconButton
-                  label={`Unlink task #${task.taskNumber}`}
-                  icon="close"
-                  size={10}
-                  disabled={taskBusy()}
-                  onPress={() => void updateTasks((workspaceId, sessionId) =>
-                    TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
-                />}
               </View>
-            );
-          })}
-          {!props.session.linkedTasks.length && <Text class="text-[11px] text-[#7a7a89]">No linked tasks.</Text>}
-          {taskError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskError()}</Text>}
-        </View>
-
-        <Collapsible
-          open={reposOpen()}
-          class="border-b border-[#1e1e24] px-2.5 py-2"
-          content={
-            <View class="gap-1 pt-1">
-              {checkedOutRepos().map((repo) => (
-                <RepoRow
-                  workspaceId={props.workspaceId}
-                  repo={repo}
-                  cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
-                  rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
-                  clipRef={() => inspectorContainerRef}
-                  onOpenDiff={props.onOpenRepoDiff}
-                  onOpenEditor={props.onOpenRepoEditor}
-                  onStartReview={props.onStartRepoReview}
-                />
-              ))}
-              {checkedOutRepos().length === 0 && (
-                <Text class="px-1.5 py-1.5 text-[11px] text-[#8a8a9a]">
-                  {editable() ? "Exploring read-only. Repositories check out when the agent needs to edit." : "No local checkouts."}
-                </Text>
-              )}
-              {editable() && availableRepos().length > 0 && (
-                <MenuButton
-                  accessibilityLabel="Check out repo"
-                  disabled={checkoutBusy()}
-                  class="h-7 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
-                  items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
-                  onSelect={({ id }) => void checkout(id)}
-                >
-                  <Icon name="plus" size={10} />
-                  <Text class="text-[11px] text-[#a4baf0]">{checkoutBusy() ? "Checking out…" : "Check out repo…"}</Text>
-                </MenuButton>
-              )}
-              {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
-            </View>
-          }
-        >
-          <View
-            ref={bindRowRef("section:repositories")}
-            role="button"
-            accessibilityLabel="Repositories"
-            accessibilityState={{ expanded: reposOpen() }}
-            class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-            onPress={() => props.onToggleSection("repositories")}
-          >
-            <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
-              Repositories
-            </Text>
-            <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-              {checkedOutRepos().length}
-            </Text>
-          </View>
-        </Collapsible>
-
-        <Collapsible
-          open={threadsOpen()}
-          class="border-b border-[#1e1e24] px-2.5 py-2"
-          content={
-            <View class="gap-1 pt-1">
-              <ThreadRow
-                id={props.session.mainConversationId}
-                title="Main"
-                accessibilityLabel="Inspector thread: Main Thread"
-                summary={props.mainSummary}
-                selected={props.activeConversationId === props.session.mainConversationId}
-                cursor={isRowCursor(`thread:${props.session.mainConversationId}`)}
-                rowRef={bindRowRef(`thread:${props.session.mainConversationId}`)}
-                clipRef={() => inspectorContainerRef}
-                provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)}
-                onPress={() => props.onSelectConversation(props.session.mainConversationId)}
-              />
-
-              {props.session.childConversations.map((child) => {
-                const title = child.title || "Child Thread";
-                return (
-                  <ThreadRow
-                    id={child.conversationId}
-                    title={title}
-                    accessibilityLabel={`Inspector thread: ${title}`}
-                    summary={child}
-                    selected={props.activeConversationId === child.conversationId}
-                    cursor={isRowCursor(`thread:${child.conversationId}`)}
-                    rowRef={bindRowRef(`thread:${child.conversationId}`)}
-                    clipRef={() => inspectorContainerRef}
-                    provider={providerBadgeLabel(child.providerInstanceId, props.instances)}
-                    onPress={() => props.onSelectConversation(child.conversationId)}
-                  />
-                );
-              })}
-
-              {props.session.reviewConversations.map((review) => {
-                const title = review.title || "Independent Review";
-                const pills = buildReviewRepoPills(review.pinnedRefsJson, props.session.repos, true);
-                const stale = pills.some((pill) => pill.stale);
-                const subtitle = pills.map(reviewPillText).join(" · ");
-                return (
-                  <ThreadRow
-                    id={review.conversationId}
-                    title={title}
-                    accessibilityLabel={`Inspector review: ${title}`}
-                    summary={review}
-                    selected={props.activeConversationId === review.conversationId}
-                    cursor={isRowCursor(`thread:${review.conversationId}`)}
-                    rowRef={bindRowRef(`thread:${review.conversationId}`)}
-                    clipRef={() => inspectorContainerRef}
-                    provider={providerBadgeLabel(review.providerInstanceId, props.instances)}
-                    isReview
-                    reviewSubtitle={subtitle}
-                    reviewStale={stale}
-                    onPress={() => props.onSelectConversation(review.conversationId)}
-                  />
-                );
-              })}
-            </View>
-          }
-        >
-          <View class="h-6 flex-row items-center gap-1">
-            <View
-              ref={bindRowRef("section:threads")}
-              role="button"
-              accessibilityLabel="Threads & Reviews"
-              accessibilityState={{ expanded: threadsOpen() }}
-              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-              onPress={() => props.onToggleSection("threads")}
-            >
-              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="#686876" />
-              <Text class="shrink line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
-                Threads &amp; Reviews
-              </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
-            </View>
-            {editable() && props.onNewChild && (
-              <Button
-                accessibilityLabel="New Child Thread"
-                onPress={props.onNewChild}
-                class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
-              >
-                <Icon name="plus" size={10} color="#7e7e8e" />
-                <Text class="text-[10.5px] font-medium text-[#8a8a9a]">Child</Text>
-              </Button>
             )}
+            {createOpen() && (
+              <View class="flex-row items-center gap-1">
+                <Input
+                  autoFocus
+                  accessibilityLabel="New task title"
+                  class="min-w-0 flex-1 rounded border border-[#303039] px-1.5 py-1 text-[11px] text-[#e6e6ee]"
+                  value={taskTitle()}
+                  onChange={({ value }) => taskTitle.set(value)}
+                  onSubmit={() => void createTask()}
+                />
+                <Button disabled={taskBusy() || !taskTitle().trim()} onPress={() => void createTask()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                  <Text class="text-[11px] text-[#a4baf0]">Create</Text>
+                </Button>
+              </View>
+            )}
+            {props.session.linkedTasks.map((task) => {
+              const status = taskStateToLabel(task.status);
+              return (
+                <View class="min-w-0 flex-row items-center gap-1.5 rounded px-1 py-0.5">
+                  <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
+                    accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
+                    <StatusDot color={taskStatusColors[status]} />
+                    <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
+                    <Text class={rowText}>{task.title}</Text>
+                  </Button>
+                  {editable() && <IconButton
+                    label={`Unlink task #${task.taskNumber}`}
+                    icon="close"
+                    size={10}
+                    disabled={taskBusy()}
+                    onPress={() => void updateTasks((workspaceId, sessionId) =>
+                      TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
+                  />}
+                </View>
+              );
+            })}
+            {!props.session.linkedTasks.length && <Text class="text-[11px] text-[#7a7a89]">No linked tasks.</Text>}
+            {taskError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskError()}</Text>}
           </View>
-        </Collapsible>
+        )}
 
-        {(artifacts().length > 0 || artifactError()) && (
+        {tab() === "threads" && (
+          <>
+            <Collapsible
+              open={threadsOpen()}
+              class="border-b border-[#1e1e24] px-2.5 py-2"
+              content={
+                <View class="gap-1 pt-1">
+                  <ThreadRow
+                    id={props.session.mainConversationId}
+                    title="Main"
+                    accessibilityLabel="Inspector thread: Main Thread"
+                    summary={props.mainSummary}
+                    selected={props.activeConversationId === props.session.mainConversationId}
+                    cursor={isRowCursor(`thread:${props.session.mainConversationId}`)}
+                    rowRef={bindRowRef(`thread:${props.session.mainConversationId}`)}
+                    clipRef={() => inspectorContainerRef}
+                    provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)}
+                    onPress={() => props.onSelectConversation(props.session.mainConversationId)}
+                  />
+
+                  {props.session.childConversations.map((child) => {
+                    const title = child.title || "Child Thread";
+                    return (
+                      <ThreadRow
+                        id={child.conversationId}
+                        title={title}
+                        accessibilityLabel={`Inspector thread: ${title}`}
+                        summary={child}
+                        selected={props.activeConversationId === child.conversationId}
+                        cursor={isRowCursor(`thread:${child.conversationId}`)}
+                        rowRef={bindRowRef(`thread:${child.conversationId}`)}
+                        clipRef={() => inspectorContainerRef}
+                        provider={providerBadgeLabel(child.providerInstanceId, props.instances)}
+                        onPress={() => props.onSelectConversation(child.conversationId)}
+                      />
+                    );
+                  })}
+
+                  {props.session.reviewConversations.map((review) => {
+                    const title = review.title || "Independent Review";
+                    const pills = buildReviewRepoPills(review.pinnedRefsJson, props.session.repos, true);
+                    const stale = pills.some((pill) => pill.stale);
+                    const subtitle = pills.map(reviewPillText).join(" · ");
+                    return (
+                      <ThreadRow
+                        id={review.conversationId}
+                        title={title}
+                        accessibilityLabel={`Inspector review: ${title}`}
+                        summary={review}
+                        selected={props.activeConversationId === review.conversationId}
+                        cursor={isRowCursor(`thread:${review.conversationId}`)}
+                        rowRef={bindRowRef(`thread:${review.conversationId}`)}
+                        clipRef={() => inspectorContainerRef}
+                        provider={providerBadgeLabel(review.providerInstanceId, props.instances)}
+                        isReview
+                        reviewSubtitle={subtitle}
+                        reviewStale={stale}
+                        onPress={() => props.onSelectConversation(review.conversationId)}
+                      />
+                    );
+                  })}
+                </View>
+              }
+            >
+              <View class="h-6 flex-row items-center gap-1">
+                <View
+                  ref={bindRowRef("section:threads")}
+                  role="button"
+                  accessibilityLabel="Threads & Reviews"
+                  accessibilityState={{ expanded: threadsOpen() }}
+                  class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+                  onPress={() => props.onToggleSection("threads")}
+                >
+                  <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                  <Text class="shrink line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
+                    Threads &amp; Reviews
+                  </Text>
+                  <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
+                </View>
+                {editable() && props.onNewChild && (
+                  <Button
+                    accessibilityLabel="New Child Thread"
+                    onPress={props.onNewChild}
+                    class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
+                  >
+                    <Icon name="plus" size={10} color="#7e7e8e" />
+                    <Text class="text-[10.5px] font-medium text-[#8a8a9a]">Child</Text>
+                  </Button>
+                )}
+              </View>
+            </Collapsible>
+            <Collapsible
+              open={reposOpen()}
+              class="border-b border-[#1e1e24] px-2.5 py-2"
+              content={
+                <View class="gap-1 pt-1">
+                  {checkedOutRepos().map((repo) => (
+                    <RepoRow
+                      workspaceId={props.workspaceId}
+                      repo={repo}
+                      cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
+                      rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
+                      clipRef={() => inspectorContainerRef}
+                      onOpenDiff={props.onOpenRepoDiff}
+                      onOpenEditor={props.onOpenRepoEditor}
+                      onStartReview={props.onStartRepoReview}
+                    />
+                  ))}
+                  {checkedOutRepos().length === 0 && (
+                    <Text class="px-1.5 py-1.5 text-[11px] text-[#8a8a9a]">
+                      {editable() ? "Exploring read-only. Repositories check out when the agent needs to edit." : "No local checkouts."}
+                    </Text>
+                  )}
+                  {editable() && availableRepos().length > 0 && (
+                    <MenuButton
+                      accessibilityLabel="Check out repo"
+                      disabled={checkoutBusy()}
+                      class="h-7 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
+                      items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+                      onSelect={({ id }) => void checkout(id)}
+                    >
+                      <Icon name="plus" size={10} />
+                      <Text class="text-[11px] text-[#a4baf0]">{checkoutBusy() ? "Checking out…" : "Check out repo…"}</Text>
+                    </MenuButton>
+                  )}
+                  {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
+                </View>
+              }
+            >
+              <View
+                ref={bindRowRef("section:repositories")}
+                role="button"
+                accessibilityLabel="Repositories"
+                accessibilityState={{ expanded: reposOpen() }}
+                class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+                onPress={() => props.onToggleSection("repositories")}
+              >
+                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
+                  Repositories
+                </Text>
+                <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
+                  {checkedOutRepos().length}
+                </Text>
+              </View>
+            </Collapsible>
+          </>
+        )}
+
+        {tab() === "artifacts" && (
           <Collapsible
             open={artifactsOpen()}
             class="border-b border-[#1e1e24] px-2.5 py-2"
             content={
               <View class="gap-1 pt-1">
+                {!artifacts().length && !artifactError() && <Text class="px-1.5 text-[11px] text-[#a3a3ad]">No artifacts in this session.</Text>}
                 {artifactError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{artifactError()}</Text>}
                 {artifacts().map((art) => (
                   <ArtifactInspectorRow
@@ -859,20 +888,22 @@ export function SessionInspector(props: {
           </Collapsible>
         )}
 
-        <SessionPullRequests
-          workspaceId={props.workspaceId}
-          session={props.session}
-          activeRepos={props.activeRepos}
-          open={prsOpen()}
-          headerCursor={isRowCursor("section:prs")}
-          headerRef={bindRowRef("section:prs")}
-          activePrCursorId={isPaneFocused("inspector") && currentItem()?.id.startsWith("pr:") ? currentItem()!.id.slice(3) : ""}
-          bindPrRowRef={(prId) => bindRowRef(`pr:${prId}`)}
-          clipRef={() => inspectorContainerRef}
-          onToggle={() => props.onToggleSection("prs")}
-          onOpenReview={props.onOpenPullRequest}
-          onProjectionChanged={props.onProjectionChanged}
-        />
+        {tab() === "prs" && (
+          <SessionPullRequests
+            workspaceId={props.workspaceId}
+            session={props.session}
+            activeRepos={props.activeRepos}
+            open={prsOpen()}
+            headerCursor={isRowCursor("section:prs")}
+            headerRef={bindRowRef("section:prs")}
+            activePrCursorId={isPaneFocused("inspector") && currentItem()?.id.startsWith("pr:") ? currentItem()!.id.slice(3) : ""}
+            bindPrRowRef={(prId) => bindRowRef(`pr:${prId}`)}
+            clipRef={() => inspectorContainerRef}
+            onToggle={() => props.onToggleSection("prs")}
+            onOpenReview={props.onOpenPullRequest}
+            onProjectionChanged={props.onProjectionChanged}
+          />
+        )}
       </Scroll>
     </View>
   );

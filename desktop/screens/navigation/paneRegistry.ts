@@ -147,6 +147,9 @@ const registryVersion = signal(0);
 
 function isControllerVisible(controller: PaneController | undefined): controller is PaneController {
   if (!controller) return false;
+  if (controllers.has("settings-nav") && controller.id !== "settings-nav" && controller.id !== "settings-body") {
+    return false;
+  }
   return controller.isVisible ? controller.isVisible() : true;
 }
 

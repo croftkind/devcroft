@@ -1,3 +1,4 @@
+import type { JSX } from "nsh";
 import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, windowSize, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuItem, type DiffLineRange, type DiffViewRef } from "nsh/base";
@@ -9,7 +10,7 @@ import {
   type SessionDto,
 } from "devcroft-next/native";
 import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
-import { Icon } from "./workspaceUI";
+import { appSidebarWidth, Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
@@ -142,6 +143,8 @@ export function SessionDiff(props: {
   onReferenceInChat: (token: string) => void;
   onOpenEditor: (workspaceRepoId?: string) => void;
   onBack: () => void;
+  sidebarOpen: boolean;
+  sidebarFooter: JSX.Element;
 }) {
   const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
   const selectedAttemptId = signal<string>(props.initialAttemptId ?? "");
@@ -520,165 +523,20 @@ export function SessionDiff(props: {
     }
   };
 
-  const showFileTree = computed(() => windowSize().width >= 720);
+  const showFileTree = () => props.sidebarOpen;
+  const sidebarDocked = () => windowSize().width >= 800;
 
   return (
-    <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
-      <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
-        <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-          <Button
-            accessibilityLabel="Back to conversation"
-            onPress={props.onBack}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-          >
-            <Icon name="arrowLeft" size={11} color="#9e9eac" />
-            <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
-          </Button>
-          <Icon name="code" size={13} color="#7aa2f7" />
-          <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Diff</Text>
-          <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
-          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#838391]">{props.session.summary.title}</Text>
-          <DiffCounts additions={totalAdditions()} deletions={totalDeletions()} size="md" />
-          <View class="flex-1" />
-
-          <View class="shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#0c0c10] p-0.5">
-            {diffModes.map((option) => (
-              <Button
-                ref={hintRef({
-                  id: `session-diff-mode:${option.id}`,
-                  label: option.label,
-                  paneId: "diff-body",
-                  onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
-                })}
-                accessibilityLabel={option.label}
-                selected={mode() === option.id}
-                onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
-                class="h-[22px] shrink-0 items-center justify-center rounded-md px-2 hover:bg-[#191921] selected:bg-[#1f1f28]"
-              >
-                <Text class={`text-[11px] ${mode() === option.id ? "font-medium text-[#efeff5]" : "text-[#7d7d8c]"}`}>
-                  {option.label}
-                </Text>
-              </Button>
-            ))}
-          </View>
-
-          {mode() === "attempt_checkpoint" && orderedAttempts().length > 0 && (
-            <Menu
-              align="end"
-              offset={4}
-              popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-              popupStyle={{ width: 220 }}
-              trigger={
-                <View
-                  role="button"
-                  accessibilityLabel="Select checkpoint attempt"
-                  class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#3d315c] bg-[#1b1629] px-2 hover:bg-[#241d38]"
-                >
-                  <Text class="font-mono text-[10.5px] text-[#cbb6ff]">
-                    Attempt {selectedAttemptId().slice(0, 8)}
-                  </Text>
-                  <Icon name="chevron" size={10} color="#cbb6ff" />
-                </View>
-              }
-            >
-              {orderedAttempts().map((att) => (
-                <MenuItem
-                  accessibilityLabel={`Checkpoint attempt ${att.attemptId}`}
-                  role="menuitemradio"
-                  checked={att.attemptId === selectedAttemptId()}
-                  class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329]"
-                  indicatorClass="absolute right-2"
-                  indicator={<View>{att.attemptId === selectedAttemptId() && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                  onSelect={() => selectedAttemptId.set(att.attemptId)}
-                >
-                  <Text class="font-mono text-[10.5px] text-[#dedee6]">
-                    #{att.attemptNo} · {att.attemptId.slice(0, 8)} ({att.status})
-                  </Text>
-                </MenuItem>
-              ))}
-            </Menu>
-          )}
-
-          <Button
-            accessibilityLabel="Refresh diff"
-            onPress={() => void loadDiff()}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-          >
-            <Icon name="refresh" size={11} color="#9b9ba9" />
-          </Button>
-
-          {windowSize().width >= 960 && (
-            <Button
-              accessibilityLabel="Open in session editor"
-              onPress={() => props.onOpenEditor(activeFile()?.workspaceRepoId)}
-              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-            >
-              <Icon name="file" size={11} color="#9b9ba9" />
-              <Text class="text-[11px] font-medium text-[#d6d6e0]">Editor</Text>
-            </Button>
-          )}
-
-          <View class="h-6 shrink-0 flex-row items-center overflow-hidden rounded-md border border-[#2d3852] bg-[#161a24]">
-            <Button
-              accessibilityLabel={`Open in ${externalEditor()}`}
-              onPress={() => void openExternal()}
-              class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
-            >
-              <Icon name="externalLink" size={11} color="#7aa2f7" />
-              <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
-            </Button>
-            <Menu
-              align="end"
-              offset={4}
-              popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-              popupStyle={{ width: 132 }}
-              trigger={
-                <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#2d3852] px-1.5 hover:bg-[#1e2433]">
-                  <Icon name="chevron" size={10} color="#7f93c2" />
-                </View>
-              }
-            >
-              {externalEditors.map((name) => (
-                <MenuItem
-                  accessibilityLabel={name}
-                  role="menuitemradio"
-                  checked={externalEditor() === name}
-                  class="relative h-7 flex-row items-center rounded-md px-2 pr-6 hover:bg-[#202026]"
-                  indicatorClass="absolute right-2"
-                  indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                  onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
-                >
-                  <Text class="text-[11px] text-[#dedee6]">{name}</Text>
-                </MenuItem>
-              ))}
-            </Menu>
-          </View>
-        </View>
-
-        {error() ? (
-          <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
-          </View>
-        ) : null}
-
-        {isWriteLocked() && canRevertUncommitted() ? (
-          <View class="shrink-0 flex-row items-center gap-1.5 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5">
-            <Icon name="lock" size={11} color="#eaa735" />
-            <Text class="text-[11px] text-[#f1bd57]">
-              Repository is write-locked by an active agent run — reverting is disabled until it finishes.
-            </Text>
-          </View>
-        ) : null}
-
-        <View class="min-h-0 flex-1 flex-row">
+    <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
+        <View class="relative min-h-0 flex-1 flex-row">
           {() => showFileTree() && (
             <View
               ref={(node) => { diffFilesContainerRef = node; }}
               focusable
               onFocusIn={() => setActivePane("diff-files")}
               accessibilityLabel="Diff changed files"
-              class="w-[236px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]"
-              style={paneBorderStyle("diff-files")}
+              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              style={{ ...paneBorderStyle("diff-files"), width: appSidebarWidth() }}
             >
               <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
                 <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files Changed</Text>
@@ -723,6 +581,7 @@ export function SessionDiff(props: {
                   );
                 })}
               </Scroll>
+              {sidebarDocked() && props.sidebarFooter}
             </View>
           )}
 
@@ -733,6 +592,143 @@ export function SessionDiff(props: {
             class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
             style={paneBorderStyle("diff-body")}
           >
+            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
+              <Button
+                accessibilityLabel="Back to conversation"
+                onPress={props.onBack}
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
+              >
+                <Icon name="arrowLeft" size={11} color="#9e9eac" />
+                <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
+              </Button>
+              <View class="shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#0c0c10] p-0.5">
+                {diffModes.map((option) => (
+                  <Button
+                    ref={hintRef({
+                      id: `session-diff-mode:${option.id}`,
+                      label: option.label,
+                      paneId: "diff-body",
+                      onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
+                    })}
+                    accessibilityLabel={option.label}
+                    selected={mode() === option.id}
+                    onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
+                    class="h-[22px] shrink-0 items-center justify-center rounded-md px-2 hover:bg-[#191921] selected:bg-[#1f1f28]"
+                  >
+                    <Text class={`text-[11px] ${mode() === option.id ? "font-medium text-[#efeff5]" : "text-[#7d7d8c]"}`}>
+                      {option.label}
+                    </Text>
+                  </Button>
+                ))}
+              </View>
+
+              {mode() === "attempt_checkpoint" && orderedAttempts().length > 0 && (
+                <Menu
+                  align="end"
+                  offset={4}
+                  popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+                  popupStyle={{ width: 220 }}
+                  trigger={
+                    <View
+                      role="button"
+                      accessibilityLabel="Select checkpoint attempt"
+                      class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#3d315c] bg-[#1b1629] px-2 hover:bg-[#241d38]"
+                    >
+                      <Text class="font-mono text-[10.5px] text-[#cbb6ff]">
+                        Attempt {selectedAttemptId().slice(0, 8)}
+                      </Text>
+                      <Icon name="chevron" size={10} color="#cbb6ff" />
+                    </View>
+                  }
+                >
+                  {orderedAttempts().map((att) => (
+                    <MenuItem
+                      accessibilityLabel={`Checkpoint attempt ${att.attemptId}`}
+                      role="menuitemradio"
+                      checked={att.attemptId === selectedAttemptId()}
+                      class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329]"
+                      indicatorClass="absolute right-2"
+                      indicator={<View>{att.attemptId === selectedAttemptId() && <Icon name="check" size={11} color="#62c99d" />}</View>}
+                      onSelect={() => selectedAttemptId.set(att.attemptId)}
+                    >
+                      <Text class="font-mono text-[10.5px] text-[#dedee6]">
+                        #{att.attemptNo} · {att.attemptId.slice(0, 8)} ({att.status})
+                      </Text>
+                    </MenuItem>
+                  ))}
+                </Menu>
+              )}
+
+              <Button
+                accessibilityLabel="Refresh diff"
+                onPress={() => void loadDiff()}
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
+              >
+                <Icon name="refresh" size={11} color="#9b9ba9" />
+              </Button>
+
+              {windowSize().width >= 960 && (
+                <Button
+                  accessibilityLabel="Open in session editor"
+                  onPress={() => props.onOpenEditor(activeFile()?.workspaceRepoId)}
+                  class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
+                >
+                  <Icon name="file" size={11} color="#9b9ba9" />
+                  <Text class="text-[11px] font-medium text-[#d6d6e0]">Editor</Text>
+                </Button>
+              )}
+
+              <View class="h-6 shrink-0 flex-row items-center overflow-hidden rounded-md border border-[#2d3852] bg-[#161a24]">
+                <Button
+                  accessibilityLabel={`Open in ${externalEditor()}`}
+                  onPress={() => void openExternal()}
+                  class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
+                >
+                  <Icon name="externalLink" size={11} color="#7aa2f7" />
+                  <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
+                </Button>
+                <Menu
+                  align="end"
+                  offset={4}
+                  popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+                  popupStyle={{ width: 132 }}
+                  trigger={
+                    <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#2d3852] px-1.5 hover:bg-[#1e2433]">
+                      <Icon name="chevron" size={10} color="#7f93c2" />
+                    </View>
+                  }
+                >
+                  {externalEditors.map((name) => (
+                    <MenuItem
+                      accessibilityLabel={name}
+                      role="menuitemradio"
+                      checked={externalEditor() === name}
+                      class="relative h-7 flex-row items-center rounded-md px-2 pr-6 hover:bg-[#202026]"
+                      indicatorClass="absolute right-2"
+                      indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
+                      onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
+                    >
+                      <Text class="text-[11px] text-[#dedee6]">{name}</Text>
+                    </MenuItem>
+                  ))}
+                </Menu>
+              </View>
+            </View>
+
+            {error() ? (
+              <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
+                <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+              </View>
+            ) : null}
+
+            {isWriteLocked() && canRevertUncommitted() ? (
+              <View class="shrink-0 flex-row items-center gap-1.5 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5">
+                <Icon name="lock" size={11} color="#eaa735" />
+                <Text class="text-[11px] text-[#f1bd57]">
+                  Repository is write-locked by an active agent run — reverting is disabled until it finishes.
+                </Text>
+              </View>
+            ) : null}
             {() => loading() && allFiles().length === 0 ? (
               <View class="min-h-0 flex-1 items-center justify-center">
                 <Text class="text-xs text-[#8a8a98]">Computing session diff…</Text>
@@ -885,7 +881,6 @@ export function SessionDiff(props: {
               </View>
             )}
           </View>
-        </View>
       </View>
     </View>
   );

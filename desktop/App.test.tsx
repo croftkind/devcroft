@@ -1668,8 +1668,11 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("Architecture exploration");
   await app.waitFor("label:Inbox");
   expect(app.shows("label:Agents")).toBe(false);
-  const positions = ["Open terminal", "Command Palette", "Inbox"].map((label) => app.layout(`label:${label}`)!.x);
-  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  const inboxTrigger = app.layout("label:Inbox")!;
+  const workspaceTerminal = app.layout("label:Open terminal")!;
+  expect(inboxTrigger.x).toBeLessThan(workspaceTerminal.x);
+  expect(inboxTrigger.y).toBeGreaterThan(app.layout("label:Command Palette")!.y);
+  expect(Math.abs(inboxTrigger.y - workspaceTerminal.y)).toBeLessThan(6);
 
   await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
   expect(state.calls.filter((call) => call.name === "InboxHost.subscribe" && call.args[0] === false)
@@ -1806,9 +1809,8 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
   await app.waitFor("label:Data directory path");
-  expect(app.shows("label:Threads")).toBe(false);
-  expect(app.shows("label:Workspace Repositories")).toBe(false);
-  expect(app.shows("label:Workspace Settings")).toBe(false);
+  await app.waitFor("label:Global Settings dialog");
+  expect(app.shows("Implement per-account rate limiting in api.")).toBe(true);
   await app.press("label:Choose data directory");
   await app.waitFor("label:Restart host and app");
   expect(state.calls.some((c) => c.name === "HostBridge.pickDirectory")).toBe(true);
@@ -2118,7 +2120,9 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.host.send("devcroft:event", {
     seq: 1, scope: "workspace:ws-1", kind: "task_updated", payloadJson: "{}", resnapshotRequired: false,
   });
-  await app.waitFor("3 repos");
+  await app.press("label:Workspace");
+  await app.waitFor("3 repos · 1 active session");
+  await app.keyboard.press("escape");
   expect(app.value("label:Task description")).toBe("Wait for the rollout.");
   await app.press("Save description");
   await app.waitFor("Wait for the rollout.");
@@ -2132,7 +2136,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.type("label:Subtask title", "Cover account limits");
   await app.press("label:Create subtask");
   await app.press("label:Mark #9 Cover account limits done");
-  await app.waitFor("Progress 1/1");
+  await app.waitFor("label:Progress 1/1");
   expect(state.tickets.find(({ taskId }) => taskId === "ticket-9")?.parentTaskId).toBe("ticket-7");
 
   await app.press("label:Task actions");
@@ -2166,6 +2170,7 @@ test("passes task links selected in the session pull request form", async () => 
   });
 
   await app.waitFor("Add rate limiting");
+  await app.press("label:Pull Requests inspector tab");
   await app.press("Create PR");
   await app.waitFor("label:Remove PR task #7");
   await app.press("label:Link task on PR creation");
@@ -3067,6 +3072,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   });
 
   await app.waitFor("Waiting for your approval or answer…");
+  await app.press("label:Artifacts inspector tab");
   await app.press("label:Rollout notes");
   await app.waitFor("Original rollout");
   await app.press("Source");
@@ -3139,6 +3145,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   };
 
   await app.waitFor("Waiting for your approval or answer…");
+  await app.press("label:Artifacts inspector tab");
   await app.press("label:First artifact");
   await app.waitFor(firstBody);
   await app.waitFor("label:Open conversation: Main");
@@ -3223,6 +3230,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.press("label:Inspector thread: Canary follow-up");
   await app.waitFor("Inspect the canary logs.");
   await app.type("label:Message", "Compare both regions");
+  await app.press("label:Artifacts inspector tab");
   await app.press("label:Canary notes");
   await app.waitFor(content);
   await app.waitFor("label:Artifact session thread");
@@ -4184,7 +4192,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Tab limiter.rs");
 
   // Switch to Task 2 and open auth.rs — Task 1's tab must not bleed into Task 2.
-  await app.press("label:Show sidebar");
+  await app.press("label:Choose session");
   await app.waitFor("label:Refactor auth middleware");
   await app.press("label:Refactor auth middleware");
   await app.waitFor("Refactor auth middleware");
@@ -4197,7 +4205,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Tab auth.rs");
 
   // Switch back to Task 1 and reopen Editor — Task 1's limiter.rs tab is preserved instantaneously.
-  await app.press("label:Show sidebar");
+  await app.press("label:Choose session");
   await app.press("label:Add rate limiting");
   await app.press("label:Editor");
   await app.waitFor("label:Tab limiter.rs");
@@ -4838,7 +4846,7 @@ test("Milestone 4.1 Tools formats losslessly, compares text, and validates Base6
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
 
-  await app.waitFor("label:Tools");
+  await app.press("label:Workspace");
   await app.press("label:Tools");
   const json = "label:JSON input";
   await app.type(json, '{"z":1e999,"2":9007199254740993,"10":null}');
@@ -4908,6 +4916,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests");
   await app.waitFor("label:Sync pull requests");
+  await app.press("label:Workspace");
   await app.press("label:General Chats");
   await app.waitFor("Host access (unsandboxed)");
   await app.keyboard.press("mod+k");
@@ -5216,6 +5225,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   });
 
   await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
   await app.press("label:General Chats");
   await app.waitFor("Host access (unsandboxed)");
   await app.waitFor("No general chats in this profile yet.");
@@ -5952,8 +5962,8 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.press("label:External editor preset: Cursor");
 
   // 2. Edit workspace name and routing rules in Workspace Settings.
-  await app.press("label:Workspaces");
-  await app.waitFor("label:Workspace Settings");
+  await app.press("label:Close settings");
+  await app.press("label:Workspace");
   await app.press("label:Workspace Settings");
   await app.waitFor("label:Workspace name");
   await app.clear("label:Workspace name");
@@ -5964,7 +5974,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   expect(updateCall.args[2]).toBe("Renamed Core Workspace");
 
   // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in Session Editor.
-  await app.press("label:Workspaces");
+  await app.press("label:Close settings");
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+p");
   await app.waitFor("label:Quick open file query");
@@ -6168,6 +6178,20 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   // Pressing Esc blurs the active input and returns to NORMAL mode.
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+shift+e");
+  await app.keyboard.press("space");
+  expect(app.shows("label:Global Settings dialog")).toBe(true);
+  expect(app.shows("label:Session editor")).toBe(false);
+  expect(app.shows("label:Navigation mode: LEADER")).toBe(false);
+  await app.press("label:Close settings");
+  await app.keyboard.press("space");
+  await app.keyboard.press("n");
+  await app.waitFor("label:Navigation mode: LEADER");
+  await app.press("label:Settings");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("s");
+  await app.press("label:Close settings");
+  expect(app.shows("label:Attach Task")).toBe(false);
 
   // 4. Neovim NORMAL mode: <Space> enters LEADER and shows delayed WhichKeyHud after 200ms.
   await app.keyboard.press("space");
@@ -6192,24 +6216,25 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 
-  // 6. Global Jumplist: Wiki -> Ctrl-o back to Settings (Keybindings) -> Ctrl-o back to Threads -> Ctrl-i forward -> Ctrl-6 alternate.
-  await app.keyboard.press("ctrl+o");
+  // 6. Jump between Wiki and Settings, including when Settings obscures the active page.
+  await app.keyboard.press("mod+,");
   await app.waitFor("Navigation Preset");
-
   await app.keyboard.press("ctrl+o");
-  await app.waitFor("Add rate limiting");
+  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitFor("Choose an entry or create a new one.");
 
   await app.keyboard.press("ctrl+i");
   await app.waitFor("Navigation Preset");
 
   await app.keyboard.press("ctrl+6");
-  await app.waitFor("Add rate limiting");
+  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitFor("Choose an entry or create a new one.");
 
   // Default macOS Cmd+[ / Cmd+] also drive the same jumplist.
   await app.keyboard.press("mod+]");
   await app.waitFor("Navigation Preset");
   await app.keyboard.press("mod+[");
-  await app.waitFor("Add rate limiting");
+  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
 });
 
 test("Navigation Phase 1 review regressions: empty restore, stale wiki query, custom leader collision, async jump ordering, and checkpoint diff history", async () => {
@@ -6328,9 +6353,8 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   ).length;
   expect(checkpointCallsBefore).toBeGreaterThan(0);
 
-  await app.keyboard.press("mod+b");
-  await app.waitFor("Architecture exploration");
-  await app.press("Architecture exploration");
+  await app.press("label:Choose session");
+  await app.press("label:Architecture exploration");
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
   await app.keyboard.press("mod+[");
@@ -6342,6 +6366,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   expect(checkpointCallsAfter).toBeGreaterThan(checkpointCallsBefore);
 
   // Finding 1: Restore empty Artifacts gallery by clearing selection on Back.
+  await app.press("label:Chat");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Rollout Plan");
   expect(app.shows("Unique artifact body marker")).toBe(false);
@@ -6351,6 +6376,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   await app.waitUntil(() => !app.shows("Unique artifact body marker"));
 
   // Finding 1 (Wiki): Restore empty Wiki destination by clearing selection on Back.
+  await app.press("label:Workspace");
   await app.press("label:Wiki");
   await app.waitFor("Choose an entry or create a new one.");
   await app.press("Sidebar Wiki Page");
@@ -6387,6 +6413,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   expect(storageMap.get("devcroft.nav.leaderKey")).toBeUndefined();
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.press("label:Close settings");
 
   // Finding 2: Prevent an older async cross-workspace jump from overwriting a newer jump.
   await app.keyboard.press("mod+k");
@@ -6463,8 +6490,10 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+o");
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
-  // 3. Inspector pane: Ctrl-l -> inspector -> h collapses Repositories -> l expands it.
+  // Ctrl-l moves to the inspector. Move down past the thread list to the repositories heading.
   await app.keyboard.press("ctrl+l");
+  await app.keyboard.press("j");
+  await app.keyboard.press("j");
   await app.keyboard.press("h");
   await app.waitUntil(() => !app.shows("label:Diff: api"));
   await app.keyboard.press("l");
@@ -6688,7 +6717,9 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("ctrl+o");
   await app.waitFor("Add rate limiting");
 
-  // Finding 6 (Inspector): Linked PR #99 is navigable in Inspector and Enter opens it.
+  // Finding 6 (Inspector): Linked PR #99 is navigable in its inspector tab and Enter opens it.
+  await app.press("label:Pull Requests inspector tab");
+  await app.keyboard.press("ctrl+h");
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
   await app.keyboard.press("enter");
@@ -6884,7 +6915,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await narrowApp.waitFor("Add rate limiting");
   await narrowApp.waitFor("label:Navigation mode: NORMAL");
   await narrowApp.keyboard.press("mod+b");
-  await narrowApp.waitFor("label:Filter sessions");
+  await narrowApp.waitFor("label:Search sessions");
   await narrowApp.keyboard.press("ctrl+h");
   await narrowApp.keyboard.press("/");
   await narrowApp.waitFor("label:Navigation mode: INSERT");
@@ -6906,7 +6937,8 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   });
   await btnApp.waitFor("Add rate limiting");
   await btnApp.waitFor("label:Hide sidebar");
-  // Tab to the first toolbar button ("Hide sidebar") and press Enter -> must activate the focused button!
+  // Tab past the workspace selector to the sidebar toggle. Return activates the focused button.
+  await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("enter");
@@ -7061,8 +7093,8 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
 
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
-  // Move past the Pull Requests header, two artifacts, and their section header.
-  for (let index = 0; index < 4; index++) await app.keyboard.press("k");
+  // Move past the repositories and their section header to the last child thread.
+  for (let index = 0; index < state.sessions["session-1"].repos.length + 1; index++) await app.keyboard.press("k");
   const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
   expect(lastThreadRect).toBeDefined();
   expect(lastThreadRect!.clipped).toBe(false);
@@ -7249,7 +7281,7 @@ test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank 
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // Return to task conversation, focus Inspector (so 'y' enters prefix instead of approving), test 'yf' yank + clipboard + toast!
-  await app.press("label:Back to thread");
+  await app.press("label:Chat");
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("y");
@@ -8240,14 +8272,12 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs:L100-L101"));
 
   // Finding 7 (P2): Navigating away from SessionDiff via pointer click while V-LINE is active clears V-LINE back to NORMAL!
-  await app.keyboard.press("space");
-  await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("v");
   await app.waitFor("label:Navigation mode: V-LINE");
-  await app.press("label:Back to thread");
+  await app.press("label:Chat");
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(navigationMode()).toBe("normal");
 
@@ -8395,7 +8425,8 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   );
   expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
 
-  // Use the newly recorded ',' leader to navigate back to Threads (',gt') and open cheat sheet via '?'!
+  await app.press("label:Close settings");
+  // Use the newly recorded ',' leader to navigate to Threads (',gt') and open the cheat sheet via '?'.
   await app.keyboard.press(",");
   await app.keyboard.press("g");
   await app.keyboard.press("t");
@@ -8430,6 +8461,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("label:Recording leader key");
   await app.keyboard.press("ctrl+space");
   await app.waitUntil(() => storageMap.get("devcroft.nav.leaderKey") === "ctrl+space");
+  await app.press("label:Close settings");
 
   await app.keyboard.press("ctrl+space");
   await app.keyboard.press("g");

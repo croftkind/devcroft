@@ -1,3 +1,4 @@
+import type { JSX } from "nsh";
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
@@ -12,7 +13,7 @@ import { preferredExternalEditor } from "./editorPreference";
 import { EditorFileList } from "./EditorFileList";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
-import { Icon, StatusDot } from "./workspaceUI";
+import { appSidebarWidth, Icon, StatusDot } from "./workspaceUI";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -24,6 +25,8 @@ export function SessionEditor(props: {
   workspaceRepos: readonly WorkspaceRepoDto[];
   onCheckoutRepo: (repoId: string) => Promise<void>;
   onBack: () => void;
+  sidebarOpen: boolean;
+  sidebarFooter: JSX.Element;
 }) {
   const externalStatus = signal("");
   const selectedFolder = signal("");
@@ -346,128 +349,21 @@ export function SessionEditor(props: {
     }
   };
 
-  const showExplorer = computed(() => windowSize().width >= 700);
+  const showExplorer = () => props.sidebarOpen;
+  const sidebarDocked = () => windowSize().width >= 800;
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
   return (
-    <View accessibilityLabel="Session editor" class="relative min-h-0 min-w-0 flex-1 bg-[#0a0a0b] p-2.5">
-      <View class="min-h-0 flex-1 overflow-hidden rounded-xl border border-[#24242b] bg-[#0e0e12]">
-        <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-          <Button
-            accessibilityLabel="Back to conversation"
-            onPress={props.onBack}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-          >
-            <Icon name="arrowLeft" size={11} color="#9e9eac" />
-            <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
-          </Button>
-          <Icon name="file" size={13} color="#7aa2f7" />
-          <Text class="shrink-0 text-[12px] font-semibold text-[#eeeef2]">Editor</Text>
-          <Text class="shrink-0 text-[11px] text-[#5c5c6a]">·</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#838391]">{props.session.summary.title}</Text>
-          <Button
-            accessibilityLabel="Refresh file list"
-            onPress={() => {
-              const repo = activeRepo();
-              if (repo) {
-                void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
-                void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
-              }
-            }}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
-          >
-            <Icon name="refresh" size={11} color="#9b9ba9" />
-          </Button>
-          <Button
-            accessibilityLabel={isDirty() ? "Save file" : "Saved"}
-            disabled={!isDirty() || !!activeBuffer()?.saving}
-            onPress={saveActive}
-            class={`h-6 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
-              isDirty()
-                ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
-                : "border-[#27272e] bg-[#151519] opacity-80"
-            }`}
-          >
-            <Icon name="check" size={11} color={isDirty() ? "#62c99d" : "#6c6c79"} />
-            <Text class={`text-[11px] font-medium ${isDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
-              {activeBuffer()?.saving ? "Saving…" : isDirty() ? "Save" : "Saved"}
-            </Text>
-          </Button>
-          <Button
-            accessibilityLabel={`Open in ${preferredExternalEditor().label}`}
-            onPress={() => void openExternal()}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
-          >
-            <Icon name="externalLink" size={11} color="#7aa2f7" />
-            <Text class="text-[11px] font-medium text-[#dce4f7]">
-              {externalStatus() || preferredExternalEditor().label}
-            </Text>
-          </Button>
-        </View>
-
-        {() => isLocked() && activeRepo() && (
-          <View
-            accessibilityLabel="Write lock warning"
-            class="shrink-0 flex-row items-center gap-2 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5"
-          >
-            <Icon name="lock" size={12} color="#eaa735" />
-            <Text class="min-w-0 flex-1 text-[11px] text-[#f1bd57]">
-              Read-only — Agent {lockAttemptId() ? `(${lockAttemptId().slice(0, 10)}) ` : ""}holds the write lock on{" "}
-              {activeRepo()!.repoName}. Clean buffers auto-reload when the lock releases.
-            </Text>
-          </View>
-        )}
-
-        {() => activeBuffer()?.diskChangedWhileDirty && (
-          <View
-            accessibilityLabel="Dirty draft conflict banner"
-            class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#5f471c] bg-[#261c0e] px-3 py-1.5"
-          >
-            <Icon name="alert" size={12} color="#f6b64b" />
-            <Text class="min-w-0 flex-1 text-[11px] text-[#f5d28c]">
-              File changed on disk while you have unsaved edits.
-            </Text>
-            <Button
-              accessibilityLabel="Compare disk changes"
-              onPress={() => props.store.toggleCompare(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#6e5225] bg-[#332613] px-2 hover:bg-[#423219]"
-            >
-              <Text class="text-[10.5px] font-medium text-[#f6deb0]">
-                {activeBuffer()!.compareOpen ? "Hide Compare" : "Compare"}
-              </Text>
-            </Button>
-            <Button
-              accessibilityLabel="Reload from disk"
-              onPress={() => props.store.reloadFromDisk(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#355c4c] bg-[#162922] px-2 hover:bg-[#1d362c]"
-            >
-              <Text class="text-[10.5px] font-medium text-[#82dfb0]">Reload from disk</Text>
-            </Button>
-            <Button
-              accessibilityLabel="Keep draft"
-              onPress={() => props.store.keepDraft(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#363644] bg-[#1a1a22] px-2 hover:bg-[#242430]"
-            >
-              <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
-            </Button>
-          </View>
-        )}
-
-        {() => (activeBuffer()?.error ? (
-          <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
-          </View>
-        ) : null)}
-
-        <View class="min-h-0 flex-1 flex-row">
+    <View accessibilityLabel="Session editor" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
+        <View class="relative min-h-0 flex-1 flex-row">
           {() => showExplorer() && (
             <View
               ref={(node) => { treeContainerRef = node; }}
               focusable
               onFocusIn={() => setActivePane("editor-tree")}
               accessibilityLabel="Editor explorer"
-              class="w-[252px] shrink-0 border-r border-[#24242a] bg-[#0e0e12]"
-              style={paneBorderStyle("editor-tree")}
+              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              style={{ ...paneBorderStyle("editor-tree"), width: appSidebarWidth() }}
             >
               <View class="border-b border-[#222228] p-2">
                 {activeRepo() ? (
@@ -654,6 +550,7 @@ export function SessionEditor(props: {
                   if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
                 }}
               />
+              {sidebarDocked() && props.sidebarFooter}
             </View>
           )}
 
@@ -664,6 +561,109 @@ export function SessionEditor(props: {
             class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
             style={paneBorderStyle("editor-code")}
           >
+            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
+              <Button
+                accessibilityLabel="Back to conversation"
+                onPress={props.onBack}
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
+              >
+                <Icon name="arrowLeft" size={11} color="#9e9eac" />
+                <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
+              </Button>
+              <View class="flex-1" />
+              <Button
+                accessibilityLabel="Refresh file list"
+                onPress={() => {
+                  const repo = activeRepo();
+                  if (repo) {
+                    void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
+                    void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
+                  }
+                }}
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
+              >
+                <Icon name="refresh" size={11} color="#9b9ba9" />
+              </Button>
+              <Button
+                accessibilityLabel={isDirty() ? "Save file" : "Saved"}
+                disabled={!isDirty() || !!activeBuffer()?.saving}
+                onPress={saveActive}
+                class={`h-6 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
+                  isDirty()
+                    ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
+                    : "border-[#27272e] bg-[#151519] opacity-80"
+                }`}
+              >
+                <Icon name="check" size={11} color={isDirty() ? "#62c99d" : "#6c6c79"} />
+                <Text class={`text-[11px] font-medium ${isDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
+                  {activeBuffer()?.saving ? "Saving…" : isDirty() ? "Save" : "Saved"}
+                </Text>
+              </Button>
+              <Button
+                accessibilityLabel={`Open in ${preferredExternalEditor().label}`}
+                onPress={() => void openExternal()}
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
+              >
+                <Icon name="externalLink" size={11} color="#7aa2f7" />
+                <Text class="text-[11px] font-medium text-[#dce4f7]">
+                  {externalStatus() || preferredExternalEditor().label}
+                </Text>
+              </Button>
+            </View>
+
+            {() => isLocked() && activeRepo() && (
+              <View
+                accessibilityLabel="Write lock warning"
+                class="shrink-0 flex-row items-center gap-2 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5"
+              >
+                <Icon name="lock" size={12} color="#eaa735" />
+                <Text class="min-w-0 flex-1 text-[11px] text-[#f1bd57]">
+                  Read-only — Agent {lockAttemptId() ? `(${lockAttemptId().slice(0, 10)}) ` : ""}holds the write lock on{" "}
+                  {activeRepo()!.repoName}. Clean buffers auto-reload when the lock releases.
+                </Text>
+              </View>
+            )}
+
+            {() => activeBuffer()?.diskChangedWhileDirty && (
+              <View
+                accessibilityLabel="Dirty draft conflict banner"
+                class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#5f471c] bg-[#261c0e] px-3 py-1.5"
+              >
+                <Icon name="alert" size={12} color="#f6b64b" />
+                <Text class="min-w-0 flex-1 text-[11px] text-[#f5d28c]">
+                  File changed on disk while you have unsaved edits.
+                </Text>
+                <Button
+                  accessibilityLabel="Compare disk changes"
+                  onPress={() => props.store.toggleCompare(activeBufferKey())}
+                  class="h-6 items-center justify-center rounded-md border border-[#6e5225] bg-[#332613] px-2 hover:bg-[#423219]"
+                >
+                  <Text class="text-[10.5px] font-medium text-[#f6deb0]">
+                    {activeBuffer()!.compareOpen ? "Hide Compare" : "Compare"}
+                  </Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Reload from disk"
+                  onPress={() => props.store.reloadFromDisk(activeBufferKey())}
+                  class="h-6 items-center justify-center rounded-md border border-[#355c4c] bg-[#162922] px-2 hover:bg-[#1d362c]"
+                >
+                  <Text class="text-[10.5px] font-medium text-[#82dfb0]">Reload from disk</Text>
+                </Button>
+                <Button
+                  accessibilityLabel="Keep draft"
+                  onPress={() => props.store.keepDraft(activeBufferKey())}
+                  class="h-6 items-center justify-center rounded-md border border-[#363644] bg-[#1a1a22] px-2 hover:bg-[#242430]"
+                >
+                  <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
+                </Button>
+              </View>
+            )}
+
+            {() => (activeBuffer()?.error ? (
+              <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
+                <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
+              </View>
+            ) : null)}
             <Scroll horizontal scrollbar={false} class="h-[35px] shrink-0 border-b border-[#24242a] bg-[#0e0e12]" contentClass="flex-row items-stretch">
               {() => openTabPaths().map((path) => {
                 const name = fileName(path);
@@ -772,7 +772,6 @@ export function SessionEditor(props: {
               );
             }}
           </View>
-        </View>
       </View>
     </View>
   );

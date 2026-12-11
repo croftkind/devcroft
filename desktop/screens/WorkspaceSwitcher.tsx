@@ -3,7 +3,7 @@ import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
-import { Icon, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, type IconName } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 
@@ -14,6 +14,8 @@ export function WorkspaceSwitcher(props: {
   profiles: ProfileDto[];
   onSelect: (workspaceId: string) => void;
   onNew: () => void;
+  onSettings: () => void;
+  destinations: readonly { id: string; label: string; icon: IconName; onSelect: () => void }[];
 }) {
   const open = signal(false);
   const createWorkspace = () => {
@@ -90,7 +92,7 @@ export function WorkspaceSwitcher(props: {
                 <WorkspaceBadge label={profileLabel(ws.profileId)} />
               </View>
               <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">
-                {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeSessionCount} active sessions
+                {ws.repoCount} {ws.repoCount === 1 ? "repo" : "repos"} · {ws.activeSessionCount} active {ws.activeSessionCount === 1 ? "session" : "sessions"}
               </Text>
             </View>
             <View class="w-3.5 shrink-0 items-center">
@@ -99,6 +101,16 @@ export function WorkspaceSwitcher(props: {
           </MenuItem>
         ))}
         <MenuSeparator class="mx-0.5 my-1.5 h-px bg-[#303037]" />
+        {props.workspace && (
+          <MenuItem
+            accessibilityLabel="Workspace Settings"
+            class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#27272e] hover:bg-[#27272e]"
+            onSelect={() => { open.set(false); props.onSettings(); }}
+          >
+            <Icon name="settings" size={13} />
+            <Text class="text-[12px] text-[#e8e8ed]">Workspace Settings</Text>
+          </MenuItem>
+        )}
         <MenuItem
           accessibilityLabel="New Workspace"
           class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#27272e] hover:bg-[#27272e]"
@@ -112,6 +124,18 @@ export function WorkspaceSwitcher(props: {
             {keymap.label(newWorkspaceShortcut)}
           </Text>
         </MenuItem>
+        <MenuSeparator class="mx-0.5 my-1.5 h-px bg-[#303037]" />
+        <Text class="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.8px] text-[#858591]">Global</Text>
+        {props.destinations.map(({ label, icon, onSelect }) => (
+          <MenuItem
+            accessibilityLabel={label}
+            class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-[#27272e] hover:bg-[#27272e]"
+            onSelect={() => { open.set(false); onSelect(); }}
+          >
+            <Icon name={icon} size={13} />
+            <Text class="text-[12px] text-[#e8e8ed]">{label}</Text>
+          </MenuItem>
+        ))}
       </Menu>
     </View>
   );

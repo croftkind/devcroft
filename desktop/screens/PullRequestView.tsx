@@ -51,7 +51,7 @@ import {
   type MessageAnchor,
   type PrDiffAnchor,
 } from "./artifactAnchors";
-import { formatRelativeTime, nextCommandId, shortSha, workspaceAccentColor, workspaceInitials } from "./hostUtils";
+import { formatRelativeTime, nextCommandId, shortSha } from "./hostUtils";
 import { buildFileTree, createFolderExpansion, FileTree } from "./FileTree";
 import { FileLanguageIcon } from "./FileIcon";
 import { createPrDiffLineMap, type PrFileLineRange } from "./prDiffLines";
@@ -62,7 +62,6 @@ import {
   IconButton,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  WorkspaceMark,
   appSidebarWidth,
   setAppSidebarWidth,
   sidebarResizeHandleClass,
@@ -1915,25 +1914,6 @@ export function PullRequestView(props: {
     return (
       <>
         {props.sidebarHeader}
-        <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2.5">
-          <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
-            <Icon name="search" size={12} color="#797987" />
-            <Input
-              ref={(node) => { prSearchInput = node; }}
-              accessibilityLabel="Search pull requests"
-              value={search()}
-              onChange={({ value }) => search.set(value)}
-              placeholder="Filter PRs…"
-              autoCorrect={false}
-              autoCapitalize="none"
-              class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
-            />
-            {search() ? (
-              <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
-            ) : null}
-          </View>
-        </View>
-
         <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-4 px-2 py-2.5">
           <View class="gap-0.5">
             <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Views</Text>
@@ -1994,13 +1974,12 @@ export function PullRequestView(props: {
           )}
         </Scroll>
 
-        {props.sidebarFooter}
+        {sidebarDocked() && props.sidebarFooter}
       </>
     );
   };
 
   const renderPrDashboard = () => {
-    const ws = props.workspace;
     return (
       <View
         ref={(node) => { prListContainerRef = node; }}
@@ -2010,9 +1989,8 @@ export function PullRequestView(props: {
       >
         {/* Top bar */}
         <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] bg-[#101013] px-3">
-          <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
-          <Text class="text-[12px] text-[#8d8d9b]">{ws.summary.name}</Text>
-          <Text class="text-[12px] text-[#4e4e5a]">/</Text>
+          <IconButton label={props.sidebarOpen ? "Hide pull request views" : "Show pull request views"} icon="panelLeft" size={14}
+            onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
           <Icon name="branch" size={12} color="#6ad3a6" />
           <Text class="text-[12px] font-semibold text-[#efeff4]">Pull Requests</Text>
           <View class="flex-1" />
@@ -2049,7 +2027,23 @@ export function PullRequestView(props: {
 
         {/* Filter & grouping toolbar */}
         <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0e0e11] px-4 py-2">
-          <View class="flex-row flex-wrap items-center gap-2">
+          <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+            <View class="h-[29px] min-w-[145px] flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
+              <Icon name="search" size={12} color="#797987" />
+              <Input
+                ref={(node) => { prSearchInput = node; }}
+                accessibilityLabel="Search pull requests"
+                value={search()}
+                onChange={({ value }) => search.set(value)}
+                placeholder="Filter PRs…"
+                autoCorrect={false}
+                autoCapitalize="none"
+                class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
+              />
+              {search() ? (
+                <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
+              ) : null}
+            </View>
             <View class="flex-row items-center gap-1.5 pr-1">
               <Text class="text-[12.5px] font-semibold text-[#ededf2]">{activeViewLabel()}</Text>
               <Text class="font-mono text-[11px] text-[#757584]">{visiblePrs().length}</Text>
@@ -2359,7 +2353,6 @@ export function PullRequestView(props: {
       onFocusIn={() => setActivePane("diff-files")}
       class="min-h-0 flex-1"
     >
-      {props.sidebarHeader}
       <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2">
         <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
           <Icon name="search" size={12} color="#797987" />
@@ -2485,7 +2478,7 @@ export function PullRequestView(props: {
           </View>
         )}
       </Scroll>
-      {props.sidebarFooter}
+      {sidebarDocked() && props.sidebarFooter}
     </View>
   );
 

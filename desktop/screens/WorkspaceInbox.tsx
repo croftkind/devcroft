@@ -69,6 +69,7 @@ export function WorkspaceInbox(props: {
   currentWorkspaceId: () => string;
   notifications?: NotificationCenter;
   open: boolean;
+  aboveTrigger?: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: (id: string) => string;
   workspaceProfileName?: (id: string) => string;
@@ -138,7 +139,7 @@ export function WorkspaceInbox(props: {
     props.agentStore.items().filter((item) => item.sourceKind === "attempt_completion"),
   );
 
-  // Header button indicators strictly reflect OTHER workspaces for agent state, plus global unread updates.
+  // Inbox trigger indicators strictly reflect OTHER workspaces for agent state, plus global unread updates.
   const otherBlockedCount = computed(() => {
     const current = props.currentWorkspaceId();
     return allAttention().filter((row) => !current || row.workspaceId !== current).length;
@@ -221,6 +222,13 @@ export function WorkspaceInbox(props: {
     if (!item.readAtMs) await props.store.markRead(item, true);
   });
 
+  const unreadUpdates = computed(() => tab() === "agents" ? [] : visibleUpdates().filter((item) => !item.readAtMs));
+  const unreadCompletions = computed(() => visibleCompleted().filter((item) => !item.readAtMs));
+  const markVisibleRead = () => perform(async () => {
+    for (const item of unreadUpdates()) await props.store.markRead(item, true);
+    for (const item of unreadCompletions()) await props.agentStore.markRead(item, true);
+  });
+
   const workspaceMeta = (workspaceId: string) => {
     const name = props.workspaceName(workspaceId);
     const isCurrent = !!props.currentWorkspaceId() && workspaceId === props.currentWorkspaceId();
@@ -232,7 +240,8 @@ export function WorkspaceInbox(props: {
   };
 
   return (
-    <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }} align="end" offset={3}
+    <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }}
+      placement={props.aboveTrigger ? "top" : "right"} align="start" offset={6}
       popupClass={glassPopupClass}
       popupStyle={{ ...glassStyle, width: Math.min(460, windowSize().width - 16) }}
       trigger={
@@ -240,8 +249,8 @@ export function WorkspaceInbox(props: {
           accessibilityLabel="Inbox"
           accessibilityHint={triggerHint()}
           selected={props.open}
-          style={glassControlStyle}
-          class={`${glassControlClass} ${
+          style={props.aboveTrigger ? undefined : glassControlStyle}
+          class={`${props.aboveTrigger ? "h-7 shrink-0 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff18]" : glassControlClass} ${
             otherBlockedCount() > 0
               ? "border-[#775218] bg-[#2c2110]"
               : otherFinishedCount() > 0
@@ -254,20 +263,20 @@ export function WorkspaceInbox(props: {
             size={13}
             color={otherBlockedCount() > 0 ? "#f6b64b" : otherFinishedCount() > 0 ? "#44c797" : undefined}
           />
-          <Text class="text-[11px] font-medium text-[#d4d4dc]">Inbox</Text>
-          {otherBlockedCount() > 0 && (
+          {props.aboveTrigger && <Text class="text-[11px] font-medium text-[#d4d4dc]">Inbox</Text>}
+          {props.aboveTrigger && otherBlockedCount() > 0 && (
             <View class="flex-row items-center gap-1 rounded bg-[#4a3210] px-1.5 py-0.5">
               <View class="h-1.5 w-1.5 rounded-full bg-[#f6b64b]" />
               <Text class="text-[10px] font-semibold text-[#f6b64b]">{otherBlockedCount()}</Text>
             </View>
           )}
-          {otherFinishedCount() > 0 && (
+          {props.aboveTrigger && otherFinishedCount() > 0 && (
             <View class="flex-row items-center gap-1 rounded bg-[#14392b] px-1.5 py-0.5">
               <View class="h-1.5 w-1.5 rounded-full bg-[#44c797]" />
               <Text class="text-[10px] font-semibold text-[#44c797]">{otherFinishedCount()}</Text>
             </View>
           )}
-          {globalUnreadCount() > 0 && (
+          {props.aboveTrigger && globalUnreadCount() > 0 && (
             <Text class="rounded bg-[#303036] px-1 text-[10px] font-semibold text-[#dddde5]">{globalUnreadCount()}</Text>
           )}
           {otherRunningCount() > 0 && <Spinner size={10} color="#71a9fe" />}
@@ -296,6 +305,16 @@ export function WorkspaceInbox(props: {
             <Text class="text-[10px] font-medium text-[#c5c5d0]">Other workspaces</Text>
           </Button>
         </View>
+
+        {(unreadUpdates().length > 0 || unreadCompletions().length > 0) && (
+          <View class="shrink-0 flex-row justify-end border-b border-[#25252a] px-2.5 py-1">
+            <Button accessibilityLabel="Mark visible Inbox updates read" disabled={busy()} onPress={() => void markVisibleRead()}
+              class={tabClass}>
+              <Icon name="check" size={11} />
+              <Text class="text-[11px] text-[#c5c5d0]">Mark read</Text>
+            </Button>
+          </View>
+        )}
 
         {combinedError() && (
           <Text role="alert" class="border-b border-[#25252a] px-3 py-2 text-[11px] text-[#f0a3a7]">

@@ -1,4 +1,4 @@
-import { Scroll, View, batch, computed, effect, platform, signal, type ScrollRef, type ViewRef } from "nsh";
+import { Scroll, View, batch, computed, effect, platform, signal, type JSX, type ScrollRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
@@ -9,7 +9,7 @@ import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
-import { Icon } from "./workspaceUI";
+import { Icon, IconButton, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
 
 const controlClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#303037] bg-[#17171c] px-2 hover:bg-[#24242b] selected:bg-[#262734] focus-visible:border-[#819bf6]";
 
@@ -25,6 +25,9 @@ export function ArtifactView(props: {
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
   attachesToConversation: () => boolean;
+  inspectorOpen: boolean;
+  onToggleInspector?: () => void;
+  originControls?: () => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
   onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
@@ -151,10 +154,9 @@ export function ArtifactView(props: {
   });
   const attach = () => {
     const value = currentBody();
-    const selection = selected();
-    if (value && selection) {
-      attachError.set(props.onAttach({ kind: "artifact", artifact_id: value.artifact.artifactId, rev: value.rev, selection }) ?? "");
-    }
+    if (!value) return;
+    const selection = selected() ?? { kind: "document" as const, quote: value.artifact.title || value.artifact.artifactId };
+    attachError.set(props.onAttach({ kind: "artifact", artifact_id: value.artifact.artifactId, rev: value.rev, selection }) ?? "");
   };
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
@@ -168,54 +170,47 @@ export function ArtifactView(props: {
       onFocusIn={() => setActivePane("center")}
     >
       <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] bg-[#111115] px-3 py-2">
-        <View
-          ref={hintRef({
-            id: "artifact-viewer:header",
-            label: "Artifact",
-            paneId: "center",
-            priority: 9,
-            getYankText: () => currentBody()?.content || artifactId() || undefined,
-          })}
-          class="min-w-0 flex-1 gap-0.5"
-        >
-          <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
-          {metadata() && (
-            <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
-              {artifactFormat(metadata()!.mimeType)}{metadata()!.archived ? " · Archived" : ""}
-              {selectedRevision()?.summary ? ` · ${selectedRevision()!.summary}` : ""}
-            </Text>
-          )}
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <View
+            ref={hintRef({
+              id: "artifact-viewer:header",
+              label: "Artifact",
+              paneId: "center",
+              priority: 9,
+              getYankText: () => currentBody()?.content || artifactId() || undefined,
+            })}
+            class="min-w-0 flex-1 gap-0.5"
+          >
+            <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+          </View>
+          <MenuButton
+            accessibilityLabel="Revision history"
+            class={controlClass}
+            disabled={!history().length}
+            items={history().map((revision, index) => ({
+              id: String(revision.rev),
+              label: [
+                `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
+                revision.summary.slice(0, 70),
+                revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
+                formatRelativeTime(revision.createdAtMs),
+              ].filter(Boolean).join(" · "),
+              checked: revision.rev === rev(),
+            }))}
+            onSelect={({ id }) => {
+              const selectedId = artifactId();
+              if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
+            }}
+          >
+            <Text class="text-[11px] text-[#d8d8e1]">Revision {rev()}</Text>
+            <Icon name="chevron" size={10} />
+          </MenuButton>
         </View>
-        {metadata() && !metadata()?.archived && (
-          <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
-        )}
-        <MenuButton
-          accessibilityLabel="Revision history"
-          class={controlClass}
-          disabled={!history().length}
-          items={history().map((revision, index) => ({
-            id: String(revision.rev),
-            label: [
-              `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
-              revision.summary.slice(0, 70),
-              revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
-              formatRelativeTime(revision.createdAtMs),
-            ].filter(Boolean).join(" · "),
-            checked: revision.rev === rev(),
-          }))}
-          onSelect={({ id }) => {
-            const selectedId = artifactId();
-            if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
-          }}
-        >
-          <Text class="text-[11px] text-[#d8d8e1]">Revision {rev()}</Text>
-          <Icon name="chevron" size={10} />
-        </MenuButton>
         {currentBody() && canPreview() && (
-          <View class="flex-row items-center gap-1">
+          <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
             <Button
               ref={hintRef({ id: "artifact-viewer:preview", label: "Preview artifact", paneId: "center", onActivate: () => changeMode("preview") })}
-              class={controlClass}
+              class={`${toolbarButtonClass} h-6`}
               selected={!sourceVisible()}
               onPress={() => changeMode("preview")}
             >
@@ -223,7 +218,7 @@ export function ArtifactView(props: {
             </Button>
             <Button
               ref={hintRef({ id: "artifact-viewer:source", label: "Source artifact", paneId: "center", onActivate: () => changeMode("source") })}
-              class={controlClass}
+              class={`${toolbarButtonClass} h-6`}
               selected={sourceVisible()}
               onPress={() => changeMode("source")}
             >
@@ -231,13 +226,34 @@ export function ArtifactView(props: {
             </Button>
           </View>
         )}
-        {selected() && (
-          <Button class={controlClass} onPress={attach}>
-            <Text class="text-[11px] font-semibold text-[#c8d7ff]">
-              {props.attachesToConversation() ? "Attach selection" : "New session with selection"}
+        <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1">
+          {metadata() && !metadata()?.archived && (
+            <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
+          )}
+          {props.onToggleInspector && (
+            <IconButton label="Toggle artifact inspector" icon="panelRight" size={15}
+              selected={props.inspectorOpen} onPress={props.onToggleInspector} />
+          )}
+        </View>
+      </View>
+      <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] px-3 py-1.5">
+        {() => props.originControls?.()}
+        <View class="min-w-0 flex-1">
+          {metadata() && (
+            <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
+              {artifactFormat(metadata()!.mimeType)}{metadata()!.archived ? " · Archived" : ""}
+              {selectedRevision()?.summary ? ` · ${selectedRevision()!.summary}` : ""}
             </Text>
-          </Button>
-        )}
+          )}
+        </View>
+        <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={attach}>
+          <Icon name="link" size={12} />
+          <Text class="text-[11px] font-medium text-[#c8d7ff]">
+            {selected()
+              ? props.attachesToConversation() ? "Attach selection" : "New session with selection"
+              : props.attachesToConversation() ? "Reference in chat" : "Discuss artifact"}
+          </Text>
+        </Button>
       </View>
       {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">{attachError()}</Text>}
       {previewRangeUnavailable() && (

@@ -1,3 +1,4 @@
+import { homedir } from "os";
 import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, untracked, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
@@ -9,7 +10,7 @@ import {
   type TerminalInfoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
-import { Icon, IconButton, StatusDot, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, glassPopupClass, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
 import {
   escapeTerminalToNormal,
   formatShortcutHint,
@@ -47,6 +48,11 @@ export function WorkspaceTerminal(props: {
   workspace: WorkspaceSummaryDto | null;
   onClose: () => void;
 }) {
+  const scope = signal<"workspace_root" | "unspecified">("workspace_root");
+  const workspaceId = computed(() => props.workspace?.workspaceId ?? "");
+  const terminalTarget = computed(() => scope() === "unspecified" || !workspaceId()
+    ? { scope: "unspecified", workspaceId: "" }
+    : { scope: "workspace_root", workspaceId: workspaceId() });
   const terminals = signal<TerminalInfoDto[]>([]);
   const activeId = signal<string>("");
   const status = signal("detached");
@@ -66,90 +72,66 @@ export function WorkspaceTerminal(props: {
     terminals().find((t) => t.terminalId === activeId()) ?? terminals()[0],
   );
 
+  const openTerminal = (target: { scope: string; workspaceId: string }, index: number) =>
+    TerminalHost.open(target.scope, target.workspaceId, "", "", target.scope === "unspecified" ? homedir() : "", 110, 32,
+      `${target.scope === "workspace_root" ? "ws" : "global"}-${index}`);
+
   const openNewTab = async () => {
-    const ws = props.workspace;
-    if (!ws || loading()) return;
+    const target = terminalTarget();
+    if (loading()) return;
     loading.set(true);
     error.set("");
     try {
-      const idx = terminals().length + 1;
-      const created = await TerminalHost.open(
-        "workspace_root",
-        ws.workspaceId,
-        "",
-        "",
-        "",
-        110,
-        32,
-        `ws-${idx}`,
-      );
+      const created = await openTerminal(target, terminals().length + 1);
+      if (terminalTarget() !== target) return;
       batch(() => {
-        terminals.update((prev) => [...prev.filter((t) => t.terminalId !== created.terminalId), created]);
+        terminals.update((prev) => [...prev, created]);
         activeId.set(created.terminalId);
       });
     } catch (err) {
-      error.set(String(err));
+      if (terminalTarget() === target) error.set(String(err));
     } finally {
-      loading.set(false);
-    }
-  };
-
-  const syncTabs = async (workspaceId: string) => {
-    loading.set(true);
-    error.set("");
-    try {
-      const list = await TerminalHost.list(workspaceId, "");
-      const rootTerms = list.filter((t) => t.scope === "workspace_root" && !t.sessionId && !t.repoName && t.alive);
-      if (rootTerms.length > 0) {
-        batch(() => {
-          terminals.set(rootTerms);
-          if (!rootTerms.some((t) => t.terminalId === activeId())) {
-            activeId.set(rootTerms[0].terminalId);
-          }
-        });
-      } else {
-        const created = await TerminalHost.open(
-          "workspace_root",
-          workspaceId,
-          "",
-          "",
-          "",
-          110,
-          32,
-          "ws-1",
-        );
-        batch(() => {
-          terminals.set([created]);
-          activeId.set(created.terminalId);
-        });
-      }
-    } catch (err) {
-      error.set(String(err));
-    } finally {
-      loading.set(false);
+      if (terminalTarget() === target) loading.set(false);
     }
   };
 
   const closeTab = async (terminalId: string) => {
+    const target = terminalTarget();
     try {
       await TerminalHost.close(terminalId);
+      if (terminalTarget() !== target) return;
       batch(() => {
         const next = terminals().filter((t) => t.terminalId !== terminalId);
         terminals.set(next);
-        if (activeId() === terminalId) {
-          activeId.set(next[0]?.terminalId ?? "");
-        }
+        if (activeId() === terminalId) activeId.set(next[0]?.terminalId ?? "");
       });
     } catch (err) {
-      error.set(String(err));
+      if (terminalTarget() === target) error.set(String(err));
     }
   };
 
   effect(() => {
-    const wsId = props.workspace?.workspaceId;
-    if (props.open && wsId) {
-      void syncTabs(wsId);
-    }
+    if (!props.open) return;
+    const target = terminalTarget();
+    let current = true;
+    terminals.set([]);
+    loading.set(true);
+    error.set("");
+    void TerminalHost.list(target.workspaceId, "").then(async (list) => {
+      if (!current) return;
+      const tabs = list.filter((t) => t.scope === target.scope && t.workspaceId === target.workspaceId && !t.sessionId && !t.repoName && t.alive);
+      if (!tabs.length) tabs.push(await openTerminal(target, 1));
+      if (!current) return;
+      batch(() => {
+        terminals.set(tabs);
+        if (!tabs.some((t) => t.terminalId === activeId())) activeId.set(tabs[0].terminalId);
+      });
+    }).catch((err) => {
+      if (current) error.set(String(err));
+    }).finally(() => {
+      if (current) loading.set(false);
+    });
+    return () => { current = false; };
   });
 
   return (
@@ -167,9 +149,15 @@ export function WorkspaceTerminal(props: {
         style={{ ...glassStyle, width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
       >
         <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
-          <View class="shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#28282e] bg-[#17171c] px-2 py-1">
-            <StatusDot color="#5cbc92" />
-            <Text class="text-[11px] font-medium text-[#f1f1f4]">Workspace Root</Text>
+          <View role="toolbar" accessibilityLabel="Terminal scope" class={segmentedToolbarClass} style={glassStyle}>
+            <Button class={toolbarButtonClass} selected={terminalTarget().scope === "workspace_root"}
+              disabled={!props.workspace} onPress={() => scope.set("workspace_root")}>
+              <Text class="text-[11px] text-[#f1f1f4]">Workspace Root</Text>
+            </Button>
+            <Button class={toolbarButtonClass} selected={terminalTarget().scope === "unspecified"}
+              onPress={() => scope.set("unspecified")}>
+              <Text class="text-[11px] text-[#f1f1f4]">Global (~)</Text>
+            </Button>
           </View>
           <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1">
             {() => terminals().map((term) => {
@@ -200,15 +188,26 @@ export function WorkspaceTerminal(props: {
           </Scroll>
           <Button
             accessibilityLabel="New workspace terminal tab"
-            disabled={!props.workspace || loading()}
+            disabled={loading()}
             onPress={() => void openNewTab()}
             class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d35] bg-[#17171d] px-2 hover:bg-[#23232b] disabled:opacity-45"
           >
             <Icon name="plus" size={10} color="#62c99d" />
             <Text class="text-[11px] text-[#d8d8e2]">Tab</Text>
           </Button>
-          <Text class="shrink-0 font-mono text-[10px] text-[#848494]">{status()}</Text>
+          <Button accessibilityLabel="Clear terminal screen" class={toolbarButtonClass} disabled={!activeTerminal()}
+            onPress={() => { termRef?.reset(); termRef?.focus(); }}>
+            <Text class="text-[11px] text-[#d8d8e2]">Clear</Text>
+          </Button>
           <IconButton label="Close terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
+        </View>
+
+        <View class="h-7 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
+          <Icon name="folder" size={11} />
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#a3a3ac]">
+            {activeTerminal()?.cwd || (terminalTarget().scope === "workspace_root" ? `${props.workspace?.name}/repos` : "~")}
+          </Text>
+          <Text class="shrink-0 text-[10px] text-[#a3a3ac]">{status()}</Text>
         </View>
 
         {error() ? (
@@ -253,9 +252,9 @@ export function WorkspaceTerminal(props: {
           ) : (
             <View class="min-h-0 flex-1 items-center justify-center gap-2 p-4">
               <Text class="text-xs text-[#8a8a98]">
-                {props.workspace ? "No active workspace terminal tab." : "Select a workspace to open a terminal."}
+                {loading() ? "Opening terminal…" : "No active terminal tab."}
               </Text>
-              {props.workspace && (
+              {!loading() && (
                 <Button
                   accessibilityLabel="Open workspace terminal"
                   onPress={() => void openNewTab()}
@@ -268,10 +267,7 @@ export function WorkspaceTerminal(props: {
           )}
         </View>
 
-        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-[#27272c] bg-[#121215] px-3">
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#808090]">
-            {activeTerminal()?.cwd || `${props.workspace?.name ?? "workspace"}/repos`}
-          </Text>
+        <View class="h-8 shrink-0 flex-row items-center justify-end border-t border-[#27272c] bg-[#121215] px-3">
           <Text class="font-mono text-[10px] text-[#9191a0]">
             {isNeovimPreset()
               ? `⌃\\ ⌃n · ${formatShortcutHint(terminalEscapeKey())} exit · ${keymap.label(terminalShortcut)}`

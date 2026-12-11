@@ -276,6 +276,7 @@ function nodesToWhichKeyItems(nodes: KeyTreeNode[], registry: ActionRegistry): W
 export type KeymapEngineOptions = {
   registry: ActionRegistry;
   isModalOpen: () => boolean;
+  isSettingsOpen: () => boolean;
   activeHeaderDialog: () => string | undefined;
   onCloseHeaderDialog: (dialog: string) => void;
 };
@@ -285,10 +286,11 @@ export type KeymapEngineOptions = {
  * Returns a dispose function (pass to `cleanup(...)`).
  */
 export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
-  const { registry, isModalOpen, activeHeaderDialog, onCloseHeaderDialog } = options;
+  const { registry, isModalOpen, isSettingsOpen, activeHeaderDialog, onCloseHeaderDialog } = options;
   const prefixStack = signal<PrefixStackEntry[]>([]);
 
-  const isGlobalBlocked = () => isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+  const isWorkspaceBlocked = () => isModalOpen() || isSettingsOpen();
+  const isGlobalBlocked = () => isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
 
   const runIfUnblocked = (actionId: string) => {
     if (isGlobalBlocked()) return;
@@ -301,7 +303,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     return keymap.bind(
       {
         "mod+k": () => {
-          if (isModalOpen()) return;
+          if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "switcher") {
             onCloseHeaderDialog("switcher");
@@ -311,14 +313,14 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           registry.run("palette.open");
         },
         "mod+shift+p": () => {
-          if (isModalOpen()) return;
+          if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog && dialog !== "switcher") return;
           registry.run("palette.commands");
         },
         [sessionTerminalShortcut]: () => runIfUnblocked("session.terminal"),
         [keybindingsHelpShortcut]: () => {
-          if (isModalOpen()) return;
+          if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "keybindingsHelp") {
             onCloseHeaderDialog("keybindingsHelp");
@@ -331,7 +333,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+shift+f": () => runIfUnblocked("search.code"),
         "mod+f": () => runIfUnblocked("search.filterPane"),
         "mod+`": () => {
-          if (isModalOpen()) return;
+          if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "terminal") {
             onCloseHeaderDialog("terminal");
@@ -343,7 +345,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           }
         },
         "mod+shift+`": () => {
-          if (isModalOpen()) return;
+          if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "terminal") {
             onCloseHeaderDialog("terminal");
@@ -352,11 +354,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           if (dialog) return;
           registry.run("workspace.terminal");
         },
-        "mod+[": () => runIfUnblocked("nav.back"),
-        "mod+]": () => runIfUnblocked("nav.forward"),
+        "mod+[": () => { if (!isModalOpen() && !activeHeaderDialog()) registry.run("nav.back"); },
+        "mod+]": () => { if (!isModalOpen() && !activeHeaderDialog()) registry.run("nav.forward"); },
         "mod+shift+a": () => runIfUnblocked("attention.next"),
-        "mod+alt+left": () => { if (!isGlobalBlocked()) cyclePaneFocus(-1); },
-        "mod+alt+right": () => { if (!isGlobalBlocked()) cyclePaneFocus(1); },
+        "mod+alt+left": () => { if (!isModalOpen() && !activeHeaderDialog()) cyclePaneFocus(-1); },
+        "mod+alt+right": () => { if (!isModalOpen() && !activeHeaderDialog()) cyclePaneFocus(1); },
         "mod+b": () => runIfUnblocked("view.toggleSidebar"),
         "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
         "mod+,": () => runIfUnblocked("nav.settings"),
@@ -408,6 +410,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     if (preset !== "neovim" || mode !== "normal" || blocked) return;
 
     const openPrefix = (prefixLabel: string, nodes: KeyTreeNode[]) => {
+      if (isSettingsOpen()) return;
       const items = nodesToWhichKeyItems(nodes, registry);
       prefixStack.set([{ prefixLabel, nodes }]);
       enterLeaderMode(prefixLabel, items);
@@ -432,11 +435,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const bindings: Record<string, () => void> = {
       "shift+;": () => {
         clearPendingKeys();
-        registry.run("palette.commands");
+        runIfUnblocked("palette.commands");
       },
       "shift+/": () => {
         clearPendingKeys();
-        registry.run("help.keybindings");
+        runIfUnblocked("help.keybindings");
       },
       "/": () => {
         clearPendingKeys();
@@ -514,11 +517,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       z: () => openPrefix("z", Z_PREFIX_NODES),
       f: () => {
         clearPendingKeys();
-        void startHintSession("activate");
+        if (!isSettingsOpen()) void startHintSession("activate");
       },
       "shift+f": () => {
         clearPendingKeys();
-        void startHintSession("secondary");
+        if (!isSettingsOpen()) void startHintSession("secondary");
       },
       o: () => {
         clearPendingKeys();
@@ -527,7 +530,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       i: () => {
         clearPendingKeys();
         const ctrl = getActivePaneController();
-        if (ctrl?.primaryInput?.() !== true) {
+        if (ctrl?.primaryInput?.() !== true && !isSettingsOpen()) {
           getPaneController("center")?.primaryInput?.();
         }
       },
@@ -615,7 +618,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     const leader = leaderKey();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+    const blocked = isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
     const isEditorMode =
       mode === "editor_normal" || mode === "editor_visual" || mode === "editor_visual_line";
     if (preset !== "neovim" || !isEditorMode || blocked) return;
@@ -842,6 +845,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const mode = navigationMode();
     const stack = prefixStack();
     if (preset !== "neovim" || mode !== "leader" || !stack.length || isRecordingShortcut()) return;
+    if (isSettingsOpen()) {
+      prefixStack.set([]);
+      exitLeaderMode();
+      return;
+    }
 
     const top = stack[stack.length - 1];
     const nodeByKey = new Map<string, KeyTreeNode>();
@@ -935,7 +943,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const preset = navigationPreset();
     const mode = navigationMode();
     if (preset !== "neovim" || mode !== "hint") return;
-    if (isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut()) {
+    if (isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut()) {
       cancelHintSession();
       return;
     }
