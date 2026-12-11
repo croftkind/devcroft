@@ -1,7 +1,7 @@
 import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
-import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar, Toolbar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import {
   ContentHost,
@@ -132,6 +132,11 @@ import {
   Spinner,
   WorkspaceMark,
   appSidebarWidth,
+  glassControlClass,
+  glassControlStyle,
+  glassPopupClass,
+  glassStyle,
+  segmentedToolbarClass,
   setAppSidebarWidth,
   sidebarResizeHandleClass,
   toolbarButtonClass,
@@ -176,20 +181,20 @@ type ArtifactChatDraft = {
 type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
 
 const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-[#7c7c8a]";
-const sidebarRowBase = "min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 focus-visible:border-[#729ce3]";
+const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-[#729ce3]";
 const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
     ? "border-[#4f7ce0] bg-[#162034]"
     : selected
-      ? "border-[#2c2c35] bg-[#17171d]"
-      : "border-transparent hover:bg-[#141419]";
-const actionMenuClass = `${workspaceSurfaceClass} w-[166px] gap-0.5 rounded-xl p-1 shadow-2xl`;
+      ? "border-transparent bg-[#ffffff1a]"
+      : "border-transparent hover:bg-[#ffffff0f]";
+const actionMenuClass = `${glassPopupClass} w-[166px] gap-0.5 p-1`;
 const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
 
-const sessionTools = [
+const sessionViews = [
+  { id: "chat", title: "Chat", icon: "bubble" },
   { id: "diff", title: "Diff", icon: "code" },
   { id: "editor", title: "Editor", icon: "file" },
-  { id: "terminal", title: "Terminal", icon: "terminal" },
 ] as const;
 
 function conversationTitle(conversation: ConversationSummaryDto) {
@@ -688,6 +693,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const isSessionSelected = computed(() => page() === "sessions" && !!activeSession() && selectedEntry()?.id === `session:${activeSession()?.summary.sessionId}`);
+  const sessionViewInTitleBar = computed(() => isSessionSelected() && windowSize().width >= 1140);
   const artifactSession = computed(() => {
     const session = activeSession();
     return session && session.summary.sessionId === artifactOrigin()?.sessionId ? session : null;
@@ -708,6 +714,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const workspaceDashboard = computed(() => prSurface() || page() === "tasks");
   const sidebarOpen = computed(() => usesSidebar()
     && (sidebarOverride() ?? (sidebarDocked() && !sessionSurfaceOpen() && !onboardingActive())));
+  const navigationInSidebar = computed(() => sidebarOpen() && sidebarDocked() && !workspaceDashboard());
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
   const artifactIndexVisible = computed(() =>
     page() === "artifacts" || headerDialog() === "switcher",
@@ -3603,8 +3610,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const WorkspaceSidebarHeader = () => (
+  const WorkspaceSidebarHeader = (props: { compact?: boolean }) => (
     <WorkspaceSwitcher
+      compact={props.compact}
       workspace={activeWorkspace()?.summary ?? null}
       workspaces={workspaces()}
       profiles={profiles()}
@@ -3617,9 +3625,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <Button
       accessibilityLabel="New Session"
       onPress={() => openSessionDraft()}
-      class="h-[29px] w-[29px] shrink-0 items-center justify-center rounded-lg border border-[#2c2c35] bg-[#16161c] hover:border-[#3c3c48] hover:bg-[#1f1f28] focus-visible:border-[#729ce3]"
+      class={glassControlClass}
+      style={glassControlStyle}
     >
       <Icon name="plus" size={14} color="#dcdce6" />
+      {windowSize().width >= 900 && <Text class="text-[12px] font-medium text-[#f1f1f4]">New Session</Text>}
     </Button>
   );
 
@@ -3646,21 +3656,27 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const renderThreadsSidebarList = () => {
     const entries = filteredSidebarEntries();
     const ready = unreadReadyEntryIds();
-    return entries.length ? entries.map((entry) => renderSidebarRow(entry, ready)) : (
+    return entries.length ? (
+      <>
+        <Text class="px-2 pb-0.5 pt-1 text-[11px] font-semibold text-[#a1a1a7]">Sessions</Text>
+        {entries.map((entry) => renderSidebarRow(entry, ready))}
+      </>
+    ) : (
       <Text class="px-2 py-2 text-xs text-[#9696a1]">
         {query() ? "No matching sessions." : "No sessions yet."}
       </Text>
     );
   };
 
-  const WorkspaceSidebarFooter = () => (
-    <View class="shrink-0 border-t border-[#242428] bg-[#111115] px-2 py-1.5">
-      <View class="flex-row items-center justify-around">
+  const WorkspaceSectionTabs = () => (
+    <View class="shrink-0 px-2 py-1.5">
+      <View role="toolbar" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} justify-around`} style={glassStyle}>
         <IconButton
           buttonRef={hintRef({ id: "footer:sessions", label: "Sessions", onActivate: () => navigate("sessions") })}
           label="Sessions"
           icon="bubble"
           size={14}
+          class="h-7 w-7"
           selected={page() === "sessions"}
           badgeColor={page() !== "sessions" && sessionsHaveAttention() ? "#eab854" : undefined}
           onPress={() => navigate("sessions")}
@@ -3671,6 +3687,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             label="Workspace Tasks"
             icon="checkCircle"
             size={14}
+            class="h-7 w-7"
             selected={page() === "tasks"}
             onPress={() => navigate("tasks")}
           />
@@ -3681,6 +3698,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             label="Workspace Artifacts"
             icon="layers"
             size={14}
+            class="h-7 w-7"
             selected={page() === "artifacts"}
             onPress={() => navigate("artifacts")}
           />
@@ -3691,6 +3709,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             label="Pull Requests"
             icon="branch"
             size={14}
+            class="h-7 w-7"
             selected={page() === "pull-requests"}
             onPress={() => navigate("pull-requests")}
           />
@@ -3700,6 +3719,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           label="Workspace Repositories"
           icon="folder"
           size={14}
+          class="h-7 w-7"
           selected={page() === "repositories"}
           onPress={() => navigate("repositories")}
         />
@@ -3708,6 +3728,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           label="Workspace Settings"
           icon="settings"
           size={14}
+          class="h-7 w-7"
           selected={page() === "workspace-settings"}
           onPress={() => navigate("workspace-settings")}
         />
@@ -3715,39 +3736,121 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
+  const WorkspaceSidebarSearch = () => {
+    const filterLabel = () => page() === "sessions" ? "Filter sessions" : page() === "repositories" ? "Filter files" : undefined;
+    return (
+      <View class="shrink-0 px-2 pb-2">
+        <View class="h-[29px] min-w-0 flex-row items-center gap-1.5 rounded-full border border-[#ffffff17] bg-[#ffffff0b] px-2.5">
+          <Icon name="search" size={13} />
+          <Input
+            ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
+            class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#a3a3aa]"
+            accessibilityLabel={filterLabel() ?? `Search ${page()}`}
+            placeholder={`${filterLabel() ?? "Search"}…`}
+            autoCorrect={false}
+            value={query()}
+            onChange={({ value }) => query.set(value)}
+          />
+          {query() ? (
+            <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
+          ) : (
+            <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const GlobalNavigation = (props: { docked?: boolean }) => (
+    <Toolbar
+      accessibilityLabel="App navigation"
+      axis={props.docked ? "horizontal" : "vertical"}
+      class={props.docked
+        ? `${segmentedToolbarClass} mx-2 mb-2 justify-around`
+        : "z-20 w-[44px] shrink-0 items-center gap-1.5 border-r border-[#303032] bg-[#1c1c1e] pb-2 pt-1.5"}
+      style={props.docked ? glassStyle : undefined}
+    >
+      {globalDestinations
+        .filter(({ id }) => id !== "settings")
+        .map(({ id, label, icon }) => (
+          <IconButton label={label} icon={icon} size={16} class={props.docked ? "h-7 w-7" : undefined}
+            selected={id === "sessions" ? workspacePage() : page() === id} onPress={() => navigate(id)} />
+        ))}
+      {!props.docked && <View class="flex-1" />}
+      <UsageLimitsPopover
+        profiles={profiles()}
+        activeProfileId={activeWorkspace()?.summary.profileId}
+        aboveTrigger={props.docked}
+        onManageProfiles={() => {
+          settingsSection.set("Profiles & Providers");
+          navigate("settings");
+        }}
+      />
+      <IconButton label="Settings" icon="settings" size={16} class={props.docked ? "h-7 w-7" : undefined}
+        selected={page() === "settings"} onPress={() => navigate("settings")} />
+    </Toolbar>
+  );
+
+  const returnToSessionChat = () => batch(() => {
+    tool.set(undefined);
+    toolInitialRepoId.set(undefined);
+    diffInitialMode.set(undefined);
+    diffInitialAttemptId.set(undefined);
+  });
+
+  const SessionViewPicker = () => (
+    <View role="toolbar" accessibilityLabel="Session view" class={segmentedToolbarClass} style={glassStyle}>
+      {sessionViews.map(({ id, title, icon }) => {
+        const selected = () => id === "chat" ? !sessionSurfaceOpen() : tool() === id;
+        const activate = () => id === "chat" ? returnToSessionChat() : selectTool(id);
+        return (
+          <Button
+            ref={hintRef({ id: `session-toolbar:${id}`, label: title, paneId: "center", onActivate: activate })}
+            accessibilityLabel={title}
+            selected={selected()}
+            onPress={activate}
+            class={`${toolbarButtonClass} h-6 px-2`}
+          >
+            <Icon name={icon} size={12} color={selected() ? "#f0f0f2" : undefined} />
+            {windowSize().width >= 900 && (
+              <Text class={`text-[12px] font-medium ${selected() ? "text-[#f0f0f2]" : "text-[#c6c6cd]"}`}>{title}</Text>
+            )}
+          </Button>
+        );
+      })}
+    </View>
+  );
+
   return (
     <View
       ref={(node) => registerNormalFocusSink(node)}
       focusable
-      class="min-h-0 flex-1 bg-[#0b0b0d]"
+      class="min-h-0 flex-1 bg-[#121214]"
     >
-      <View
-        class="relative shrink-0 flex-row items-center border-b border-[#222228] bg-[#141418]"
-        desktop={{ windowDrag: true }}
-        style={{ height: titleBar().height || 34, paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
+      <TitleBar
+        class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e]"
+        style={{ paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
       >
-        {usesSidebar() && (
-          <IconButton
-            buttonRef={hintRef({ id: "header:sidebar-toggle", label: "Toggle sidebar", onActivate: () => sidebarOverride.set(!sidebarOpen()) })}
-            label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
-            icon="panelLeft"
-            size={14}
-            class="h-6 w-6"
-            onPress={() => sidebarOverride.set(!sidebarOpen())}
-          />
-        )}
-        {windowSize().width >= 720 && (
-          <View class="pointer-events-none absolute inset-0 flex-row items-center justify-center gap-2">
-            <Text class="text-[12px] font-semibold text-[#aaaab4]">Devcroft Next</Text>
-            {connection()?.devMode && (
-              <View class="rounded border border-[#5f471c] bg-[#2a1f0b] px-1.5 py-0.5">
-                <Text class="text-[9px] font-semibold tracking-wider text-[#f5c86b]">DEV</Text>
-              </View>
-            )}
-          </View>
-        )}
-        <View class="flex-1" />
-        <View desktop={{ windowDrag: false }} class="shrink-0 flex-row items-center gap-1.5">
+        <View class="min-w-0 flex-1 flex-row items-center gap-1">
+          {usesSidebar() && !workspaceDashboard() && (
+            <IconButton
+              buttonRef={hintRef({ id: "header:sidebar-toggle", label: "Toggle sidebar", onActivate: () => sidebarOverride.set(!sidebarOpen()) })}
+              label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
+              icon="panelLeft"
+              size={15}
+              class="h-7 w-7"
+              onPress={() => sidebarOverride.set(!sidebarOpen())}
+            />
+          )}
+          {connection() && workspacePage() && !workspaceDashboard() && <WorkspaceSidebarHeader compact />}
+          {connection()?.devMode && windowSize().width >= 800 && (
+            <Text class="shrink-0 rounded-full bg-[#332816] px-1.5 py-0.5 text-[9px] font-semibold text-[#f5c86b]">DEV</Text>
+          )}
+        </View>
+        {sessionViewInTitleBar() && <SessionViewPicker />}
+        {/* Flash needs to focus each action directly, including actions outside the current tab stop. */}
+        <View role="toolbar" accessibilityLabel="Window actions" class={`flex-row items-center justify-end gap-1.5 ${sessionViewInTitleBar() ? "min-w-0 flex-1" : "shrink-0"}`}>
+          {page() === "sessions" && activeWorkspace() && <ThreadsNewButton />}
           <ModeStatusPill
             onPress={() => batch(() => {
               settingsSection.set("Keybindings");
@@ -3758,7 +3861,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             ref={hintRef({ id: "header:terminal", label: "Workspace Terminal", onActivate: () => toggleHeaderDialog("terminal") })}
             accessibilityLabel="Open terminal"
             accessibilityHint={keymap.label(terminalShortcut)}
-            class={`${toolbarButtonClass} w-6 px-0`}
+            class={`${glassControlClass} w-7 px-0`}
+            style={glassControlStyle}
             selected={headerDialog() === "terminal"}
             onPress={() => toggleHeaderDialog("terminal")}
           >
@@ -3769,10 +3873,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             accessibilityLabel="Command Palette"
             selected={headerDialog() === "switcher"}
             onPress={() => toggleHeaderDialog("switcher")}
-            class={toolbarButtonClass}
+            class={glassControlClass}
+            style={glassControlStyle}
           >
             <Icon name="command" size={12} />
-            <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(commandPaletteShortcut)}</Text>
+            {windowSize().width >= 900 && <Text class="text-[11px] font-medium text-[#c6c6d0]">{keymap.label(commandPaletteShortcut)}</Text>}
           </Button>
           {connection() && (
             <WorkspaceInbox
@@ -3789,7 +3894,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             />
           )}
         </View>
-      </View>
+      </TitleBar>
 
       {() => connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError() ? (
         <View class="shrink-0 flex-row items-center justify-between gap-3 border-b border-[#5f471c] bg-[#241b0d] px-3 py-1.5">
@@ -3854,33 +3959,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       ) : (
         <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
-          <View class="z-20 w-[44px] shrink-0 items-center gap-1.5 border-r border-[#1f1f24] bg-[#0c0c0f] pb-2 pt-1.5">
-            {globalDestinations
-              .filter(({ id }) => id !== "settings")
-              .map(({ id, label, icon }) => (
-                <IconButton label={label} icon={icon} size={16}
-                  selected={id === "sessions" ? workspacePage() : page() === id} onPress={() => navigate(id)} />
-              ))}
-            <View class="mt-auto items-center gap-1.5">
-              <UsageLimitsPopover
-                profiles={profiles()}
-                activeProfileId={activeWorkspace()?.summary.profileId}
-                onManageProfiles={() => {
-                  settingsSection.set("Profiles & Providers");
-                  navigate("settings");
-                }}
-              />
-              <IconButton label="Settings" icon="settings" size={16}
-                selected={page() === "settings"} onPress={() => navigate("settings")} />
-            </View>
-          </View>
+          {!navigationInSidebar() && <GlobalNavigation />}
 
           {() => sidebarOpen() && !workspaceDashboard() && !sidebarDocked() && (
             <View
               ref={(node) => { sidebarContainerRef = node; }}
               focusable
               onFocusIn={() => setActivePane(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
-              class="absolute bottom-0 left-[44px] top-10 z-10 shrink-0 border-r border-[#1f1f24] bg-[#0f0f12] shadow-2xl"
+              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] bg-[#1c1c1e] shadow-2xl"
               style={{ width: appSidebarWidth() }}
             >
               {page() === "settings" ? (
@@ -3889,42 +3975,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   <Text class="text-[13px] font-semibold text-[#efeff2]">Settings</Text>
                 </View>
               ) : (
-                <WorkspaceSidebarHeader />
+                <WorkspaceSectionTabs />
               )}
-              {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
-                <View class="flex-row items-center gap-1.5">
-                  <View class="h-[29px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
-                    <Icon name="search" size={13} />
-                    <Input
-                      ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
-                      class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
-                      accessibilityLabel={
-                        page() === "sessions"
-                          ? "Filter sessions"
-                          : page() === "repositories"
-                            ? "Filter files"
-                            : `Search ${page()}`
-                      }
-                      placeholder={
-                        page() === "sessions"
-                          ? "Filter sessions…"
-                          : page() === "repositories"
-                            ? "Filter files…"
-                            : "Search…"
-                      }
-                      autoCorrect={false}
-                      value={query()}
-                      onChange={({ value }) => query.set(value)}
-                    />
-                    {query() ? (
-                      <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-                    ) : (
-                      <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
-                    )}
-                  </View>
-                  {page() === "sessions" && activeWorkspace() && <ThreadsNewButton />}
-                </View>
-              </View>}
+              <WorkspaceSidebarSearch />
               <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
               <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
                 {() => {
@@ -4014,7 +4067,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 }}
               </Scroll>
               </View>
-              {page() !== "settings" && <WorkspaceSidebarFooter />}
             </View>
           )}
 
@@ -4031,7 +4083,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && !workspaceDashboard() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class="min-h-0 border-r border-transparent bg-[#0f0f12]"
+              class="min-h-0 border-r border-transparent bg-[#1c1c1e]"
               style={paneBorderStyle(page() === "settings" || page() === "workspace-settings" ? "settings-nav" : "sidebar")}
             >
               {() => sidebarOpen() && !workspaceDashboard() && sidebarDocked() && (
@@ -4047,43 +4099,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   <Text class="text-[13px] font-semibold text-[#efeff2]">Settings</Text>
                 </View>
               ) : (
-                <WorkspaceSidebarHeader />
+                <WorkspaceSectionTabs />
               )}
 
-              {page() !== "pull-requests" && <View class="border-b border-[#1f1f24] px-2.5 pb-2.5">
-                <View class="flex-row items-center gap-1.5">
-                  <View class="h-[29px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
-                    <Icon name="search" size={13} />
-                    <Input
-                      ref={(node) => { searchInput = node; if (focusSearchOnMount) { focusSearchOnMount = false; node.focus(); } }}
-                      class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#858591]"
-                      accessibilityLabel={
-                        page() === "sessions"
-                          ? "Filter sessions"
-                          : page() === "repositories"
-                            ? "Filter files"
-                            : `Search ${page()}`
-                      }
-                      placeholder={
-                        page() === "sessions"
-                          ? "Filter sessions…"
-                          : page() === "repositories"
-                            ? "Filter files…"
-                            : "Search…"
-                      }
-                      autoCorrect={false}
-                      value={query()}
-                      onChange={({ value }) => query.set(value)}
-                    />
-                    {query() ? (
-                      <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-                    ) : (
-                      <Text class={shortcutClass}>{navigationPreset() === "neovim" ? "/" : keymap.label("mod+f")}</Text>
-                    )}
-                  </View>
-                  {page() === "sessions" && activeWorkspace() && <ThreadsNewButton />}
-                </View>
-              </View>}
+              <WorkspaceSidebarSearch />
 
               {() => {
                 if (page() === "repositories" && activeWorkspace()) {
@@ -4358,16 +4377,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 );
               }}
 
-              {page() !== "settings" && (
-                <WorkspaceSidebarFooter />
-              )}
+              <GlobalNavigation docked />
                 </View>
               )}
             </ResizablePanel>
 
             <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
             {() => !workspaceDashboard() && (
-            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#242428] px-3">
+            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
               {() => {
                 const ws = activeWorkspace();
                 if (page() === "artifacts" && ws) {
@@ -4508,6 +4525,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <Menu
                         offset={3}
                         popupClass={actionMenuClass}
+                        popupStyle={glassStyle}
                         trigger={
                           <View role="button" accessibilityLabel="Session actions" class="h-7 w-7 items-center justify-center rounded-md hover:bg-[#232329]">
                             <Icon name="more" size={15} />
@@ -4533,12 +4551,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   {sessionSurfaceOpen() && (
                     <Button
                       accessibilityLabel="Back to thread"
-                      onPress={() => batch(() => {
-                        tool.set(undefined);
-                        toolInitialRepoId.set(undefined);
-                        diffInitialMode.set(undefined);
-                        diffInitialAttemptId.set(undefined);
-                      })}
+                      onPress={returnToSessionChat}
                       class={toolbarButtonClass}
                     >
                       <Icon name="arrowLeft" size={12} />
@@ -4562,24 +4575,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <Icon name="shield" size={11} color="#a78bfa" />
                     {windowSize().width >= 960 && <Text class="text-[11px] font-medium text-[#d4c6fa]">Review</Text>}
                   </Button>
-                  {sessionTools.map(({ id, title, icon }) => {
-                    const selected = id === "terminal" ? sessionTerminalOpen() : tool() === id;
-                    return (
-                      <Button
-                        ref={hintRef({ id: `session-toolbar:${id}`, label: title, paneId: "center", onActivate: () => selectTool(id) })}
-                        accessibilityLabel={title}
-                        accessibilityHint={id === "terminal" ? keymap.label(sessionTerminalShortcut) : undefined}
-                        selected={selected}
-                        onPress={() => selectTool(id)}
-                        class={toolbarButtonClass}
-                      >
-                        <Icon name={icon} size={12} color={selected ? "#8fb4ff" : undefined} />
-                        {windowSize().width >= 960 && (
-                          <Text class={`text-[11px] font-medium ${selected ? "text-[#f0f2f8]" : "text-[#c6c6d0]"}`}>{title}</Text>
-                        )}
-                      </Button>
-                    );
-                  })}
+                  {!sessionViewInTitleBar() && <SessionViewPicker />}
+                  <Button
+                    ref={hintRef({ id: "session-toolbar:terminal", label: "Terminal", paneId: "center", onActivate: () => selectTool("terminal") })}
+                    accessibilityLabel="Terminal"
+                    accessibilityHint={keymap.label(sessionTerminalShortcut)}
+                    selected={sessionTerminalOpen()}
+                    onPress={() => selectTool("terminal")}
+                    class={toolbarButtonClass}
+                  >
+                    <Icon name="terminal" size={13} color={sessionTerminalOpen() ? "#8fb4ff" : undefined} />
+                    {windowSize().width >= 960 && <Text class="text-[11px] font-medium text-[#c6c6d0]">Terminal</Text>}
+                  </Button>
                   <IconButton
                     buttonRef={hintRef({
                       id: "session-toolbar:inspector",
@@ -4665,7 +4672,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         width={windowSize().width}
                         sidebarOpen={sidebarOpen()}
                         sidebarHeader={<WorkspaceSidebarHeader />}
-                        sidebarFooter={<WorkspaceSidebarFooter />}
+                        sidebarFooter={<WorkspaceSectionTabs />}
                         onSidebarOpen={(open) => sidebarOverride.set(open)}
                         onSelect={(taskId) => selectedTaskId.set(taskId)}
                         onNewSession={openSessionDraft}
@@ -4692,7 +4699,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         width={windowSize().width}
                         sidebarOpen={sidebarOpen()}
                         sidebarHeader={<WorkspaceSidebarHeader />}
-                        sidebarFooter={<WorkspaceSidebarFooter />}
+                        sidebarFooter={<WorkspaceSectionTabs />}
                         onSidebarOpen={(open) => sidebarOverride.set(open)}
                         onOpenWiki={openWikiEntry}
                         onOpenArtifactRevision={(id, rev) => {

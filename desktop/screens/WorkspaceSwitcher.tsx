@@ -3,11 +3,12 @@ import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
-import { Icon, WorkspaceBadge, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 
 export function WorkspaceSwitcher(props: {
+  compact?: boolean;
   workspace: WorkspaceSummaryDto | null;
   workspaces: WorkspaceSummaryDto[];
   profiles: ProfileDto[];
@@ -27,17 +28,19 @@ export function WorkspaceSwitcher(props: {
     props.profiles.find((p) => p.profileId === profileId)?.name ?? "Profile";
 
   return (
-    <View class="h-10 shrink-0 justify-center px-2">
+    <View class={props.compact ? "min-w-0 max-w-[185px] shrink justify-center" : "h-10 shrink-0 justify-center px-2"}>
       <Menu
         open={open()}
         onOpenChange={({ open: next }) => open.set(next)}
         offset={4}
-        popupClass={`${workspaceSurfaceClass} w-[249px] rounded-xl p-1.5 shadow-lg`}
+        popupClass={`${glassPopupClass} w-[249px] p-1.5`}
+        popupStyle={glassStyle}
         trigger={(
           <View
             role="button"
             accessibilityLabel="Workspace"
-            class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-1.5 hover:bg-[#19191f] focus-visible:border-[#729ce3]"
+            class={props.compact ? `${glassControlClass} min-w-0 shrink` : "h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-1.5 hover:bg-[#ffffff14] focus-visible:border-[#729ce3]"}
+            style={props.compact ? glassControlStyle : undefined}
           >
             {props.workspace ? (
               <>
@@ -48,11 +51,15 @@ export function WorkspaceSwitcher(props: {
                 <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-[#e7e7ed]">
                   {props.workspace.name}
                 </Text>
-                <WorkspaceBadge label={profileLabel(props.workspace.profileId)} />
-                <View class="flex-1" />
-                <Text class="text-[10px] text-[#858591]">
-                  {props.workspace.repoCount} {props.workspace.repoCount === 1 ? "repo" : "repos"}
-                </Text>
+                {!props.compact && (
+                  <>
+                    <WorkspaceBadge label={profileLabel(props.workspace.profileId)} />
+                    <View class="flex-1" />
+                    <Text class="text-[10px] text-[#858591]">
+                      {props.workspace.repoCount} {props.workspace.repoCount === 1 ? "repo" : "repos"}
+                    </Text>
+                  </>
+                )}
               </>
             ) : (
               <Text class="min-w-0 flex-1 text-[12.5px] font-semibold text-[#b8b8c4]">No workspace</Text>

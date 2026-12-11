@@ -1,4 +1,3 @@
-import "./screens/fonts";
 import { cleanup, mount, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
 import { createInboxStore } from "./screens/inboxStore";
@@ -64,7 +63,7 @@ function App() {
     <Window
       id="main"
       title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
-      titleBar={{ style: "hidden", height: 34 }}
+      titleBar={{ style: "hidden", height: 50 }}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}
       restoreBounds

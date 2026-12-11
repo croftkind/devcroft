@@ -50,7 +50,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { Icon, StatusDot, workspaceSurfaceClass, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, glassPopupClass, glassStyle, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -61,7 +61,7 @@ import {
 import { setActivePane, type PaneId } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
-const chatColumnClass = "w-full max-w-[752px] self-center";
+const chatColumnClass = "w-full max-w-[780px] self-center";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
 
@@ -653,7 +653,7 @@ function TimelineEntry(props: {
       >
         {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         <If when={hasContent()}>
-          <View class="rounded-2xl border border-[#355a9c] bg-[#25457d] px-4 py-2.5">
+          <View class="rounded-2xl bg-[#244a80] px-4 py-2.5" style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
@@ -1822,7 +1822,7 @@ export function WorkspaceConversation(props: {
       >
         {showEmptyState() && props.emptyState}
         <View
-          class={showEmptyState() ? "hidden" : `${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 pt-1`}
+          class={showEmptyState() ? "hidden" : `${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
           onLayout={({ bounds: { size: { height } } }) => {
             transcriptHeight = height;
             if (historyPosition && firstSeq() < historyPosition.firstSeq) {
@@ -1992,7 +1992,7 @@ export function WorkspaceConversation(props: {
             ))}
           </View>
         )}
-        <View testID="conversation-composer" class="gap-2 rounded-2xl border border-[#2a2a33] bg-[#141418] px-3.5 pb-2.5 pt-3">
+        <View testID="conversation-composer" class="gap-1 rounded-2xl border border-[#ffffff20] bg-[#202022] px-3 pb-2 pt-2.5" style={{ borderCurve: "continuous" }}>
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
               anchors={props.draftAnchors}
@@ -2003,7 +2003,7 @@ export function WorkspaceConversation(props: {
           <Input
             ref={(node) => { input = node; }}
             autoFocus={Boolean(props.composerFocusRequest)}
-            class="h-11 text-[16px] leading-[23px] text-[#ededf1] placeholder:text-[#6f6f7d]"
+            class="h-10 text-[15px] leading-[22px] text-[#ededf1] placeholder:text-[#a2a2aa]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}
@@ -2020,8 +2020,8 @@ export function WorkspaceConversation(props: {
                 placement="top"
                 align="start"
                 offset={8}
-                popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] p-1.5 shadow-2xl"
-                popupStyle={{ width: Math.min(248, windowSize().width - 24) }}
+                popupClass={`${glassPopupClass} p-1.5`}
+                popupStyle={{ ...glassStyle, width: Math.min(248, windowSize().width - 24) }}
                 trigger={
                   <Button
                     accessibilityLabel="Add context or attachment"

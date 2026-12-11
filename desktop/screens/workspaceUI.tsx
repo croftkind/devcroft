@@ -1,10 +1,15 @@
-import { Canvas, Path2D, Storage, View, createMotion, signal, type ViewRef } from "nsh";
+import { Canvas, Path2D, Storage, View, createMotion, signal, type ViewRef, type ViewStyle } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
-export const toolbarButtonClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#282830] bg-[#141418] px-2 hover:bg-[#1e1e25] selected:border-[#3b3b47] selected:bg-[#23232c] focus-visible:border-[#819bf6]";
-export const sidebarResizeHandleClass = "bg-[#22222a] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
+export const glassControlClass = `${toolbarButtonClass} border-[#ffffff20] bg-[#25252766]`;
+export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-[#ffffff20] bg-[#25252766] p-0.5";
+export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
+export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
+export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
+export const sidebarResizeHandleClass = "bg-[#303032] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
 export const SIDEBAR_MIN_WIDTH = 200;
@@ -160,7 +165,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       selected={props.selected}
       disabled={props.disabled}
-      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#19191f] selected:border-[#373740] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
+      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
     >
       <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : undefined} />
       {props.badgeColor && (

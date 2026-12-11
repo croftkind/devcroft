@@ -9,7 +9,7 @@ import {
   type TerminalInfoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
-import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, glassPopupClass, glassStyle } from "./workspaceUI";
 import {
   escapeTerminalToNormal,
   formatShortcutHint,
@@ -163,10 +163,10 @@ export function WorkspaceTerminal(props: {
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border border-[#33333a] bg-[#0e0e11] shadow-xl"
-        style={{ width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
+        class={glassPopupClass}
+        style={{ ...glassStyle, width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
       >
-        <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#27272c] bg-[#121215] px-3">
+        <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
           <View class="shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#28282e] bg-[#17171c] px-2 py-1">
             <StatusDot color="#5cbc92" />
             <Text class="text-[11px] font-medium text-[#f1f1f4]">Workspace Root</Text>

@@ -5,7 +5,7 @@ import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
 import { formatRelativeTime } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, toolbarButtonClass } from "./workspaceUI";
+import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle } from "./workspaceUI";
 
 type Tab = "inbox" | "agents" | "all";
 
@@ -233,14 +233,15 @@ export function WorkspaceInbox(props: {
 
   return (
     <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }} align="end" offset={3}
-      popupClass="overflow-hidden rounded-xl border border-[#303036] bg-[#151518] shadow-xl"
-      popupStyle={{ width: Math.min(460, windowSize().width - 16) }}
+      popupClass={glassPopupClass}
+      popupStyle={{ ...glassStyle, width: Math.min(460, windowSize().width - 16) }}
       trigger={
         <Button
           accessibilityLabel="Inbox"
           accessibilityHint={triggerHint()}
           selected={props.open}
-          class={`${toolbarButtonClass} ${
+          style={glassControlStyle}
+          class={`${glassControlClass} ${
             otherBlockedCount() > 0
               ? "border-[#775218] bg-[#2c2110]"
               : otherFinishedCount() > 0

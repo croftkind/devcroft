@@ -10,7 +10,7 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta } from "./workspaceModels";
-import { Icon, IconButton, StatusDot, WorkspaceBadge } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, WorkspaceBadge, glassPopupClass, glassStyle } from "./workspaceUI";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -18,6 +18,7 @@ const REFRESH_INTERVAL_MS = 60_000;
 const LOW_CAPACITY_THRESHOLD = 20;
 
 export function UsageLimitsPopover(props: {
+  aboveTrigger?: boolean;
   profiles: ProfileDto[];
   activeProfileId?: string;
   onManageProfiles: () => void;
@@ -110,16 +111,17 @@ export function UsageLimitsPopover(props: {
         open.set(next);
         if (next) nowMs.set(Date.now());
       }}
-      placement="right"
+      placement={props.aboveTrigger ? "top" : "right"}
       align="end"
       offset={10}
-      popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#121216] shadow-2xl"
-      popupStyle={{ width: Math.min(392, windowSize().width - 64) }}
+      popupClass={glassPopupClass}
+      popupStyle={{ ...glassStyle, width: Math.min(392, windowSize().width - 64) }}
       trigger={
         <IconButton
           label="Usage & Limits"
           icon="barChart"
           size={16}
+          class={props.aboveTrigger ? "h-7 w-7" : undefined}
           selected={open()}
           badgeColor={hasLowCapacity() ? "#e59a38" : undefined}
         />
