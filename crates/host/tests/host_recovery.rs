@@ -107,6 +107,7 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
             workspace_id: workspace_id.clone(),
             parent_task_id: parent.task_id.clone(),
             title: "Write tests".into(),
+            description: "Cover account limits".into(),
             status: "done".into(),
             ..Default::default()
         })
@@ -128,13 +129,10 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
         workspace_id: workspace_id.clone(),
         task_id: parent.task_id.clone(),
     };
-    let progress = tasks
-        .get_task(lookup.clone())
-        .unwrap()
-        .summary
-        .unwrap()
-        .progress
-        .unwrap();
+    let detail = tasks.get_task(lookup.clone()).unwrap();
+    assert_eq!(detail.subtasks[0].task_id, child.task_id);
+    assert_eq!(detail.subtasks[0].description, "Cover account limits");
+    let progress = detail.summary.unwrap().progress.unwrap();
     assert_eq!((progress.checklist_done, progress.checklist_total), (1, 2));
     assert_eq!((progress.subtask_done, progress.subtask_total), (1, 1));
 

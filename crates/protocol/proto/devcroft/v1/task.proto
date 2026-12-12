@@ -82,10 +82,18 @@ message TaskSessionLink {
   int64 linked_at_ms = 9;
 }
 
+message Subtask {
+  string task_id = 1;
+  int64 task_number = 2;
+  string title = 3;
+  string status = 4;
+  string description = 5;
+}
+
 message TaskDetail {
   TaskSummary summary = 1;
   string description = 2;
-  repeated TaskSummary subtasks = 3;
+  repeated Subtask subtasks = 3;
   repeated TaskComment comments = 4;
   repeated TaskSessionLink sessions = 5;
   repeated TaskArtifactLink artifacts = 6;

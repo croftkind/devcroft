@@ -40,7 +40,6 @@ export function pullRequestCheckSummary(json: string) {
 
 function PullRequestCard(props: {
   pr: TaskPullRequestLinkDto;
-  repoName: string;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
@@ -77,44 +76,34 @@ function PullRequestCard(props: {
         props.cursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
       }`}
     >
-      <View class="flex-row items-center gap-1.5">
-        <Icon name="branch" size={11} color="#58b78f" />
-        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">
-          #{props.pr.prNumber} {props.pr.title}
-        </Text>
-      </View>
-      <View class="ml-[17px] flex-row items-center justify-between gap-1.5">
-        <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#6d6d7c]">
-          {props.repoName} · {props.pr.state}
-        </Text>
-        <Text class="shrink-0 text-[10.5px]" style={{ color: rollup() ? checkColors[rollup()!] : "#6d6d7c" }}>
-          {label()}
-        </Text>
-      </View>
-      <View class="ml-[13px] flex-row flex-wrap items-center gap-1">
-        {props.onOpenReview && (
-          <Button
-            ref={(node) => { primaryButtonRef = node; }}
-            class={actionClass}
-            accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
-            onPress={props.onOpenReview}
-          >
-            <Text class="text-[11px] font-medium text-[#8ad9bc]">Open Review</Text>
-          </Button>
-        )}
+      <Button
+        ref={(node) => { primaryButtonRef = node; }}
+        accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
+        class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-[#729ce3]"
+        onPress={props.onOpenReview ?? openOnGitHub}
+      >
+        <Icon name="branch" size={11} color={props.pr.state.toLowerCase() === "open" ? "#58b78f" : "#888895"} />
+        <Text class="font-mono text-[11px] text-[#90909c]">#{props.pr.prNumber}</Text>
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">{props.pr.title}</Text>
+      </Button>
+      <View class="ml-[17px] flex-row items-center gap-1.5">
+        <Button
+          accessibilityLabel="CI check details"
+          accessibilityHint={label()}
+          disabled={!checks().length}
+          class="min-w-0 flex-1 flex-row items-center gap-1 rounded hover:bg-[#222229]"
+          onPress={() => details.update((open) => !open)}
+        >
+          {rollup() && (
+            <Icon name={rollup() === "passed" ? "check" : rollup() === "failed" ? "alert" : "clock"}
+              size={10} color={checkColors[rollup()!]} />
+          )}
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#80808e]">{props.pr.repoName}</Text>
+        </Button>
+        <Text class="font-mono text-[10px] text-[#dcab44]">{props.pr.state}</Text>
         {!!props.pr.url && (
-          <Button class={actionClass} accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
-            <Text class={actionText}>GitHub</Text>
-          </Button>
-        )}
-        {!!checks().length && (
-          <Button
-            class={actionClass}
-            accessibilityLabel="CI check details"
-            accessibilityHint={details() ? "Hide check results" : "Show check results"}
-            onPress={() => details.update((open) => !open)}
-          >
-            <Text class={actionText}>{details() ? "Hide checks" : "Checks"}</Text>
+          <Button class="h-4 w-4 items-center justify-center rounded hover:bg-[#25252c]" accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
+            <Icon name="externalLink" size={10} color="#818190" />
           </Button>
         )}
       </View>
@@ -268,24 +257,9 @@ export function SessionPullRequests(props: {
   return (
     <Collapsible
       open={props.open}
-      class="px-2.5 py-2"
+      class="px-2 py-1"
       content={
         <View class="gap-1 pt-1">
-          <View class="flex-row flex-wrap gap-1 px-1">
-            {canCreate() && !creating() && (
-              <>
-                <Button class="h-5 flex-row items-center gap-1 rounded border border-[#2d3b54] bg-[#141a26] px-1.5 hover:bg-[#1c2536]" disabled={!!busy()} onPress={openCreateForm}>
-                  <Icon name="plus" size={9} color="#8db4fa" />
-                  <Text class="text-[10.5px] text-[#bfd4ff]">Create PR</Text>
-                </Button>
-              </>
-            )}
-            {hasLinks() && (
-              <Button class="h-5 rounded border border-[#26262f] px-1.5 hover:bg-[#1a1a22]" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
-                <Text class="text-[10.5px] text-[#9b9baa]">{busy() === "refresh" ? "Refreshing…" : "Refresh checks"}</Text>
-              </Button>
-            )}
-          </View>
           {canCreate() && creating() && (
             <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
               {repos().length > 1 ? (
@@ -376,7 +350,6 @@ export function SessionPullRequests(props: {
             {(pr) => (
               <PullRequestCard
                 pr={pr()}
-                repoName={pr().repoName}
                 cursor={props.activePrCursorId === pr().pullRequestId}
                 rowRef={props.bindPrRowRef?.(pr().pullRequestId)}
                 clipRef={props.clipRef}
@@ -388,19 +361,32 @@ export function SessionPullRequests(props: {
         </View>
       }
     >
-      <View
-        ref={props.headerRef}
-        role="button"
-        accessibilityLabel="Pull Requests"
-        accessibilityState={{ expanded: props.open }}
-        class={`h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
-          props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
-        }`}
-        onPress={props.onToggle}
-      >
-        <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
-        <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
-        <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
+      <View class="h-6 flex-row items-center gap-1">
+        <View
+          ref={props.headerRef}
+          role="button"
+          accessibilityLabel="Pull Requests"
+          accessibilityState={{ expanded: props.open }}
+          class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
+            props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+          }`}
+          onPress={props.onToggle}
+        >
+          {!props.open && <Icon name="right" size={10} color="#686876" />}
+          <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
+        </View>
+        {props.open && canCreate() && !creating() && (
+          <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
+            <Icon name="plus" size={11} color="#9292a0" />
+            {!hasLinks() && <Text class={actionText}>Create PR</Text>}
+          </Button>
+        )}
+        {props.open && hasLinks() && (
+          <Button class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22] disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+            <Icon name="refresh" size={11} color="#9292a0" />
+          </Button>
+        )}
       </View>
     </Collapsible>
   );

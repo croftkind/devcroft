@@ -832,6 +832,7 @@ pub struct TaskSummaryDto {
     pub status: String,
     pub parent_task_id: String,
     pub archived_at_ms: i64,
+    pub updated_at_ms: i64,
     pub progress: TaskProgressDto,
 }
 
@@ -843,6 +844,7 @@ fn task_summary_dto(task: TaskSummary) -> TaskSummaryDto {
         status: task.status,
         parent_task_id: task.parent_task_id,
         archived_at_ms: task.archived_at_ms,
+        updated_at_ms: task.updated_at_ms,
         progress: task.progress.unwrap_or_default().into(),
     }
 }
@@ -944,10 +946,19 @@ impl From<TaskSessionLink> for TaskSessionLinkDto {
 }
 
 #[derive(JsObject)]
+pub struct SubtaskDto {
+    pub task_id: String,
+    pub task_number: i64,
+    pub title: String,
+    pub status: String,
+    pub description: String,
+}
+
+#[derive(JsObject)]
 pub struct TaskDetailDto {
     pub summary: TaskSummaryDto,
     pub description: String,
-    pub subtasks: Vec<TaskSummaryDto>,
+    pub subtasks: Vec<SubtaskDto>,
     pub comments: Vec<TaskCommentDto>,
     pub sessions: Vec<TaskSessionLinkDto>,
     pub artifacts: Vec<TaskArtifactLinkDto>,
@@ -958,7 +969,17 @@ fn task_detail_dto(task: TaskDetail) -> Result<TaskDetailDto, String> {
     Ok(TaskDetailDto {
         summary: task_summary_dto(task.summary.ok_or("Missing task summary")?),
         description: task.description,
-        subtasks: task.subtasks.into_iter().map(task_summary_dto).collect(),
+        subtasks: task
+            .subtasks
+            .into_iter()
+            .map(|subtask| SubtaskDto {
+                task_id: subtask.task_id,
+                task_number: subtask.task_number,
+                title: subtask.title,
+                status: subtask.status,
+                description: subtask.description,
+            })
+            .collect(),
         comments: task.comments.into_iter().map(Into::into).collect(),
         sessions: task.sessions.into_iter().map(Into::into).collect(),
         artifacts: task.artifacts.into_iter().map(Into::into).collect(),

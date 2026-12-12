@@ -77,12 +77,25 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             .into_inner()
             .workspaces;
         if workspaces.is_empty() {
-            seed_platform_workspace(&client, &remotes_root, &profile.profile_id).await?;
+            let workspace =
+                seed_platform_workspace(&client, &remotes_root, &profile.profile_id).await?;
+            seed_rollout_task(
+                &client,
+                &workspace
+                    .summary
+                    .context("missing platform summary")?
+                    .workspace_id,
+            )
+            .await?;
             println!(
                 "Seeded cluster-platform workspace at {}.",
                 paths.root.display()
             );
         } else {
+            if let Some(platform) = workspaces.iter().find(|ws| ws.name == "cluster-platform") {
+                seed_rollout_task(&client, &platform.workspace_id).await?;
+                pull_request::seed_dashboard(paths, &platform.workspace_id)?;
+            }
             println!(
                 "Dev data directory is already seeded at {}.",
                 paths.root.display()
@@ -588,6 +601,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     )
     .await?;
 
+    pull_request::seed_dashboard(paths, &work_ws_id)?;
+
     // A pending issue in the same workspace.
     client
         .task_service()
@@ -600,6 +615,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         })
         .await
         .context("create second work session")?;
+
+    seed_rollout_task(&client, &work_ws_id).await?;
 
     // 3. Second workspace under Personal: `personal-tools` (`notes-cli`).
     let personal_ws = client
@@ -866,6 +883,109 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     seed_sidebar_examples(&client, &work_ws_id, &work_fast_id, &arch_chat_id).await?;
 
     println!("Seeded dev data at {}.", paths.root.display());
+    Ok(())
+}
+
+async fn seed_rollout_task(client: &HostClient, workspace_id: &str) -> Result<()> {
+    // Stable command receipts let existing dev workspaces pick up the example once.
+    let mut tasks = client.task_service();
+    let parent = tasks.create_task(CreateTaskRequest {
+        command_id: "seed-rollout".into(),
+        workspace_id: workspace_id.into(),
+        title: "Roll out zero-downtime API deployments".into(),
+        status: "in_progress".into(),
+        description: r#"Keep **in-flight requests** alive while Kubernetes replaces API pods. Start with a single canary in staging, then promote the same image to production.
+
+## Acceptance Criteria
+- [x] Exclude draining pods from service discovery
+- [x] Finish active requests before shutdown
+- [ ] Verify the staging canary under continuous traffic
+- [ ] Publish the production rollback procedure"#.into(),
+        ..Default::default()
+    }).await?.into_inner().summary.context("missing rollout task")?;
+
+    for (key, title, status, description) in [
+        (
+            "readiness",
+            "Separate readiness from liveness probes",
+            "done",
+            r#"Keep `/healthz` available during shutdown. The new **readiness** endpoint tells the load balancer when to stop sending traffic.
+
+### Expected responses
+- **Serving** — both endpoints return `200 OK`.
+- **Draining** — `/readyz` returns `503` while `/healthz` stays green.
+
+### Acceptance Criteria
+- [x] Register the new route in `api/src/routes.rs`
+- [x] Skip account rate limits for both probes
+- [x] Cover both states in route tests"#,
+        ),
+        (
+            "drain",
+            "Drain active connections before process exit",
+            "done",
+            r#"On `SIGTERM`, flip readiness first. Allow **5 seconds** for endpoint propagation and **20 seconds** for active requests to finish.
+
+### Shutdown sequence
+1. Mark the pod as draining.
+2. Stop accepting connections after the propagation delay.
+3. Flush metrics and exit before the 30-second grace period ends.
+
+### Acceptance Criteria
+- [x] Complete an in-flight upload during shutdown
+- [x] Bound the wait for idle connections
+- [x] Record drain duration in `api_shutdown_seconds`"#,
+        ),
+        (
+            "canary",
+            "Validate a single staging canary under load",
+            "in_progress",
+            r#"Send **50 requests per second** through staging while replacing one replica. Compare the canary with the previous image over a ten-minute window.
+
+### Deployment settings
+```yaml
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+```
+
+### Acceptance Criteria
+- [x] Capture baseline latency for the current image
+- [ ] Confirm zero connection resets during replacement
+- [ ] Keep p95 latency within 10% of baseline"#,
+        ),
+        (
+            "runbook",
+            "Document promotion and rollback steps",
+            "todo",
+            r#"Add a release checklist to `infra/runbooks/api.md`. Include the image digest, the previous revision and a link to the staging results.
+
+> Pause promotion if the error rate exceeds 1% for two consecutive minutes.
+
+### Recovery
+Restore the previous revision, wait for all replicas to become ready, then replay a sample request through the public gateway.
+
+### Acceptance Criteria
+- [ ] Record the last known good revision
+- [ ] Rehearse rollback in staging
+- [ ] Assign a release owner and a backup"#,
+        ),
+    ] {
+        tasks
+            .create_task(CreateTaskRequest {
+                command_id: format!("seed-rollout-{key}"),
+                workspace_id: workspace_id.into(),
+                parent_task_id: parent.task_id.clone(),
+                title: title.into(),
+                status: status.into(),
+                description: description.into(),
+                ..Default::default()
+            })
+            .await
+            .context("seed rollout subtask")?;
+    }
     Ok(())
 }
 

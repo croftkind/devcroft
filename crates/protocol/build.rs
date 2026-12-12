@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for message in [
         "TaskProgress",
         "TaskSummary",
+        "Subtask",
         "TaskComment",
         "TaskArtifactLink",
         "TaskPullRequestLink",

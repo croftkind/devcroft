@@ -66,11 +66,12 @@ import { ProviderUsageSettings } from "./ProviderUsageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 
 export const globalSettingsSectionMeta = [
-  { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
-  { id: "Appearance", subtitle: "App font size & text scaling", icon: "sliders" },
-  { id: "Keybindings", subtitle: "Default & Neovim presets, leader & escape keys", icon: "command" },
+  { id: "Profiles & Usage", subtitle: "Profile identities and usage limits", icon: "barChart" },
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
   { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
+  { id: "Appearance", subtitle: "App font size & text scaling", icon: "sliders" },
+  { id: "Keybindings", subtitle: "Default & Neovim presets, leader & escape keys", icon: "command" },
+  { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
@@ -272,6 +273,7 @@ function roleBindingsToMap(
 
 export function SettingsView(props: {
   section: SettingsSectionId;
+  onSectionChange: (section: SettingsSectionId) => void;
   dataDir: DataDirectoryInfoDto | null;
   profiles: ProfileDto[];
   workspace: WorkspaceDto | null;
@@ -850,7 +852,7 @@ export function SettingsView(props: {
         focusable
         onFocusIn={() => setActivePane("settings-body")}
         class="min-h-0 flex-1 border border-transparent bg-[#0a0a0c]"
-        style={paneBorderStyle("settings-body")}
+        style={{ ...paneBorderStyle("settings-body"), borderTopRightRadius: 11, borderBottomRightRadius: 11 }}
       >
       <Scroll
         ref={(node) => { settingsScroll = node; }}
@@ -859,13 +861,13 @@ export function SettingsView(props: {
           settingsScrollY = offset.y;
         }}
         class="min-h-0 flex-1"
-        contentClass="items-center px-6 py-7"
+        contentClass="items-center p-5"
       >
-      <View class="w-full max-w-[780px] gap-5">
+      <View class="w-full max-w-[780px] gap-3.5">
         {props.section !== "PR Watch Rules" && (
-          <View class="gap-1">
-            <Text class="text-[18px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-[#7c7c8a]">{currentMeta().subtitle}</Text>
+          <View class="gap-1 pr-8">
+            <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
+            <Text class="text-[12px] text-[#7c7c8a]">{props.section === "Profiles & Usage" && props.profiles.length ? props.profiles.map((profile) => profile.name).join(" & ") + " identities" : currentMeta().subtitle}</Text>
           </View>
         )}
 
@@ -1102,6 +1104,11 @@ export function SettingsView(props: {
           </View>
         ) : props.section === "Keybindings" ? (
           <KeybindingsSettings />
+        ) : props.section === "Profiles & Usage" ? (
+          <ProviderUsageSettings profiles={props.profiles} onEditProfile={(id) => {
+            loadProfileForm(id);
+            props.onSectionChange("Profiles & Providers");
+          }} />
         ) : props.section === "Provider Usage" ? (
           <ProviderUsageSettings profiles={props.profiles} />
         ) : props.section === "Profiles & Providers" ? (

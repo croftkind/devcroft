@@ -399,7 +399,7 @@ function createFixtureState(): MockState {
   };
   ws.sessions.push(exploration.summary);
   const ticket: TaskSummaryDto = {
-    taskId: "ticket-7", taskNumber: 7, title: "Limit account requests", status: "in_progress", parentTaskId: "", archivedAtMs: 0,
+    taskId: "ticket-7", taskNumber: 7, updatedAtMs: now, title: "Limit account requests", status: "in_progress", parentTaskId: "", archivedAtMs: 0,
     progress: { subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0, prMerged: 0, prTotal: 0, activeSessionCount: 0, sessionCount: 0 },
   };
 
@@ -1824,6 +1824,9 @@ test("opens Data Directory and Profile Settings and saves a custom data director
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
+  await app.waitFor("label:Profiles & Usage");
+  await app.waitFor("Configured providers");
+  await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
   await app.waitFor("label:Global Settings dialog");
   expect(app.shows("Implement per-account rate limiting in api.")).toBe(true);
@@ -2097,18 +2100,24 @@ test("opens a local session draft and creates the session with its first message
 test("manages tasks and subtasks and opens a prelinked session draft", async () => {
   const state = createFixtureState();
   const parent = state.tickets[0];
-  let description = "";
+  const descriptions = new Map<string, string>();
+  const comments: TaskDetailDto["comments"] = [];
   const detail = (taskId: string): TaskDetailDto => ({
     summary: state.tickets.find((task) => task.taskId === taskId)!,
-    description: taskId === parent.taskId ? description : "",
-    subtasks: state.tickets.filter((task) => task.parentTaskId === taskId),
-    comments: [], sessions: [], artifacts: [], pullRequests: [],
+    description: descriptions.get(taskId) ?? "",
+    subtasks: state.tickets.filter((task) => task.parentTaskId === taskId && !task.archivedAtMs)
+      .map((task) => ({ ...task, description: descriptions.get(task.taskId) ?? "" })),
+    comments, sessions: [], artifacts: [], pullRequests: [],
   });
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", host: {},
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async (_ws: string, id: string) => clone(detail(id)),
+      "TaskHost.addComment": async (_cmd: string, _ws: string, _id: string, body: string) => {
+        comments.push({ commentId: "comment-1", authorKind: "user", authorLabel: "You", sessionId: "", conversationId: "", body, createdAtMs: Date.now() });
+        return clone(comments[0]);
+      },
       "TaskHost.create": async (_cmd: string, _ws: string, title: string, _sessions: string[], parentTaskId?: string) => {
         const task: TaskSummaryDto = {
           ...parent, taskId: `ticket-${state.tickets.length + 7}`, taskNumber: state.tickets.length + 7,
@@ -2122,7 +2131,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
         const { summary } = detail(id);
         if (changes.status) summary.status = changes.status;
         if (changes.title) summary.title = changes.title;
-        if (changes.description != null) description = changes.description;
+        if (changes.description != null) descriptions.set(id, changes.description);
         parent.progress.subtaskDone = detail(parent.taskId).subtasks.filter((task) => task.status === "done").length;
         return clone(detail(id));
       },
@@ -2139,13 +2148,21 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   const workspaceSections = app.layout("label:Workspace sections")!;
   expect(workspacePicker.x + workspacePicker.width).toBeLessThanOrEqual(workspaceSections.x + workspaceSections.width);
   expect(workspacePicker.y + workspacePicker.height).toBeLessThanOrEqual(workspaceSections.y);
+  await app.press("label:Toggle In Progress tasks");
+  expect(app.shows("label:Open task #7 Limit account requests")).toBe(false);
+  await app.press("label:Toggle In Progress tasks");
+  await app.type("label:Task comment", "Ready for feedback");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => comments.length === 1);
+  expect(comments[0].body).toBe("Ready for feedback");
+  await app.press("label:Search tasks and filters");
   await app.press("label:Filter task status");
   await app.chooseMenuItem("Done");
   await app.waitFor("No matching tasks.");
   await app.press("label:Filter task status");
   await app.chooseMenuItem("All");
 
-  await app.press("Edit description");
+  await app.press("label:Edit description");
   await app.type("label:Task description", "Wait for the rollout.");
   state.workspaces[0].summary.repoCount = 3;
   await app.host.send("devcroft:event", {
@@ -2163,9 +2180,33 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.press("label:Create task");
   await app.waitFor("label:Open task #8 Document rollout");
   await app.press("label:Open task #7 Limit account requests");
-  await app.press("+ Add subtask");
+  await app.press("label:Add subtask");
   await app.type("label:Subtask title", "Cover account limits");
   await app.press("label:Create subtask");
+  await app.waitFor("label:View subtask #9 Cover account limits");
+  expect(app.shows("label:Open task #9 Cover account limits")).toBe(false);
+  await app.press("label:View subtask #9 Cover account limits");
+  await app.waitFor("Wait for the rollout.");
+  await app.press("label:Edit subtask #9 Cover account limits");
+  await app.type("label:Subtask description", "Check per-account quotas.");
+  await app.press("Save subtask");
+  await app.waitFor("Check per-account quotas.");
+  await app.press("Collapse all");
+  await app.waitUntil(() => !app.shows("Check per-account quotas."));
+  await app.press("label:View subtask #9 Cover account limits");
+  await app.waitFor("Check per-account quotas.");
+  await app.press("Overview");
+  await app.waitFor("Wait for the rollout.");
+  await app.press("label:Open subtask #9 Cover account limits");
+  await app.press("label:Task actions");
+  await app.chooseMenuItem("Archive task");
+  await app.waitUntil(() => !app.shows("label:New session from task"));
+  await app.press("label:Back to parent task");
+  await app.press("label:View archived subtask #9 Cover account limits");
+  await app.press("label:Task actions");
+  await app.chooseMenuItem("Restore task");
+  await app.waitFor("label:New session from task");
+  await app.press("label:Back to parent task");
   await app.press("label:Mark #9 Cover account limits done");
   await app.waitFor("label:Progress 1/1");
   expect(state.tickets.find(({ taskId }) => taskId === "ticket-9")?.parentTaskId).toBe("ticket-7");
@@ -2372,6 +2413,10 @@ test("docks a resizable terminal below the selected repository editor and reuses
 
   await app.press("label:Open terminal");
   await app.waitFor("label:Workspace terminal tab ws-1");
+  await app.waitFor("Session persists when hidden");
+  await app.waitFor("ls -1");
+  await app.waitFor("git status");
+  await app.waitFor("pwd");
   expect(app.shows("label:Workspace terminal tab api")).toBe(false);
   expect(state.calls.filter((call) => call.name === "TerminalHost.open").map(({ args }) => args.slice(0, 4))).toEqual([
     ["workspace_root", "ws-1", "", "api"],
@@ -4062,6 +4107,8 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("label:Repositories")).toBe(true);
   expect(app.shows("label:Threads & Reviews")).toBe(true);
   expect(app.shows("label:Review: api")).toBe(true);
+  expect(app.shows("label:Diff: web")).toBe(false);
+  expect(app.shows("label:Review: web")).toBe(false);
   expect(app.shows("label:Open in external IDE: api")).toBe(true);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
@@ -5012,7 +5059,7 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests");
-  await app.waitFor("label:Sync pull requests");
+  await app.waitFor("label:Pull request actions");
   await app.press("label:Workspace");
   await app.waitFor("Scratch chats across profiles");
   await app.press("label:General Chat");
@@ -5041,7 +5088,7 @@ test("composer quota follows the selected provider account and hides unavailable
         return [
           {
             providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
-            summaryJson: JSON.stringify({ windows: [
+            summaryJson: JSON.stringify({ plan: "Codex Team", windows: [
               { durationMinutes: 300, usedPercent: fiveHourUsedPercent, resetsAtMs: now + 45_000 },
               { durationMinutes: 10080, usedPercent: 30, resetsAtMs: now + 90_000 },
             ] }),
@@ -5061,6 +5108,8 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.waitFor("Add rate limiting");
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover");
+  await app.waitFor("Codex Team");
+  await app.waitFor("Remaining capacity per rolling window");
   await app.waitFor("58% left");
   await app.waitFor("70% left");
   await app.waitFor("No usage observed yet.");
@@ -5207,6 +5256,9 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   });
   await app.waitFor("label:Settings");
   await app.press("label:Settings");
+  await app.waitFor("42% used");
+  await app.press("label:Edit Work profile");
+  await app.waitFor("label:Profile Name");
   await app.press("label:Provider Usage");
   await app.waitFor("42% used");
   await app.waitFor("25 total tokens");
@@ -5381,6 +5433,12 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     isDraft: false,
     reviewDecision: "REVIEW_REQUIRED",
     participating: true,
+    authoredByMe: false,
+    reviewRequested: true,
+    labels: ["limiter"],
+    additions: 8,
+    deletions: 2,
+    unresolvedThreads: 2,
     repoName: "api-server",
     updatedAtMs: Date.now(),
   };
@@ -5518,6 +5576,9 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     pullRequestId: "pr-43",
     prNumber: 43,
     title: "Measure rejected requests",
+    authoredByMe: true,
+    reviewRequested: false,
+    unresolvedThreads: 0,
     isDraft: true,
     headRef: "feat/rejection-metrics",
   };
@@ -5595,14 +5656,19 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests >> nth=0");
   await app.waitFor("Enforce token bucket burst limit");
-  await app.press("label:Filter PRs: draft");
+  await app.waitFor("limiter");
+  await app.waitFor("2 unresolved");
+  await app.press("label:Filter PRs: unresolved");
+  await app.waitUntil(() => !app.texts().includes("Measure rejected requests"));
+  await app.press("label:Filter PRs: authored");
   await app.waitFor("Measure rejected requests");
   await app.waitUntil(() => !app.texts().includes("Enforce token bucket burst limit"));
   await app.press("label:Filter PRs: all");
   await app.waitFor("Enforce token bucket burst limit");
 
   // Sync and watch toggle
-  await app.press("label:Sync pull requests");
+  await app.press("label:Pull request actions");
+  await app.chooseMenuItem("Sync pull requests");
   expect(prCalls.some((c) => c.name === "syncPullRequests")).toBe(true);
   await app.press("label:Watch PR #42");
   await app.waitFor("label:Unwatch PR #42");
@@ -5848,6 +5914,12 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
     isDraft: false,
     reviewDecision: "REVIEW_REQUIRED",
     participating: true,
+    authoredByMe: false,
+    reviewRequested: false,
+    labels: [],
+    additions: 0,
+    deletions: 0,
+    unresolvedThreads: 0,
     repoName: "api-server",
     updatedAtMs: Date.now(),
   });
@@ -6735,6 +6807,12 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
     isDraft: false,
     reviewDecision: "",
     participating: true,
+    authoredByMe: false,
+    reviewRequested: false,
+    labels: [],
+    additions: 0,
+    deletions: 0,
+    unresolvedThreads: 0,
     updatedAtMs: Date.now(),
   };
   const pr100: PullRequestDto = {
@@ -6913,6 +6991,12 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
     isDraft: false,
     reviewDecision: "",
     participating: true,
+    authoredByMe: false,
+    reviewRequested: false,
+    labels: [],
+    additions: 0,
+    deletions: 0,
+    unresolvedThreads: 0,
     updatedAtMs: Date.now(),
   };
   const pr100: PullRequestDto = {
@@ -7228,8 +7312,9 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
 
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
-  // Move past the repositories and their section header to the last child thread.
-  for (let index = 0; index < state.sessions["session-1"].repos.length + 1; index++) await app.keyboard.press("k");
+  // Only api changed. The clean web checkout must not consume a cursor stop.
+  await app.keyboard.press("k"); // Repositories header
+  await app.keyboard.press("k"); // Last child thread
   const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
   expect(lastThreadRect).toBeDefined();
   expect(lastThreadRect!.clipped).toBe(false);
@@ -8226,6 +8311,12 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     isDraft: false,
     reviewDecision: "",
     participating: true,
+    authoredByMe: false,
+    reviewRequested: false,
+    labels: [],
+    additions: 0,
+    deletions: 0,
+    unresolvedThreads: 0,
     repoName: "api",
     updatedAtMs: Date.now(),
   };

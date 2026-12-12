@@ -1,4 +1,4 @@
-import { Scroll, View, computed, effect, signal, windowSize } from "nsh";
+import { Scroll, View, computed, effect, signal, windowSize, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
 import { Text } from "./fontScale";
@@ -10,7 +10,7 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta } from "./workspaceModels";
-import { Icon, IconButton, StatusDot, WorkspaceBadge, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, WorkspaceBadge, sidebarIconColor } from "./workspaceUI";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -19,6 +19,7 @@ const LOW_CAPACITY_THRESHOLD = 20;
 
 export function UsageLimitsPopover(props: {
   aboveTrigger?: boolean;
+  toolbarAnchor?: ViewRef;
   profiles: ProfileDto[];
   activeProfileId?: string;
   onManageProfiles: () => void;
@@ -112,10 +113,11 @@ export function UsageLimitsPopover(props: {
         if (next) nowMs.set(Date.now());
       }}
       placement={props.aboveTrigger ? "top" : "right"}
-      align="end"
+      anchor={props.toolbarAnchor}
+      align={props.aboveTrigger ? "start" : "end"}
       offset={10}
-      popupClass={glassPopupClass}
-      popupStyle={{ ...glassStyle, width: Math.min(392, windowSize().width - 64) }}
+      popupClass="overflow-hidden rounded-xl border border-[#414146] bg-[#16161d] shadow-xl"
+      popupStyle={{ width: Math.min(372, windowSize().width - 16) }}
       trigger={
         <IconButton
           label="Usage & Limits"
@@ -124,19 +126,19 @@ export function UsageLimitsPopover(props: {
           color={props.aboveTrigger ? sidebarIconColor : undefined}
           class={props.aboveTrigger ? "h-7 w-7" : undefined}
           selected={open()}
-          badgeColor={hasLowCapacity() ? "#e59a38" : undefined}
+          badgeColor={hasLowCapacity() ? "#eba33a" : undefined}
         />
       }
     >
       <View testID="usage-limits-popover">
         {/* Header */}
-        <View class="flex-row items-center justify-between gap-2 border-b border-[#24242d] px-3.5 py-2.5">
+        <View class="flex-row items-center justify-between h-9 border-b border-[#2b2b32] bg-[#1a1a21] px-3">
           <View class="flex-row items-center gap-2">
-            <Icon name="barChart" size={14} color="#a0a0ae" />
-            <Text class="text-[13px] font-semibold text-[#ededf2]">Usage & Limits</Text>
+            <Icon name="barChart" size={12} color="#a0a0ae" />
+            <Text class="text-[12.5px] font-medium text-[#ededf2]">Usage & Limits</Text>
           </View>
           <View class="flex-row items-center gap-1.5">
-            <Text class="font-mono text-[11px] text-[#7c7c8a]">{lastUpdatedLabel()}</Text>
+            <Text class="font-mono text-[10px] text-[#717180]">{lastUpdatedLabel()}</Text>
             <Button
               accessibilityLabel="Refresh usage and limits"
               disabled={loading()}
@@ -152,8 +154,8 @@ export function UsageLimitsPopover(props: {
         <Scroll
           accessibilityLabel="Provider usage and limits"
           class="min-h-0 shrink"
-          contentClass="gap-2.5 p-2.5"
-          style={{ maxHeight: Math.min(540, windowSize().height - 140) }}
+          contentClass="gap-2 p-2"
+          style={{ maxHeight: Math.min(492, windowSize().height - 150) }}
         >
           {() => {
             if (!props.profiles.length) {
@@ -171,26 +173,26 @@ export function UsageLimitsPopover(props: {
               const providerCount = profile.providerInstances.length;
 
               return (
-                <View class="overflow-hidden rounded-xl border border-[#262630] bg-[#16161b]">
+                <View class="overflow-hidden rounded-[10px] border border-[#202025] bg-[#0c0c10]">
                   <Button
                     accessibilityLabel={`Toggle ${profile.name} profile usage`}
                     onPress={() => toggleProfile(profile.profileId)}
-                    class="flex-row items-center justify-between gap-2 px-3 py-2 hover:bg-[#1c1c23]"
+                    class="flex-row items-center justify-between h-8 px-2.5 hover:bg-[#18181e]"
                   >
-                    <View class="flex-row items-center gap-2">
-                      <Icon name={collapsed ? "right" : "chevron"} size={11} color="#7c7c8a" />
+                    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                      <Icon name={collapsed ? "right" : "chevron"} size={10} color="#696978" />
                       <WorkspaceBadge label={profile.name} />
                       {isActive && (
-                        <Text class="text-[11px] text-[#8a8a98]">Active</Text>
+                        <Text class="font-mono text-[10px] text-[#828291]">Active</Text>
                       )}
                     </View>
-                    <Text class="font-mono text-[11px] text-[#6e6e7c]">
+                    <Text class="font-mono text-[10px] text-[#6e6e7c]">
                       {providerCount} {providerCount === 1 ? "provider" : "providers"}
                     </Text>
                   </Button>
 
                   {!collapsed && (
-                    <View class="border-t border-[#22222b]">
+                    <View class="border-t border-[#1a1a20] px-2.5">
                       {summary?.error && (
                         <Text role="alert" class="px-3 py-2 text-[11px] text-[#f1a6ad]">
                           Could not load usage: {summary.error}
@@ -201,7 +203,7 @@ export function UsageLimitsPopover(props: {
                           No provider instances configured.
                         </Text>
                       )}
-                      {profile.providerInstances.map((instance, idx) => {
+                      {profile.providerInstances.map((instance) => {
                         const meta = providerMeta(instance.provider);
                         const entry = summary?.entries.find(
                           (item) => item.providerInstanceId === instance.providerInstanceId,
@@ -224,16 +226,16 @@ export function UsageLimitsPopover(props: {
                             : null;
 
                         return (
-                          <View class={`gap-2 px-3 py-2.5 ${idx > 0 ? "border-t border-[#22222b]" : ""}`}>
+                          <View class="gap-1.5 border-b border-[#1a1a20] py-2">
                             <View class="flex-row items-center justify-between gap-2">
-                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                                 <StatusDot color={meta.color} />
-                                <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-medium text-[#ececf2]">
+                                <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e3e3eb]">
                                   {instance.displayName || meta.label}
                                 </Text>
                               </View>
-                              <Text class="shrink-0 font-mono text-[11px] text-[#858594]">
-                                {usage?.plan || meta.name}
+                              <Text class="max-w-[46%] line-clamp-1 font-mono text-[10px] text-[#81818f]">
+                                {usage?.plan || ""}
                               </Text>
                             </View>
 
@@ -247,26 +249,26 @@ export function UsageLimitsPopover(props: {
                                     ? formatWindowCountdown(window.resetsAtMs, now)
                                     : formatWindowResetWeekday(window.resetsAtMs);
                                   return (
-                                    <View class="flex-row items-center gap-2.5">
-                                      <Text class="w-5 shrink-0 font-mono text-[11px] text-[#7c7c8a]">{label}</Text>
-                                      <View class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[#24242e]">
+                                    <View class="flex-row items-center gap-1.5">
+                                      <Text class="w-[26px] shrink-0 font-mono text-[10.5px] text-[#7c7c8a]">{label}</Text>
+                                      <View class="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-[#1e1e23]">
                                         <View
-                                          class={`h-full rounded-full ${isLow ? "bg-[#e59a38]" : "bg-[#44c797]"}`}
+                                          class={`h-full rounded-full ${isLow ? "bg-[#eba33a]" : "bg-[#68cfa2]"}`}
                                           style={{ width: `${remaining}%` }}
                                         />
                                       </View>
                                       <Text
-                                        class={`w-[60px] shrink-0 text-right font-mono text-[11.5px] ${
-                                          isLow ? "font-medium text-[#f0b649]" : "text-[#e2e2ea]"
+                                        class={`shrink-0 font-mono text-[11px] ${
+                                          isLow ? "font-medium text-[#ffc339]" : "text-[#e2e2ea]"
                                         }`}
                                       >
                                         {pctLabel}
                                       </Text>
-                                      <View class="w-[70px] shrink-0 flex-row items-center justify-end gap-1">
+                                      <View class="shrink-0 flex-row items-center justify-end gap-1">
                                         {isShort && resetText && (
-                                          <Icon name="clock" size={10} color="#7c7c8a" />
+                                          <Icon name="clock" size={9} color="#686877" />
                                         )}
-                                        <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                                        <Text class="font-mono text-[10px] text-[#717180]">
                                           {resetText ?? ""}
                                         </Text>
                                       </View>
@@ -275,7 +277,7 @@ export function UsageLimitsPopover(props: {
                                 })}
                               </View>
                             ) : (
-                              <Text class="text-[11px] text-[#6e6e7c]">
+                              <Text class="text-[10.5px] text-[#717180]">
                                 {entry?.status === "unavailable"
                                   ? "Usage reporting unavailable."
                                   : !summary && loading()
@@ -286,13 +288,13 @@ export function UsageLimitsPopover(props: {
 
                             {activeWindows.length > 0 && (fiveHourResetClock || entry?.updatedAtMs) && (
                               <View class="flex-row items-center justify-between gap-2 pt-0.5">
-                                <Text class="text-[11px] text-[#6e6e7c]">
+                                <Text class="text-[10.5px] text-[#717180]">
                                   {entry?.updatedAtMs
                                     ? `Observed ${formatRelativeTime(entry.updatedAtMs) || "just now"}`
                                     : ""}
                                 </Text>
                                 {fiveHourResetClock && (
-                                  <Text class="font-mono text-[11px] text-[#6e6e7c]">
+                                  <Text class="font-mono text-[10px] text-[#6e6e7c]">
                                     5h resets {fiveHourResetClock}
                                   </Text>
                                 )}
@@ -310,8 +312,8 @@ export function UsageLimitsPopover(props: {
         </Scroll>
 
         {/* Footer */}
-        <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
-          <Text class="text-[11px] text-[#7c7c8a]">Remaining capacity per rolling window</Text>
+        <View class="flex-row items-center justify-between h-[30px] border-t border-[#202025] bg-[#0d0d11] px-3">
+          <Text class="min-w-0 line-clamp-1 text-[10.5px] text-[#717180]">Remaining capacity per rolling window</Text>
           <Button
             accessibilityLabel="Manage profiles"
             onPress={() => {
@@ -320,7 +322,7 @@ export function UsageLimitsPopover(props: {
             }}
             class="rounded px-1 py-0.5 hover:bg-[#1a253a]"
           >
-            <Text class="text-[11.5px] font-medium text-[#7aa2f7]">Manage profiles</Text>
+            <Text class="text-[11px] font-medium text-[#69a5ff]">Manage profiles</Text>
           </Button>
         </View>
       </View>

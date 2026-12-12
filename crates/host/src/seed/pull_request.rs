@@ -63,6 +63,21 @@ pub(crate) fn comments(pr: &PullRequestRecord) -> Vec<PrGitHubComment> {
     }]
 }
 
+pub(super) fn seed_dashboard(paths: &Paths, workspace_id: &str) -> Result<()> {
+    let host_db = Arc::new(HostDb::open(&paths.root)?);
+    let db = WorkspaceRegistry::new(paths.root.clone(), host_db).open(workspace_id)?;
+    db.with_tx(|tx| {
+        tx.execute(
+            "UPDATE pull_requests SET unresolved_threads=1, additions=1, deletions=1,
+                 labels_json='[\"health\",\"api\"]', review_requested=1
+             WHERE pull_request_id=?1 AND url=?2 AND unresolved_threads IS NULL",
+            params![ID, URL],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub(super) async fn seed(
     client: &HostClient,
     paths: &Paths,

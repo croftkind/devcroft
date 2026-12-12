@@ -10,7 +10,7 @@ import {
   type TerminalInfoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
-import { Icon, IconButton, StatusDot, glassPopupClass, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, toolbarButtonClass } from "./workspaceUI";
 import {
   escapeTerminalToNormal,
   formatShortcutHint,
@@ -46,6 +46,7 @@ const tabClass =
 export function WorkspaceTerminal(props: {
   open: boolean;
   workspace: WorkspaceSummaryDto | null;
+  defaultBranch?: string;
   onClose: () => void;
 }) {
   const scope = signal<"workspace_root" | "unspecified">("workspace_root");
@@ -71,6 +72,13 @@ export function WorkspaceTerminal(props: {
   const activeTerminal = computed(() =>
     terminals().find((t) => t.terminalId === activeId()) ?? terminals()[0],
   );
+
+  const displayPath = computed(() => {
+    const cwd = activeTerminal()?.cwd;
+    const home = homedir();
+    if (!cwd) return terminalTarget().scope === "workspace_root" ? `${props.workspace?.name}/repos` : "~";
+    return cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd;
+  });
 
   const openTerminal = (target: { scope: string; workspaceId: string }, index: number) =>
     TerminalHost.open(target.scope, target.workspaceId, "", "", target.scope === "unspecified" ? homedir() : "", 110, 32,
@@ -145,69 +153,59 @@ export function WorkspaceTerminal(props: {
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class={glassPopupClass}
-        style={{ ...glassStyle, ...paneBorderStyle("terminal"), width: Math.min(1140, windowSize().width - 32), height: Math.min(720, windowSize().height - 56) }}
+        class="overflow-hidden rounded-xl border bg-[#0b0b0e] px-3 shadow-xl"
+        style={{ ...paneBorderStyle("terminal"), borderColor: "#976824", width: Math.min(1140, windowSize().width - 32), height: Math.min(738, windowSize().height - 56) }}
       >
-        <View class="h-11 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
-          <View role="toolbar" accessibilityLabel="Terminal scope" class={segmentedToolbarClass} style={glassStyle}>
-            <Button class={toolbarButtonClass} selected={terminalTarget().scope === "workspace_root"}
-              disabled={!props.workspace} onPress={() => scope.set("workspace_root")}>
-              <Text class="text-[11px] text-[#f1f1f4]">Workspace Root</Text>
-            </Button>
-            <Button class={toolbarButtonClass} selected={terminalTarget().scope === "unspecified"}
-              onPress={() => scope.set("unspecified")}>
-              <Text class="text-[11px] text-[#f1f1f4]">Global (~)</Text>
-            </Button>
+        <View class="h-12 shrink-0 flex-row items-center gap-2">
+          <View role="toolbar" accessibilityLabel="Terminal scope" class="shrink-0 flex-row rounded-lg border border-[#252528] bg-[#151517] p-0.5">
+            {(["workspace_root", "unspecified"] as const).map((value) => (
+              <Button selected={terminalTarget().scope === value}
+                disabled={value === "workspace_root" && !props.workspace} onPress={() => scope.set(value)}
+                class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#222225] selected:bg-[#303033] disabled:opacity-45">
+                {terminalTarget().scope === value
+                  ? <View class="h-1.5 w-1.5 rounded-full bg-[#449871]" />
+                  : <Icon name="terminal" size={11} color="#90909d" />}
+                <Text class={terminalTarget().scope === value ? "text-[11px] text-[#f1f1f4]" : "text-[11px] text-[#93939f]"}>
+                  {value === "workspace_root" ? "Workspace Root" : "Global (~)"}
+                </Text>
+              </Button>
+            ))}
           </View>
-          <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1">
-            {() => terminals().map((term) => {
-              const selected = () => activeTerminal()?.terminalId === term.terminalId;
-              return (
-                <View class="flex-row items-center">
-                  <Button
-                    accessibilityLabel={`Workspace terminal tab ${term.label || term.terminalId}`}
-                    selected={selected()}
-                    onPress={() => activeId.set(term.terminalId)}
-                    class={tabClass}
-                  >
-                    <Icon name="terminal" size={11} color={selected() ? "#62c99d" : "#8b8b99"} />
-                    <Text class={`font-mono text-[11px] ${selected() ? "text-[#f1f1f4]" : "text-[#9999a7]"}`}>
-                      {term.label || term.terminalId.slice(0, 8)}
-                    </Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel={`Close workspace terminal tab ${term.label || term.terminalId}`}
-                    onPress={() => void closeTab(term.terminalId)}
-                    class="ml-0.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d]"
-                  >
-                    <Icon name="close" size={9} color="#858594" />
-                  </Button>
+          <View class="h-3 w-px bg-[#252528]" />
+          <View class="min-w-0 flex-1">
+            <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl" popupStyle={{ width: 220 }}
+              trigger={
+                <View role="button" accessibilityLabel={`Workspace terminal tab ${activeTerminal()?.label || activeId()}`}
+                  class="h-6 flex-row items-center gap-1 rounded hover:bg-[#19191d]">
+                  <Text class="min-w-0 line-clamp-1 font-mono text-[11px] text-[#797986]">{displayPath()}</Text>
+                  <Icon name="chevron" size={10} color="#797986" />
                 </View>
-              );
-            })}
-          </Scroll>
-          <Button
-            accessibilityLabel="New workspace terminal tab"
-            disabled={loading()}
-            onPress={() => void openNewTab()}
-            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d35] bg-[#17171d] px-2 hover:bg-[#23232b] disabled:opacity-45"
-          >
-            <Icon name="plus" size={10} color="#62c99d" />
-            <Text class="text-[11px] text-[#d8d8e2]">Tab</Text>
-          </Button>
+              }>
+              {() => terminals().map((term) => (
+                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-[#252529]" onSelect={() => activeId.set(term.terminalId)}>
+                  <Icon name={term.terminalId === activeId() ? "check" : "terminal"} size={11} />
+                  <Text class="text-[11px] text-[#dddddf]">{term.label || term.terminalId}</Text>
+                </MenuItem>
+              ))}
+              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-[#252529]" disabled={loading()} onSelect={() => void openNewTab()}>
+                <Text class="text-[11px] text-[#dddddf]">New workspace terminal tab</Text>
+              </MenuItem>
+              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-[#252529]" disabled={!activeTerminal()} onSelect={() => void closeTab(activeId())}>
+                <Text class="text-[11px] text-[#dddddf]">Close current tab</Text>
+              </MenuItem>
+            </Menu>
+          </View>
+          {terminalTarget().scope === "workspace_root" && props.defaultBranch && (
+            <View accessibilityLabel="Default branch" class="h-5 max-w-[140px] flex-row items-center gap-1 rounded border border-[#252528] bg-[#151517] px-1.5">
+              <Icon name="branch" size={10} color="#797986" />
+              <Text class="line-clamp-1 font-mono text-[10px] text-[#93939f]">default {props.defaultBranch}</Text>
+            </View>
+          )}
           <Button accessibilityLabel="Clear terminal screen" class={toolbarButtonClass} disabled={!activeTerminal()}
             onPress={() => { termRef?.reset(); termRef?.focus(); }}>
             <Text class="text-[11px] text-[#d8d8e2]">Clear</Text>
           </Button>
-          <IconButton label="Close terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
-        </View>
-
-        <View class="h-7 shrink-0 flex-row items-center gap-2 border-b border-[#ffffff1a] px-3">
-          <Icon name="folder" size={11} />
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-[#a3a3ac]">
-            {activeTerminal()?.cwd || (terminalTarget().scope === "workspace_root" ? `${props.workspace?.name}/repos` : "~")}
-          </Text>
-          <Text class="shrink-0 text-[10px] text-[#a3a3ac]">{status()}</Text>
+          <IconButton label="Close terminal" icon="close" size={13} class="h-6 w-6 rounded-full bg-[#17171a]" onPress={props.onClose} />
         </View>
 
         {error() ? (
@@ -267,12 +265,22 @@ export function WorkspaceTerminal(props: {
           )}
         </View>
 
-        <View class="h-8 shrink-0 flex-row items-center justify-end border-t border-[#27272c] bg-[#121215] px-3">
-          <Text class="font-mono text-[10px] text-[#9191a0]">
-            {isNeovimPreset()
-              ? `⌃\\ ⌃n · ${formatShortcutHint(terminalEscapeKey())} exit · ${keymap.label(terminalShortcut)}`
-              : `Persistent host PTY · ${keymap.label(terminalShortcut)}`}
+        <View class="h-10 shrink-0 flex-row items-center gap-1.5">
+          {["ls -1", "git status", "pwd"].map((command) => (
+            <Button class="h-5 justify-center rounded border border-[#252528] bg-[#151517] px-1.5 hover:bg-[#252529] disabled:opacity-45"
+              disabled={status() !== "attached"}
+              onPress={() => {
+                void termRef?.sendText(command);
+                termRef?.focus();
+              }}>
+              <Text class="font-mono text-[10px] text-[#9999a7]">{command}</Text>
+            </Button>
+          ))}
+          <View class="flex-1" />
+          <Text class="line-clamp-1 font-mono text-[10px] text-[#737380]">
+            {isNeovimPreset() ? `⌃\\ ⌃n · ${formatShortcutHint(terminalEscapeKey())} exit` : "Session persists when hidden"}
           </Text>
+          <Text class="rounded border border-[#252528] bg-[#151517] px-1 font-mono text-[10px] text-[#9999a7]">{keymap.label(terminalShortcut)}</Text>
         </View>
       </View>
     </Dialog>

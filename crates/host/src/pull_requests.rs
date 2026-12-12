@@ -44,7 +44,7 @@ use crate::{
     profiles::{ProfileGitIdentity, ProfileManager},
 };
 
-const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels";
+const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels,additions,deletions";
 const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, author, state,
                          base_ref, head_ref, base_oid, head_oid, watched, session_id, checks_json,
                          synced_at_ms, url, refresh_error, body, is_draft, review_decision,
@@ -52,7 +52,8 @@ const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, 
                          (SELECT json_group_array(task_id)
                           FROM (SELECT task_id FROM task_pull_requests l
                                 WHERE l.pull_request_id = pull_requests.pull_request_id
-                                ORDER BY task_id))";
+                                ORDER BY task_id)), authored_by_me, review_requested, labels_json,
+                         additions, deletions, unresolved_threads";
 const DRAFT_COLUMNS: &str = "draft_id, pull_request_id, author_kind, head_oid, file_path,
                              line_start, line_end, side, body, status, created_at_ms,
                              submit_command_id, github_comment_id, github_review_id,
@@ -277,6 +278,7 @@ impl PullRequestManager {
                         new_fp,
                     ],
                 )?;
+                snapshot.save_dashboard(tx, &repo_id)?;
                 let pr = find_pr_by_id(tx, db.workspace_id(), &id)?
                     .ok_or_else(|| HostError::Internal(anyhow::anyhow!("Added PR disappeared")))?;
                 insert_receipt(tx, command_id, ADD_PR, &payload_hash, &serde_json::to_string(&id)?)?;
@@ -1094,10 +1096,11 @@ impl PullRequestManager {
         let _guard = self.lock(&req.workspace_id, repo_id, number).await;
         let fallback_snapshot =
             snapshot_from_rest_pr(&created, number, title, &body, &head, &base, req.draft);
-        let snapshot = self
+        let mut snapshot = self
             .fetch(&db, &repo, number, None)
             .await
             .unwrap_or(fallback_snapshot);
+        snapshot.authored_by_me = Some(true);
         let pr_id = format!("pr-{}", Uuid::new_v4());
         let now = now_ms();
         let record = db
@@ -1143,6 +1146,7 @@ impl PullRequestManager {
                             snapshot.fingerprint(),
                         ],
                     )?;
+                    snapshot.save_dashboard(tx, repo_id)?;
                     let saved = find_pr(tx, &req.workspace_id, repo_id, number)?.ok_or_else(|| {
                         HostError::Internal(anyhow::anyhow!(
                             "Created PR record disappeared after insert"
@@ -2101,6 +2105,7 @@ impl PullRequestManager {
                             new_fp,
                         ],
                     )?;
+                    snapshot.save_dashboard(tx, repo_id)?;
                     let evt = pr_event(
                         tx,
                         db.workspace_id(),
@@ -2244,6 +2249,7 @@ impl PullRequestManager {
                                 pr.pull_request_id,
                             ],
                         )?;
+                        snap.save_dashboard(tx, &pr.workspace_repo_id)?;
                         if current_pr.watched && !old_fp.is_empty() && old_fp != new_fp {
                             let pr_conv_id: String = tx
                                 .query_row(
@@ -2396,6 +2402,7 @@ impl PullRequestManager {
                 snapshots.push(snap);
             }
         }
+        hydrate_thread_counts(self.registry.data_root(), &gh, repo, &mut snapshots).await;
         Ok(snapshots)
     }
 
@@ -2811,7 +2818,12 @@ fn find_pr_with_fingerprint(
                  WHERE workspace_repo_id = ?1 AND pr_number = ?2"
             ),
             params![repo, number],
-            |row| Ok((decode_pr(workspace, row)?, row.get(23)?)),
+            |row| {
+                Ok((
+                    decode_pr(workspace, row)?,
+                    row.get("notification_fingerprint")?,
+                ))
+            },
         )
         .optional()?)
 }
@@ -2889,6 +2901,14 @@ fn decode_pr(workspace: &str, row: &Row<'_>) -> rusqlite::Result<PullRequestReco
         is_draft: row.get(17)?,
         review_decision: row.get(18)?,
         participating: row.get(19)?,
+        authored_by_me: row.get("authored_by_me")?,
+        review_requested: row.get("review_requested")?,
+        labels: serde_json::from_str(&row.get::<_, String>("labels_json")?).unwrap_or_default(),
+        additions: row.get("additions")?,
+        deletions: row.get("deletions")?,
+        unresolved_threads: row
+            .get::<_, Option<i64>>("unresolved_threads")?
+            .unwrap_or_default(),
         repo_name: row.get(20)?,
         updated_at_ms: row.get(21)?,
     })
@@ -3054,6 +3074,10 @@ struct GhPullRequest {
     comments: Vec<Value>,
     #[serde(default)]
     labels: Vec<GhLabel>,
+    #[serde(default)]
+    additions: i64,
+    #[serde(default)]
+    deletions: i64,
 }
 
 #[derive(Deserialize)]
@@ -3136,6 +3160,10 @@ struct Snapshot {
     is_draft: bool,
     review_decision: String,
     participating: bool,
+    authored_by_me: Option<bool>,
+    additions: i64,
+    deletions: i64,
+    unresolved_threads: Option<i64>,
     review_requested: bool,
     labels: Vec<String>,
     base_ref: String,
@@ -3148,6 +3176,27 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn save_dashboard(&self, tx: &Connection, repo: &str) -> Result<(), HostError> {
+        tx.execute(
+            "UPDATE pull_requests SET authored_by_me=COALESCE(?1, authored_by_me),
+            review_requested=COALESCE(?2, review_requested),
+            labels_json=?3, additions=?4, deletions=?5,
+            unresolved_threads=COALESCE(?6, unresolved_threads)
+            WHERE workspace_repo_id=?7 AND pr_number=?8",
+            params![
+                self.authored_by_me,
+                self.authored_by_me.map(|_| self.review_requested),
+                serde_json::to_string(&self.labels)?,
+                self.additions,
+                self.deletions,
+                self.unresolved_threads,
+                repo,
+                self.number
+            ],
+        )?;
+        Ok(())
+    }
+
     fn fingerprint(&self) -> String {
         hash_payload(&json!([
             self.state,
@@ -3214,6 +3263,10 @@ fn snapshot_from_gh(
         url: repo.pr_url(pr.number),
         title: pr.title,
         body: pr.body,
+        authored_by_me: viewer.map(|v| author.eq_ignore_ascii_case(v)),
+        additions: pr.additions,
+        deletions: pr.deletions,
+        unresolved_threads: None,
         author,
         state: state.into(),
         is_draft: pr.is_draft,
@@ -3265,7 +3318,79 @@ async fn fetch_pr(
                 .into(),
         );
     }
-    snapshot_from_gh(repo, pr, viewer)
+    let mut snapshot = snapshot_from_gh(repo, pr, viewer)?;
+    hydrate_thread_counts(cwd, gh, repo, std::slice::from_mut(&mut snapshot)).await;
+    Ok(snapshot)
+}
+
+// Batch the first page across the repository. Only unusually long discussions
+// need another request. Leave the last successful count intact on API failure.
+async fn hydrate_thread_counts(
+    cwd: &Path,
+    gh: &GitHubCli,
+    repo: &GitHubRepo,
+    snapshots: &mut [Snapshot],
+) {
+    let Some((owner, name)) = repo.slug.split_once('/') else {
+        return;
+    };
+    let mut pending = Vec::new();
+    for (i, pr) in snapshots.iter_mut().enumerate() {
+        if pr.review_count == 0 {
+            pr.unresolved_threads = Some(0);
+        } else {
+            pending.push((i, None::<String>, 0_i64));
+        }
+    }
+    while !pending.is_empty() {
+        let mut query = String::from(
+            "query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) {",
+        );
+        for (i, cursor, _) in &pending {
+            let number = snapshots[*i].number;
+            let after = json!(cursor);
+            query.push_str(&format!(
+                "p{i}:pullRequest(number:{number}) {{
+                reviewThreads(first:100, after:{after}) {{
+                    nodes {{ isResolved }} pageInfo {{ hasNextPage endCursor }}
+                }}
+            }}"
+            ));
+        }
+        query.push_str("}}");
+        let Ok(page) = run_gh_write_json(
+            cwd,
+            gh,
+            "graphql",
+            &json!({
+                "query": query, "variables": {"owner": owner, "name": name}
+            }),
+        )
+        .await
+        else {
+            return;
+        };
+        pending.retain_mut(|(i, cursor, count)| {
+            let threads = &page["data"]["repository"][format!("p{i}")]["reviewThreads"];
+            let Some(nodes) = threads["nodes"].as_array() else {
+                return false;
+            };
+            *count += nodes.iter().filter(|n| n["isResolved"] == false).count() as i64;
+            let info = &threads["pageInfo"];
+            if info["hasNextPage"] == false {
+                snapshots[*i].unresolved_threads = Some(*count);
+                return false;
+            }
+            let Some(next) = info["endCursor"].as_str() else {
+                return false;
+            };
+            if cursor.as_deref() == Some(next) {
+                return false;
+            }
+            *cursor = Some(next.to_owned());
+            true
+        });
+    }
 }
 
 async fn run_gh_read(
@@ -3446,6 +3571,10 @@ fn snapshot_from_rest_pr(
         is_draft: v["draft"].as_bool().unwrap_or(fallback_draft),
         review_decision: String::new(),
         participating: true,
+        authored_by_me: Some(true),
+        additions: v["additions"].as_i64().unwrap_or_default(),
+        deletions: v["deletions"].as_i64().unwrap_or_default(),
+        unresolved_threads: None,
         review_requested: false,
         labels: Vec::new(),
         base_ref: v

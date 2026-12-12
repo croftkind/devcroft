@@ -60,6 +60,11 @@ impl WorkspaceDb {
         let mut conn = open_sqlite(&db_path)?;
         let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
+        apply_migration(
+            &migration,
+            2,
+            include_str!("../../migrations/workspace_0002.sql"),
+        )?;
         let has_session_schema = migration.query_row(
             "SELECT COUNT(*) = 2 FROM sqlite_schema
              WHERE type = 'table' AND name IN ('sessions', 'session_artifacts')",

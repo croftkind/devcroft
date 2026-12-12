@@ -425,7 +425,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const wikiPasting = signal(false);
   const wikiMounted = computed(() => page() === "wiki" || wikiPasting());
   const wikiDrafts = new Map<string, WikiPageDraft>();
-  const settingsSection = signal<SettingsSectionId>("Data Directory");
+  const settingsSection = signal<SettingsSectionId>("Profiles & Usage");
   const selectedEntryId = signal<string>("");
   const lastWorkspaceStorageKey = "devcroft.ui.lastWorkspaceId";
   const lastRepoStorageKey = "devcroft.ui.lastRepoByWorkspace";
@@ -672,6 +672,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     (activeWorkspace()?.repos ?? []).filter((r) => !r.removedAtMs),
   );
 
+  const sharedDefaultBranch = computed(() => {
+    const branches = new Set(activeRepos().map((repo) => repo.defaultBranch));
+    return branches.size === 1 ? activeRepos()[0]?.defaultBranch : undefined;
+  });
+
   const sidebarEntries = computed<SidebarEntry[]>(() => {
     const ws = activeWorkspace();
     if (!ws) return [];
@@ -805,6 +810,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const hostUpdateVisible = computed(() =>
     !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
+  const columnTitleBar = computed(() => sessionChatColumns() || (
+    !!taskWorkspaceId() && workspacePickerInSidebar() && !hostUpdateVisible()
+  ));
   const floatingChatToolbarHeight = computed(() =>
     sessionChatColumns() && conversationLoaded() && !sessionDraft() && !hostUpdateVisible()
       ? Math.max(52, titleBar().height) + (sessionViewInColumnHeader() ? 0 : 36)
@@ -1680,7 +1688,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const navigate = (next: Page) => batch(() => {
     if (next === "settings" || next === "workspace-settings") {
       if (next === "settings" && (settingsSection() === "Workspace & Repos" || settingsSection() === "PR Watch Rules")) {
-        settingsSection.set("Data Directory");
+        settingsSection.set("Profiles & Usage");
       } else if (next === "workspace-settings" && settingsSection() !== "PR Watch Rules") {
         settingsSection.set("Workspace & Repos");
       }
@@ -3796,9 +3804,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const WorkspaceSidebarHeader = () => () => workspacePickerInSidebar() && connection() && (
     <View
-      desktop={{ windowDrag: sessionChatColumns() }}
-      class={`shrink-0 flex-row items-center pr-2 ${sessionChatColumns() ? "h-[52px]" : "h-9"}`}
-      style={sessionChatColumns() ? { minHeight: titleBar().height, paddingLeft: titleBar().left } : { paddingLeft: 8 }}
+      desktop={{ windowDrag: columnTitleBar() }}
+      class={`shrink-0 flex-row items-center pr-2 ${columnTitleBar() ? "h-[52px]" : "h-9"}`}
+      style={columnTitleBar() ? { minHeight: titleBar().height, paddingLeft: titleBar().left } : { paddingLeft: 8 }}
     >
       <WorkspacePicker />
     </View>
@@ -3933,10 +3941,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       : <><WorkspaceSectionTabs /><WorkspaceSidebarSearch /></>
   );
 
+  const utilitiesAnchor = signal<ViewRef | undefined>();
   const WorkspaceUtilities = (utility: { docked?: boolean }) => (
     <View
       role="toolbar"
       accessibilityLabel="Workspace utilities"
+      ref={utilitiesAnchor.set}
       class={utility.docked
         ? "mx-2 mb-2 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-[#27272c] bg-[#18181c] px-1"
         : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-[#1c1c1e] pb-2"}
@@ -3967,6 +3977,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           onPress={() => toggleHeaderDialog("terminal")}
         />
         <UsageLimitsPopover
+          toolbarAnchor={utility.docked ? utilitiesAnchor() : undefined}
           profiles={profiles()}
           activeProfileId={activeWorkspace()?.summary.profileId}
           aboveTrigger={utility.docked}
@@ -4150,18 +4161,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       closeOnEscape={navigationPreset() !== "neovim" || navigationMode() === "normal"}
       onOpenChange={({ open }) => { if (!open) settingsPage.set(undefined); }}
     >
-      <View class="overflow-hidden rounded-2xl border border-[#ffffff22] bg-[#202022] shadow-2xl"
-        style={{ width: Math.min(930, windowSize().width - 32), height: Math.min(650, windowSize().height - 32) }}>
-        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-[#353537] px-4">
-          <Text class="text-[14px] font-semibold text-[#efeff2]">
-            {settingsPage() === "settings" ? "Global Settings" : "Workspace Settings"}
-          </Text>
-          <IconButton label="Close settings" icon="close" size={13} onPress={() => settingsPage.set(undefined)} />
-        </View>
+      <View class="overflow-hidden rounded-xl border border-[#303034] bg-[#0b0b0e] shadow-2xl"
+        style={{ width: Math.min(980, windowSize().width - 32), height: Math.min(680, windowSize().height - 32) }}>
         <View class="min-h-0 min-w-0 flex-1 flex-row">
           <View ref={(node) => { settingsNavigationRef = node; }} focusable onFocusIn={() => setActivePane("settings-nav")}
-            class="relative min-h-0 shrink-0 border-r border-[#353537] bg-[#242426]" style={{ width: windowSize().width >= 740 ? 212 : 158 }}>
-            <PaneFocusRing pane="settings-nav" />
+            class="relative min-h-0 shrink-0 border-r border-[#242429] bg-[#101016]" style={{ width: windowSize().width >= 900 ? 228 : 172 }}>
+            <PaneFocusRing pane="settings-nav" style={{ borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
+            <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
+              <Text class="text-[13px] font-semibold text-[#efeff2]">
+                {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
+              </Text>
+              {settingsPage() === "settings" && (
+                <Text class="rounded border border-[#2b2b32] bg-[#19191f] px-1 py-0.5 font-mono text-[10px] text-[#858593]">
+                  {navigationPreset() === "neovim" ? "Leader g," : keymap.label("mod+,")}
+                </Text>
+              )}
+            </View>
             {settingsPage() === "workspace-settings" && (
               <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mx-2 mt-2 justify-start`}
                 items={workspaces().map((workspace) => ({
@@ -4173,24 +4188,28 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <Icon name="chevron" size={11} />
               </MenuButton>
             )}
-            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1 p-2" onScroll={invalidateHintsOnScroll}>
+            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2" onScroll={invalidateHintsOnScroll}>
               {settingsNavigationSections().map(({ id, icon }) => (
                 <Button
                   ref={hintRef({ id: `settings-nav:${id}`, label: id, paneId: "settings-nav", priority: 10,
                     clipRef: () => settingsNavigationRef, onActivate: () => settingsSection.set(id) }, bindMapRef(settingsNavRowRefs, id))}
                   accessibilityLabel={id}
                   selected={settingsSection() === id}
-                  class="h-8 flex-row items-center gap-2 rounded-lg px-2 hover:bg-[#ffffff10] selected:bg-[#ffffff19]"
+                  class="h-[34px] flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-[#1a1a20] selected:bg-[#26262d]"
                   onPress={() => settingsSection.set(id)}
                 >
-                  <Icon name={icon} size={14} color={settingsSection() === id ? "#8ab6fa" : undefined} />
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e1e1e8]">{id}</Text>
+                  <Icon name={icon} size={14} color={settingsSection() === id ? "#ededf2" : "#838391"} />
+                  <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${settingsSection() === id ? "font-medium text-[#f2f2f5]" : "text-[#9a9aa8]"}`}>{id}</Text>
                 </Button>
               ))}
             </Scroll>
+            {settingsPage() === "settings" && (
+              <Text class="px-3 pb-2.5 text-[10.5px] leading-[15px] text-[#717180]">Shared across all workspaces and profiles.</Text>
+            )}
           </View>
           <SettingsView
             section={settingsSection()}
+            onSectionChange={settingsSection.set}
             dataDir={dataDir()}
             profiles={profiles()}
             workspace={activeWorkspace()}
@@ -4203,6 +4222,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             }}
             onAddPullRequest={() => { settingsPage.set(undefined); addPrOpen.set(true); }}
           />
+          <View class="absolute right-3 top-3">
+            <IconButton label="Close settings" icon="close" size={13} class="h-6 w-6 rounded-full bg-[#17171b]" onPress={() => settingsPage.set(undefined)} />
+          </View>
         </View>
       </View>
     </Dialog>
@@ -4366,7 +4388,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       focusable
       class="min-h-0 flex-1 bg-[#121214]"
     >
-      {!sessionChatColumns() && (
+      {!columnTitleBar() && (
         <>
           <TitleBar
             class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e]"
@@ -4904,7 +4926,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               revision={taskRevision()}
                               width={windowSize().width}
                               sidebarOpen={sidebarOpen()}
-                              sidebarHeader={<><WorkspaceSidebarHeader /><WorkspaceSectionTabs /></>}
+                              sidebarHeader={<WorkspaceSidebarHeader />}
+                              sidebarTabs={<WorkspaceSectionTabs />}
                               sidebarFooter={<WorkspaceUtilities docked />}
                               onSidebarOpen={(open) => sidebarOverride.set(open)}
                               onSelect={(taskId) => selectedTaskId.set(taskId)}
@@ -5152,6 +5175,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       <WorkspaceTerminal
+        defaultBranch={sharedDefaultBranch()}
         open={headerDialog() === "terminal"}
         workspace={activeWorkspace()?.summary ?? null}
         onClose={() => closeHeaderDialog("terminal")}

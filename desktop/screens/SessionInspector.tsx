@@ -38,8 +38,8 @@ import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 export type SessionInspectorSection = "repositories" | "threads" | "artifacts" | "prs";
 export type SessionTool = "diff" | "editor" | "terminal";
 
-const rowText = "min-w-0 flex-1 line-clamp-1 text-[12.5px] text-[#e6e6ee]";
-const mono = "font-mono text-[10.5px]";
+const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#e6e6ee]";
+const mono = "font-mono text-[10px]";
 const card = "min-w-0 rounded-lg border border-transparent";
 const rowFocus = "focus-visible:border-[#729ce3] hover:bg-[#17171e]";
 
@@ -74,12 +74,14 @@ function ArtifactInspectorRow(props: {
       }`}
       onPress={props.onOpen}
     >
-      <View class="flex-row items-center gap-2">
-        <Icon name="layers" size={12} color="#8b8b9c" />
-        <Text class={`${rowText} font-medium`}>{props.artifact.title}</Text>
+      <View class="flex-row items-center gap-1.5">
+        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? "#a890f8" : "#858591"} />
+        <View class="min-w-0 flex-1 gap-0.5">
+          <Text class="line-clamp-1 text-[12px] text-[#d4d4dc]">{props.artifact.title}</Text>
+          <Text class="text-[10.5px] text-[#747483]">{props.detail === "HTML" ? "Interactive HTML" : props.detail}</Text>
+        </View>
         <Text class={`${mono} shrink-0 text-[#666674]`}>v{props.artifact.latestRev}</Text>
       </View>
-      <Text class="ml-5 text-[11px] text-[#6d6d7c]">{props.detail}</Text>
     </Button>
   );
 }
@@ -154,7 +156,7 @@ function RepoRow(props: {
         <Text class={`ml-[18px] line-clamp-1 ${mono} text-[#f09a9e]`}>{externalStatus()}</Text>
       ) : null}
 
-      <View class="ml-[14px] flex-row flex-wrap items-center gap-2">
+      <View class="ml-[12px] flex-row flex-wrap items-center gap-0.5">
         <Button
           ref={hintRef({
             id: `inspector-repo-diff:${props.repo.workspaceRepoId}`,
@@ -167,7 +169,7 @@ function RepoRow(props: {
           onPress={() => props.onOpenDiff(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#6f6f7e]">Diff</Text>
+          <Text class="text-[10.5px] text-[#81818f]">Diff</Text>
         </Button>
         <Button
           ref={hintRef({
@@ -181,7 +183,7 @@ function RepoRow(props: {
           onPress={() => props.onOpenEditor(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#6f6f7e]">Editor</Text>
+          <Text class="text-[10.5px] text-[#81818f]">Editor</Text>
         </Button>
         <Button
           ref={hintRef({
@@ -195,7 +197,7 @@ function RepoRow(props: {
           onPress={() => props.onStartReview(props.repo)}
           class="h-5 justify-center rounded px-1 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]"
         >
-          <Text class="text-[11px] text-[#6f6f7e]">Review</Text>
+          <Text class="text-[10.5px] text-[#81818f]">Review</Text>
         </Button>
         <Button
           ref={hintRef({
@@ -260,8 +262,8 @@ function ThreadRow(props: {
         props.cursor
           ? "border-[#4f7ce0] bg-[#172136]"
           : needsApproval()
-            ? "border-[#5e4419] bg-[#1e170c] hover:bg-[#261d0e]"
-            : "border-transparent hover:bg-[#16161d] selected:border-[#2c2c35] selected:bg-[#17171f]"
+            ? "border-[#50391b] bg-[#191619] hover:bg-[#261d0e]"
+            : "border-transparent hover:bg-[#16161d] selected:border-[#303035] selected:bg-[#26262c]"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-2">
@@ -276,7 +278,7 @@ function ThreadRow(props: {
         ) : (
           <StatusDot color={status().dotColor} />
         )}
-        <Text class={`min-w-0 flex-1 line-clamp-2 text-[12px] ${props.selected || needsApproval() ? "font-medium text-[#f0f0f6]" : "text-[#d4d4de]"}`}>
+        <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${props.selected || needsApproval() ? "font-medium text-[#f0f0f6]" : "text-[#d4d4de]"}`}>
           {props.title}
         </Text>
       </View>
@@ -284,13 +286,13 @@ function ThreadRow(props: {
       <View class="ml-[18px] flex-row items-center gap-1.5">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
           {needsApproval() ? (
-            <Text class="text-[11px] text-[#d9a441]">Approval</Text>
+            <Text class="font-mono text-[10px] text-[#efb735]">Approval</Text>
           ) : props.reviewSubtitle ? (
             <Text class={`line-clamp-1 ${mono} ${props.reviewStale ? "text-[#d9a441]" : "text-[#78788a]"}`}>
               {props.reviewSubtitle}
             </Text>
           ) : props.provider ? (
-            <Text class="text-[11px] text-[#6d6d7c]">{props.provider.name}</Text>
+            <Text class="font-mono text-[10px] text-[#898997]">{props.provider.name}</Text>
           ) : null}
           {queued() > 0 && (
             <Text class={`${mono} text-[#d9a441]`}>{queued()} queued</Text>
@@ -332,7 +334,7 @@ export function SessionInspector(props: {
   onStartRepoReview: (repo: SessionRepoDto) => void;
   onClose: () => void;
 }) {
-  const checkedOutRepos = () => props.session.repos.filter((repo) => repo.checkoutPhase === "ready");
+  const changedRepos = computed(() => props.session.repos.filter((repo) => repo.checkoutPhase === "ready" && repo.modified));
   const availableRepos = () => props.activeRepos.filter((repo) =>
     !props.session.repos.some((entry) => entry.workspaceRepoId === repo.workspaceRepoId && entry.checkoutPhase !== "failed"));
   const editable = () => props.session.summary.cleanupPhase === "active";
@@ -479,7 +481,7 @@ export function SessionInspector(props: {
         activate: () => props.onToggleSection("repositories"),
       });
       if (reposOpen()) {
-        for (const repo of checkedOutRepos()) {
+        for (const repo of changedRepos()) {
           list.push({
             id: `repo:${repo.workspaceRepoId}`,
             section: "repositories",
@@ -610,10 +612,10 @@ export function SessionInspector(props: {
     >
       <PaneFocusRing pane="inspector" />
       <View desktop={{ windowDrag: props.columnHeader && !props.overlay }}
-        class={`shrink-0 flex-row items-center gap-1 px-2.5 ${props.columnHeader ? "h-[52px] justify-center" : "border-b border-[#303032] py-2"}`}
+        class="h-[52px] shrink-0 flex-row items-center justify-center gap-1 px-2.5"
         style={props.columnHeader && !props.overlay ? { minHeight: titleBar().height, paddingRight: titleBar().right + 10 } : undefined}>
         <View role="toolbar" accessibilityLabel="Session inspector tabs"
-          class={`${sidebarTabsClass} min-w-0 flex-1 ${props.columnHeader ? "max-w-[220px]" : ""}`}>
+          class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
           {tabs.map(({ id, label, icon, count }) => (
             <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
               onPress={() => {
@@ -624,6 +626,9 @@ export function SessionInspector(props: {
               }}>
               <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
               <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+              {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (
+                <View class="absolute right-1 top-1 h-1 w-1 rounded-full bg-[#efbe4b]" />
+              )}
             </Button>
           ))}
         </View>
@@ -639,16 +644,17 @@ export function SessionInspector(props: {
         scrollbar={false}
       >
         {tab() === "tasks" && (
-          <View class="gap-1.5 border-b border-[#1e1e24] px-3 py-2">
+          <View class="gap-1 px-2 py-1">
             <View class="flex-row items-center gap-1">
-              <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase text-[#858595]">Linked Tasks</Text>
+              <Text class="ml-1 text-[10.5px] font-medium uppercase tracking-[0.5px] text-[#777787]">Linked Tasks</Text>
+              <Text class={`${mono} flex-1 text-[#686876]`}>{props.session.linkedTasks.length}</Text>
               {editable() && (
                 <>
                   <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => void loadTaskChoices()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                    <Text class="text-[11px] text-[#a4baf0]">+ Link</Text>
+                    <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-[#9393a0]">Link</Text></View>
                   </Button>
                   <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => createOpen.update((open) => !open)} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                    <Text class="text-[11px] text-[#a4baf0]">+ Create</Text>
+                    <Text class="text-[10.5px] text-[#9393a0]">+ New</Text>
                   </Button>
                 </>
               )}
@@ -689,9 +695,8 @@ export function SessionInspector(props: {
                 <View class="min-w-0 flex-row items-center gap-1.5 rounded px-1 py-0.5">
                   <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
                     accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
-                    <StatusDot color={taskStatusColors[status]} />
-                    <Text class="font-mono text-[11px] text-[#a4baf0]">#{task.taskNumber}</Text>
-                    <Text class={rowText}>{task.title}</Text>
+                    <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
+                    <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>{task.title}</Text>
                   </Button>
                   {editable() && <IconButton
                     label={`Unlink task #${task.taskNumber}`}
@@ -713,9 +718,9 @@ export function SessionInspector(props: {
           <>
             <Collapsible
               open={threadsOpen()}
-              class="border-b border-[#1e1e24] px-2.5 py-2"
+              class="border-b border-[#1e1e24] px-2 pb-2"
               content={
-                <View class="gap-1 pt-1">
+                <View class="gap-0.5 pt-1">
                   <ThreadRow
                     id={props.session.mainConversationId}
                     title="Main"
@@ -783,8 +788,8 @@ export function SessionInspector(props: {
                   onPress={() => props.onToggleSection("threads")}
                 >
                   <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="#686876" />
-                  <Text class="shrink line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
-                    Threads &amp; Reviews
+                  <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
+                    Threads
                   </Text>
                   <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
                 </View>
@@ -802,10 +807,10 @@ export function SessionInspector(props: {
             </Collapsible>
             <Collapsible
               open={reposOpen()}
-              class="border-b border-[#1e1e24] px-2.5 py-2"
+              class="px-2 py-1"
               content={
-                <View class="gap-1 pt-1">
-                  {checkedOutRepos().map((repo) => (
+                <View class="gap-0.5 pt-1">
+                  {changedRepos().map((repo) => (
                     <RepoRow
                       workspaceId={props.workspaceId}
                       repo={repo}
@@ -817,42 +822,44 @@ export function SessionInspector(props: {
                       onStartReview={props.onStartRepoReview}
                     />
                   ))}
-                  {checkedOutRepos().length === 0 && (
+                  {changedRepos().length === 0 && (
                     <Text class="px-1.5 py-1.5 text-[11px] text-[#8a8a9a]">
-                      {editable() ? "Exploring read-only. Repositories check out when the agent needs to edit." : "No local checkouts."}
+                      No repository changes.
                     </Text>
-                  )}
-                  {editable() && availableRepos().length > 0 && (
-                    <MenuButton
-                      accessibilityLabel="Check out repo"
-                      disabled={checkoutBusy()}
-                      class="h-7 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
-                      items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
-                      onSelect={({ id }) => void checkout(id)}
-                    >
-                      <Icon name="plus" size={10} />
-                      <Text class="text-[11px] text-[#a4baf0]">{checkoutBusy() ? "Checking out…" : "Check out repo…"}</Text>
-                    </MenuButton>
                   )}
                   {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
                 </View>
               }
             >
-              <View
-                ref={bindRowRef("section:repositories")}
-                role="button"
-                accessibilityLabel="Repositories"
-                accessibilityState={{ expanded: reposOpen() }}
-                class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-                onPress={() => props.onToggleSection("repositories")}
-              >
-                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
-                  Repositories
-                </Text>
-                <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-                  {checkedOutRepos().length}
-                </Text>
+              <View class="h-6 flex-row items-center gap-1">
+                <View
+                  ref={bindRowRef("section:repositories")}
+                  role="button"
+                  accessibilityLabel="Repositories"
+                  accessibilityState={{ expanded: reposOpen() }}
+                  class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+                  onPress={() => props.onToggleSection("repositories")}
+                >
+                  <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                  <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
+                    Repositories
+                  </Text>
+                  <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
+                    {changedRepos().length}
+                  </Text>
+                </View>
+                {editable() && availableRepos().length > 0 && (
+                  <MenuButton
+                    accessibilityLabel="Check out repo"
+                    disabled={checkoutBusy()}
+                    class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
+                    items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+                    onSelect={({ id }) => void checkout(id)}
+                  >
+                    <Icon name="plus" size={10} />
+                    <Text class="text-[11px] text-[#9494a0]">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
+                  </MenuButton>
+                )}
               </View>
             </Collapsible>
           </>
@@ -861,9 +868,9 @@ export function SessionInspector(props: {
         {tab() === "artifacts" && (
           <Collapsible
             open={artifactsOpen()}
-            class="border-b border-[#1e1e24] px-2.5 py-2"
+            class="px-2 py-1"
             content={
-              <View class="gap-1 pt-1">
+              <View class="gap-0.5 pt-1">
                 {!artifacts().length && !artifactError() && <Text class="px-1.5 text-[11px] text-[#a3a3ad]">No artifacts in this session.</Text>}
                 {artifactError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{artifactError()}</Text>}
                 {artifacts().map((art) => (
@@ -887,7 +894,7 @@ export function SessionInspector(props: {
               class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
               onPress={() => props.onToggleSection("artifacts")}
             >
-              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              {!artifactsOpen() && <Icon name="right" size={10} color="#686876" />}
               <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">
                 Artifacts
               </Text>

@@ -268,6 +268,12 @@ message PullRequestRecord {
   string repo_name = 22;
   int64 updated_at_ms = 23;
   repeated string task_ids = 24;
+  bool authored_by_me = 25;
+  bool review_requested = 26;
+  repeated string labels = 27;
+  int64 additions = 28;
+  int64 deletions = 29;
+  int64 unresolved_threads = 30;
 }
 
 message PrDraftCommentRecord {

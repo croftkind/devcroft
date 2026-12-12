@@ -69,6 +69,10 @@ if args[:2] == ["auth", "token"]:
 if args[:2] == ["api", "user"]:
     print("emruz")
     sys.exit(0)
+if args[0] == "api" and "graphql" in args:
+    print(json.dumps(dict(data=dict(repository=dict(p0=dict(reviewThreads=dict(
+        nodes=[dict(isResolved=False), dict(isResolved=True)], pageInfo=dict(hasNextPage=False))))))))
+    sys.exit(0)
 if args[:2] == ["pr", "list"]:
     repo_flag = args[args.index("--repo") + 1] if "--repo" in args else ""
     prs = read_json("pr_list.json", [])
@@ -245,7 +249,8 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
             "statusCheckRollup": [],
             "assignees": [],
             "reviewRequests": review_req.map(|u| vec![json!({ "login": u })]).unwrap_or_default(),
-            "reviews": [],
+            "reviews": [{"author":{"login":"reviewer"}}],
+            "additions": 12, "deletions": 3,
             "comments": [],
             "labels": labels.iter().map(|l| json!({ "name": l })).collect::<Vec<_>>()
         })
@@ -333,6 +338,10 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     assert_eq!(added_82.pr_number, 82);
     assert_eq!(added_82.workspace_repo_id, ws_repo_a);
     assert!(added_82.watched);
+    assert!(added_82.authored_by_me);
+    assert_eq!(added_82.labels, ["observability"]);
+    assert_eq!((added_82.additions, added_82.deletions), (12, 3));
+    assert_eq!(added_82.unresolved_threads, 1);
 
     let replayed_82 = pull_requests
         .add_pull_request(AddPullRequestRequest {
@@ -414,6 +423,8 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
         .find(|p| p.pr_number == 41)
         .expect("PR #41 should be added by review_requested rule");
     assert!(pr_41.watched);
+    assert!(pr_41.review_requested);
+    assert_eq!(pr_41.unresolved_threads, 1);
     assert!(
         !sync_res.pull_requests.iter().any(|p| p.pr_number == 42),
         "Draft PR #42 should not be added when include_drafts=false"

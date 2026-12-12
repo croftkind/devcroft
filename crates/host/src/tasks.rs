@@ -7,7 +7,7 @@ use devcroft_next_protocol::v1::{
     DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskRequest,
     LinkSessionTaskRequest, LinkSessionTaskResponse, LinkTaskArtifactRequest,
     LinkTaskArtifactResponse, LinkTaskPullRequestRequest, LinkTaskPullRequestResponse,
-    ListTasksRequest, ListTasksResponse, SessionLinkedTask, TaskArtifactLink, TaskComment,
+    ListTasksRequest, ListTasksResponse, SessionLinkedTask, Subtask, TaskArtifactLink, TaskComment,
     TaskDetail, TaskProgress, TaskPullRequestLink, TaskSessionLink, TaskSummary,
     UnlinkSessionTaskRequest, UnlinkSessionTaskResponse, UnlinkTaskArtifactRequest,
     UnlinkTaskArtifactResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
@@ -670,13 +670,20 @@ fn load_task(
         .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))?;
     let summary = apply_progress(conn, (summary, description.clone()))?;
 
-    let mut query = conn.prepare(&format!(
-        "SELECT {SUMMARY_COLUMNS} FROM tasks WHERE parent_task_id = ?1 AND archived_at_ms IS NULL
-         ORDER BY sort_order, task_number"
-    ))?;
+    let mut query = conn.prepare(
+        "SELECT task_id, task_number, title, status, description FROM tasks
+         WHERE parent_task_id = ?1 AND archived_at_ms IS NULL ORDER BY sort_order, task_number",
+    )?;
     let subtasks = query
-        .query_map([task_id], |row| summary_row(row, workspace_id))?
-        .map(|row| apply_progress(conn, row?))
+        .query_map([task_id], |row| {
+            Ok(Subtask {
+                task_id: row.get(0)?,
+                task_number: row.get(1)?,
+                title: row.get(2)?,
+                status: row.get(3)?,
+                description: row.get(4)?,
+            })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut query = conn.prepare(&format!(
