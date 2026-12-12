@@ -7714,6 +7714,7 @@ fi
         "b",
         json!([{
             "__typename": "CheckRun", "name": "Build", "workflowName": "CI",
+            "startedAt": "2026-01-01T10:00:55Z", "completedAt": "2026-01-01T10:01:06Z",
             "status": "COMPLETED", "conclusion": "SUCCESS"
         }]),
     );
@@ -7896,7 +7897,7 @@ fi
     assert_eq!(first.url, "https://github.com/example-org/api/pull/42");
     assert_eq!(
         serde_json::from_str::<Value>(&first.checks_json).unwrap(),
-        json!([{"name": "CI / Build", "status": "passed"}])
+        json!([{"name": "CI / Build", "status": "passed", "durationSeconds": 11}])
     );
 
     let session_id = "pr-source-session";

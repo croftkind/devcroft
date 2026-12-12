@@ -4,7 +4,7 @@ import { Button } from "nsh/base";
 import type { RepoFileListState } from "./editorStore";
 import { FileLanguageIcon } from "./FileIcon";
 import { buildFileTree, FileTree, type FolderExpansion } from "./FileTree";
-import { StatusDot } from "./workspaceUI";
+import { Icon, StatusDot } from "./workspaceUI";
 
 export function EditorFileList(props: {
   state: RepoFileListState | undefined;
@@ -63,9 +63,9 @@ export function EditorFileList(props: {
                   accessibilityLabel={`${props.repository ? "Open repo file" : "Open file"} ${name}`}
                   selected={selected()}
                   onPress={() => props.onOpen(path)}
-                  class="h-7 min-w-0 flex-row items-center gap-1.5 rounded-md border border-transparent pl-[18px] pr-2 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31]"
+                  class={`min-w-0 flex-row items-center gap-1.5 rounded-md pr-2 hover:bg-[#17171e] ${props.repository ? "h-7 border border-transparent pl-[18px] selected:border-[#2b3857] selected:bg-[#171f31]" : "h-[26px] pl-1.5 selected:bg-[#26262d]"}`}
                 >
-                  <FileLanguageIcon name={name} size={13} />
+                  {props.repository ? <FileLanguageIcon name={name} size={13} /> : <Icon name="fileCode" size={11} color={selected() ? "#7da5f8" : "#696977"} />}
                   <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
                     {name}
                   </Text>

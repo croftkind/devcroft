@@ -9,7 +9,7 @@ import {
   type RepoDiffDto,
   type SessionDto,
 } from "devcroft-next/native";
-import { extractHunkPatch, parseUnifiedPatch, shortSha, type ParsedDiffFile } from "./hostUtils";
+import { extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { appSidebarWidth, Icon } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
@@ -27,7 +27,6 @@ export type DiffModeOption = {
 const diffModes: readonly DiffModeOption[] = [
   { id: "against_base", label: "Against base" },
   { id: "uncommitted", label: "Uncommitted" },
-  { id: "attempt_checkpoint", label: "Checkpoints" },
 ];
 const externalEditors = ["VS Code", "Cursor", "Zed"] as const;
 
@@ -64,8 +63,8 @@ function DiffCounts(props: { additions: number; deletions: number; size?: "sm" |
   const textClass = props.size === "md" ? "font-mono text-[11px] font-medium" : "font-mono text-[10px]";
   return (
     <View class="shrink-0 flex-row items-center gap-1">
-      {props.additions > 0 && <Text class={`${textClass} text-[#58b78f]`}>+{props.additions}</Text>}
-      {props.deletions > 0 && <Text class={`${textClass} text-[#e16764]`}>-{props.deletions}</Text>}
+      {props.additions > 0 && <Text class={`${textClass} text-[#58dbaa]`}>+{props.additions}</Text>}
+      {props.deletions > 0 && <Text class={`${textClass} text-[#ff5364]`}>-{props.deletions}</Text>}
     </View>
   );
 }
@@ -85,14 +84,14 @@ function FolderBranch(props: {
         accessibilityLabel={`Diff folder ${props.node.name}`}
         accessibilityState={{ expanded: open() }}
         onPress={() => props.onToggle(props.node.key)}
-        class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#17171e]"
+        class="h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#17171e]"
       >
         <Icon name={open() ? "chevron" : "right"} size={10} color="#686876" />
         <Icon name="folder" size={12} color="#767684" />
         <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#8d8d9c]">{props.node.name}</Text>
       </View>
       {open() && (
-        <View class="ml-2.5 gap-0.5 border-l border-[#1f1f26] pl-2">
+        <View class="ml-1.5 gap-0.5 border-l border-[#202027] pl-1.5">
           {props.node.folders.map((child) => (
             <FolderBranch
               node={child}
@@ -117,7 +116,7 @@ function FolderBranch(props: {
                 accessibilityLabel={`Diff file ${file.name}`}
                 selected={selected()}
                 onPress={() => props.onSelect(file)}
-                class="h-7 flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#17171e] selected:border-[#2b3857] selected:bg-[#171f31]"
+                class="h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#17171e] selected:bg-[#26262d]"
               >
                 <Icon name="file" size={11} color={selected() ? "#7da5f8" : "#6c6c7a"} />
                 <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
@@ -142,11 +141,7 @@ export function SessionDiff(props: {
   initialAttemptId?: string;
   refreshToken: number;
   onReferenceInChat: (token: string) => void;
-  onOpenEditor: (workspaceRepoId?: string) => void;
-  onBack: () => void;
   sidebarOpen: boolean;
-  sidebarHeader: JSX.Element;
-  sidebarFooter: JSX.Element;
 }) {
   const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
   const selectedAttemptId = signal<string>(props.initialAttemptId ?? "");
@@ -527,6 +522,45 @@ export function SessionDiff(props: {
     }
   };
 
+  const ExternalEditorButton = () => (
+    <View class="h-6 shrink-0 flex-row items-center overflow-hidden rounded-md border border-[#29292e] bg-[#161619]">
+      <Button
+        accessibilityLabel={`Open in ${externalEditor()}`}
+        onPress={() => void openExternal()}
+        class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
+      >
+        <Icon name="externalLink" size={11} color="#7aa2f7" />
+        <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
+      </Button>
+      <Menu
+        align="end"
+        offset={4}
+        popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+        popupStyle={{ width: 132 }}
+        trigger={
+          <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#29292e] px-1.5 hover:bg-[#1e2433]">
+            <Icon name="chevron" size={10} color="#7f93c2" />
+          </View>
+        }
+      >
+        {externalEditors.map((name) => (
+          <MenuItem
+            accessibilityLabel={name}
+            role="menuitemradio"
+            checked={externalEditor() === name}
+            class="relative h-7 flex-row items-center rounded-md px-2 pr-6 hover:bg-[#202026]"
+            indicatorClass="absolute right-2"
+            indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
+            onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
+          >
+            <Text class="text-[11px] text-[#dedee6]">{name}</Text>
+          </MenuItem>
+        ))}
+      </Menu>
+    </View>
+  );
+
+  const optionsOpen = signal(false);
   const showFileTree = () => props.sidebarOpen;
   const sidebarDocked = () => windowSize().width >= 800;
 
@@ -539,87 +573,23 @@ export function SessionDiff(props: {
               focusable
               onFocusIn={() => setActivePane("diff-files")}
               accessibilityLabel="Diff changed files"
-              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              class={`min-h-0 shrink-0 border-r border-[#24242a] bg-[#101016] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
               style={{ width: appSidebarWidth() }}
             >
               <PaneFocusRing pane="diff-files" />
-              {sidebarDocked() && props.sidebarHeader}
-              <View class="flex-row items-center justify-between px-3 pb-1.5 pt-2.5">
-                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files Changed</Text>
-                <Text class="font-mono text-[10px] text-[#6d6d7b]">{loading() ? "…" : allFiles().length}</Text>
-              </View>
-
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3" onScroll={invalidateHintsOnScroll}>
-                {() => repoEntries().map(({ repoDiff, tree, additions, deletions }) => {
-                  const repoKey = `repo:${repoDiff.workspaceRepoId}`;
-                  const open = () => !collapsedNodes().has(repoKey);
-                  const isActiveRepo = () => activeFile()?.workspaceRepoId === repoDiff.workspaceRepoId;
-                  return (
-                    <View class="gap-0.5">
-                      <View
-                        role="button"
-                        accessibilityLabel={`Diff repository ${repoDiff.repoName}`}
-                        accessibilityState={{ expanded: open() }}
-                        onPress={() => toggleNode(repoKey)}
-                        class="h-7 flex-row items-center gap-1 rounded-md border border-transparent px-1 hover:bg-[#17171e]"
-                      >
-                        <Icon name={open() ? "chevron" : "right"} size={10} color="#6d6d7b" />
-                        <Icon name="folder" size={11} color={isActiveRepo() ? "#7aa2f7" : "#7c7c8a"} />
-                        <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${isActiveRepo() ? "font-semibold text-[#e6e6ee]" : "font-medium text-[#b8b8c4]"}`}>
-                          {repoDiff.repoName}
-                        </Text>
-                        <DiffCounts additions={additions} deletions={deletions} />
-                      </View>
-                      {open() && (
-                        <View class="ml-2.5 gap-0.5 border-l border-[#1f1f26] pl-2">
-                          {tree.map((folder) => (
-                            <FolderBranch
-                              node={folder}
-                              activeId={activeFile()?.id ?? ""}
-                              collapsed={collapsedNodes()}
-                              onToggle={toggleNode}
-                              onSelect={(f) => batch(() => { selectedFileId.set(f.id); selectedLines.set(null); })}
-                            />
-                          ))}
-                        </View>
-                      )}
-                    </View>
-                  );
-                })}
-              </Scroll>
-              {sidebarDocked() && props.sidebarFooter}
-            </View>
-          )}
-
-          <View
-            ref={(node) => { diffBodyContainerRef = node; }}
-            focusable
-            onFocusIn={() => setActivePane("diff-body")}
-            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
-            style={paneBorderStyle("diff-body")}
-          >
-            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-              <Button
-                accessibilityLabel="Back to conversation"
-                onPress={props.onBack}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-              >
-                <Icon name="arrowLeft" size={11} color="#9e9eac" />
-                <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
-              </Button>
-              <View class="shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#0c0c10] p-0.5">
+              <View class="mx-1.5 shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#19191f] p-0.5">
                 {diffModes.map((option) => (
                   <Button
                     ref={hintRef({
                       id: `session-diff-mode:${option.id}`,
                       label: option.label,
-                      paneId: "diff-body",
+                      paneId: "diff-files",
                       onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
                     })}
                     accessibilityLabel={option.label}
                     selected={mode() === option.id}
                     onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
-                    class="h-[22px] shrink-0 items-center justify-center rounded-md px-2 hover:bg-[#191921] selected:bg-[#1f1f28]"
+                    class="h-6 flex-1 items-center justify-center rounded-md px-2 hover:bg-[#191921] selected:bg-[#323238]"
                   >
                     <Text class={`text-[11px] ${mode() === option.id ? "font-medium text-[#efeff5]" : "text-[#7d7d8c]"}`}>
                       {option.label}
@@ -665,62 +635,77 @@ export function SessionDiff(props: {
                 </Menu>
               )}
 
-              <Button
-                accessibilityLabel="Refresh diff"
-                onPress={() => void loadDiff()}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-              >
-                <Icon name="refresh" size={11} color="#9b9ba9" />
-              </Button>
-
-              {windowSize().width >= 960 && (
-                <Button
-                  accessibilityLabel="Open in session editor"
-                  onPress={() => props.onOpenEditor(activeFile()?.workspaceRepoId)}
-                  class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-                >
-                  <Icon name="file" size={11} color="#9b9ba9" />
-                  <Text class="text-[11px] font-medium text-[#d6d6e0]">Editor</Text>
+              <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
+                <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">Files Changed</Text>
+                <Text class="font-mono text-[10px] text-[#777785]">{loading() ? "…" : allFiles().length}</Text>
+                <View class="flex-1" />
+                <DiffCounts additions={totalAdditions()} deletions={totalDeletions()} />
+                <Button accessibilityLabel="Diff options" accessibilityState={{ expanded: optionsOpen() }}
+                  onPress={() => optionsOpen.update((open) => !open)}
+                  class="h-6 w-5 items-center justify-center rounded-md hover:bg-[#292931]">
+                  <Icon name="more" size={13} />
                 </Button>
-              )}
-
-              <View class="h-6 shrink-0 flex-row items-center overflow-hidden rounded-md border border-[#2d3852] bg-[#161a24]">
-                <Button
-                  accessibilityLabel={`Open in ${externalEditor()}`}
-                  onPress={() => void openExternal()}
-                  class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
-                >
-                  <Icon name="externalLink" size={11} color="#7aa2f7" />
-                  <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
-                </Button>
-                <Menu
-                  align="end"
-                  offset={4}
-                  popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-                  popupStyle={{ width: 132 }}
-                  trigger={
-                    <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#2d3852] px-1.5 hover:bg-[#1e2433]">
-                      <Icon name="chevron" size={10} color="#7f93c2" />
-                    </View>
-                  }
-                >
-                  {externalEditors.map((name) => (
-                    <MenuItem
-                      accessibilityLabel={name}
-                      role="menuitemradio"
-                      checked={externalEditor() === name}
-                      class="relative h-7 flex-row items-center rounded-md px-2 pr-6 hover:bg-[#202026]"
-                      indicatorClass="absolute right-2"
-                      indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                      onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
-                    >
-                      <Text class="text-[11px] text-[#dedee6]">{name}</Text>
-                    </MenuItem>
-                  ))}
-                </Menu>
               </View>
+              {optionsOpen() && (
+                <View class="mx-1.5 mb-1 shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#19191f] p-0.5">
+                  <Button accessibilityLabel="Checkpoints" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-[#232329]"
+                    onPress={() => batch(() => { optionsOpen.set(false); mode.set("attempt_checkpoint"); selectedLines.set(null); })}>
+                    <Text class="text-[11px] text-[#dedee6]">Checkpoints</Text>
+                  </Button>
+                  <Button accessibilityLabel="Refresh diff" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-[#232329]"
+                    onPress={() => { optionsOpen.set(false); void loadDiff(); }}>
+                    <Text class="text-[11px] text-[#dedee6]">Refresh diff</Text>
+                  </Button>
+                </View>
+              )}
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3" onScroll={invalidateHintsOnScroll}>
+                {() => repoEntries().map(({ repoDiff, tree, additions, deletions }) => {
+                  const repoKey = `repo:${repoDiff.workspaceRepoId}`;
+                  const open = () => !collapsedNodes().has(repoKey);
+                  const isActiveRepo = () => activeFile()?.workspaceRepoId === repoDiff.workspaceRepoId;
+                  return (
+                    <View class="gap-0.5">
+                      <View
+                        role="button"
+                        accessibilityLabel={`Diff repository ${repoDiff.repoName}`}
+                        accessibilityState={{ expanded: open() }}
+                        onPress={() => toggleNode(repoKey)}
+                        class={`h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#202027] ${isActiveRepo() ? "bg-[#19191f]" : ""}`}
+                      >
+                        <Icon name={open() ? "chevron" : "right"} size={10} color="#6d6d7b" />
+                        <Icon name="folder" size={11} color={isActiveRepo() ? "#7aa2f7" : "#7c7c8a"} />
+                        <Text class={`min-w-0 flex-1 line-clamp-1 text-[11px] ${isActiveRepo() ? "font-semibold text-[#e6e6ee]" : "font-medium text-[#b8b8c4]"}`}>
+                          {repoDiff.repoName}
+                        </Text>
+                        <DiffCounts additions={additions} deletions={deletions} />
+                      </View>
+                      {open() && (
+                        <View class="ml-1.5 gap-0.5 border-l border-[#202027] pl-1.5">
+                          {tree.map((folder) => (
+                            <FolderBranch
+                              node={folder}
+                              activeId={activeFile()?.id ?? ""}
+                              collapsed={collapsedNodes()}
+                              onToggle={toggleNode}
+                              onSelect={(f) => batch(() => { selectedFileId.set(f.id); selectedLines.set(null); })}
+                            />
+                          ))}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </Scroll>
             </View>
+          )}
 
+          <View
+            ref={(node) => { diffBodyContainerRef = node; }}
+            focusable
+            onFocusIn={() => setActivePane("diff-body")}
+            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#09090b]"
+            style={paneBorderStyle("diff-body")}
+          >
             {error() ? (
               <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
                 <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
@@ -741,7 +726,7 @@ export function SessionDiff(props: {
               </View>
             ) : activeFile() ? (
               <>
-                <View class="h-[36px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#0e0e12] px-3">
+                <View class="min-h-[36px] shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#24242a] bg-[#0e0e12] px-3">
                   <View
                     ref={hintRef({
                       id: `session-diff-active-file:${activeFile()!.id}`,
@@ -750,20 +735,15 @@ export function SessionDiff(props: {
                       priority: 9,
                       getYankText: () => activeFile()!.headOid || activeFile()!.baseOid || activeFile()!.path,
                     })}
-                    class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                    class="min-w-[100px] flex-1 flex-row items-center gap-1.5"
                   >
                     <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeFile()!.repo}</Text>
                     <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
                     <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-[#e2e2ea]">
                       {activeFile()!.path}
                     </Text>
-                    {activeFile()!.baseOid ? (
-                      <Text class="shrink-0 font-mono text-[10px] text-[#6e6e7c]">
-                        {shortSha(activeFile()!.baseOid)}→{shortSha(activeFile()!.headOid) || "working"}
-                      </Text>
-                    ) : null}
+                    <DiffCounts additions={activeFile()!.additions} deletions={activeFile()!.deletions} />
                   </View>
-                  <DiffCounts additions={activeFile()!.additions} deletions={activeFile()!.deletions} />
                   {canRevertUncommitted() && (
                     confirmRevertFile() ? (
                       <View class="shrink-0 flex-row items-center gap-1">
@@ -801,14 +781,15 @@ export function SessionDiff(props: {
                   <Button
                     accessibilityLabel="Reference diff in chat"
                     onPress={referenceActiveDiff}
-                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2c2c35] bg-[#16161c] px-2 hover:bg-[#22222a]"
+                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#22222a]"
                   >
                     <Icon name="link" size={11} color="#7aa2f7" />
                     <Text class="text-[11px] font-medium text-[#d6d6e0]">Reference</Text>
                   </Button>
+                  <ExternalEditorButton />
                 </View>
 
-                <View class="h-[30px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1c2130] bg-[#0f131d] px-3">
+                <View class="h-6 shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1c2130] bg-[#0c0e13] px-3">
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#6e9ef8]">
                     {activeFile()!.hunkHeader}
                   </Text>
@@ -821,21 +802,21 @@ export function SessionDiff(props: {
                         ? selectedLines()!.start === selectedLines()!.end
                           ? `Line ${selectedLines()!.start + 1} selected`
                           : `Lines ${selectedLines()!.start + 1}–${selectedLines()!.end + 1} selected`
-                        : "Click lines to reference in chat"}
+                        : ""}
                   </Text>
                 </View>
 
-                <View accessibilityLabel={`Diff viewer: ${activeFile()!.name}`} class="min-h-0 flex-1 bg-[#0b0b0e] pt-1">
+                <View accessibilityLabel={`Diff viewer: ${activeFile()!.name}`} class="min-h-0 flex-1 bg-[#09090b]">
                   <DiffView
                     ref={(node) => { diffViewRef = node; }}
-                    class="min-h-0 flex-1 bg-[#0b0b0e]"
+                    class="min-h-0 flex-1 bg-[#09090b]"
                     patch={activeFile()!.patch}
                     language={activeFile()!.name}
                     layout="unified"
                     inline="none"
                     indicators="classic"
-                    fontSize={scaleFont(12)}
-                    lineHeight={22}
+                    fontSize={scaleFont(11.5)}
+                    lineHeight={23}
                     onScroll={({ offset }) => {
                       invalidateHintsOnScroll();
                       diffScrollY = offset.y;
@@ -857,16 +838,16 @@ export function SessionDiff(props: {
                         : undefined
                     }
                     classes={{
-                      side: "bg-[#0b0b0e]",
-                      gutter: "bg-[#0b0b0e] px-2",
+                      side: "bg-[#09090b]",
+                      gutter: "bg-[#09090b] px-2",
                       lineNumber: "text-[#545462]",
                       lineNumberAdded: "text-[#4f9f7b]",
                       lineNumberDeleted: "text-[#c85b59]",
-                      content: "bg-[#0b0b0e] px-2",
+                      content: "bg-[#09090b] px-2",
                       lineAdded: "bg-[#11251b]",
                       lineDeleted: "bg-[#291418]",
-                      indicatorAdded: "text-[#58b78f]",
-                      indicatorDeleted: "text-[#e16764]",
+                      indicatorAdded: "text-[#58dbaa]",
+                      indicatorDeleted: "text-[#ff5364]",
                     }}
                     onLineSelectionChange={({ range }) => selectedLines.set(range)}
                   />
@@ -884,6 +865,7 @@ export function SessionDiff(props: {
                       ? "No uncommitted changes in this session."
                       : "No modified repositories in this session yet."}
                 </Text>
+                <ExternalEditorButton />
               </View>
             )}
           </View>

@@ -1,7 +1,8 @@
+import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
-import { Button, Collapsible, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
+import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import {
   ContentHost,
@@ -29,7 +30,6 @@ import {
 } from "devcroft-next/native";
 import { AddPullRequestDialog } from "./AddPullRequestDialog";
 import { ArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
-import { ArtifactChatDialog } from "./ArtifactChatDialog";
 import { maxArtifactAnchors, type ArtifactAnchor, type MessageAnchor } from "./artifactAnchors";
 import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
@@ -475,9 +475,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   let sidebarBeforeArtifact: boolean | undefined;
   const artifactConversationOpen = computed(() => page() === "artifacts" && !!artifactOrigin());
   const artifactChatDraft = signal<ArtifactChatDraft | null>(null);
-  const artifactChatOpen = computed(() => artifactChatDraft() !== null);
   const artifactInspectorOverride = signal<boolean | undefined>();
-  const artifactInspectorOpen = () => artifactInspectorOverride() ?? !!artifactOrigin();
+  const artifactInspectorOpen = () => artifactInspectorOverride() ?? inspectorDocked();
+  const useOriginThread = signal(false);
+  const showingOrigin = () => useOriginThread() && artifactConversationOpen();
   const hasArtifactSelection = computed(() => selectedArtifact() !== null);
   const artifactList = signal<{ workspaceId: string; entries: ArtifactSummaryDto[] } | null>(null);
   const artifactListError = signal("");
@@ -738,7 +739,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const isSessionSelected = computed(() => page() === "sessions" && !!activeSession() && selectedEntry()?.id === `session:${activeSession()?.summary.sessionId}`);
-  const sessionViewInTitleBar = computed(() => isSessionSelected() && windowSize().width >= 1140);
   const artifactSession = computed(() => {
     const session = activeSession();
     return session && session.summary.sessionId === artifactOrigin()?.sessionId ? session : null;
@@ -810,8 +810,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const hostUpdateVisible = computed(() =>
     !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
-  const columnTitleBar = computed(() => sessionChatColumns() || (
-    !!taskWorkspaceId() && workspacePickerInSidebar() && !hostUpdateVisible()
+  const artifactColumns = computed(() => page() === "artifacts" && hasArtifactSelection() && workspacePickerInSidebar() && !hostUpdateVisible());
+  const columnTitleBar = computed(() => sessionChatColumns() || artifactColumns() || (
+    (prSurface() || !!taskWorkspaceId()) && workspacePickerInSidebar() && !hostUpdateVisible()
   ));
   const floatingChatToolbarHeight = computed(() =>
     sessionChatColumns() && conversationLoaded() && !sessionDraft() && !hostUpdateVisible()
@@ -865,6 +866,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const activeConversationId = computed(() => activeSnapshot()?.summary.conversationId ?? "");
+  const chatStartRequest = signal<string | null>(null);
   const collapsedChatTitle = signal<string | null>(null);
   const showChatTitlePill = computed(() =>
     isSessionSelected() && !sessionSurfaceOpen() && conversationLoaded()
@@ -1756,9 +1758,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       loadedArtifactMetadata.set(null);
       artifactInspectorOverride.set(undefined);
     }
+    if (!sameArtifact || selectedArtifact()?.rev !== rev) {
+      artifactChatDraft.set(null);
+      actionError.set("");
+    }
+    if (!sameArtifact || page() !== "artifacts" || openedFromConversationId) useOriginThread.set(!!openedFromConversationId);
     selectedArtifact.set({ artifactId, rev, anchor, openedFromConversationId: conversationId });
     if (page() !== "artifacts") navigate("artifacts");
     if (!sidebarDocked()) sidebarOverride.set(false);
+  });
+
+  effect(() => {
+    if (page() !== "artifacts" || hasArtifactSelection()) return;
+    const first = activeArtifacts()[0];
+    if (first) untracked(() => openArtifact(artifactWorkspaceId(), first.artifactId, first.latestRev));
   });
 
   effect(() => {
@@ -1975,17 +1988,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const ws = activeWorkspace();
     if (!ws || ws.summary.workspaceId !== activeWorkspaceIdRef) return "The workspace has changed.";
     const origin = artifactOrigin();
-    if (!artifactConversationOpen() || !origin) {
-      if (artifactConversationId()) return "The conversation is unavailable.";
-      actionError.set("");
-      artifactChatDraft.set({
-        workspaceId: ws.summary.workspaceId,
-        profileId: ws.summary.profileId,
-        anchor,
-        selection: defaultSessionSelection(ws),
-        prompt: "",
-        commandId: nextCommandId("artifact-session"),
-      });
+    if (!showingOrigin() || !origin) {
+      artifactInspectorOverride.set(true);
+      updateArtifactDraft({ anchor });
       return;
     }
 
@@ -2218,7 +2223,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // --- Shortcuts ---
   const modalOpen = () =>
     createWorkspaceOpen()
-    || !!artifactChatDraft()
     || addPrOpen()
     || !!createChildDialog()
     || !!startReviewDialog()
@@ -2247,7 +2251,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const focusSearch = () => {
     if (settingsPage() || !usesSidebar() || page() === "pull-requests") return;
     if (sessionSurfaceOpen()) returnToSessionChat();
-    const input = sidebarOpen() && (page() !== "sessions" || sidebarSearchOpen()) ? searchInput : undefined;
+    const input = sidebarOpen() && ((page() !== "sessions" && page() !== "artifacts") || sidebarSearchOpen()) ? searchInput : undefined;
     focusSearchOnMount = !input;
     sidebarSearchOpen.set(true);
     sidebarOverride.set(true);
@@ -2814,9 +2818,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           page.set("pull-requests");
         } else if (targetPage === "artifacts") {
           if (loc.artifactId) {
-            selectedArtifact.set({ artifactId: loc.artifactId, rev: loc.artifactRev ?? 1 });
+            openArtifact(loc.workspaceId ?? artifactWorkspaceId(), loc.artifactId, loc.artifactRev ?? 1);
           } else {
             selectedArtifact.set(null);
+            artifactChatDraft.set(null);
             artifactOrigin.set(null);
             artifactOriginError.set(false);
             loadedArtifactMetadata.set(null);
@@ -3561,7 +3566,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenWiki={openWikiEntry}
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
         sidePane={props.sidePane}
+        toolPane={props.inSessionTool ? tool() : undefined}
         focusRingInColumn={props.focusRingInColumn}
+        startRequested={showTimelineTitle() && chatStartRequest() === convId()}
+        onStartHandled={() => chatStartRequest.set(null)}
         timelineHeader={showTimelineTitle()
           ? <SessionTitle session={props.session!} />
           : undefined}
@@ -3711,30 +3719,94 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const ArtifactOriginControls = () => {
     const origin = artifactOrigin();
-    const sessionTitle = artifactSessionTitle();
-    if (!origin && !artifactOriginError()) return null;
+    if (!origin) return artifactOriginError() ? <Text role="alert">Origin unavailable</Text> : null;
+    const tasks = artifactSession()?.summary.linkedTasks;
+    const task = tasks?.length === 1 ? tasks[0] : undefined;
     return (
-      <View class="min-w-0 shrink flex-row items-center gap-1.5">
-        {origin && (
-          <Button accessibilityLabel={origin.sessionId ? "Back to session" : "Back to chat"} class={toolbarButtonClass} onPress={() => returnToArtifactConversation()}>
-            <Icon name="arrowLeft" size={12} />
-            <Text class="text-[11px] text-[#d8d8e1]">Back</Text>
-          </Button>
-        )}
-        {sessionTitle && <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#8d8d9b]">{sessionTitle}</Text>}
-        {origin && (
-          <>
-            <Text class="text-[12px] text-[#4e4e5a]">/</Text>
-            <Button
-              accessibilityLabel={`${artifactProducerId() ? "Open originating thread" : "Open conversation"}: ${conversationTitle(origin)}`}
-              class="min-w-0 shrink rounded px-1 py-0.5 hover:bg-[#232329] focus-visible:bg-[#292632]"
-              onPress={() => returnToArtifactConversation()}
-            >
-              <Text class="line-clamp-1 text-[12px] text-[#b5c8ed]">{conversationTitle(origin)}</Text>
-            </Button>
-          </>
-        )}
-        {artifactOriginError() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">Originating conversation unavailable</Text>}
+      <>
+        {task && <Button accessibilityLabel={`Open task #${task.taskNumber}`} class={`${glassControlClass} h-8`} style={glassControlStyle} onPress={() => openTask(task.taskId)}>
+          <Icon name="checkCircle" size={12} color="#63cfa2" />
+          <Text class="text-[11px] text-[#dedee7]">Task #{task.taskNumber}</Text>
+        </Button>}
+        <Button accessibilityLabel={origin.sessionId ? "Back to session" : "Back to chat"}
+          class={toolbarButtonClass} onPress={() => returnToArtifactConversation()}>
+          <Icon name="arrowLeft" size={12} />
+        </Button>
+      </>
+    );
+  };
+
+  const updateArtifactDraft = (changes: Partial<Pick<ArtifactChatDraft, "prompt" | "selection" | "anchor">>) => {
+    const ws = activeWorkspace();
+    const location = selectedArtifact();
+    if (!ws || !location || actionBusy()) return;
+    actionError.set("");
+    artifactChatDraft.update((draft) => ({
+      workspaceId: ws.summary.workspaceId,
+      profileId: ws.summary.profileId,
+      selection: draft?.selection ?? defaultSessionSelection(ws),
+      prompt: draft?.prompt ?? "",
+      anchor: draft?.anchor ?? {
+        kind: "artifact", artifact_id: location.artifactId, rev: location.rev,
+        selection: { kind: "document", quote: selectedArtifactMetadata()?.title || location.artifactId },
+      },
+      ...changes,
+      commandId: nextCommandId("artifact-session"),
+    }));
+  };
+
+  const ArtifactWelcome = () => {
+    const prompt = () => artifactChatDraft()?.prompt ?? "";
+    const selection = () => artifactChatDraft()?.selection ?? defaultSessionSelection(activeWorkspace()!);
+    const location = () => selectedArtifact();
+    const title = () => selectedArtifactMetadata()?.title || "Artifact";
+    const submit = () => {
+      const draft = artifactChatDraft();
+      if (draft) void sendArtifactSession(draft);
+    };
+    return (
+      <View accessibilityLabel="Artifact chat" class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
+        <View desktop={{ windowDrag: true }} class="h-[50px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
+          <Icon name="layers" size={13} color="#aa92ff" />
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
+          <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
+          {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
+          {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
+        </View>
+        <View class="min-h-0 flex-1 items-center justify-center px-6">
+          <View class="w-full max-w-[248px] items-center gap-2">
+            <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="layers" size={16} color="#aa92ff" /></View>
+            <Text class="line-clamp-2 text-center text-[13px] font-semibold text-[#eeeef2]">{title()}</Text>
+            <Text class="mb-2 text-center text-[12px] leading-[19px] text-[#90909e]">Start a fresh AI session about this artifact. Ask how it works or explore a specific detail.</Text>
+            {["Explain Artifact", "Walk through architecture", "Spot edge cases"].map((label, index) => (
+              <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-[#26262c] ${index ? "border-[#24242a]" : "justify-center border-[#39393e] bg-[#222227]"}`}
+                onPress={() => updateArtifactDraft({ prompt: ["Explain this artifact.", "Walk me through the architecture in this artifact.", "What edge cases should I consider in this artifact?"][index] })}>
+                <Icon name={index ? "code" : "spark"} size={11} color="#ad9cea" />
+                <Text class="text-[11px] text-[#c5c5cf]">{label}</Text>
+              </Button>
+            ))}
+            <View class="mt-2 w-full items-center border-t border-[#24242a] pt-3"><Text class="font-mono text-[10px] text-[#81818f]">v{location()?.rev} · {artifactSessionTitle() || "Workspace"}</Text></View>
+          </View>
+        </View>
+        {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-[#f09a9e]">{actionError()}</Text>}
+        <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
+          {artifactChatDraft() && artifactChatDraft()!.anchor.selection.kind !== "document" && (
+            <View class="mb-1 flex-row items-center gap-1">
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#b1c5f5]">{artifactChatDraft()!.anchor.selection.quote}</Text>
+              <IconButton label="Clear referenced passage" icon="close" size={11} onPress={() => {
+                const draft = artifactChatDraft()!;
+                updateArtifactDraft({ anchor: { ...draft.anchor, selection: { kind: "document", quote: title() } } });
+              }} />
+            </View>
+          )}
+          <Input accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
+            placeholder={`Ask about ${title()}…`} class="h-10 text-[12px] text-[#ededf2] placeholder:text-[#777785]" />
+          <View class="flex-row items-center justify-end gap-1">
+            <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={selection()} onChange={(selection) => updateArtifactDraft({ selection })} />
+            <Button accessibilityLabel="Send artifact question" disabled={actionBusy() || !prompt().trim() || !selection().providerInstanceId} onPress={submit}
+              class="h-6 w-6 items-center justify-center rounded-full bg-[#393940] disabled:opacity-40"><Icon name="send" size={12} /></Button>
+          </View>
+        </View>
       </View>
     );
   };
@@ -3757,9 +3829,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        class={`min-h-0 w-[322px] max-w-full shrink-0 border-l border-[#303032] bg-[#1c1c1e] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}
+        class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}
       >
-        <View class="h-10 shrink-0 flex-row items-center border-b border-[#26262d] px-2.5">
+        <View class="h-[50px] shrink-0 flex-row items-center border-b border-[#26262d] px-2.5">
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#9696a3]">{artifactSessionTitle()}</Text>
           <MenuButton
             accessibilityLabel="Choose session thread"
             class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`}
@@ -3771,6 +3844,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected()?.label ?? conversationTitle(origin())}</Text>
             {threads().length > 1 && <Icon name="chevron" size={10} />}
           </MenuButton>
+          {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
+          <IconButton label="Fresh artifact chat" icon="plus" size={12} onPress={() => useOriginThread.set(false)} />
         </View>
         {ready() ? (
           <>
@@ -3895,8 +3970,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </Button>
           ))}
       </View>
-      {page() === "sessions" && (
-        <Button accessibilityLabel="Search sessions"
+      {(page() === "sessions" || page() === "artifacts") && (
+        <Button accessibilityLabel={page() === "sessions" ? "Search sessions" : "Search workspace artifacts"}
           class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-[#729ce3]`}
           onPress={focusSearch}>
           <Icon name="search" size={13} color={sidebarIconColor} />
@@ -3930,13 +4005,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
           )}
         </View>
-        {page() === "sessions" && <IconButton label="Close session search" icon="close" size={14} onPress={close} />}
+        {(page() === "sessions" || page() === "artifacts") && <IconButton label={page() === "sessions" ? "Close session search" : "Close artifact search"} icon="close" size={14} onPress={close} />}
       </View>
     );
   };
 
   const WorkspaceSidebarControls = () => () => (
-    page() === "sessions"
+    page() === "sessions" || page() === "artifacts"
       ? sidebarSearchOpen() ? <WorkspaceSidebarSearch /> : <WorkspaceSectionTabs />
       : <><WorkspaceSectionTabs /><WorkspaceSidebarSearch /></>
   );
@@ -4023,24 +4098,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
-  const SessionPicker = (props: { chatTitle?: boolean }) => (
-    <Menu align="start" offset={5} popupClass={`${glassPopupClass} w-[250px] p-1`} popupStyle={glassStyle}
-      trigger={
-        <View role="button" accessibilityLabel="Choose session"
-          testID={props.chatTitle ? "sticky-chat-title" : undefined}
-          class={`${glassControlClass} ${props.chatTitle ? "min-w-0 max-w-[290px]" : "max-w-[175px]"}`}
-          style={props.chatTitle ? { ...glassControlStyle, flexShrink: 1 } : glassControlStyle}>
-          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#d2d2da]">{activeSession()?.summary.title}</Text>
-          {!props.chatTitle && <Icon name="chevron" size={10} />}
-        </View>
-      }>
-      {sidebarEntries().map((entry) => (
-        <MenuItem accessibilityLabel={entry.title} class={actionMenuItemClass} role="menuitemradio"
-          checked={entry.id === selectedEntry()?.id} onSelect={() => { if (entry.id !== selectedEntry()?.id) chooseEntry(entry); }}>
-          <Text class="line-clamp-1 text-[12px] text-[#efeff4]">{entry.title}</Text>
-        </MenuItem>
-      ))}
-    </Menu>
+  const SessionTitlePill = (props: { chatTitle?: boolean }) => (
+    <Button
+      accessibilityLabel="Go to beginning of chat"
+      testID={props.chatTitle ? "sticky-chat-title" : undefined}
+      class={`${glassControlClass} min-w-0 ${props.chatTitle || windowSize().width >= 1480 ? "max-w-[290px]" : "max-w-[175px]"}`}
+      style={{ ...glassControlStyle, flexShrink: 1 }}
+      onPress={() => batch(() => {
+        chatStartRequest.set(activeConversationId());
+        returnToSessionChat();
+      })}
+    >
+      <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#d2d2da]">{activeSession()?.summary.title}</Text>
+    </Button>
   );
 
   const SessionActions = () => () => {
@@ -4101,47 +4171,55 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
-  const SessionToolChat = (props: { workspaceId: string }) => {
+  const toolThreadInTitle = computed(() => sessionSurfaceOpen() && inspectorOpen() && inspectorDocked());
+  const ToolThreadPicker = () => {
     const session = () => activeSession()!;
-    const threadListOpen = signal(false);
     const selectedThreadId = () => activeSessionThreadId() || activeConversationId();
     const threads = () => [
-      { id: session().mainConversationId, label: "Main Thread" },
+      { id: session().mainConversationId, label: "Main" },
       ...[...session().childConversations, ...session().reviewConversations].map((summary) => ({
         id: summary.conversationId,
         label: conversationTitle(summary),
       })),
     ];
     return (
-      <View accessibilityLabel="Session chat pane"
-        class={`min-h-0 w-[322px] max-w-full shrink-0 border-l border-[#303032] bg-[#1c1c1e] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
-        <Collapsible open={threadListOpen()} class="shrink-0 border-b border-[#303032]"
-          content={
-            <Scroll class={`${glassPopupClass} mx-2.5 mb-2 max-h-[135px]`} style={glassStyle} contentClass="gap-0.5 p-1">
-              {threads().map(({ id, label }) => (
-                <Button accessibilityLabel={label} selected={id === selectedThreadId()} class={actionMenuItemClass}
-                  onPress={() => {
-                    threadListOpen.set(false);
-                    if (id !== selectedThreadId()) selectSessionConversation(id, true);
-                  }}>
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#efeff4]">{label}</Text>
-                  {id === selectedThreadId() && <Icon name="check" size={12} />}
-                </Button>
-              ))}
-            </Scroll>
-          }>
-          <View class="h-10 flex-row items-center gap-1 px-2.5">
-            <Button accessibilityLabel="Select session thread" accessibilityState={{ expanded: threadListOpen() }}
-              class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`} onPress={() => threadListOpen.update((open) => !open)}>
-              <Icon name="bubble" size={13} />
+      <View class="h-10 shrink-0 flex-row items-center gap-1 px-2">
+        <Menu align="start" offset={4} popupClass={`${glassPopupClass} w-[240px] p-1`} popupStyle={glassStyle}
+          trigger={
+            <View role="button" accessibilityLabel="Select session thread"
+              class="h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg border border-[#29292f] bg-[#19191f] px-2 hover:bg-[#232329]">
+              <View class="h-1.5 w-1.5 rounded-full bg-[#62c99d]" />
               <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#efeff4]">
-                {threads().find(({ id }) => id === selectedThreadId())?.label ?? "Main Thread"}
+                {threads().find(({ id }) => id === selectedThreadId())?.label ?? "Main"}
               </Text>
-              <Icon name="chevron" size={11} />
-            </Button>
-            <IconButton label="Add child thread" icon="plus" size={13} onPress={() => createChildDialog.set({})} />
-          </View>
-        </Collapsible>
+              <Text class="font-mono text-[10px] text-[#9292a0]">{threads().length}</Text>
+              <Icon name="chevron" size={10} />
+            </View>
+          }>
+          {threads().map(({ id, label }) => (
+            <MenuItem accessibilityLabel={label} role="menuitemradio" checked={id === selectedThreadId()}
+              class={actionMenuItemClass} onSelect={() => {
+                if (id !== selectedThreadId()) selectSessionConversation(id, true);
+              }}>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#efeff4]">{label}</Text>
+              {id === selectedThreadId() && <Icon name="check" size={12} />}
+            </MenuItem>
+          ))}
+        </Menu>
+        <View class="h-[30px] flex-row items-center rounded-lg border border-[#29292f] bg-[#19191f]">
+          <IconButton label="Add child thread" icon="bubble" size={13} onPress={() => createChildDialog.set({})} />
+          <IconButton label="Open thread in Chat" icon="externalLink" size={13} onPress={returnToSessionChat} />
+        </View>
+      </View>
+    );
+  };
+
+  const SessionToolChat = (props: { workspaceId: string }) => {
+    const session = () => activeSession()!;
+    return (
+      <View accessibilityLabel="Session chat pane"
+        class={`min-h-0 w-[322px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
+        {!toolThreadInTitle() && <ToolThreadPicker />}
         {() => {
           const snapshot = activeSnapshot();
           return snapshot && (!activeSessionThreadId() || snapshot.summary.conversationId === activeSessionThreadId())
@@ -4323,7 +4401,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const ChatColumnToolbar = () => (
+  const SessionColumnToolbar = () => (
     <>
       <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-2"
         style={{
@@ -4334,8 +4412,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <View class={`min-w-0 flex-1 flex-row items-center ${sidebarOpen() ? "gap-1.5" : "gap-3"}`}>
           {!sidebarOpen() && <WorkspacePicker inToolbar />}
           <SidebarToggle />
-          {sidebarOpen() && <DevBadge />}
-          {showChatTitlePill() && <SessionPicker chatTitle />}
+          {sidebarOpen() && !sessionSurfaceOpen() && <DevBadge />}
+          {sessionSurfaceOpen() && <SessionTitlePill />}
+          {showChatTitlePill() && <SessionTitlePill chatTitle />}
         </View>
         {sessionViewInColumnHeader() && <SessionViewPicker />}
         <WindowActions balanced={sessionViewInColumnHeader()} compact={compactChatToolbar()} />
@@ -4388,7 +4467,31 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       focusable
       class="min-h-0 flex-1 bg-[#121214]"
     >
-      {!columnTitleBar() && (
+      {sessionSurfaceOpen() && sidebarDocked() ? (
+        <>
+          <View desktop={{ windowDrag: true }} class="shrink-0 flex-row border-b border-[#202026] bg-[#09090b]"
+            style={{ filter: headerDialogBlur() }}>
+            {sidebarOpen() && (
+              <View class="shrink-0 bg-[#101016]" style={{ width: appSidebarWidth() }}>
+                <View class="h-[52px] flex-row items-center pr-2" style={{ minHeight: titleBar().height, paddingLeft: titleBar().left }}>
+                  <WorkspacePicker />
+                </View>
+              </View>
+            )}
+            {/* Match the divider occupied by Chat's sidebar resize handle. */}
+            {sidebarOpen() && <View class="w-px shrink-0 bg-[#24242a]" />}
+            <View class="min-w-0 flex-1">
+              <SessionColumnToolbar />
+            </View>
+            {toolThreadInTitle() && (
+              <View class="shrink-0 border-l border-[#24242a] bg-[#101016] pt-1.5" style={{ width: SESSION_INSPECTOR_WIDTH }}>
+                <ToolThreadPicker />
+              </View>
+            )}
+          </View>
+          <HostUpdateBanner />
+        </>
+      ) : !columnTitleBar() && (
         <>
           <TitleBar
             class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e]"
@@ -4400,19 +4503,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               ) : connection() && <WorkspacePicker inToolbar={usesSidebar() && !sidebarOpen() && !onboardingActive()} />}
               {usesSidebar() && !workspaceDashboard() && <SidebarToggle />}
               {(!usesSidebar() || sidebarOpen() || onboardingActive()) && <DevBadge />}
-              {showChatTitlePill() && <SessionPicker chatTitle />}
+              {sessionSurfaceOpen() && <SessionTitlePill />}
+              {showChatTitlePill() && <SessionTitlePill chatTitle />}
             </View>
-            {sessionViewInTitleBar() && (
-              <View class="shrink-0 flex-row items-center gap-2">
-                {sessionSurfaceOpen() && <SessionPicker />}
-                <SessionViewPicker />
-              </View>
-            )}
-            <WindowActions balanced={sessionViewInTitleBar()} />
+            <WindowActions />
           </TitleBar>
-          {isSessionSelected() && !sessionViewInTitleBar() && (
-            <View class="h-9 shrink-0 flex-row items-center justify-center gap-2 border-b border-[#303032] bg-[#1c1c1e]">
-              {sessionSurfaceOpen() && <SessionPicker />}
+          {isSessionSelected() && (
+            <View class="h-9 shrink-0 flex-row items-center justify-center border-b border-[#303032] bg-[#1c1c1e]">
               <SessionViewPicker />
             </View>
           )}
@@ -4503,11 +4600,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               selected={selected()}
                               onPress={() => { openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev); sidebarOverride.set(false); }}
                             >
-                              <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
-                              <View class="min-w-0 flex-1 gap-0.5">
-                                <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
-                                <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                              <View class="pt-0.5"><Icon name="layers" size={13} color={selected() ? "#bbaaff" : "#81818f"} /></View>
+                              <View class="min-w-0 flex-1 gap-1">
+                                <Text class="line-clamp-1 text-[12.5px] text-[#e7e7ed]">{artifact.title}</Text>
+                                <Text class="line-clamp-1 font-mono text-[10.5px] text-[#848491]">{artifactFormat(artifact.mimeType)}{selected() && artifactOrigin() ? ` · ${conversationTitle(artifactOrigin()!)}` : ""}</Text>
                               </View>
+                              <Text class="font-mono text-[10.5px] text-[#848491]">v{artifact.latestRev}</Text>
                             </Button>
                           );
                         })}
@@ -4539,7 +4637,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && !workspaceDashboard() && !sessionSurfaceOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r ${sessionChatColumns() ? "border-[#26262a] bg-[#101016]" : "border-transparent bg-[#1c1c1e]"}`}
+              class={`min-h-0 border-r ${sessionChatColumns() || artifactColumns() ? "border-[#26262a] bg-[#101016]" : "border-transparent bg-[#1c1c1e]"}`}
             >
               {() => sidebarOpen() && !workspaceDashboard() && !sessionSurfaceOpen() && sidebarDocked() && (
                 <View
@@ -4769,11 +4867,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               selected={selected()}
                               onPress={() => openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev)}
                             >
-                              <View class="pt-0.5"><Icon name="layers" size={13} color="#7ea9f4" /></View>
-                              <View class="min-w-0 flex-1 gap-0.5">
-                                <Text class="line-clamp-1 text-[12px] font-semibold text-[#e7e7ed]">{artifact.title}</Text>
-                                <Text class="text-[11px] text-[#9696a3]">{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                              <View class="pt-0.5"><Icon name="layers" size={13} color={selected() ? "#bbaaff" : "#81818f"} /></View>
+                              <View class="min-w-0 flex-1 gap-1">
+                                <Text class="line-clamp-1 text-[12.5px] text-[#e7e7ed]">{artifact.title}</Text>
+                                <Text class="line-clamp-1 font-mono text-[10.5px] text-[#848491]">{artifactFormat(artifact.mimeType)}{selected() && artifactOrigin() ? ` · ${conversationTitle(artifactOrigin()!)}` : ""}</Text>
                               </View>
+                              <Text class="font-mono text-[10.5px] text-[#848491]">v{artifact.latestRev}</Text>
                             </Button>
                           );
                         })}
@@ -4808,7 +4907,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       class={floatingChatToolbarHeight() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0"}
                       onFocusIn={() => setActivePane("center")}
                     >
-                      <ChatColumnToolbar />
+                      <SessionColumnToolbar />
                       <HostUpdateBanner />
                     </View>
                   )}
@@ -5005,9 +5104,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                                   selection={selectedArtifact}
                                   metadata={selectedArtifactMetadata}
                                   historyVersion={artifactVersion}
-                                  attachesToConversation={() => !!artifactConversationId()}
+                                  sidebarToggle={artifactColumns() ? SidebarToggle : undefined}
                                   inspectorOpen={artifactInspectorOpen()}
-                                  onToggleInspector={artifactConversationOpen() ? () => artifactInspectorOverride.set(!artifactInspectorOpen()) : undefined}
+                                  onToggleInspector={() => artifactInspectorOverride.set(!artifactInspectorOpen())}
                                   originControls={ArtifactOriginControls}
                                   onMetadataLoaded={(metadata) => loadedArtifactMetadata.set(metadata)}
                                   onAttach={attachArtifactSelection}
@@ -5015,10 +5114,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                                 />
                               ) : (
                                 <View class="flex-1 items-center justify-center p-6">
-                                  <Text class="text-[13px] text-[#9696a3]">Select an artifact to view its contents and history.</Text>
+                                  <Text class="text-[13px] text-[#9696a3]">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
                                 </View>
                               )}
-                              <If when={artifactInspectorOpen() && artifactConversationOpen()}><ArtifactThread /></If>
+                              <If when={hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
+                              <If when={hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
                             </>
                           );
                         }
@@ -5049,9 +5149,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               workspaceRepos={activeRepos()}
                               onCheckoutRepo={checkoutSessionRepo}
                               sidebarOpen={sidebarOpen()}
-                              sidebarHeader={<WorkspaceSidebarHeader />}
-                              sidebarFooter={<WorkspaceUtilities docked />}
-                              onBack={returnToSessionChat}
+                              lockOwner={(attemptId) => {
+                                const snapshot = activeSnapshot();
+                                if (snapshot?.attempts.some((attempt) => attempt.attemptId === attemptId)) {
+                                  return { conversationId: snapshot.summary.conversationId, title: conversationTitle(snapshot.summary) };
+                                }
+                                return agentActivity.agents().sessions.find((agent) =>
+                                  agent.workspaceId === workspaceId && agent.sessionId === activeSession()?.summary.sessionId
+                                  && agent.attemptId === attemptId && agent.conversationId);
+                              }}
+                              onOpenThread={(id) => {
+                                inspectorOverride.set(true);
+                                if (id !== activeConversationId()) selectSessionConversation(id, true);
+                              }}
                             />
                             {inspectorOpen() && <SessionToolChat workspaceId={workspaceId} />}
                             </>
@@ -5076,11 +5186,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                                 }
                                 inspectorOverride.set(true);
                               }}
-                              onOpenEditor={(repoId) => selectTool("editor", repoId)}
                               sidebarOpen={sidebarOpen()}
-                              sidebarHeader={<WorkspaceSidebarHeader />}
-                              sidebarFooter={<WorkspaceUtilities docked />}
-                              onBack={returnToSessionChat}
                             />
                             {inspectorOpen() && <SessionToolChat workspaceId={workspaceId} />}
                             </>
@@ -5265,29 +5371,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           );
         });
       }}
-
-      {() => artifactChatOpen() && (
-        <ArtifactChatDialog
-          anchor={artifactChatDraft()!.anchor}
-          instances={profiles().find((profile) => profile.profileId === artifactChatDraft()?.profileId)?.providerInstances ?? []}
-          selection={artifactChatDraft()!.selection}
-          prompt={artifactChatDraft()!.prompt}
-          busy={actionBusy()}
-          error={actionError()}
-          onSelection={(selection) => artifactChatDraft.update((value) =>
-            value && !actionBusy() ? {
-              ...value,
-              selection,
-              commandId: nextCommandId("artifact-session"),
-            } : value)}
-          onPrompt={(prompt) => artifactChatDraft.update((value) => value ? { ...value, prompt, commandId: nextCommandId("artifact-session") } : value)}
-          onSubmit={() => {
-            const value = artifactChatDraft();
-            if (value) void sendArtifactSession(value);
-          }}
-          onClose={() => artifactChatDraft.set(null)}
-        />
-      )}
 
       {() => createWorkspaceOpen() && (
         <CreateWorkspaceDialog

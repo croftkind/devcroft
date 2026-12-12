@@ -9,9 +9,7 @@ import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
-import { Icon, IconButton, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
-
-const controlClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md border border-[#303037] bg-[#17171c] px-2 hover:bg-[#24242b] selected:bg-[#262734] focus-visible:border-[#819bf6]";
+import { Icon, glassControlClass, glassControlStyle, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
   return mimeType === "text/markdown" ? "Markdown" : "HTML";
@@ -24,9 +22,9 @@ export function ArtifactView(props: {
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
-  attachesToConversation: () => boolean;
   inspectorOpen: boolean;
   onToggleInspector?: () => void;
+  sidebarToggle?: () => JSX.Element;
   originControls?: () => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
@@ -169,42 +167,37 @@ export function ArtifactView(props: {
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
-      <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] bg-[#111115] px-3 py-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          <View
-            ref={hintRef({
-              id: "artifact-viewer:header",
-              label: "Artifact",
-              paneId: "center",
-              priority: 9,
-              getYankText: () => currentBody()?.content || artifactId() || undefined,
-            })}
-            class="min-w-0 flex-1 gap-0.5"
-          >
-            <Text class="line-clamp-1 text-[13px] font-semibold text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+      <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-2 bg-[#09090b] px-2.5">
+        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+          {() => props.sidebarToggle?.()}
+          <View class="min-w-0 shrink" ref={hintRef({
+            id: "artifact-viewer:header", label: "Artifact", paneId: "center", priority: 9,
+            getYankText: () => currentBody()?.content || artifactId() || undefined,
+          })}>
+            <MenuButton
+              accessibilityLabel="Revision history"
+              class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle}
+              disabled={!history().length}
+              items={history().map((revision, index) => ({
+                id: String(revision.rev),
+                label: [
+                  `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
+                  revision.summary.slice(0, 70),
+                  revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
+                  formatRelativeTime(revision.createdAtMs),
+                ].filter(Boolean).join(" · "),
+                checked: revision.rev === rev(),
+              }))}
+              onSelect={({ id }) => {
+                const selectedId = artifactId();
+                if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
+              }}
+            >
+              <Icon name="layers" size={13} color="#aa92ff" />
+              <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+              <Text class="font-mono text-[11px] text-[#858594]">v{rev()}</Text>
+            </MenuButton>
           </View>
-          <MenuButton
-            accessibilityLabel="Revision history"
-            class={controlClass}
-            disabled={!history().length}
-            items={history().map((revision, index) => ({
-              id: String(revision.rev),
-              label: [
-                `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
-                revision.summary.slice(0, 70),
-                revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
-                formatRelativeTime(revision.createdAtMs),
-              ].filter(Boolean).join(" · "),
-              checked: revision.rev === rev(),
-            }))}
-            onSelect={({ id }) => {
-              const selectedId = artifactId();
-              if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
-            }}
-          >
-            <Text class="text-[11px] text-[#d8d8e1]">Revision {rev()}</Text>
-            <Icon name="chevron" size={10} />
-          </MenuButton>
         </View>
         {currentBody() && canPreview() && (
           <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
@@ -214,6 +207,7 @@ export function ArtifactView(props: {
               selected={!sourceVisible()}
               onPress={() => changeMode("preview")}
             >
+              <Icon name="eye" size={11} />
               <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
             </Button>
             <Button
@@ -222,36 +216,38 @@ export function ArtifactView(props: {
               selected={sourceVisible()}
               onPress={() => changeMode("source")}
             >
+              <Icon name="code" size={11} />
               <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
             </Button>
           </View>
         )}
         <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1">
+          {() => props.originControls?.()}
           {metadata() && !metadata()?.archived && (
             <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
           )}
           {props.onToggleInspector && (
-            <IconButton label="Toggle artifact inspector" icon="panelRight" size={15}
-              selected={props.inspectorOpen} onPress={props.onToggleInspector} />
+            <Button accessibilityLabel="Toggle artifact inspector" class={`${glassControlClass} h-8 w-8 px-0`}
+              style={glassControlStyle} selected={props.inspectorOpen} onPress={props.onToggleInspector}>
+              <Icon name="panelRight" size={15} />
+            </Button>
           )}
         </View>
       </View>
-      <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#26262d] px-3 py-1.5">
-        {() => props.originControls?.()}
+      <View class="h-[34px] shrink-0 flex-row items-center gap-2 border-b border-[#212126] px-3">
         <View class="min-w-0 flex-1">
           {metadata() && (
             <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
-              {artifactFormat(metadata()!.mimeType)}{metadata()!.archived ? " · Archived" : ""}
-              {selectedRevision()?.summary ? ` · ${selectedRevision()!.summary}` : ""}
+              {metadata()!.archived ? `${artifactFormat(metadata()!.mimeType)} · Archived · ` : ""}
+              {selectedRevision()?.summary || artifactFormat(metadata()!.mimeType)}
             </Text>
           )}
         </View>
         <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={attach}>
-          <Icon name="link" size={12} />
+          <Icon name="clip" size={12} color="#69a7ff" />
           <Text class="text-[11px] font-medium text-[#c8d7ff]">
             {selected()
-              ? props.attachesToConversation() ? "Attach selection" : "New session with selection"
-              : props.attachesToConversation() ? "Reference in chat" : "Discuss artifact"}
+              ? "Attach selection" : "Reference in chat"}
           </Text>
         </Button>
       </View>
@@ -262,7 +258,7 @@ export function ArtifactView(props: {
       {!!historyError() && (
         <View class="flex-row items-center gap-2 border-b border-[#32282d] px-3 py-2">
           <Text role="alert" class="flex-1 text-[12px] text-[#f2a8ac]">Could not load revision history. {historyError()}</Text>
-          <Button class={controlClass} onPress={() => historyRetry.update((n) => n + 1)}>
+          <Button class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
             <Text class="text-[11px] text-[#d8d8e1]">Retry history</Text>
           </Button>
         </View>
@@ -275,7 +271,7 @@ export function ArtifactView(props: {
               {bodyError() ? (
                 <>
                   <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not open revision {rev()}. {bodyError()}</Text>
-                  <Button class={controlClass} onPress={() => bodyRetry.update((n) => n + 1)}>
+                  <Button class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
                     <Text class="text-[11px] text-[#d8d8e1]">Retry revision</Text>
                   </Button>
                 </>

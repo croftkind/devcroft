@@ -1,4 +1,3 @@
-import type { JSX } from "nsh";
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
@@ -25,11 +24,11 @@ export function SessionEditor(props: {
   store: EditorStore;
   workspaceRepos: readonly WorkspaceRepoDto[];
   onCheckoutRepo: (repoId: string) => Promise<void>;
-  onBack: () => void;
+  lockOwner: (attemptId: string) => { title: string; conversationId: string } | undefined;
+  onOpenThread: (id: string) => void;
   sidebarOpen: boolean;
-  sidebarHeader: JSX.Element;
-  sidebarFooter: JSX.Element;
 }) {
+  const explorerActions = signal(false);
   const externalStatus = signal("");
   const selectedFolder = signal("");
   const treeAction = signal<null | {
@@ -101,6 +100,7 @@ export function SessionEditor(props: {
   const folderExpansion = createFolderExpansion(activeRepoKey, { defaultExpanded: false });
   const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
   const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
+  const fileCount = computed(() => fileListState()?.entries.filter((entry) => !entry.isDir).length ?? 0);
   const activePath = computed(() => {
     const saved = props.store.activeTabByRepo()[activeRepoKey()];
     const tabs = openTabPaths();
@@ -352,6 +352,33 @@ export function SessionEditor(props: {
   };
 
   const showExplorer = () => props.sidebarOpen;
+  const owner = computed(() => {
+    const buffer = activeBuffer();
+    const id = buffer?.lockedByConversationId;
+    if (id && buffer.lockedByAttemptId === lockAttemptId()) {
+      if (id === props.session.mainConversationId) return { title: "Main", conversationId: id };
+      const thread = [...props.session.childConversations, ...props.session.reviewConversations]
+        .find((item) => item.conversationId === id);
+      if (thread) return thread;
+    }
+    return lockAttemptId() ? props.lockOwner(lockAttemptId()) : undefined;
+  });
+  const LockNotice = () => () => isLocked() && activeRepo() && (
+    <View accessibilityLabel="Write lock warning"
+      class="shrink-0 flex-row items-center gap-2 border-b border-[#49361c] bg-[#19140e] px-3 py-1.5">
+      <Icon name="lock" size={12} color="#eaa735" />
+      <Text class="min-w-0 flex-1 text-[11px] text-[#f1cb75]">
+        Read-only — {owner()?.title || "An agent"} holds the write lock on {activeRepo()!.repoName}.
+      </Text>
+      {owner() && (
+        <Button accessibilityLabel="Open lock owner thread" onPress={() => props.onOpenThread(owner()!.conversationId)}
+          class="h-6 shrink-0 justify-center rounded-md border border-[#694b20] bg-[#352611] px-2 hover:bg-[#463418]">
+          <Text class="text-[11px] text-[#ffe295]">Open thread</Text>
+        </Button>
+      )}
+    </View>
+  );
+
   const sidebarDocked = () => windowSize().width >= 800;
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
@@ -364,12 +391,11 @@ export function SessionEditor(props: {
               focusable
               onFocusIn={() => setActivePane("editor-tree")}
               accessibilityLabel="Editor explorer"
-              class={`min-h-0 shrink-0 border-r border-[#303032] bg-[#1c1c1e] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
+              class={`min-h-0 shrink-0 border-r border-[#24242a] bg-[#101016] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
               style={{ width: appSidebarWidth() }}
             >
               <PaneFocusRing pane="editor-tree" />
-              {sidebarDocked() && props.sidebarHeader}
-              <View class="border-b border-[#222228] p-2">
+              <View class="border-b border-[#222228] px-1.5 pb-1.5">
                 {activeRepo() ? (
                   <Menu
                     align="start"
@@ -381,7 +407,7 @@ export function SessionEditor(props: {
                         role="button"
                         accessibilityLabel="Editor repository"
                         accessibilityHint={activeRepo()!.repoName}
-                        class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#141418] px-2 hover:bg-[#1c1c23]"
+                        class="h-[30px] flex-row items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#19191f] px-2 hover:bg-[#1c1c23]"
                       >
                         <Icon name="folder" size={12} color="#779cf2" />
                         <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#e4e4ec]">
@@ -437,9 +463,17 @@ export function SessionEditor(props: {
                 {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
               </View>
 
-              <View class="flex-row items-center justify-between gap-1 px-2.5 pb-1.5 pt-2">
-                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
-                <View class="flex-row items-center gap-1">
+              <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
+                <Text class="flex-1 text-[10px] uppercase tracking-[0.6px] text-[#777785]">Explorer</Text>
+                <Text class="font-mono text-[10px] text-[#777785]">{fileCount()}{fileListState()?.truncated ? "+" : ""}</Text>
+                <Button accessibilityLabel="Explorer actions" accessibilityState={{ expanded: explorerActions() }}
+                  onPress={() => explorerActions.update((open) => !open)}
+                  class="h-6 w-5 items-center justify-center rounded-md hover:bg-[#292931]">
+                  <Icon name="more" size={13} />
+                </Button>
+              </View>
+              {explorerActions() && (
+                <View class="mx-1.5 mb-1 flex-row flex-wrap items-center gap-1">
                   <Button
                     accessibilityLabel="New file"
                     disabled={isLocked() || !activeRepo()}
@@ -454,7 +488,7 @@ export function SessionEditor(props: {
                     onPress={() => openTreeAction("create-folder")}
                     class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
                   >
-                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Dir</Text>
+                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Folder</Text>
                   </Button>
                   <Button
                     accessibilityLabel="Rename selected entry"
@@ -462,7 +496,7 @@ export function SessionEditor(props: {
                     onPress={() => openTreeAction("rename")}
                     class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
                   >
-                    <Text class="text-[10px] font-medium text-[#c8c8d4]">Ren</Text>
+                    <Text class="text-[10px] font-medium text-[#c8c8d4]">Rename</Text>
                   </Button>
                   <Button
                     accessibilityLabel="Delete selected entry"
@@ -470,10 +504,23 @@ export function SessionEditor(props: {
                     onPress={() => openTreeAction("delete")}
                     class="h-5 items-center justify-center rounded border border-[#3a262a] bg-[#1a1316] px-1.5 hover:bg-[#2a1a1f] disabled:opacity-40"
                   >
-                    <Text class="text-[10px] font-medium text-[#e69ca1]">Del</Text>
+                    <Text class="text-[10px] font-medium text-[#e69ca1]">Delete</Text>
+                  </Button>
+                  <Button
+                    accessibilityLabel="Refresh file list"
+                    onPress={() => {
+                      const repo = activeRepo();
+                      if (repo) {
+                        void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
+                        void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
+                      }
+                    }}
+                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
+                  >
+                    <Icon name="refresh" size={11} color="#9b9ba9" />
                   </Button>
                 </View>
-              </View>
+              )}
 
               {() => {
                 const action = treeAction();
@@ -554,7 +601,6 @@ export function SessionEditor(props: {
                   if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
                 }}
               />
-              {sidebarDocked() && props.sidebarFooter}
             </View>
           )}
 
@@ -565,29 +611,56 @@ export function SessionEditor(props: {
             class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
             style={paneBorderStyle("editor-code")}
           >
-            <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-              <Button
-                accessibilityLabel="Back to conversation"
-                onPress={props.onBack}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2b2b33] bg-[#17171c] px-2 hover:bg-[#23232a]"
-              >
-                <Icon name="arrowLeft" size={11} color="#9e9eac" />
-                <Text class="text-[11px] font-medium text-[#d2d2dc]">Back</Text>
-              </Button>
-              <View class="flex-1" />
-              <Button
-                accessibilityLabel="Refresh file list"
-                onPress={() => {
-                  const repo = activeRepo();
-                  if (repo) {
-                    void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
-                    void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
-                  }
-                }}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
-              >
-                <Icon name="refresh" size={11} color="#9b9ba9" />
-              </Button>
+            <View accessibilityLabel="Editor tabs and actions" class="h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-[#0b0b0e] pr-2">
+              <Scroll horizontal class="h-full min-w-0 flex-1" contentClass="flex-row items-stretch gap-0.5 px-1 pt-1">
+                {() => openTabPaths().map((path) => {
+                  const name = fileName(path);
+                  const active = () => activePath() === path;
+                  const bKey = activeRepo()
+                    ? bufferKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path)
+                    : "";
+                  const buf = () => props.store.buffers()[bKey];
+                  const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
+                  return (
+                    <View
+                      class={`group h-full shrink-0 flex-row items-center rounded-t-md border border-b-0 ${
+                        active()
+                          ? "border-[#24242a] bg-[#09090b]"
+                          : "border-transparent hover:bg-[#15151b]"
+                      }`}
+                    >
+                      <Button
+                        accessibilityLabel={`Tab ${name}`}
+                        selected={active()}
+                        onPress={() => {
+                          if (activeRepo()) {
+                            props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
+                          }
+                        }}
+                        class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
+                      >
+                        <Icon name="fileCode" size={11} color={active() ? "#7da5f8" : "#6b6b78"} />
+                        <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
+                          {name}
+                        </Text>
+                        {dirty() && <StatusDot color="#e9b343" />}
+                      </Button>
+                      <Button
+                        accessibilityLabel={`Close tab ${name}`}
+                        onPress={() => {
+                          if (activeRepo()) {
+                            props.store.closeTab("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
+                          }
+                        }}
+                        class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+                      >
+                        <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
+                      </Button>
+                    </View>
+                  );
+                })}
+              </Scroll>
+              <View class="mr-0.5 h-full w-px bg-[#24242a]" />
               <Button
                 accessibilityLabel={isDirty() ? "Save file" : "Saved"}
                 disabled={!isDirty() || !!activeBuffer()?.saving}
@@ -606,7 +679,7 @@ export function SessionEditor(props: {
               <Button
                 accessibilityLabel={`Open in ${preferredExternalEditor().label}`}
                 onPress={() => void openExternal()}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d3852] bg-[#161a24] px-2 hover:bg-[#1e2433]"
+                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#29292e] bg-[#161619] px-2 hover:bg-[#1e2433]"
               >
                 <Icon name="externalLink" size={11} color="#7aa2f7" />
                 <Text class="text-[11px] font-medium text-[#dce4f7]">
@@ -615,18 +688,7 @@ export function SessionEditor(props: {
               </Button>
             </View>
 
-            {() => isLocked() && activeRepo() && (
-              <View
-                accessibilityLabel="Write lock warning"
-                class="shrink-0 flex-row items-center gap-2 border-b border-[#533c18] bg-[#241a0d] px-3 py-1.5"
-              >
-                <Icon name="lock" size={12} color="#eaa735" />
-                <Text class="min-w-0 flex-1 text-[11px] text-[#f1bd57]">
-                  Read-only — Agent {lockAttemptId() ? `(${lockAttemptId().slice(0, 10)}) ` : ""}holds the write lock on{" "}
-                  {activeRepo()!.repoName}. Clean buffers auto-reload when the lock releases.
-                </Text>
-              </View>
-            )}
+            {editorState() !== "file" && <LockNotice />}
 
             {() => activeBuffer()?.diskChangedWhileDirty && (
               <View
@@ -668,55 +730,6 @@ export function SessionEditor(props: {
                 <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
               </View>
             ) : null)}
-            <Scroll horizontal scrollbar={false} class="h-[35px] shrink-0 border-b border-[#24242a] bg-[#0e0e12]" contentClass="flex-row items-stretch">
-              {() => openTabPaths().map((path) => {
-                const name = fileName(path);
-                const active = () => activePath() === path;
-                const bKey = activeRepo()
-                  ? bufferKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path)
-                  : "";
-                const buf = () => props.store.buffers()[bKey];
-                const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
-                return (
-                  <View
-                    class={`group h-full shrink-0 flex-row items-center border-r border-[#24242a] border-t-2 ${
-                      active()
-                        ? "border-t-[#5c8af5] bg-[#121217]"
-                        : "border-t-transparent bg-[#0e0e12] hover:bg-[#15151b]"
-                    }`}
-                  >
-                    <Button
-                      accessibilityLabel={`Tab ${name}`}
-                      selected={active()}
-                      onPress={() => {
-                        if (activeRepo()) {
-                          props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
-                        }
-                      }}
-                      class="h-full flex-row items-center gap-1.5 pl-3 pr-1.5"
-                    >
-                      <Icon name="file" size={12} color={active() ? "#7da5f8" : "#6b6b78"} />
-                      {isLocked() && <Icon name="lock" size={10} color="#eaa735" />}
-                      <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
-                        {name}
-                      </Text>
-                      {dirty() && <StatusDot color="#e9b343" />}
-                    </Button>
-                    <Button
-                      accessibilityLabel={`Close tab ${name}`}
-                      onPress={() => {
-                        if (activeRepo()) {
-                          props.store.closeTab("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
-                        }
-                      }}
-                      class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                    >
-                      <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
-                    </Button>
-                  </View>
-                );
-              })}
-            </Scroll>
 
             {() => {
               const key = activeBufferKey();
@@ -764,6 +777,7 @@ export function SessionEditor(props: {
                   buffer={activeBuffer()!}
                   location={activeRepo()!.repoName}
                   editorLabel="Code editor"
+                  belowHeader={<LockNotice />}
                   readOnly={isLocked()}
                   onTogglePreview={() => props.store.togglePreview(key)}
                   onChange={(value) => {

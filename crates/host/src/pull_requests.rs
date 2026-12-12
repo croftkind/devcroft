@@ -3101,6 +3101,10 @@ enum GhCheck {
         conclusion: String,
         #[serde(rename = "workflowName", default)]
         workflow_name: String,
+        #[serde(rename = "startedAt")]
+        started_at: Option<String>,
+        #[serde(rename = "completedAt")]
+        completed_at: Option<String>,
     },
     StatusContext {
         context: String,
@@ -3112,6 +3116,8 @@ enum GhCheck {
 struct Check {
     name: String,
     status: &'static str,
+    #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
+    duration_seconds: Option<i64>,
 }
 
 impl From<GhCheck> for Check {
@@ -3122,7 +3128,13 @@ impl From<GhCheck> for Check {
                 status,
                 conclusion,
                 workflow_name,
+                started_at,
+                completed_at,
             } => {
+                let start = parse_iso_ms(started_at.as_deref());
+                let end = parse_iso_ms(completed_at.as_deref());
+                let duration_seconds = (status == "COMPLETED" && start > 0 && end >= start)
+                    .then_some((end - start) / 1000);
                 let status = match (status.as_str(), conclusion.as_str()) {
                     ("COMPLETED", "SUCCESS" | "NEUTRAL" | "SKIPPED") => "passed",
                     ("COMPLETED", _) => "failed",
@@ -3133,7 +3145,11 @@ impl From<GhCheck> for Check {
                 } else {
                     format!("{workflow_name} / {name}")
                 };
-                Self { name, status }
+                Self {
+                    name,
+                    status,
+                    duration_seconds,
+                }
             }
             GhCheck::StatusContext { context, state } => {
                 let status = match state.as_str() {
@@ -3144,6 +3160,7 @@ impl From<GhCheck> for Check {
                 Self {
                     name: context,
                     status,
+                    duration_seconds: None,
                 }
             }
         }

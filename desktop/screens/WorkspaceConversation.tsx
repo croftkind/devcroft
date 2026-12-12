@@ -507,12 +507,18 @@ function CoordinationCard(props: {
             <Text class={`min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold ${isFailed ? "text-[#ffb5ba]" : "text-[#ececf4]"}`}>
               {card.title}
             </Text>
-            {pills().length > 0 && (
-              <Text class="shrink-0 font-mono text-[10.5px] text-[#78788a]">
-                {pills().map(reviewPillText).join(" · ")}
-              </Text>
-            )}
-            <View class="flex-1" />
+          </View>
+          {pills().length > 0 && (
+            <Text class="pl-5 font-mono text-[10.5px] text-[#78788a]">
+              {pills().map(reviewPillText).join(" · ")}
+            </Text>
+          )}
+          {(isFailed ? card.errorMessage : card.summary) ? (
+            <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-[#e3b2b6]" : "text-[#c6c6d2]"}`}>
+              {isFailed ? card.errorMessage : card.summary}
+            </Text>
+          ) : null}
+          <View class="flex-row flex-wrap items-center gap-2 pl-5">
             {isCompleted && props.onAddressReviewInMain && (
               <Button
                 accessibilityLabel={`Address findings in Main: ${card.title}`}
@@ -548,12 +554,6 @@ function CoordinationCard(props: {
               </Button>
             )}
           </View>
-
-          {(isFailed ? card.errorMessage : card.summary) ? (
-            <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-[#e3b2b6]" : "text-[#c6c6d2]"}`}>
-              {isFailed ? card.errorMessage : card.summary}
-            </Text>
-          ) : null}
         </View>
       </View>
     );
@@ -925,9 +925,12 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
+  toolPane?: "editor" | "diff";
   focusRingInColumn?: boolean;
   timelineHeader?: JSX.Element;
   toolbarInset?: number;
+  startRequested?: boolean;
+  onStartHandled?: () => void;
   onTimelineHeaderHiddenChange?: (hidden: boolean) => void;
   emptyState?: JSX.Element;
   composerActions?: JSX.Element;
@@ -982,7 +985,7 @@ export function WorkspaceConversation(props: {
   let historyPosition: { firstSeq: number; height: number } | undefined;
   const turnRefs = new Map<string, ViewRef>();
   const turnCursor = signal<number>(-1);
-  const loadingHistory = signal(false);
+  const historyRequest = signal<Promise<void> | null>(null);
   const historyError = signal("");
   const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
   const firstSeq = computed(() => props.snapshot?.items[0]?.itemSeq ?? 0);
@@ -997,7 +1000,7 @@ export function WorkspaceConversation(props: {
     untracked(() => props.onTimelineHeaderHiddenChange?.(false));
     historyPosition = undefined;
     turnCursor.set(-1);
-    loadingHistory.set(false);
+    historyRequest.set(null);
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
     if (untracked(() => !props.emptyState && (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
@@ -1009,24 +1012,43 @@ export function WorkspaceConversation(props: {
     if (props.composerFocusRequest) input?.focus();
   });
 
-  const loadEarlier = async () => {
-    if (loadingHistory()) return;
-    const id = conversationId();
+  const loadEarlier = (preservePosition = true) => {
+    const pending = historyRequest();
+    if (pending) return pending;
     const before = firstSeq();
-    historyPosition = { firstSeq: before, height: transcriptHeight };
-    loadingHistory.set(true);
+    historyPosition = preservePosition ? { firstSeq: before, height: transcriptHeight } : undefined;
     historyError.set("");
-    try {
-      await props.onLoadEarlier();
-    } catch (error) {
-      if (conversationId() === id) historyError.set(String(error));
-    } finally {
-      if (conversationId() === id) {
-        if (firstSeq() >= before) historyPosition = undefined;
-        loadingHistory.set(false);
-      }
+    const request: Promise<void> = props.onLoadEarlier().catch((error) => {
+      if (historyRequest() === request) historyError.set(String(error));
+    }).finally(() => {
+      if (historyRequest() !== request) return;
+      if (firstSeq() >= before) historyPosition = undefined;
+      historyRequest.set(null);
+    });
+    historyRequest.set(request);
+    return request;
+  };
+
+  const goToStart = async () => {
+    const id = conversationId();
+    followingLatest = false;
+    historyPosition = undefined;
+    timeline?.scrollTo({ y: 0, animated: false });
+    while (firstSeq() > 1) {
+      const before = firstSeq();
+      await loadEarlier(false);
+      if (conversationId() !== id || firstSeq() >= before) break;
+      historyPosition = undefined;
+      timeline?.scrollTo({ y: 0, animated: false });
     }
   };
+  effect(() => {
+    if (!props.startRequested) return;
+    untracked(() => {
+      props.onStartHandled?.();
+      void goToStart();
+    });
+  });
 
   const kind = () => props.snapshot?.summary.kind ?? "session_main";
   const isGeneralChat = () => kind() === "general";
@@ -1540,7 +1562,7 @@ export function WorkspaceConversation(props: {
     props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
 
   const composerPlaceholder = () => {
-    if (isPrReview()) return "Ask about this PR…";
+    if (isPrReview()) return "Ask about this PR or draft comments…";
     if (isGeneralChat()) {
       return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
     }
@@ -1550,6 +1572,7 @@ export function WorkspaceConversation(props: {
     if (isSessionChild()) {
       return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
+    if (props.toolPane) return props.toolPane === "diff" ? "Ask Main about this diff…" : "Ask Main about this file…";
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
 
@@ -1880,10 +1903,10 @@ export function WorkspaceConversation(props: {
             <View class="items-center gap-1 py-2">
               <Button
                 class="rounded-md border border-[#303037] px-3 py-1 hover:bg-[#222229]"
-                disabled={loadingHistory()}
+                disabled={!!historyRequest()}
                 onPress={() => void loadEarlier()}
               >
-                <Text class="text-[12px] text-[#ccccd5]">{loadingHistory() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
+                <Text class="text-[12px] text-[#ccccd5]">{historyRequest() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
               </Button>
               {historyError() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{historyError()}</Text>}
             </View>
@@ -2007,7 +2030,7 @@ export function WorkspaceConversation(props: {
         {props.actionError || attachError() ? (
           <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError || attachError()}</Text>
         ) : null}
-        {props.composerActions}
+        {!showEmptyState() && props.composerActions}
         {autocompleteItems().length > 0 && (
           <View
             accessibilityLabel="Composer autocomplete"
@@ -2154,10 +2177,12 @@ export function WorkspaceConversation(props: {
                       class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
                     >
                       <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
-                      <Text class="text-[12px] font-medium text-[#b5b5c4]">
-                        {currentApprovalOption().label}
-                      </Text>
-                      <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color="#7c7c8a" />
+                      {!props.toolPane && (
+                        <>
+                          <Text class="text-[12px] font-medium text-[#b5b5c4]">{currentApprovalOption().label}</Text>
+                          <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color="#7c7c8a" />
+                        </>
+                      )}
                     </Button>
                   }
                 >
@@ -2242,6 +2267,7 @@ export function WorkspaceConversation(props: {
                 </View>
               )}
               <ComposerStatus
+                ringOnly={!!props.toolPane || isPrReview()}
                 context={composerContext()}
                 compact={props.compact}
                 onCompact={props.onCompact}

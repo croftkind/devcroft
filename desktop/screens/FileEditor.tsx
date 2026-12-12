@@ -1,4 +1,4 @@
-import { View, cleanup, computed, signal } from "nsh";
+import { type JSX, View, cleanup, computed, signal } from "nsh";
 import { Button, Editor, type EditorRef } from "nsh/base";
 import type { EditorBuffer } from "./editorStore";
 import { Input, Text, scaleFont } from "./fontScale";
@@ -12,6 +12,7 @@ export function FileEditor(props: {
   location: string;
   editorLabel: string;
   readOnly?: boolean;
+  belowHeader?: JSX.Element;
   onTogglePreview: () => void;
   onChange: (value: string) => void;
   onSave?: () => Promise<boolean> | boolean;
@@ -19,6 +20,20 @@ export function FileEditor(props: {
   onEditorRef?: (ref: EditorRef | undefined) => void;
 }) {
   const name = computed(() => props.buffer.relPath.split("/").pop() ?? "");
+  const language = computed(() => {
+    const ext = name().split(".").pop()?.toLowerCase() ?? "";
+    const labels: Record<string, string> = {
+      rs: "Rust", go: "Go", ts: "TypeScript", tsx: "TSX", js: "JavaScript", jsx: "JSX",
+      py: "Python", md: "Markdown", markdown: "Markdown", yml: "YAML", sh: "Shell", swift: "Swift",
+    };
+    return labels[ext] ?? (name().includes(".") ? ext.toUpperCase() : "Text");
+  });
+  const lineCount = computed(() => {
+    const text = props.buffer.content;
+    let count = 1;
+    for (let i = 0; i < text.length - 1; i++) if (text[i] === "\n") count++;
+    return count;
+  });
   const isMarkdown = computed(() => /\.(?:md|markdown|mdx)$/i.test(name()));
   const previewOpen = computed(() => isMarkdown() && props.buffer.previewOpen);
   const isDirty = computed(() => props.buffer.content !== props.buffer.savedContent);
@@ -77,15 +92,20 @@ export function FileEditor(props: {
 
   return (
     <>
-      <View class="h-[30px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
+      <View class="min-h-[27px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
           <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9b9ba9]">{props.buffer.relPath}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#d8d8e2]">{props.buffer.relPath}</Text>
         </View>
         <Text class={`shrink-0 font-mono text-[10px] ${props.readOnly ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
           {props.readOnly ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Writable"}
         </Text>
+        {props.buffer.scope === "session_repo" && (
+          <Text class="shrink-0 font-mono text-[10px] text-[#777785]">
+            {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
+          </Text>
+        )}
         {isMarkdown() && (
           <Button
             accessibilityLabel={previewOpen() ? "Show raw Markdown" : "Show Markdown preview"}
@@ -96,6 +116,7 @@ export function FileEditor(props: {
           </Button>
         )}
       </View>
+      {props.belowHeader}
       {previewOpen() && <MarkdownPreview markdown={props.buffer.content} />}
       <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-[#0b0b0e] pt-1.5"}>
         <Editor
@@ -108,7 +129,7 @@ export function FileEditor(props: {
           value={props.buffer.content}
           language={name()}
           readOnly={props.readOnly || previewOpen()}
-          fontSize={scaleFont(13)}
+          fontSize={scaleFont(props.buffer.scope === "session_repo" ? 12 : 13)}
           lineHeight={21}
           folding
           indentGuides={false}

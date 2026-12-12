@@ -25,6 +25,7 @@ import {
   Button,
   DiffView,
   MenuButton,
+  Popover,
   ResizablePanel,
   ResizablePanelGroup,
   Select,
@@ -55,7 +56,7 @@ import {
 } from "./artifactAnchors";
 import { formatRelativeTime, nextCommandId, shortSha } from "./hostUtils";
 import { buildFileTree, createFolderExpansion, FileTree } from "./FileTree";
-import { FileLanguageIcon } from "./FileIcon";
+
 import { createPrDiffLineMap, type PrFileLineRange } from "./prDiffLines";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import { type ThreadModelSelection } from "./workspaceModels";
@@ -67,6 +68,8 @@ import {
   appSidebarWidth,
   setAppSidebarWidth,
   sidebarResizeHandleClass,
+  glassControlStyle,
+  glassControlClass,
 } from "./workspaceUI";
 
 const timelinePageSize = 100;
@@ -123,7 +126,7 @@ function DiffTotals(props: { additions: number; deletions: number }) {
 
 function CountBadge(props: { count: number; label?: string }) {
   return (
-    <Text class="shrink-0 rounded border border-[#4b391b] bg-[#2b2113] px-1 font-mono text-[10px] text-[#edbc66]">
+    <Text class="shrink-0 font-mono text-[10.5px] text-[#edbc66]">
       {props.count}{props.label ? ` ${props.label}` : ""}
     </Text>
   );
@@ -135,7 +138,7 @@ export type PullRequestTarget = {
 };
 
 type CheckStatus = "pending" | "passed" | "failed";
-type CheckEntry = { name: string; status: CheckStatus };
+type CheckEntry = { name: string; status: CheckStatus; durationSeconds?: number };
 
 const checkColors: Record<CheckStatus, string> = {
   pending: "#d9a441",
@@ -144,9 +147,9 @@ const checkColors: Record<CheckStatus, string> = {
 };
 
 const checkLabels: Record<CheckStatus, string> = {
-  pending: "Pending",
-  passed: "Passed",
-  failed: "Failed",
+  pending: "Running",
+  passed: "Passing",
+  failed: "Failing",
 };
 
 function parseChecks(json: string): CheckEntry[] {
@@ -182,18 +185,18 @@ function reviewDecisionMeta(decision: string): { label: string; color: string; b
   }
 }
 
-function stateBadgeMeta(state: string, isDraft: boolean): { label: string; color: string; bg: string; border: string } {
+function stateBadgeMeta(state: string, isDraft: boolean): { label: string; color: string } {
   const normalized = state.toLowerCase();
   if (normalized === "merged") {
-    return { label: "Merged", color: "#c2aff8", bg: "#221b36", border: "#493b70" };
+    return { label: "Merged", color: "#c2aff8" };
   }
   if (normalized === "closed") {
-    return { label: "Closed", color: "#f09a9e", bg: "#2b161a", border: "#662f37" };
+    return { label: "Closed", color: "#f09a9e" };
   }
   if (isDraft) {
-    return { label: "Draft", color: "#9c9ca9", bg: "#1c1c23", border: "#343440" };
+    return { label: "Draft", color: "#9c9ca9" };
   }
-  return { label: "Open", color: "#6ad3a6", bg: "#14271e", border: "#2c5742" };
+  return { label: "Open", color: "#6ad3a6" };
 }
 
 function defaultSelection(instances: readonly ProviderInstanceDto[], preferredId?: string): ThreadModelSelection {
@@ -253,6 +256,9 @@ export function PullRequestView(props: {
   const collapsedGroups = signal<Record<string, boolean>>({});
   const activeRuleCount = signal(0);
   const search = signal("");
+  const listOptions = signal<"filter" | "display" | null>(null);
+  const reviewOptions = signal(false);
+  const fileSearchOpen = signal(false);
   const fileSearch = signal("");
   let prSearchInput: InputRef | undefined;
   let fileSearchInput: InputRef | undefined;
@@ -279,9 +285,8 @@ export function PullRequestView(props: {
   const fileTab = signal<"files" | "unresolved">("files");
   const diffCardVersion = signal(0);
   const viewedByRevision = signal(new Map<string, ReadonlySet<string>>());
-  const filesOverride = signal<boolean | undefined>();
   const chatOverride = signal<boolean | undefined>();
-  const drawer = signal<"files" | "chat" | null>(null);
+  const chatDrawerOpen = signal(false);
   const showChecks = signal(false);
   const showGeneralComments = signal(false);
   const checkoutPath = signal("");
@@ -421,29 +426,21 @@ export function PullRequestView(props: {
     return pr && currentDiff ? JSON.stringify([pr.pullRequestId, currentDiff.baseOid, currentDiff.headOid]) : "";
   });
   const viewedFiles = computed(() => viewedByRevision().get(revisionKey()));
-  const filesDocked = computed(() => props.width >= 950);
   const chatDocked = computed(() => props.width >= 1000);
   const sidebarDocked = computed(() => props.width >= 800);
-  const filesOpen = computed(() => filesDocked() ? filesOverride() ?? true : drawer() === "files");
-  const chatOpen = computed(() => chatDocked() ? chatOverride() ?? props.width >= 1100 : drawer() === "chat");
+  const chatOpen = computed(() => chatDocked() ? chatOverride() ?? props.width >= 1100 : chatDrawerOpen());
   const selectionIsCurrent = (scope: number) => !disposed && scope === reviewScope;
 
-  const showDrawer = (panel: "files" | "chat") => {
-    if (!sidebarDocked() && props.sidebarOpen) props.onSidebarOpen(false);
-    drawer.set(panel);
-  };
-  const setFilesOpen = (open: boolean) => {
-    if (filesDocked()) filesOverride.set(open);
-    else if (open) showDrawer("files");
-    else if (drawer() === "files") drawer.set(null);
-  };
   const setChatOpen = (open: boolean) => {
     if (chatDocked()) chatOverride.set(open);
-    else if (open) showDrawer("chat");
-    else if (drawer() === "chat") drawer.set(null);
+    else if (open) {
+      if (!sidebarDocked() && props.sidebarOpen) props.onSidebarOpen(false);
+      chatDrawerOpen.set(true);
+    }
+    else chatDrawerOpen.set(false);
   };
   effect(() => {
-    if (!sidebarDocked() && props.sidebarOpen) drawer.set(null);
+    if (!sidebarDocked() && props.sidebarOpen) chatDrawerOpen.set(false);
   });
 
   const activeFile = computed<PrDiffFileDto | null>(() => {
@@ -733,6 +730,9 @@ export function PullRequestView(props: {
     ++convGen;
     unsubscribe();
     batch(() => {
+      reviewOptions.set(false);
+      fileSearchOpen.set(false);
+      fileSearch.set("");
       selectedPrId.set(prId);
       selectedPr.set(null);
       diff.set(null);
@@ -741,7 +741,7 @@ export function PullRequestView(props: {
       queuedDraftIds.set({});
       activeFilePath.set("");
       fileTab.set("files");
-      drawer.set(null);
+      chatDrawerOpen.set(false);
       showChecks.set(false);
       showGeneralComments.set(false);
       checkoutPath.set("");
@@ -888,7 +888,8 @@ export function PullRequestView(props: {
         }
       },
       focusFilter: () => {
-        fileSearchInput?.focus();
+        if (fileSearchOpen()) fileSearchInput?.focus();
+        else fileSearchOpen.set(true);
         return true;
       },
     });
@@ -1151,7 +1152,7 @@ export function PullRequestView(props: {
     batch(() => {
       activeFilePath.set(path);
       selection.set(range ? { path, range } : null);
-      drawer.set(null);
+      chatDrawerOpen.set(false);
     });
     file.jump(range);
   };
@@ -1627,10 +1628,10 @@ export function PullRequestView(props: {
       const isBusy = threadActionBusy() === threadKey;
       const isReplying = replyingThreadKey() === threadKey;
       return (
-        <View class={`mx-2 my-1.5 rounded-md border border-l-2 ${isResolved ? "border-[#2a2a31] bg-[#151518]" : "border-[#49381c] border-l-[#e4a349] bg-[#171511]"}`}>
+        <View class="mx-2 my-1.5 rounded-lg border border-[#2b2b32] bg-[#121218]">
           <View class="flex-row flex-wrap items-center gap-1.5 border-b border-[#28282d] px-2.5 py-1">
             <Text class="text-[11px] font-semibold text-[#e6e6ee]">{root.author || "Reviewer"}</Text>
-            {!isResolved && <Text class="rounded bg-[#302514] px-1 font-mono text-[10px] text-[#edbc66]">Unresolved</Text>}
+            {!isResolved && <Text class="font-mono text-[10px] text-[#edbc66]">Unresolved</Text>}
             {isOutdated && (
               <Text class="rounded border border-[#6e4e1e] bg-[#2e2212] px-1.5 py-0.5 text-[10px] text-[#f2be5c]">Outdated</Text>
             )}
@@ -1933,20 +1934,20 @@ export function PullRequestView(props: {
         ref={(node) => { prListContainerRef = node; }}
         focusable
         onFocusIn={() => setActivePane("pr-list")}
-        class="min-h-0 min-w-0 flex-1 bg-[#0b0b0e]"
+        class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
       >
         {/* Top bar */}
         <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 px-3">
           <IconButton label={props.sidebarOpen ? "Hide pull request views" : "Show pull request views"} icon="panelLeft" size={14}
-            class="border-[#414147] bg-[#28282d]" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-          <View class="h-8 flex-row items-center gap-2 rounded-full border border-[#38383e] bg-[#1b1b21] px-2.5">
+            class="h-8 w-8 rounded-full border border-[#414147] bg-[#28282d]" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
+          <View class={`${glassControlClass} h-8 gap-2`} style={glassControlStyle}>
             <Icon name="branch" size={12} color="#62ba59" />
             <Text class="text-[12px] font-medium text-[#efeff4]">Pull Requests</Text>
           </View>
           <View class="flex-1" />
           {props.onAddPullRequest && (
             <Button accessibilityLabel="Add PR" onPress={props.onAddPullRequest}
-              class="h-8 flex-row items-center gap-1.5 rounded-full border border-[#48484e] bg-[#252529] px-2.5 hover:bg-[#303036]">
+              class={`${glassControlClass} h-8`} style={glassControlStyle}>
               <Icon name="plus" size={12} color="#7caaf8" />
               <Text class="text-[12px] font-medium text-[#efeff4]">Add PR</Text>
             </Button>
@@ -1959,13 +1960,13 @@ export function PullRequestView(props: {
         </View>
 
         {/* Filter & grouping toolbar */}
-        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0e0e11] px-4 py-2">
+        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1b1b21] bg-[#09090b] px-4 py-2">
           <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-1.5">
             <View class="flex-row items-center gap-1.5 border-r border-[#24242b] pr-2">
               <Text class="text-[12px] font-medium text-[#ededf2]">{activeView().label}</Text>
               <Text class="font-mono text-[11px] text-[#757584]">{visiblePrs().length}</Text>
             </View>
-            <View class="h-6 w-[210px] flex-row items-center gap-1.5 rounded-md border border-[#24242b] bg-[#121216] px-2">
+            <View class="h-6 w-[220px] flex-row items-center gap-1.5 rounded-md border border-[#24242b] bg-[#121216] px-2">
               <Icon name="search" size={12} color="#797987" />
               <Input
                 ref={(node) => { prSearchInput = node; }}
@@ -1981,6 +1982,22 @@ export function PullRequestView(props: {
                 <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
               ) : null}
             </View>
+            <Button accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"}
+              onPress={() => listOptions.update((value) => value === "filter" ? null : "filter")}
+              class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#25252d]">
+              <Icon name="sliders" size={12} />
+              <Text class="text-[11.5px] text-[#aaaab8]">Filter{stateFilter() !== "all" || authorFilter() || ciFilter() || !includeMerged() ? " •" : ""}</Text>
+            </Button>
+          </View>
+          <Button accessibilityLabel="Display pull requests" selected={listOptions() === "display"}
+            onPress={() => listOptions.update((value) => value === "display" ? null : "display")}
+            class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#25252d]">
+            <Icon name="panelRight" size={12} />
+            <Text class="text-[11.5px] text-[#aaaab8]">Display</Text>
+          </Button>
+        </View>
+        {listOptions() === "filter" && (
+          <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#1f1f26] px-4 py-2">
             <Select
               accessibilityLabel="Filter PR status"
               items={[
@@ -2066,8 +2083,9 @@ export function PullRequestView(props: {
               <Text class={controlText}>Merged ({mergedCount()})</Text>
             </Button>
           </View>
-
-          <View class="flex-row items-center gap-2">
+        )}
+        {listOptions() === "display" && (
+          <View class="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-b border-[#1f1f26] px-4 py-2">
             <View class="flex-row items-center rounded-md border border-[#282830] bg-[#121216] p-0.5">
               {([
                 { id: "repo", label: "By Repo" },
@@ -2108,14 +2126,14 @@ export function PullRequestView(props: {
               )}
             />
           </View>
-        </View>
+        )}
 
         {!!listError() && (
           <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-[#f09a9e]">{listError()}</Text>
         )}
 
-        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1" contentClass="px-5 py-3" onScroll={invalidateHintsOnScroll}>
-          <View class="w-full gap-3.5">
+        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1" onScroll={invalidateHintsOnScroll}>
+          <View class="w-full">
             {visiblePrs().length === 0 ? (
               <View class="items-center gap-2 rounded-xl border border-[#22222a] bg-[#111115] px-6 py-10">
                 <Icon name="branch" size={20} color="#666674" />
@@ -2128,17 +2146,17 @@ export function PullRequestView(props: {
                 const unresolved = group.items.reduce((sum, pr) => sum + pr.unresolvedThreads, 0);
                 const collapsed = () => !!collapsedGroups()[group.id];
                 return (
-                  <View class="gap-2">
+                  <View>
                     {group.kind !== "flat" && (
                       <Button
                         accessibilityLabel={`Toggle PR group ${group.title}`}
                         onPress={() => collapsedGroups.update((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
-                        class="flex-row items-center gap-2 px-1 py-0.5"
+                        class="h-[33px] flex-row items-center gap-2 border-b border-[#1b1b20] bg-[#0d0d11] px-4 hover:bg-[#141419]"
                       >
                         <Icon name={collapsed() ? "right" : "chevron"} size={11} color="#757584" />
                         <Icon name={group.kind === "repo" ? "folder" : "branch"} size={12} color="#77aaf9" />
-                        <Text class="text-[13px] font-semibold text-[#e4e4ea]">{group.title}</Text>
-                        <Text class="rounded bg-[#1a1a22] px-1.5 py-0.5 font-mono text-[10px] text-[#7c7c8a]">
+                        <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-[#e4e4ea]">{group.title}</Text>
+                        <Text class="font-mono text-[10px] text-[#7c7c8a]">
                           {group.items.length}
                         </Text>
                         <View class="flex-1" />
@@ -2147,7 +2165,7 @@ export function PullRequestView(props: {
                     )}
 
                     {!collapsed() && (
-                      <View class="gap-1.5">
+                      <View>
                         {group.items.map((pr) => {
                           const badge = stateBadgeMeta(pr.state, pr.isDraft);
                           const decision = reviewDecisionMeta(pr.reviewDecision);
@@ -2172,7 +2190,7 @@ export function PullRequestView(props: {
                                   else prRowRefs.delete(pr.pullRequestId);
                                 },
                               )}
-                              class={`min-w-0 flex-row flex-wrap items-center gap-3 rounded-[10px] border px-3 py-2 hover:bg-[#16161d] ${isCursor() ? "border-[#4f7ce0] bg-[#162034]" : "border-[#202026] bg-[#0d0d11]"}`}
+                              class={`min-h-[60px] min-w-0 flex-row flex-wrap items-center gap-3 border-b px-4 py-2 hover:bg-[#121217] ${isCursor() ? "border-[#4f7ce0] bg-[#162034]" : "border-[#19191e] bg-[#09090b]"}`}
                             >
                               <Button
                                 ref={(node) => { openPrButtonRef = node; }}
@@ -2182,29 +2200,23 @@ export function PullRequestView(props: {
                                 class="min-w-[220px] flex-1 gap-1"
                               >
                                 <View class="min-w-0 flex-row items-center gap-2">
-                                  <View
-                                    class="shrink-0 flex-row items-center gap-1 rounded border px-1.5 py-0.5"
-                                    style={{ backgroundColor: badge.bg, borderColor: badge.border }}
-                                  >
-                                    <Icon name="branch" size={10} color={badge.color} />
-                                    <Text class="font-mono text-[10.5px] font-medium" style={{ color: badge.color }}>
-                                      {badge.label} #{pr.prNumber}
-                                    </Text>
+                                  <View class="min-w-[56px] shrink-0 flex-row items-center gap-1" accessibilityLabel={badge.label}>
+                                    <Icon name="branch" size={12} color={badge.color} />
+                                    <Text class="font-mono text-[11px] text-[#808090]">#{pr.prNumber}</Text>
                                   </View>
                                   <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-[#ededf2]">
                                     {pr.title}
                                   </Text>
                                   {pr.labels.slice(0, 2).map((label) => (
-                                    <Text class="max-w-[90px] shrink line-clamp-1 rounded border border-[#28282e] bg-[#16161a] px-1 py-0.5 font-mono text-[10px] text-[#9797a5]">{label}</Text>
+                                    <Text class="max-w-[90px] shrink line-clamp-1 font-mono text-[10.5px] text-[#727282]">{label}</Text>
                                   ))}
                                 </View>
 
-                                <View class="min-w-0 flex-row flex-wrap items-center gap-2">
+                                <View class="min-w-0 flex-row flex-wrap items-center gap-2 pl-16">
                                   {pr.headRef ? (
                                     <View class="min-w-0 shrink flex-row items-center gap-1">
-                                      <Icon name="branch" size={10} color="#666674" />
                                       <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#7c7c8a]">
-                                        {pr.headRef} → {pr.baseRef || "main"}
+                                        {pr.headRef}
                                       </Text>
                                     </View>
                                   ) : null}
@@ -2213,7 +2225,6 @@ export function PullRequestView(props: {
                                   ) : null}
                                   {pr.taskIds.length ? (
                                     <View class="flex-row items-center gap-1">
-                                      <Icon name="checkCircle" size={10} color="#5cc494" />
                                       <Text class="text-[11px] text-[#5cc494]">Linked task</Text>
                                     </View>
                                   ) : null}
@@ -2231,29 +2242,28 @@ export function PullRequestView(props: {
                               </Button>
 
                               <View class="min-w-0 flex-row flex-wrap items-center gap-2">
-                                {pr.unresolvedThreads > 0 && (
-                                  <Text class="rounded-md border border-[#60481e] bg-[#292112] px-1.5 py-1 font-mono text-[10.5px] text-[#edbc51]">{pr.unresolvedThreads} unresolved</Text>
-                                )}
-                                {rollup && (
-                                  <View
-                                    class="h-6 flex-row items-center gap-1 rounded-md border px-2"
-                                    style={{
-                                      borderColor: rollup === "passed" ? "#254d3b" : rollup === "failed" ? "#5d2a2f" : "#56411b",
-                                      backgroundColor: rollup === "passed" ? "#12261d" : rollup === "failed" ? "#281417" : "#251c0e",
-                                    }}
-                                  >
-                                    <Text class="font-mono text-[10.5px] font-medium" style={{ color: checkColors[rollup] }}>
-                                      {rollup === "passed" ? "✓ CI pass" : rollup === "failed" ? "✕ CI fail" : "● CI running"}
-                                    </Text>
-                                  </View>
-                                )}
-                                <DiffTotals additions={pr.additions} deletions={pr.deletions} />
+                                <View class="w-[98px] items-end">
+                                  {pr.unresolvedThreads > 0
+                                    ? <Text class="font-mono text-[11px] text-[#edbc51]">{pr.unresolvedThreads} unresolved</Text>
+                                    : <Text class="text-[11px] text-[#555563]">—</Text>}
+                                </View>
+                                <View class="w-[84px] flex-row items-center justify-end gap-1">
+                                  {rollup && (
+                                    <>
+                                      <Icon name={rollup === "passed" ? "check" : rollup === "failed" ? "close" : "refresh"} size={11} color={checkColors[rollup]} />
+                                      <Text class="font-mono text-[11px]" style={{ color: rollup === "passed" ? "#9292a0" : checkColors[rollup] }}>{checkLabels[rollup]}</Text>
+                                    </>
+                                  )}
+                                </View>
+                                <View class="min-w-[80px] items-end">
+                                  <DiffTotals additions={pr.additions} deletions={pr.deletions} />
+                                </View>
                                 <Button
                                   accessibilityLabel={pr.watched ? `Unwatch PR #${pr.prNumber}` : `Watch PR #${pr.prNumber}`}
                                   selected={pr.watched}
                                   disabled={!!watchBusy()[pr.pullRequestId]}
                                   onPress={() => void toggleWatched(pr)}
-                                  class="h-6 w-6 shrink-0 items-center justify-center rounded-md selected:bg-[#172031] hover:bg-[#23232c] disabled:opacity-50"
+                                  class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[#23232c] disabled:opacity-50"
                                 >
                                   <Icon name="eye" size={13} color={pr.watched ? "#6ea0f7" : "#5e5e6c"} />
                                 </Button>
@@ -2305,31 +2315,45 @@ export function PullRequestView(props: {
       class="relative min-h-0 flex-1"
     >
       <PaneFocusRing pane="diff-files" />
-      <View class="shrink-0 border-b border-[#1f1f24] px-2.5 pb-2">
-        <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
-          <Icon name="search" size={12} color="#797987" />
-          <Input
-            ref={(node) => { fileSearchInput = node; }}
-            accessibilityLabel="Filter changed files"
-            value={fileSearch()}
-            onChange={({ value }) => fileSearch.set(value)}
-            placeholder="Filter changed files…"
-            autoCorrect={false}
-            autoCapitalize="none"
-            class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
-          />
-          {fileSearch() ? (
-            <IconButton label="Clear file filter" icon="close" size={10} class="h-5 w-5" onPress={() => fileSearch.set("")} />
-          ) : null}
-        </View>
+      <View class="shrink-0 flex-row items-center pr-2">
+        <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
+        <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
+          class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-[#29292f] bg-[#19191f] selected:bg-[#323238]"
+          onPress={() => {
+            if (fileSearchOpen()) fileSearch.set("");
+            fileSearchOpen.update((open) => !open);
+          }}>
+          <Icon name="search" size={13} />
+        </Button>
       </View>
-      <View class="shrink-0 gap-2 border-b border-[#25252a] p-2">
-        <View class="flex-row items-center gap-0.5 rounded-md border border-[#29292e] bg-[#0e0e10] p-0.5">
+      {fileSearchOpen() && (
+        <View class="shrink-0 px-2 pb-2">
+          <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
+            <Icon name="search" size={12} color="#797987" />
+            <Input
+              ref={(node) => { fileSearchInput = node; }}
+              autoFocus
+              accessibilityLabel="Filter changed files"
+              value={fileSearch()}
+              onChange={({ value }) => fileSearch.set(value)}
+              placeholder="Filter changed files…"
+              autoCorrect={false}
+              autoCapitalize="none"
+              class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
+            />
+            {fileSearch() ? (
+              <IconButton label="Clear file filter" icon="close" size={10} class="h-5 w-5" onPress={() => fileSearch.set("")} />
+            ) : null}
+          </View>
+        </View>
+      )}
+      <View class="shrink-0 gap-2 border-b border-[#25252a] px-1.5 pb-2">
+        <View class="flex-row items-center gap-0.5 rounded-lg border border-[#29292e] bg-[#19191f] p-0.5">
           <Button
             accessibilityLabel="Changed files"
             selected={fileTab() === "files"}
             onPress={() => fileTab.set("files")}
-            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded bg-transparent hover:bg-[#19191e] selected:bg-[#1c1c22]"
+            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-[#23232a] selected:bg-[#323238]"
           >
             <Text class="text-[11px] font-medium text-[#e1e1e7]">Files</Text>
             <Text class="font-mono text-[10px] text-[#91919d]">{diff()?.files.length ?? 0}</Text>
@@ -2338,13 +2362,13 @@ export function PullRequestView(props: {
             accessibilityLabel="Unresolved threads"
             selected={fileTab() === "unresolved"}
             onPress={() => fileTab.set("unresolved")}
-            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded bg-transparent hover:bg-[#19191e] selected:bg-[#1c1c22]"
+            class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-[#23232a] selected:bg-[#323238]"
           >
             <Text class="text-[11px] text-[#b4b4bf]">Unresolved</Text>
             {unresolvedThreads().length > 0 && <CountBadge count={unresolvedThreads().length} />}
           </Button>
         </View>
-        <View class="flex-row items-center justify-between gap-1">
+        <View class="mt-2 flex-row items-center justify-between gap-1 px-1">
           <Text class="text-[10.5px] text-[#a1a1ad]">Review progress</Text>
           <Text class="font-mono text-[10px] text-[#9696a1]">{viewedCount()}/{diff()?.files.length ?? 0} viewed</Text>
         </View>
@@ -2386,12 +2410,12 @@ export function PullRequestView(props: {
                     class={`h-[26px] min-w-0 flex-row items-center gap-1 rounded-md border pl-[14px] pr-1 hover:bg-[#1b1b20] ${
                       isCursor()
                         ? "border-[#4f7ce0] bg-[#162034]"
-                        : "border-transparent selected:border-[#303036] selected:bg-[#1b1b20]"
+                        : "border-transparent selected:bg-[#26262d]"
                     }`}
                   >
                     {viewed()
                       ? <Icon name="checkCircle" size={12} color="#44c797" />
-                      : <FileLanguageIcon name={name} size={12} />}
+                      : <Icon name="fileCode" size={11} color={activeFile()?.path === file.path ? "#7da5f8" : "#696977"} />}
                     <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${viewed() ? "text-[#8e9b95]" : "text-[#d1d1da]"}`}>{name}</Text>
                     {unresolvedCount() > 0 && <CountBadge count={unresolvedCount()} />}
                     {draftCount() > 0 && <Text class="shrink-0 rounded bg-[#302543] px-1 font-mono text-[10px] text-[#cbb8ff]">{draftCount()}</Text>}
@@ -2593,9 +2617,9 @@ export function PullRequestView(props: {
         onTouchEndCapture={finishPointerSelection}
         onTouchCancelCapture={finishPointerSelection}
         onMouseUp={finishPointerSelection}
-        class="shrink-0 overflow-hidden rounded-lg border border-[#2b2b30] bg-[#111113]"
+        class="shrink-0 overflow-hidden rounded-[10px] border border-[#29292e] bg-[#0c0c10]"
       >
-        <View class={`flex-row flex-wrap items-center justify-between gap-1 bg-[#17171a] px-2 py-1 ${collapsed() ? "" : "border-b border-[#29292e]"}`}>
+        <View class={`flex-row flex-wrap items-center justify-between gap-1 bg-[#101015] px-2 py-1 ${collapsed() ? "" : "border-b border-[#29292e]"}`}>
           <Button
             accessibilityLabel={`${collapsed() ? "Expand" : "Collapse"} diff ${path}`}
             onPress={() => {
@@ -2628,7 +2652,7 @@ export function PullRequestView(props: {
             {hasHunks() && !collapsed() && (
               <Button
                 accessibilityLabel={`Reference first change in ${path}`}
-                class={controlClass}
+                class="h-6 flex-row items-center gap-1 rounded-md px-2 hover:bg-[#232328]"
                 onPress={() => void referenceFile().catch((error) => {
                   if (!disposed && fileRefs.get(path) === refs) convActionError.set(String(error));
                 })}
@@ -2640,9 +2664,7 @@ export function PullRequestView(props: {
             <Button
               accessibilityLabel={`Mark ${path} as ${viewedFiles()?.has(path) ? "unviewed" : "viewed"}`}
               selected={viewedFiles()?.has(path)}
-              class={viewedFiles()?.has(path)
-                ? "h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2c5742] bg-[#14271e] px-2 hover:bg-[#1a3327]"
-                : controlClass}
+              class="h-6 shrink-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-[#232328]"
               onPress={() => {
                 const nowViewed = toggleViewed(path);
                 if (nowViewed) {
@@ -2684,9 +2706,9 @@ export function PullRequestView(props: {
               indicators="classic"
               inline="wordAlt"
               classes={{
-                lineAdded: "bg-[#15221d]",
-                lineDeleted: "bg-[#281a1c]",
-                separator: "border-y border-[#25252a] bg-[#17171b] font-mono text-[10px] text-[#8babeb]",
+                lineAdded: "bg-[#12201c]",
+                lineDeleted: "bg-[#251519]",
+                separator: "border-y border-[#25252a] bg-[#0f0f13] font-mono text-[10.5px] text-[#669be7]",
               }}
               annotations={annotations()}
               renderAnnotation={renderAnnotationCard}
@@ -2714,58 +2736,61 @@ export function PullRequestView(props: {
     const scope = reviewScope;
 
     const sendPrompt = (prompt: string) => void submitPrMessage(prompt, false);
+    const ReviewPrompts = () => (
+      <View class="w-full gap-1.5">
+        <Button
+          class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-[#24242a] px-2 hover:bg-[#1b1b22]"
+          disabled={convActionBusy() || props.instances.length === 0}
+          onPress={() => sendPrompt("Review this pull request and draft inline comments for actionable findings.")}
+        >
+          <Icon name="right" size={11} /><Text class={controlText}>Review PR &amp; draft line comments</Text>
+        </Button>
+        <Button
+          class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-[#24242a] px-2 hover:bg-[#1b1b22]"
+          disabled={convActionBusy() || props.instances.length === 0}
+          onPress={() => sendPrompt("Check the unresolved GitHub review threads and summarize what still needs attention.")}
+        >
+          <Icon name="right" size={11} /><Text class={controlText}>Check unresolved comments</Text>
+        </Button>
+      </View>
+    );
     const reportError = (error: unknown) => {
       if (selectionIsCurrent(scope)) convActionError.set(String(error));
     };
     return (
       <>
-        <View class="h-9 shrink-0 flex-row items-center gap-1.5 border-b border-[#27272c] px-2.5">
+        <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] px-3">
           <Icon name="spark" size={13} color="#bba6f3" />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold text-[#ebebf0]">PR #{pr.prNumber} Review Chat</Text>
-          <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
+          <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
+          {!chatDocked() && <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />}
         </View>
         {snap ? (
           <WorkspaceConversation
             snapshot={snap}
             workspaceId={workspaceId()}
             sidePane
+            composerActions={<ReviewPrompts />}
             emptyState={(
               <View class="w-full max-w-[264px] items-center gap-2">
                 <View class="h-8 w-8 items-center justify-center rounded-xl border border-[#353040] bg-[#1b1821]">
                   <Icon name="branch" size={17} color="#bba6f3" />
                 </View>
                 <Text class="text-center text-[13px] font-semibold text-[#eeeef2]">PR #{pr.prNumber} AI Review Session</Text>
-                <Text class="text-center text-[12px] leading-[18px] text-[#9a9aaa]">Ask about this pull request, review changes, or draft inline comments.</Text>
+                <Text class="text-center text-[12px] leading-[18px] text-[#9a9aaa]">Summarize this pull request to get started, or ask about changes and draft inline comments.</Text>
                 <Button
                   accessibilityLabel="Summarize PR"
-                  class={`${primaryClass} mt-1 h-8 w-full`}
+                  class="mt-2 h-7 w-full flex-row items-center justify-center gap-2 rounded-md border border-[#38383e] bg-[#232329] hover:bg-[#303038]"
                   disabled={convActionBusy() || props.instances.length === 0}
                   onPress={() => sendPrompt("Summarize this pull request, including its purpose, major changes, and relevant test or review risks.")}
                 >
-                  <Icon name="spark" size={12} color="#1d1d22" />
-                  <Text class="text-[12px] font-semibold text-[#17171b]">Summarize PR</Text>
+                  <Icon name="spark" size={12} color="#bba6f3" />
+                  <Text class="text-[12px] font-medium text-[#ededf2]">Summarize PR</Text>
                 </Button>
+                <ReviewPrompts />
                 <Text class="mt-1 border-t border-[#28282d] pt-2 font-mono text-[10px] text-[#8c8c9a]">
                   {diff()?.files.length ?? 0} files · {unresolvedThreads().length} unresolved · {shortSha(pr.headOid)}
                 </Text>
-              </View>
-            )}
-            composerActions={(
-              <View class="flex-row flex-wrap gap-1">
-                <Button
-                  class={controlClass}
-                  disabled={convActionBusy() || props.instances.length === 0}
-                  onPress={() => sendPrompt("Review this pull request and draft inline comments for actionable findings.")}
-                >
-                  <Text class={controlText}>Review &amp; draft comments</Text>
-                </Button>
-                <Button
-                  class={controlClass}
-                  disabled={convActionBusy() || props.instances.length === 0}
-                  onPress={() => sendPrompt("Check the unresolved GitHub review threads and summarize what still needs attention.")}
-                >
-                  <Text class={controlText}>Check unresolved threads</Text>
-                </Button>
               </View>
             )}
             instances={[...props.instances]}
@@ -2836,7 +2861,7 @@ export function PullRequestView(props: {
     <Scroll
       ref={(node) => { diffScroll = node; }}
       accessibilityLabel="Pull request diff"
-      class="min-h-0 min-w-0 flex-1 bg-[#101012]"
+      class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
       onScroll={({ offset }) => {
         invalidateHintsOnScroll();
         diffOffset = offset.y;
@@ -2887,38 +2912,98 @@ export function PullRequestView(props: {
     const checks = parseChecks(pr.checksJson);
     const rollup = checksRollup(checks);
     const dockChat = chatOpen() && chatDocked();
-    const dockFiles = filesOpen() && filesDocked();
     const queuedCount = () => queuedDrafts().length;
 
-    return (
-      <View class="min-h-0 min-w-0 flex-1">
-        <View class="shrink-0 gap-1.5 border-b border-[#26262a] bg-[#111113] px-2.5 py-2">
-          <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1.5">
-            <View class="min-w-[160px] flex-1 flex-row items-center gap-1.5">
-              {!sidebarDocked() && (
-                <IconButton label="Show changed files" icon="panelLeft" size={13} class="h-6 w-6" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-              )}
+    const renderReviewHeader = () => (
+      <>
+        <View class="shrink-0 gap-1.5 bg-[#09090b] px-2.5">
+          <View desktop={{ windowDrag: true }} class="min-h-[52px] min-w-0 flex-row flex-wrap items-center gap-1.5 py-2">
+            <Button accessibilityLabel={props.sidebarOpen ? "Hide changed files" : "Show changed files"}
+              class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
+              onPress={() => props.onSidebarOpen(!props.sidebarOpen)}>
+              <Icon name="panelLeft" size={14} />
+            </Button>
+            <View class="h-8 min-w-[150px] flex-1 flex-row items-center gap-1.5 rounded-full border border-[#36363e] bg-[#19191f] px-2.5" style={glassControlStyle}>
               <Button
                 accessibilityLabel="Back to pull requests"
                 onPress={() => {
-                  fileSearch.set("");
                   resetReview("");
                 }}
-                class={controlClass}
+                class="h-6 shrink-0 flex-row items-center gap-1 border-r border-[#373740] pr-2"
               >
                 <Icon name="arrowLeft" size={11} color="#9b9ba9" />
-                <Text class="text-[11px] font-medium text-[#d2d2dc]">All PRs</Text>
+                <Text class="text-[11px] text-[#b2b2bf]">All PRs</Text>
               </Button>
-              <Text
-                class="shrink-0 rounded border px-1 py-0.5 text-[10px] font-medium"
-                style={{ color: badge.color, backgroundColor: badge.bg, borderColor: badge.border }}
-              >
-                {badge.label}
-              </Text>
               <Text class="shrink-0 font-mono text-[11px] text-[#93939e]">#{pr.prNumber}</Text>
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-semibold text-[#eeeef2]">{pr.title}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#eeeef2]">{pr.title}</Text>
+              <DiffTotals additions={totals().additions} deletions={totals().deletions} />
             </View>
-            <View class="min-w-0 shrink-0 flex-row flex-wrap items-center gap-1">
+            <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-1.5">
+              {rollup && (
+                <Popover
+                  open={showChecks()}
+                  onOpenChange={({ open }) => showChecks.set(open)}
+                  placement="bottom"
+                  align="start"
+                  offset={2}
+                  popupClass="overflow-hidden rounded-[10px] border border-[#404047] bg-[#15151b] shadow-xl"
+                  popupStyle={{ width: Math.min(270, props.width - 24) }}
+                  trigger={
+                    <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
+                      class={`${glassControlClass} h-8 gap-1.5`}
+                      style={{ ...glassControlStyle, borderColor: checkColors[rollup] + "66" }}>
+                      {rollup === "pending"
+                        ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
+                        : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
+                      <Text class="text-[11px] font-medium" style={{ color: checkColors[rollup] }}>
+                        {pr.isDraft ? "Draft · " : ""}CI {checkLabels[rollup]}
+                      </Text>
+                      <Icon name="chevron" size={10} color={checkColors[rollup]} />
+                    </Button>
+                  }
+                >
+                  <View class="px-3 pb-1">
+                    <View class="h-[28px] flex-row items-center justify-between">
+                      <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">GitHub checks</Text>
+                      <Text class="font-mono text-[10px] text-[#777785]">{shortSha(pr.headOid).toUpperCase()}</Text>
+                    </View>
+                    <Scroll class="max-h-[224px]">
+                      {checks.map((check) => (
+                        <View class="h-7 flex-row items-center gap-1.5" accessibilityLabel={`${check.name} · ${checkLabels[check.status]}`}>
+                          {check.status === "pending"
+                            ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
+                            : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
+                          <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
+                          <Text class="shrink-0 font-mono text-[11px] text-[#858594]">
+                            {check.status === "pending" ? "running" : check.durationSeconds != null
+                              ? `${check.durationSeconds}s` : check.status}
+                          </Text>
+                        </View>
+                      ))}
+                    </Scroll>
+                  </View>
+                </Popover>
+              )}
+              <Button
+                accessibilityLabel="Open submit review bar"
+                selected={reviewBarOpen()}
+                onPress={() => reviewBarOpen.update((value) => !value)}
+                class="h-8 shrink-0 flex-row items-center gap-1 rounded-full bg-[#f3f3f5] px-2.5 hover:bg-white"
+              >
+                <Icon name="check" size={13} color="#19191e" />
+                <Text class="text-[11px] font-semibold text-[#19191e]">
+                  {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
+                </Text>
+              </Button>
+              <Button accessibilityLabel="PR review actions" selected={reviewOptions()} class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
+                onPress={() => reviewOptions.update((open) => !open)}>
+                <Icon name="more" size={14} />
+              </Button>
+              <IconButton label="Toggle PR review chat" icon="panelRight" size={13} class="h-8 w-8 rounded-full border border-[#38383e] bg-[#232329]" selected={chatOpen()} onPress={() => setChatOpen(!chatOpen())} />
+            </View>
+          </View>
+          {reviewOptions() && (
+            <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1 pb-2">
               <IconButton
                 label="Sync pull requests"
                 icon="refresh"
@@ -2927,12 +3012,6 @@ export function PullRequestView(props: {
                 disabled={syncing()}
                 onPress={() => void syncWorkspacePrs()}
               />
-              {rollup && (
-                <Button accessibilityLabel="Toggle PR CI checks" class={controlClass} onPress={() => showChecks.update((value) => !value)}>
-                  <Text class="text-[11px]" style={{ color: checkColors[rollup] }}>CI {checkLabels[rollup]} · {checks.length}</Text>
-                  <Icon name="chevron" size={10} color={checkColors[rollup]} />
-                </Button>
-              )}
               <Button
                 accessibilityLabel="Materialize read-only PR checkout"
                 disabled={materializingCheckout()}
@@ -2955,49 +3034,7 @@ export function PullRequestView(props: {
                   <Text class="text-[11px] font-medium text-[#8ee3be]">Merge</Text>
                 </Button>
               )}
-              <Button
-                accessibilityLabel="Open submit review bar"
-                selected={reviewBarOpen()}
-                onPress={() => reviewBarOpen.update((value) => !value)}
-                class={primaryClass}
-              >
-                <Icon name="check" size={13} color="#19191e" />
-                <Text class="text-[11px] font-semibold text-[#19191e]">
-                  {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
-                </Text>
-              </Button>
-              <IconButton label="Toggle PR review chat" icon="panelRight" size={13} class="h-6 w-6" selected={chatOpen()} onPress={() => setChatOpen(!chatOpen())} />
-            </View>
-          </View>
-          <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1">
-            {!!pr.repoName && <Text class="font-mono text-[10.5px] text-[#aaaab5]">{pr.repoName}</Text>}
-            {!!pr.author && <Text class="text-[10.5px] text-[#8c8c99]">@{pr.author}</Text>}
-            <Text class="min-w-0 line-clamp-1 rounded border border-[#28282d] bg-[#17171a] px-1 font-mono text-[10px] text-[#9d9daa]">{pr.headRef} → {pr.baseRef}</Text>
-            <DiffTotals additions={totals().additions} deletions={totals().deletions} />
-            <TaskLinkMenu workspaceId={workspaceId()} entityId={pr.pullRequestId} kind="pull request"
-              linkedTaskIds={pr.taskIds} onLinked={(taskId) => {
-                const addTask = (record: PullRequestDto) => record.taskIds.includes(taskId)
-                  ? record : { ...record, taskIds: [...record.taskIds, taskId] };
-                selectedPr.update((record) => record?.pullRequestId === pr.pullRequestId ? addTask(record) : record);
-                prs.update((records) => records.map((record) => record.pullRequestId === pr.pullRequestId ? addTask(record) : record));
-              }} />
-            {decision && <Text class="rounded border px-1 text-[10px]" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
-            {!!pr.url && <IconButton label="Open PR on GitHub" icon="externalLink" size={12} class="h-5 w-5" onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))} />}
-            {generalComments().length > 0 && (
-              <Button accessibilityLabel="Toggle general PR comments" onPress={() => showGeneralComments.update((value) => !value)} class="h-5 items-center justify-center rounded px-1 hover:bg-[#222228]">
-                <Text class="text-[10.5px] text-[#9bb8f5]">{showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}</Text>
-              </Button>
-            )}
-            <View class="min-w-0 flex-1" />
-            <Button accessibilityLabel="Toggle diff layout" onPress={() => diffLayout.update((layout) => layout === "split" ? "unified" : "split")} class="h-5 items-center justify-center rounded border border-[#29292f] px-1.5 hover:bg-[#232328]">
-              <Text class={controlText}>{diffLayout() === "split" ? "Split" : "Unified"}</Text>
-            </Button>
-          </View>
-
-          {showChecks() && checks.length > 0 && (
-            <View class="rounded-md border border-[#28282d] bg-[#101014]">
-              <View class="flex-row items-center justify-between gap-2 border-b border-[#222229] px-2 py-1">
-                <Text class="text-[10.5px] font-medium text-[#9b9ba9]">CI Checks ({checks.length})</Text>
+              {rollup && (
                 <View class="flex-row items-center gap-1">
                   {checks.some((c) => c.status === "failed") && (
                     <Button
@@ -3018,19 +3055,32 @@ export function PullRequestView(props: {
                     <Text class="text-[10px] text-[#c4c4d0]">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
                   </Button>
                 </View>
-              </View>
-              <Scroll class="max-h-[120px]">
-                <View class="gap-1 p-2">
-                  {checks.map((check) => (
-                    <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-[11px] text-[#c8c8d4]">{check.name}</Text>
-                      <Text class="text-[10.5px]" style={{ color: checkColors[check.status] }}>{checkLabels[check.status]}</Text>
-                    </View>
-                  ))}
-                </View>
-              </Scroll>
+              )}
+              <Text class="text-[11px]" style={{ color: badge.color }}>{badge.label}</Text>
+              {!!pr.repoName && <Text class="font-mono text-[10.5px] text-[#aaaab5]">{pr.repoName}</Text>}
+              {!!pr.author && <Text class="text-[10.5px] text-[#8c8c99]">@{pr.author}</Text>}
+              <Text class="min-w-0 line-clamp-1 rounded border border-[#28282d] bg-[#17171a] px-1 font-mono text-[10px] text-[#9d9daa]">{pr.headRef} → {pr.baseRef}</Text>
+              <TaskLinkMenu workspaceId={workspaceId()} entityId={pr.pullRequestId} kind="pull request"
+                linkedTaskIds={pr.taskIds} onLinked={(taskId) => {
+                  const addTask = (record: PullRequestDto) => record.taskIds.includes(taskId)
+                    ? record : { ...record, taskIds: [...record.taskIds, taskId] };
+                  selectedPr.update((record) => record?.pullRequestId === pr.pullRequestId ? addTask(record) : record);
+                  prs.update((records) => records.map((record) => record.pullRequestId === pr.pullRequestId ? addTask(record) : record));
+                }} />
+              {decision && <Text class="rounded border px-1 text-[10px]" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
+              {!!pr.url && <IconButton label="Open PR on GitHub" icon="externalLink" size={12} class="h-5 w-5" onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))} />}
+              {generalComments().length > 0 && (
+                <Button accessibilityLabel="Toggle general PR comments" onPress={() => showGeneralComments.update((value) => !value)} class="h-5 items-center justify-center rounded px-1 hover:bg-[#222228]">
+                  <Text class="text-[10.5px] text-[#9bb8f5]">{showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}</Text>
+                </Button>
+              )}
+              <View class="min-w-0 flex-1" />
+              <Button accessibilityLabel="Toggle diff layout" onPress={() => diffLayout.update((layout) => layout === "split" ? "unified" : "split")} class="h-5 items-center justify-center rounded border border-[#29292f] px-1.5 hover:bg-[#232328]">
+                <Text class={controlText}>{diffLayout() === "split" ? "Split" : "Unified"}</Text>
+              </Button>
             </View>
           )}
+
           {mergeBarOpen() && pr.state === "open" && !pr.isDraft && (
             <View class="flex-row flex-wrap items-center gap-2 rounded-lg border border-[#2c5742] bg-[#111f19] px-2.5 py-2">
               <Text class="text-[11.5px] font-medium text-[#9ce5c4]">Merge #{pr.prNumber}</Text>
@@ -3142,9 +3192,15 @@ export function PullRequestView(props: {
             </Text>
           </View>
         )}
+      </>
+    );
+
+    return (
+      <View class="min-h-0 min-w-0 flex-1">
         <View class="relative min-h-0 flex-1 flex-row">
           <ResizablePanelGroup axis="horizontal" class="min-h-0 min-w-0 flex-1" handleAccessibilityLabel="Resize PR review chat" handleClass="bg-[#29292d] group-hover:bg-[#555568]">
             <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
+              {renderReviewHeader()}
               <View
                 ref={(node) => { prDiffContainerRef = node; }}
                 focusable
@@ -3155,17 +3211,17 @@ export function PullRequestView(props: {
               </View>
             </ResizablePanel>
             <ResizablePanel
-              size={Math.min(420, Math.max(294, Math.round(props.width * 0.22)))}
+              size={Math.min(340, Math.max(294, Math.round(props.width * 0.23)))}
               minSize={255}
               maxSize={640}
               visible={dockChat}
-              class="min-h-0 bg-[#121214]"
+              class="min-h-0 bg-[#101016]"
             >
               {dockChat && renderChat()}
             </ResizablePanel>
           </ResizablePanelGroup>
           {chatOpen() && !chatDocked() && (
-            <View class="absolute bottom-0 right-0 top-0 z-10 w-[380px] max-w-full border-l border-[#36363d] bg-[#121214] shadow-xl">
+            <View class="absolute bottom-0 right-0 top-0 z-10 w-[380px] max-w-full border-l border-[#36363d] bg-[#101016] shadow-xl">
               {renderChat()}
             </View>
           )}

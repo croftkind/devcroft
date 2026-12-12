@@ -1777,6 +1777,14 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
   await app.waitFor("Read-only (Agent Lock)");
+  await app.waitFor("label:Open lock owner thread");
+  await app.waitFor("Rust · 3 lines");
+  expect(app.shows("label:New file")).toBe(false);
+  await app.press("label:Toggle session inspector");
+  await app.waitUntil(() => !app.shows("label:Session chat pane"));
+  await app.press("label:Open lock owner thread");
+  await app.waitFor("label:Session chat pane");
+  expect(app.shows("label:Back to conversation")).toBe(false);
 
   // Switch to unlocked web repo and open app.ts
   await app.press("label:Editor repository");
@@ -1786,6 +1794,25 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   await app.waitFor("label:Open file app.ts");
   await app.press("label:Open file app.ts");
   await app.waitFor("Writable");
+});
+
+test("session tabs stay centered when switching between chat, diff and editor", async () => {
+  for (const width of [1506, 1505, 1200, 760]) {
+    const app = await open("./App.tsx", {
+      width, height: 900, platform: "macos",
+      modules: { "devcroft-next/native": buildNativeMocks(createFixtureState()) },
+    });
+    await app.waitFor("label:Session view");
+    const initial = app.layout("label:Session view")!;
+    for (const view of ["Diff", "Editor", "Chat"]) {
+      await app.press(`label:${view}`);
+      await app.waitFor(view === "Chat" ? "label:Conversation messages" : `label:Session ${view.toLowerCase()}`);
+      const current = app.layout("label:Session view")!;
+      expect(current.x).toBe(initial.x);
+      expect(current.width).toBe(initial.width);
+      expect(current.y).toBe(initial.y);
+    }
+  }
 });
 
 test("opens grouped SessionDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
@@ -1804,7 +1831,9 @@ test("opens grouped SessionDiff and switches between Against base, Uncommitted, 
 
   await app.press("label:Uncommitted");
   await app.waitFor("No uncommitted changes in this session.");
+  await app.waitFor("label:Choose external editor");
 
+  await app.press("label:Diff options");
   await app.press("label:Checkpoints");
   await app.waitFor("label:Select checkpoint attempt");
   await app.waitFor("label:Diff file limiter.rs");
@@ -1959,6 +1988,32 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   expect(diagramRenders).toBe(2);
 });
 
+test("session title opens the beginning of paginated chat from Diff", async () => {
+  const state = createFixtureState();
+  const snap = state.conversations["conv-session-1"];
+  snap.pendingRequests = [];
+  snap.items = Array.from({ length: 205 }, (_, index): TimelineItemDto => ({
+    ...snap.items[0],
+    itemId: `history-${index + 1}`,
+    itemSeq: index + 1,
+    kind: "message",
+    content: `Chat entry ${index + 1}`,
+  }));
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Load earlier messages");
+  await app.press("label:Diff");
+  await app.press("label:Go to beginning of chat");
+  await app.waitFor("text:Chat entry 1");
+  expect(app.shows("Load earlier messages")).toBe(false);
+  expect(app.shows("id:sticky-chat-title")).toBe(false);
+  expect(app.shows("label:Session diff")).toBe(false);
+});
+
 test("loads historical messages and keeps them when the live tail refreshes", async () => {
   const state = createFixtureState();
   const snap = state.conversations["conv-session-1"];
@@ -2003,6 +2058,10 @@ test("loads historical messages and keeps them when the live tail refreshes", as
   });
   await app.waitFor("New committed entry");
   await app.waitFor("Fixture entry 1");
+  await app.scroll("label:Conversation messages", 1000);
+  await app.waitFor(stickyTitle);
+  await app.press(stickyTitle);
+  await app.waitUntil(() => !app.shows(stickyTitle));
 });
 
 test("auto-reloads clean SessionEditor buffer on lock release and shows conflict banner for dirty draft", async () => {
@@ -2263,7 +2322,7 @@ test("supports exploratory sessions before and after their first checkout", asyn
   await app.press("Architecture exploration");
   await app.press("label:Diff");
   await app.waitFor("No repositories checked out.");
-  await app.press("label:Back to conversation");
+  await app.press("label:Chat");
   await app.keyboard.press("mod+/");
   await app.waitFor("Workspace repositories");
   expect(state.terminals[0].cwd).toBe("/tmp/ws/repos");
@@ -2746,7 +2805,7 @@ test("keepDraft rebases savedContent onto disk version in both SessionEditor and
   ).toBe(true);
 
   // 2. RepositoryView scope: return to main layout to access sidebar, then repeat for workspace_root repo file.
-  await app.press("label:Back to conversation");
+  await app.press("label:Chat");
   await app.waitFor("label:Workspace Repositories");
   await app.press("label:Workspace Repositories");
   await app.waitFor("label:Select repository");
@@ -3079,6 +3138,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
     content: `# Updated guide\n\n${body}\n\n${body}\n\n${body}`,
     sha: "sha-updated-guide",
   };
+  await app.press("label:Explorer actions");
   await app.press("label:Refresh file list");
   await app.waitFor("label:Jump to Updated guide");
   expect(app.shows(advanced)).toBe(false);
@@ -3166,7 +3226,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   artifact.latestRev = 2;
   revisions.unshift({ rev: 2, summary: "Revise rollout", createdAtMs: Date.now(), authorKind: "agent" });
   await app.host.send("devcroft:event", { seq: 10, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
-  await app.waitFor("Markdown · Revision 2");
+  await app.waitFor("v2");
   expect(app.shows("Original rollout")).toBe(true);
 
   await app.keyboard.press("mod+k");
@@ -3231,7 +3291,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   await app.press("label:Artifacts inspector tab");
   await app.press("label:First artifact");
   await app.waitFor(firstBody);
-  await app.waitFor("label:Open conversation: Main");
+  await app.waitFor("label:Artifact session thread");
   await selectSource(firstBody);
   await app.waitFor("Attach selection");
   await app.press("label:Second artifact");
@@ -3246,14 +3306,14 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   expect(app.shows("label:Artifact session thread")).toBe(false);
   expect(app.shows("label:Back to session")).toBe(false);
   await selectSource(secondBody);
-  await app.waitFor("New session with selection");
-  await app.press("New session with selection");
-  await app.type("label:First message", "Explain the results");
-  await app.press("Start session");
+  await app.waitFor("Attach selection");
+  await app.press("Attach selection");
+  await app.type("label:Artifact question", "Explain the results");
+  await app.press("label:Send artifact question");
 
   await app.waitFor("Error: Retry this artifact prompt");
-  expect(app.value("label:First message")).toBe("Explain the results");
-  await app.press("Start session");
+  expect(app.value("label:Artifact question")).toBe("Explain the results");
+  await app.press("label:Send artifact question");
   await app.waitFor("label:Open artifact selection, revision 1");
   expect(app.shows("label:Remove artifact selection")).toBe(false);
 
@@ -3390,37 +3450,47 @@ test("follows each artifact's producing chat or task thread across viewer switch
   });
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.press("label:Workspace Artifacts");
-  await app.press("label:Implementation notes");
-  await app.waitFor("label:Open originating thread: Main");
+  await app.waitFor("Preview of Implementation notes");
+  await app.waitFor("Explain Artifact");
+  await app.press("Explain Artifact");
+  expect(app.value("label:Artifact question")).toBe("Explain this artifact.");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.type("label:Message", "Main draft");
 
   await app.press("label:Canary report");
-  await app.waitFor("label:Open originating thread: Canary checks");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Check the canary across regions.");
   expect(app.shows("Prepare canary rollout")).toBe(true);
   await app.press("label:Exploration notes");
-  await app.waitFor("label:Open originating thread: Main");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Where should rate limiting live?");
   await app.type("label:Message", "Chat draft");
   await app.host.send("devcroft:event", { seq: 21, scope: "workspace:ws-1", kind: "artifact_published", payloadJson: "{}", resnapshotRequired: false });
-  await app.waitFor("label:Open originating thread: Main");
   expect(app.shows("label:Artifact session thread")).toBe(true);
   expect(app.value("label:Message")).toBe("Chat draft");
 
   await app.press("label:Canary report");
-  await app.waitFor("label:Open originating thread: Canary checks");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Check the canary across regions.");
-  await app.press("label:Open originating thread: Canary checks");
+  await app.press("label:Back to session");
   await app.waitFor("label:Pinned child thread header");
   expect(app.shows("Check the canary across regions.")).toBe(true);
   expect(app.shows("label:Artifact viewer")).toBe(false);
 
   await app.press("label:Workspace Artifacts");
   await app.press("label:Implementation notes");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Implement per-account rate limiting in api.");
   expect(app.value("label:Message")).toBe("Main draft");
   await app.press("label:Exploration notes");
+  await app.waitFor("label:Show original conversation");
+  await app.press("label:Show original conversation");
   await app.waitFor("Where should rate limiting live?");
   await app.press("label:Back to session");
   expect(app.value("label:Message")).toBe("Chat draft");
@@ -4336,7 +4406,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Tab limiter.rs");
 
   // Switch to Task 2 and open auth.rs — Task 1's tab must not bleed into Task 2.
-  await app.press("label:Choose session");
+  await app.press("label:Go to beginning of chat");
   await app.waitFor("label:Refactor auth middleware");
   await app.press("label:Refactor auth middleware");
   await app.waitFor("Refactor auth middleware");
@@ -4349,7 +4419,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Tab auth.rs");
 
   // Switch back to Task 1 and reopen Editor — Task 1's limiter.rs tab is preserved instantaneously.
-  await app.press("label:Choose session");
+  await app.press("label:Go to beginning of chat");
   await app.press("label:Add rate limiting");
   await app.press("label:Editor");
   await app.waitFor("label:Tab limiter.rs");
@@ -5425,7 +5495,10 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     headOid: "cccc3333dddd4444",
     watched: false,
     sessionId: "session-1",
-    checksJson: JSON.stringify([{ name: "ci/build", status: "passed" }]),
+    checksJson: JSON.stringify([
+      { name: "ci/build", status: "passed", durationSeconds: 11 },
+      { name: "ci/test", status: "pending" },
+    ]),
     syncedAtMs: Date.now(),
     url: "https://github.com/acme/api/pull/42",
     refreshError: "",
@@ -5666,6 +5739,13 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:Filter PRs: all");
   await app.waitFor("Enforce token bucket burst limit");
 
+  await app.press("label:Filter pull requests");
+  await app.waitFor("label:Filter PR status");
+  await app.press("label:Display pull requests");
+  await app.press("label:Group PRs Flat");
+  await app.press("label:Group PRs By Repo");
+  await app.press("label:Display pull requests");
+
   // Sync and watch toggle
   await app.press("label:Pull request actions");
   await app.chooseMenuItem("Sync pull requests");
@@ -5677,6 +5757,13 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   // Opening a PR switches the left sidebar to changed files and adds an All PRs back button.
   await app.press("label:Open PR #42 Enforce token bucket burst limit");
   await app.waitFor("label:Back to pull requests");
+  await app.press("label:Toggle PR CI checks");
+  await app.waitFor("CCCC333");
+  await app.waitFor("ci/build");
+  await app.waitFor("11s");
+  await app.waitFor("running");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("ci/build"));
   await app.waitFor("src/limiter.rs");
   await app.waitFor("label:File diff src/tests/limiter_test.rs");
   await app.waitFor("Agent draft");
@@ -5753,7 +5840,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     resnapshotRequired: false,
   });
   await app.waitFor("Updated workspace");
-  expect(app.shows("PR #42 Review Chat")).toBe(true);
+  expect(app.shows("PR #42 Review")).toBe(true);
   expect(app.shows("1/2 viewed")).toBe(true);
   expect(app.shows("label:Open PR diff selection src/limiter.rs L736")).toBe(true);
   expect(app.value("label:Message")).toBe("Question about the limiter");
@@ -5767,6 +5854,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
 
   // Materialize checkout
+  await app.press("label:PR review actions");
   await app.press("label:Materialize read-only PR checkout");
   await app.waitFor("Checkout ready");
   expect(prCalls.some((c) => c.name === "materializePrCheckout")).toBe(true);
@@ -5787,7 +5875,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:Back to pull requests");
   await app.waitFor("label:Open PR #43 Measure rejected requests");
   await app.press("label:Open PR #43 Measure rejected requests");
-  await app.waitFor("PR #43 Review Chat");
+  await app.waitFor("PR #43 Review");
   await app.waitFor("0/1 viewed");
   await app.waitUntil(() => !app.texts().includes("Checkout ready"));
   await app.press("label:Back to pull requests");
@@ -5809,6 +5897,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     line_end: 736,
     quote: "let reuse_key = reuse_key(tokens);",
   }]);
+  await app.press("label:PR review actions");
   await app.press("label:Sync pull requests");
   await app.waitFor("0/2 viewed");
 
@@ -6156,6 +6245,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("label:Open in Cursor");
 
   // 4. Create a new file in the Editor file tree.
+  await app.press("label:Explorer actions");
   await app.press("label:New file");
   await app.waitFor("label:File tree mutation path");
   await app.clear("label:File tree mutation path");
@@ -6531,8 +6621,10 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   ).length;
   expect(checkpointCallsBefore).toBeGreaterThan(0);
 
-  await app.press("label:Choose session");
-  await app.press("label:Architecture exploration");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "@ Architecture exploration");
+  await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
   await app.keyboard.press("mod+[");
@@ -7091,6 +7183,11 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   expect(app.shows("Rate limiter PR")).toBe(true);
   expect(app.shows("Other PR should not open from review sidebar")).toBe(false);
 
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("/");
+  await app.waitFor("label:Filter changed files");
+  await app.waitFor("label:Navigation mode: INSERT");
+
   // --- Part B: Finding 5 (P2) — Narrow-window (720px) overlay sidebar supports Ctrl-h and '/' filtering ---
   const narrowState = createFixtureState();
   const narrowApp = await open("./App.tsx", {
@@ -7350,7 +7447,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(app.shows("Rollout notes")).toBe(true);
-  expect(app.shows("Architecture diagram")).toBe(false);
+  expect(app.shows("label:Architecture diagram")).toBe(false);
   expect(app.viewStyle("label:Rollout notes")?.backgroundColor).toBe("#162034ff");
   await app.keyboard.press("enter");
   await app.waitUntil(() => requestedArtifacts.includes("art-md"));

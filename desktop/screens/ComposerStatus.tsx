@@ -35,6 +35,7 @@ function ContextRing(props: { percent: number; size?: number }) {
 export function ComposerStatus(props: {
   context?: ContextUsage | null;
   compact?: boolean;
+  ringOnly?: boolean;
   onCompact?: () => void;
 }) {
   const open = signal(false);
@@ -95,7 +96,7 @@ export function ComposerStatus(props: {
             class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
           >
             <ContextRing percent={data.pct ?? 0} size={14} />
-            <Text class="font-mono text-[11.5px] text-[#9b9ba8]">{data.triggerText}</Text>
+            {!props.ringOnly && <Text class="font-mono text-[11.5px] text-[#9b9ba8]">{data.triggerText}</Text>}
           </Button>
         }
       >
