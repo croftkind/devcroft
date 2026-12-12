@@ -3,6 +3,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Command,
+    sync::OnceLock,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -48,26 +49,130 @@ use devcroft_next_protocol::v1::{
     UpsertPrWatchRuleRequest,
 };
 
+struct CachedHostClient<C = HostClient> {
+    socket: PathBuf,
+    client: C,
+    generation: u64,
+}
+
+struct HostClientCache<C = HostClient> {
+    next_generation: u64,
+    current: Option<CachedHostClient<C>>,
+}
+
+impl<C> Default for HostClientCache<C> {
+    fn default() -> Self {
+        Self {
+            next_generation: 0,
+            current: None,
+        }
+    }
+}
+
+impl<C: Clone> HostClientCache<C> {
+    fn get(&self, socket: &Path) -> Option<(C, u64)> {
+        self.current
+            .as_ref()
+            .filter(|cached| cached.socket == socket)
+            .map(|cached| (cached.client.clone(), cached.generation))
+    }
+
+    fn store(&mut self, socket: PathBuf, client: C) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        let generation = self.next_generation;
+        self.current = Some(CachedHostClient {
+            socket,
+            client,
+            generation,
+        });
+        generation
+    }
+
+    fn invalidate(&mut self) {
+        self.current = None;
+    }
+
+    fn invalidate_if_generation(&mut self, generation: u64) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|cached| cached.generation == generation)
+        {
+            self.current = None;
+        }
+    }
+}
+
+static SHARED_HOST_CLIENT: OnceLock<tokio::sync::Mutex<HostClientCache>> = OnceLock::new();
+
+fn shared_client_slot() -> &'static tokio::sync::Mutex<HostClientCache> {
+    SHARED_HOST_CLIENT.get_or_init(|| tokio::sync::Mutex::new(HostClientCache::default()))
+}
+
+pub async fn invalidate_cached_client() {
+    shared_client_slot().lock().await.invalidate();
+}
+
+pub async fn invalidate_cached_client_if_generation(generation: u64) {
+    shared_client_slot()
+        .lock()
+        .await
+        .invalidate_if_generation(generation);
+}
+
+fn is_transport_error(err: &str) -> bool {
+    err.contains("transport error")
+        || err.contains("broken pipe")
+        || err.contains("connection reset")
+        || err.contains("h2 protocol error")
+        || err.contains("channel closed")
+        || err.contains("Unavailable")
+}
+
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
     let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-    devcroft_next_client::connect_or_start_async(&paths)
+    let (client, info) = devcroft_next_client::connect_or_start_async(&paths)
         .await
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| format!("{error:#}"))?;
+    shared_client_slot()
+        .lock()
+        .await
+        .store(paths.socket, client.clone());
+    Ok((client, info))
 }
 
 pub async fn connect_existing_async() -> Result<Option<HostClient>, String> {
     let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+    let mut slot = shared_client_slot().lock().await;
+    if let Some((client, _)) = slot.get(&paths.socket) {
+        return Ok(Some(client));
+    }
     let client = HostClient::connect_existing(&paths)
         .await
         .map_err(|error| format!("{error:#}"))?;
     if let Some(client) = &client {
         client.hello().await.map_err(|error| format!("{error:#}"))?;
+        slot.store(paths.socket, client.clone());
     }
     Ok(client)
 }
 
+pub async fn client_with_generation_async() -> Result<(HostClient, u64), String> {
+    let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+    let mut slot = shared_client_slot().lock().await;
+    if let Some(cached) = slot.get(&paths.socket) {
+        return Ok(cached);
+    }
+    let (client, _) = devcroft_next_client::connect_or_start_async(&paths)
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let generation = slot.store(paths.socket, client.clone());
+    Ok((client, generation))
+}
+
+#[allow(dead_code)]
 pub async fn client_async() -> Result<HostClient, String> {
-    let (client, _) = connect_client_async().await?;
+    let (client, _) = client_with_generation_async().await?;
     Ok(client)
 }
 
@@ -79,8 +184,14 @@ where
     F: Future<Output = Result<T, String>> + Send + 'static,
 {
     background(async move {
-        let client = client_async().await?;
-        request(client).await
+        let (client, generation) = client_with_generation_async().await?;
+        let result = request(client).await;
+        if let Err(ref err) = result
+            && is_transport_error(err)
+        {
+            invalidate_cached_client_if_generation(generation).await;
+        }
+        result
     })
     .await
     .map_err(|error| format!("host worker: {error}"))?
@@ -1132,6 +1243,7 @@ impl HostBridge {
     /// Stops the running host daemon (used when applying a data directory change).
     pub async fn stop_host() -> Result<bool, String> {
         background(async {
+            invalidate_cached_client().await;
             let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
             let stopped = devcroft_next_client::stop_async(&paths)
                 .await
@@ -2150,8 +2262,8 @@ impl ThreadHost {
         on_error: Callback<String>,
     ) -> Result<EventSubscription, String> {
         let stream = background(async move {
-            let client = client_async().await?;
-            client
+            let (client, generation) = client_with_generation_async().await?;
+            match client
                 .thread_service()
                 .subscribe_events(SubscribeEventsRequest {
                     workspace_id,
@@ -2160,8 +2272,13 @@ impl ThreadHost {
                     after_seq,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
+            {
+                Ok(response) => Ok(response.into_inner()),
+                Err(error) => {
+                    invalidate_cached_client_if_generation(generation).await;
+                    Err(error.message().to_owned())
+                }
+            }
         })
         .await
         .map_err(|e| format!("worker: {e}"))??;
@@ -3674,5 +3791,70 @@ fn terminal_to_dto(info: TerminalInfo) -> TerminalInfoDto {
         rows: info.rows,
         label: info.label,
         alive: info.alive,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostClientCache, is_transport_error};
+    use std::path::PathBuf;
+
+    #[test]
+    fn cache_hits_for_matching_socket_and_misses_when_socket_changes() {
+        let mut cache = HostClientCache::<&'static str>::default();
+        let socket_a = PathBuf::from("/tmp/devcroft-a.sock");
+        let socket_b = PathBuf::from("/tmp/devcroft-b.sock");
+
+        let gen1 = cache.store(socket_a.clone(), "client-a");
+        assert_eq!(cache.get(&socket_a), Some(("client-a", gen1)));
+        assert_eq!(cache.get(&socket_a), Some(("client-a", gen1)));
+        assert_eq!(cache.get(&socket_b), None);
+
+        let gen2 = cache.store(socket_b.clone(), "client-b");
+        assert!(gen2 > gen1);
+        assert_eq!(cache.get(&socket_a), None);
+        assert_eq!(cache.get(&socket_b), Some(("client-b", gen2)));
+    }
+
+    #[test]
+    fn generation_guarded_invalidation_ignores_stale_generation_and_clears_matching() {
+        let mut cache = HostClientCache::<&'static str>::default();
+        let socket = PathBuf::from("/tmp/devcroft.sock");
+
+        let old_gen = cache.store(socket.clone(), "client-1");
+        let new_gen = cache.store(socket.clone(), "client-2");
+        assert!(new_gen > old_gen);
+
+        cache.invalidate_if_generation(old_gen);
+        assert_eq!(cache.get(&socket), Some(("client-2", new_gen)));
+
+        cache.invalidate_if_generation(new_gen);
+        assert_eq!(cache.get(&socket), None);
+    }
+
+    #[test]
+    fn unconditional_invalidation_clears_slot_and_preserves_monotonic_generation() {
+        let mut cache = HostClientCache::<&'static str>::default();
+        let socket = PathBuf::from("/tmp/devcroft.sock");
+
+        let gen1 = cache.store(socket.clone(), "client-1");
+        cache.invalidate();
+        assert_eq!(cache.get(&socket), None);
+
+        let gen2 = cache.store(socket.clone(), "client-2");
+        assert!(gen2 > gen1);
+        assert_eq!(cache.get(&socket), Some(("client-2", gen2)));
+    }
+
+    #[test]
+    fn transport_error_detection_matches_connection_failures_only() {
+        assert!(is_transport_error("transport error"));
+        assert!(is_transport_error("broken pipe"));
+        assert!(is_transport_error("connection reset by peer"));
+        assert!(is_transport_error("h2 protocol error: stream closed"));
+        assert!(is_transport_error("channel closed"));
+        assert!(is_transport_error("status: Unavailable"));
+        assert!(!is_transport_error("workspace not found"));
+        assert!(!is_transport_error("invalid argument: empty title"));
     }
 }

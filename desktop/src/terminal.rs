@@ -600,10 +600,16 @@ pub fn GhosttyTerminal(
                         return Ok(None);
                     };
                     let mut svc = client.terminal_service();
-                    let response = svc
-                        .attach_terminal(UnboundedReceiverStream::new(rx))
-                        .await
-                        .map_err(|e| format!("attach terminal: {}", e.message()))?;
+                    let response = match svc.attach_terminal(UnboundedReceiverStream::new(rx)).await
+                    {
+                        Ok(response) => response,
+                        Err(status) => {
+                            if status.code() == tonic::Code::Unavailable {
+                                crate::bridge::invalidate_cached_client().await;
+                            }
+                            return Err(format!("attach terminal: {}", status.message()));
+                        }
+                    };
                     Ok::<_, String>(Some(response.into_inner()))
                 })
                 .await;
