@@ -1021,6 +1021,11 @@ async fn run(
                     if method == Some("session/update") && packet["params"]["sessionId"] == session.id {
                         let update = &packet["params"]["update"];
                         match update["sessionUpdate"].as_str() {
+                            Some("session_info_update") => {
+                                if let Some(title) = update["title"].as_str() {
+                                    let _ = events.send(ProviderEvent::TitleUpdated(title.to_owned()));
+                                }
+                            }
                             Some("usage_update") => {
                                 crate::usage::report(&events, crate::usage::antigravity_context(update));
                             }

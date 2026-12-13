@@ -1526,6 +1526,7 @@ impl Orchestrator {
 
             while let Some(event) = rx.recv().await {
                 match event {
+                    ProviderEvent::TitleUpdated(_) => {}
                     ProviderEvent::UsageUpdated(usage) => {
                         if let Some(details) = usage.attempt_details() {
                             let stored = self.host_db.with_tx(|tx| {

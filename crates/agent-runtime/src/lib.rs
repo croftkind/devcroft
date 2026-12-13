@@ -158,6 +158,7 @@ pub struct NativeSessionRecord {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
+    TitleUpdated(String),
     UsageUpdated(usage::ProviderUsage),
     ProcessStarted {
         process_pid: u32,

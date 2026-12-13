@@ -2396,6 +2396,28 @@ impl WorkspaceManager {
         Ok(DiscardSessionChangesResponse { reverted: true })
     }
 
+    pub(crate) fn apply_provider_title(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        title: &str,
+    ) -> Result<(), HostError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(());
+        }
+        self.registry.open(workspace_id)?.with_tx_post_commit(
+            |tx| update_session_title(tx, workspace_id, session_id, title, false),
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn rename_session(&self, req: RenameSessionRequest) -> Result<Session, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
@@ -2408,25 +2430,9 @@ impl WorkspaceManager {
                 if lookup_receipt(tx, command_id, "rename_session", &payload_hash)?.is_some() {
                     return Ok(None);
                 }
-                let updated = tx.execute(
-                    "UPDATE sessions SET title = ?1, updated_at_ms = ?2
-                     WHERE session_id = ?3 AND cleanup_phase = 'active'",
-                    params![title, now_ms(), session_id],
-                )?;
-                if updated == 0 {
-                    load_session_summary(tx, workspace_id, session_id)?;
-                    return Err(HostError::FailedPrecondition(
-                        "Session title can only be edited while the session is active".to_owned(),
-                    ));
-                }
-                let evt = append_stream_event(
-                    tx,
-                    &format!("workspace:{workspace_id}"),
-                    "session_title_updated",
-                    &json!({ "session_id": session_id, "title": title }),
-                )?;
+                let evt = update_session_title(tx, workspace_id, session_id, title, true)?;
                 insert_receipt(tx, command_id, "rename_session", &payload_hash, "{}")?;
-                Ok(Some(evt))
+                Ok(evt)
             },
             |evt| {
                 if let Some(evt) = evt {
@@ -3147,6 +3153,37 @@ fn load_workspace(conn: &Connection) -> Result<Workspace, HostError> {
     })
 }
 
+fn update_session_title(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    session_id: &str,
+    title: &str,
+    manual: bool,
+) -> Result<Option<EventEnvelope>, HostError> {
+    let changed = tx.execute(
+        "UPDATE sessions SET title = ?1, updated_at_ms = ?2, title_manually_set = ?4
+         WHERE session_id = ?3 AND cleanup_phase = 'active'
+           AND (?4 OR (title_manually_set = 0 AND title <> ?1))",
+        params![title, now_ms(), session_id, manual],
+    )?;
+    if changed == 0 {
+        if !manual {
+            return Ok(None);
+        }
+        load_session_summary(tx, workspace_id, session_id)?;
+        return Err(HostError::FailedPrecondition(
+            "Session title can only be edited while the session is active".to_owned(),
+        ));
+    }
+    append_stream_event(
+        tx,
+        &format!("workspace:{workspace_id}"),
+        "session_title_updated",
+        &json!({ "session_id": session_id, "title": title }),
+    )
+    .map(Some)
+}
+
 fn load_session_summary(
     conn: &Connection,
     workspace_id: &str,
@@ -3472,6 +3509,24 @@ fn validate_directory_prefix(root: &Path, destination: &Path) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_titles_respect_manual_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = WorkspaceDb::open("ws", dir.path().to_owned()).unwrap();
+        db.with_tx(|tx| {
+            tx.execute("INSERT INTO sessions (session_id, session_rel_path, created_at_ms, updated_at_ms, title_manually_set)
+                        VALUES ('s', 'sessions/s', 1, 1, 0)", [])?;
+            let update = |title, manual| update_session_title(tx, "ws", "s", title, manual);
+            assert_eq!(update("Generated", false)?.unwrap().kind, "session_title_updated");
+            assert!(update("Generated", false)?.is_none());
+            assert!(update("Mine", true)?.is_some());
+            assert!(update("Replacement", false)?.is_none());
+            let title: String = tx.query_row("SELECT title FROM sessions", [], |row| row.get(0))?;
+            assert_eq!(title, "Mine");
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     fn workspace_slug_and_collision_allocation_are_readable_and_atomic() {

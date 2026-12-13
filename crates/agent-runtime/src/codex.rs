@@ -909,6 +909,11 @@ async fn run_codex_turn(
                     "account/rateLimits/updated" => {
                         crate::usage::report(&events, crate::usage::codex_limits(&params["rateLimits"]));
                     }
+                    "thread/name/updated" if params["threadId"].as_str() == Some(&thread_id) => {
+                        if let Some(title) = params["threadName"].as_str() {
+                            let _ = events.send(ProviderEvent::TitleUpdated(title.to_owned()));
+                        }
+                    }
                     "thread/tokenUsage/updated"
                         if params["threadId"].as_str() == Some(&thread_id)
                             && params["turnId"].as_str() == Some(&turn_id) =>

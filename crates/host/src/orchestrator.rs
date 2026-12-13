@@ -375,6 +375,40 @@ pub struct Orchestrator {
     test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
 }
 
+fn session_prompt_title(prompt: &str) -> String {
+    let mut title = String::new();
+    for word in prompt.split_whitespace() {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+        if word
+            .trim_end_matches(['"', '\'', '”', '’', ')', ']'])
+            .ends_with(['.', '?', '!'])
+            || title.chars().count() >= 80
+        {
+            break;
+        }
+    }
+    title
+        .chars()
+        .take(80)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+#[test]
+fn prompt_titles_use_the_first_sentence_and_limit_unicode_characters() {
+    assert_eq!(
+        session_prompt_title("  Fix   main.rs. Then test."),
+        "Fix main.rs."
+    );
+    assert_eq!(session_prompt_title("Why?\nMore detail"), "Why?");
+    assert_eq!(session_prompt_title("Ship it! Now."), "Ship it!");
+    assert_eq!(session_prompt_title(&"é".repeat(81)), "é".repeat(80));
+}
+
 impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -621,13 +655,7 @@ impl Orchestrator {
         let conversation_id = format!("conv-{}", &key[..24]);
         let title = if req.title.trim().is_empty() {
             let prompt = require_text(&req.initial_prompt, "initial_prompt is required")?;
-            prompt
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(80)
-                .collect()
+            session_prompt_title(prompt)
         } else {
             req.title.trim().to_owned()
         };
@@ -644,7 +672,12 @@ impl Orchestrator {
                 anchors_json: req.anchors_json,
                 ..Default::default()
             },
-            Some((&session_id, &title, &req.task_ids)),
+            Some((
+                &session_id,
+                &title,
+                &req.task_ids,
+                !req.title.trim().is_empty(),
+            )),
         )
         .await?;
         self.workspace_manager.get_session(&GetSessionRequest {
@@ -656,7 +689,7 @@ impl Orchestrator {
     async fn enqueue_workspace_work(
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
-        new_session: Option<(&str, &str, &[String])>,
+        new_session: Option<(&str, &str, &[String], bool)>,
     ) -> Result<EnqueueWorkResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
@@ -748,13 +781,13 @@ impl Orchestrator {
                         return Ok(((req_id, item_id, rev, true, None), Vec::new()));
                     }
 
-                    if let Some((session_id, title, task_ids)) = new_session {
+                    if let Some((session_id, title, task_ids, manual)) = new_session {
                         let now = now_ms();
                         let rel_path = format!("sessions/{session_id}");
                         tx.execute(
-                            "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
-                             VALUES (?1, ?2, ?3, ?4, ?4)",
-                            params![session_id, title, rel_path, now],
+                            "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms, title_manually_set)
+                             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                            params![session_id, title, rel_path, now, manual],
                         )?;
                         tx.execute(
                             "INSERT INTO conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
@@ -1003,7 +1036,7 @@ impl Orchestrator {
                     )?;
 
                     let mut evts = Vec::new();
-                    if let Some((session_id, title, _)) = new_session {
+                    if let Some((session_id, title, _, _)) = new_session {
                         evts.push(append_stream_event(
                             tx,
                             &format!("workspace:{ws_id}"),
@@ -1116,7 +1149,7 @@ impl Orchestrator {
                         }),
                     )?);
 
-                    if let Some((session_id, _, _)) = new_session {
+                    if let Some((session_id, _, _, _)) = new_session {
                         std::fs::create_dir_all(ws_db.workspace_dir().join("sessions").join(session_id).join("repos"))?;
                     }
                     insert_receipt(
@@ -3163,6 +3196,18 @@ impl Orchestrator {
                         &detail,
                         &options,
                     );
+                }
+                ProviderEvent::TitleUpdated(title) => {
+                    if dispatch.conversation_kind == "session_main"
+                        && let Some(session_id) = &dispatch.session_id
+                        && let Err(error) = self.workspace_manager.apply_provider_title(
+                            &dispatch.workspace_id,
+                            session_id,
+                            &title,
+                        )
+                    {
+                        eprintln!("Could not update session title: {error}");
+                    }
                 }
                 ProviderEvent::UsageUpdated(usage) => {
                     if let Some(details) = usage.attempt_details() {

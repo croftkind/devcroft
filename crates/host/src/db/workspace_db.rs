@@ -96,6 +96,11 @@ impl WorkspaceDb {
             "workspace at {} has an incomplete Session/Task schema",
             db_path.display()
         );
+        apply_migration(
+            &migration,
+            3,
+            include_str!("../../migrations/workspace_0003.sql"),
+        )?;
         migration.commit()?;
         Ok(Self {
             workspace_id: workspace_id.into(),

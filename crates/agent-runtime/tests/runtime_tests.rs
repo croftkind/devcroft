@@ -394,6 +394,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     let mut final_text = String::new();
     let mut saw_permission = false;
     let mut saw_question = false;
+    let mut titles = Vec::new();
     let mut saw_command_completed = false;
 
     while let Some(evt) = rx.recv().await {
@@ -436,6 +437,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                         .unwrap();
                 }
             },
+            ProviderEvent::TitleUpdated(title) => titles.push(title),
             ProviderEvent::TextDelta { text } => stream.push_str(&text),
             ProviderEvent::Completed { final_text: txt } => {
                 final_text = txt;
@@ -453,6 +455,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     assert!(saw_permission);
     assert!(saw_question);
     assert!(saw_command_completed);
+    assert_eq!(titles, ["Run tests"]);
     assert_eq!(
         stream,
         "Checking files.\n\nRunning tests.\n\nMock turn completed cleanly."
@@ -1131,6 +1134,9 @@ for raw in sys.stdin:
         active_turn = "mock-turn-1"
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"turn": {"id": active_turn, "status": "inProgress"}}})
         if scenario == "approvals_and_question":
+            for thread, title in [("other", "Ignore"), (active_thread, "Run tests")]:
+                send({"jsonrpc": "2.0", "method": "thread/name/updated",
+                      "params": {"threadId": thread, "threadName": title}})
             awaiting_approval = True
             send({
                 "jsonrpc": "2.0",
