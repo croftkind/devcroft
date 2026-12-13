@@ -288,7 +288,7 @@ fn github_login_name(output: &[u8]) -> Option<&str> {
     .then_some(login)
 }
 
-fn find_gh() -> Option<PathBuf> {
+pub(crate) fn find_gh() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let home = env::var_os("HOME").map(PathBuf::from);
     env::split_paths(&path)

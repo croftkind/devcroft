@@ -462,7 +462,7 @@ fn real_user_home() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_login_home() -> Option<PathBuf> {
+pub fn macos_login_home() -> Option<PathBuf> {
     use std::{ffi::CStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
 
     let mut entry = MaybeUninit::<libc::passwd>::uninit();

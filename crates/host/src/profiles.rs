@@ -19,6 +19,8 @@ use devcroft_next_protocol::v1::{
 };
 
 mod managed_account;
+#[cfg(target_os = "macos")]
+pub(crate) use managed_account::configure_agent_gh;
 pub(crate) use managed_account::{
     ProfileGitIdentity, inherit_git_defaults, lock_account_for_turn, managed_account,
     managed_github_dir, migrate_profile_directories, profile_terminal_env,

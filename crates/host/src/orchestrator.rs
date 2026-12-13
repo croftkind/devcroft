@@ -2546,6 +2546,8 @@ impl Orchestrator {
             })
             .and_then(|mut context| {
                 if let Some(home) = &dispatch.account.managed_home {
+                    #[cfg(target_os = "macos")]
+                    crate::profiles::configure_agent_gh(&dispatch.account, &mut context.env_vars)?;
                     let path = crate::profiles::inherit_git_defaults(home, &dispatch.cwd)?;
                     context.env_vars.insert(
                         "GIT_CONFIG_GLOBAL".into(),

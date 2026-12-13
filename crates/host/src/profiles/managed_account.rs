@@ -514,6 +514,67 @@ pub(crate) fn migrate_profile_directories(
     Ok(())
 }
 
+/// Only default GitHub accounts may use the login user's hostname-wide Keychain entry.
+/// Keep HOME managed for the provider and every command except gh.
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_agent_gh(
+    account: &ProfileAccountConfig,
+    env: &mut std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    if account.gh_config_dir.is_none()
+        && account.github_host.as_deref() == Some(crate::github::DEFAULT_GITHUB_HOST)
+        && let Some(home) = &account.managed_home
+        && let Some(login) = devcroft_next_agent_runtime::accounts::macos_login_home()
+        && let Some(gh) = crate::github::find_gh()
+    {
+        install_gh_launcher(home, &login, &gh, env)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_gh_launcher(
+    home: &Path,
+    login: &Path,
+    gh: &Path,
+    env: &mut std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let dir = home.join(".devcroft-gh");
+    ensure_private_directory(&dir)?;
+    let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let script = format!(
+        r#"#!/bin/sh
+unset CFFIXED_USER_HOME
+export HOME={}
+export GH_CONFIG_DIR="${{GH_CONFIG_DIR:-$HOME/.config/gh}}"
+exec {} "$@"
+"#,
+        quote(login),
+        quote(gh)
+    );
+    let path = env
+        .get("PATH")
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&path)))?;
+    env.insert("PATH".into(), path.to_string_lossy().into_owned());
+    let target = dir.join("gh");
+    if fs::symlink_metadata(&target)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o700)
+        && fs::read_to_string(&target).is_ok_and(|existing| existing == script)
+    {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    file.write_all(script.as_bytes())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o700))?;
+    file.persist(target).map_err(|e| e.error)?;
+    Ok(())
+}
+
 pub(crate) fn managed_account(
     data_root: &Path,
     profile: &Profile,
@@ -558,6 +619,126 @@ fn optional(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn explicit_github_settings_skip_login_keychain_launcher() {
+        let root = tempfile::tempdir().unwrap();
+        let instance = ProviderInstance {
+            provider_instance_id: "pi-1".into(),
+            ..Default::default()
+        };
+        for (managed, config, host) in [
+            (true, "", ""),
+            (false, "/custom/gh", ""),
+            (false, "", "github.corp.example"),
+        ] {
+            let profile = Profile {
+                directory_name: "work".into(),
+                use_managed_github_config: managed,
+                gh_config_dir: config.into(),
+                github_host: host.into(),
+                ..Default::default()
+            };
+            let account =
+                managed_account(root.path(), &profile, &instance, ProviderDriver::Codex).unwrap();
+            let mut extra = Default::default();
+            configure_agent_gh(&account, &mut extra).unwrap();
+            let env = ScrubbedEnv::build(&account, &extra);
+            assert!(!env.set.contains_key("PATH"));
+            if managed || !config.is_empty() {
+                assert!(env.unset.contains("GH_TOKEN"));
+                assert_eq!(
+                    env.set["GH_CONFIG_DIR"],
+                    account.gh_config_dir.unwrap().to_str().unwrap()
+                );
+            } else {
+                assert_eq!(env.set["GH_HOST"], host);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn gh_launcher_changes_only_gh_home() {
+        let root = tempfile::tempdir().unwrap();
+        let login = root.path().join("Ada's home");
+        let fake = root.path().join("fake gh");
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
+echo "$HOME|$GH_CONFIG_DIR|$GH_HOST|$CODEX_HOME|$CFFIXED_USER_HOME|$1"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.managed_home = Some(root.path().into());
+        account.home_dir = Some(root.path().join(".codex"));
+        account.github_host = Some("github.com".into());
+        let mut extra = Default::default();
+        install_gh_launcher(root.path(), &login, &fake, &mut extra).unwrap();
+        let env = ScrubbedEnv::build(&account, &extra);
+        assert_eq!(env.set["HOME"], root.path().to_str().unwrap());
+        let mut cmd = Command::new("gh");
+        env.apply_to_std_command(&mut cmd);
+        let output = cmd
+            .env_remove("GH_CONFIG_DIR")
+            .env("CFFIXED_USER_HOME", "managed")
+            .arg("two words")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{0}|{0}/.config/gh|github.com|{1}/.codex||two words\n",
+                login.display(),
+                root.path().display()
+            )
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a signed-in macOS GitHub CLI and network access"]
+    fn gh_keychain_in_fresh_managed_shells() {
+        let mut previous = None;
+        for _ in 0..2 {
+            let root = tempfile::tempdir().unwrap();
+            let profile = Profile {
+                directory_name: "personal".into(),
+                ..Default::default()
+            };
+            let instance = ProviderInstance {
+                provider_instance_id: "pi-1".into(),
+                ..Default::default()
+            };
+            let account =
+                managed_account(root.path(), &profile, &instance, ProviderDriver::Codex).unwrap();
+            let mut extra = Default::default();
+            configure_agent_gh(&account, &mut extra).unwrap();
+            let env = ScrubbedEnv::build(&account, &extra);
+            let mut cmd = Command::new("/bin/zsh");
+            env.apply_to_std_command(&mut cmd);
+            let output = cmd
+                .args([
+                    "-lc",
+                    "which gh >&2 && gh auth status && gh api user --jq .login",
+                ])
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&output.stderr).contains(".devcroft-gh/gh"));
+            assert!(output.status.success());
+            let login = String::from_utf8(output.stdout).unwrap();
+            let login = login.lines().last().unwrap().to_owned();
+            eprintln!("Authenticated as {login}");
+            if let Some(first) = previous {
+                assert_eq!(first, login);
+            }
+            previous = Some(login);
+        }
+    }
 
     #[test]
     fn managed_sign_in_changes_native_resume_scope() {
