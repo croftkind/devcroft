@@ -662,19 +662,18 @@ async fn set_config_option(
 }
 
 fn acp_mode_for_approval_policy(options: &Value, policy: ApprovalPolicy) -> &'static str {
-    let preferred = match policy {
-        ApprovalPolicy::OnRequest => "default",
-        ApprovalPolicy::Untrusted => "accept-edits",
-        ApprovalPolicy::Never => "auto",
+    let candidates: &[&str] = match policy {
+        ApprovalPolicy::OnRequest | ApprovalPolicy::Never => &["auto", "accept-edits", "default"],
+        ApprovalPolicy::Untrusted => &["accept-edits", "default"],
     };
-    if preferred != "default"
-        && config_option(options, "mode")
-            .is_some_and(|option| config_choices(option).any(|choice| choice["value"] == preferred))
-    {
-        preferred
-    } else {
-        "default"
-    }
+    let Some(mode_option) = config_option(options, "mode") else {
+        return "default";
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| config_choices(mode_option).any(|choice| choice["value"] == *candidate))
+        .unwrap_or("default")
 }
 
 async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Result<Session> {
@@ -1222,7 +1221,7 @@ mod tests {
         ]);
         assert_eq!(
             acp_mode_for_approval_policy(&options, ApprovalPolicy::OnRequest),
-            "default"
+            "auto"
         );
         assert_eq!(
             acp_mode_for_approval_policy(&options, ApprovalPolicy::Untrusted),
@@ -1231,6 +1230,30 @@ mod tests {
         assert_eq!(
             acp_mode_for_approval_policy(&options, ApprovalPolicy::Never),
             "auto"
+        );
+
+        let without_auto = json!([
+            {
+                "category": "mode",
+                "id": "mode",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "accept-edits", "name": "Accept edits"}
+                ]
+            }
+        ]);
+        assert_eq!(
+            acp_mode_for_approval_policy(&without_auto, ApprovalPolicy::OnRequest),
+            "accept-edits"
+        );
+        assert_eq!(
+            acp_mode_for_approval_policy(&without_auto, ApprovalPolicy::Untrusted),
+            "accept-edits"
+        );
+        assert_eq!(
+            acp_mode_for_approval_policy(&without_auto, ApprovalPolicy::Never),
+            "accept-edits"
         );
 
         let limited = json!([
@@ -1243,6 +1266,10 @@ mod tests {
                 ]
             }
         ]);
+        assert_eq!(
+            acp_mode_for_approval_policy(&limited, ApprovalPolicy::OnRequest),
+            "default"
+        );
         assert_eq!(
             acp_mode_for_approval_policy(&limited, ApprovalPolicy::Untrusted),
             "default"
