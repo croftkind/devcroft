@@ -20,6 +20,17 @@ import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
+import {
+  ATTEMPT_TERMINAL_EVENTS,
+  CONVERSATION_LIFECYCLE_EVENTS,
+  createConversationActions,
+  createStreamingBuffers,
+  listenHostEvents,
+  parseEventPayload,
+  parseTextDelta,
+  parseToolActivity,
+  payloadString,
+} from "./conversationStream";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import {
   Button,
@@ -324,8 +335,7 @@ export function PullRequestView(props: {
   const convDraftAnchors = signal<MessageAnchor[]>([]);
   const composerFocusRequest = signal(0);
   const convCompact = signal(false);
-  const convStreamingText = signal("");
-  const convToolActivity = signal("");
+  const convStream = createStreamingBuffers();
   const convActionBusy = signal(false);
   const convActionError = signal("");
   const convSelection = signal<ThreadModelSelection>(defaultSelection(props.instances));
@@ -336,11 +346,29 @@ export function PullRequestView(props: {
   let detailGen = 0;
   let convGen = 0;
   let subscription: EventSubscription | undefined;
+  let stopHostEvents: (() => void) | undefined;
+  let convRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let draftRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let handledTargetNonce = 0;
   let lastWorkspaceId = "";
   let reviewScope = 0;
 
+  const clearPendingConvRefreshes = () => {
+    if (convRefreshTimer !== undefined) {
+      clearTimeout(convRefreshTimer);
+      convRefreshTimer = undefined;
+    }
+    if (draftRefreshTimer !== undefined) {
+      clearTimeout(draftRefreshTimer);
+      draftRefreshTimer = undefined;
+    }
+  };
+
   const unsubscribe = () => {
+    clearPendingConvRefreshes();
+    convStream.resetAll();
+    stopHostEvents?.();
+    stopHostEvents = undefined;
     const current = subscription;
     subscription = undefined;
     if (current) {
@@ -355,6 +383,7 @@ export function PullRequestView(props: {
   cleanup(() => {
     disposed = true;
     unsubscribe();
+    convStream.dispose();
   });
 
   const workspaceId = computed(() => props.workspace.summary.workspaceId);
@@ -548,65 +577,83 @@ export function PullRequestView(props: {
     }
   };
 
+  const PR_REFRESH_COALESCE_MS = 60;
+
+  const scheduleConvRefresh = (wsId: string, prId: string, convId: string, gen: number) => {
+    if (convRefreshTimer !== undefined) clearTimeout(convRefreshTimer);
+    convRefreshTimer = setTimeout(() => {
+      convRefreshTimer = undefined;
+      if (disposed || gen !== convGen || selectedPrId() !== prId) return;
+      void ThreadHost.getConversation(wsId, "", convId, timelinePageSize, 0)
+        .then((snap) => {
+          if (!disposed && gen === convGen && selectedPrId() === prId) {
+            convSnapshot.set(snap);
+          }
+        })
+        .catch(() => {});
+    }, PR_REFRESH_COALESCE_MS);
+  };
+
+  const scheduleDraftRefresh = (wsId: string, prId: string, gen: number) => {
+    if (draftRefreshTimer !== undefined) clearTimeout(draftRefreshTimer);
+    draftRefreshTimer = setTimeout(() => {
+      draftRefreshTimer = undefined;
+      if (disposed || gen !== convGen || selectedPrId() !== prId) return;
+      void refreshDrafts(wsId, prId);
+    }, PR_REFRESH_COALESCE_MS);
+  };
+
   const subscribeToConversation = async (wsId: string, prId: string, convId: string, afterSeq: number) => {
     unsubscribe();
     const gen = convGen;
+    const handleConvEvent = (event: EventEnvelopeDto) => {
+      if (disposed || gen !== convGen || selectedPrId() !== prId) return;
+      if (event.kind === "attempt_context_updated") {
+        convSnapshot.update((snapshot) => applyContextUpdate(snapshot, event.payloadJson));
+        return;
+      }
+      const payload = parseEventPayload(event.payloadJson);
+      if (event.kind === "text_delta") {
+        const delta = parseTextDelta(payload);
+        if (delta && delta.conversationId === convId) {
+          convStream.pushTextDelta(convId, delta.text);
+        }
+        return;
+      }
+      if (event.kind === "tool_activity") {
+        const activity = parseToolActivity(payload);
+        if (activity && activity.conversationId === convId) {
+          convStream.setToolActivity(convId, activity.summary);
+          if (/draft|checkout|comment/i.test(activity.summary)) {
+            scheduleDraftRefresh(wsId, prId, gen);
+          }
+        }
+        return;
+      }
+      if (event.kind.startsWith("pr_draft_")) {
+        scheduleDraftRefresh(wsId, prId, gen);
+        return;
+      }
+      if (CONVERSATION_LIFECYCLE_EVENTS.has(event.kind)) {
+        const eventConvId = payloadString(payload, "conversation_id");
+        if (eventConvId && eventConvId !== convId) return;
+        if (ATTEMPT_TERMINAL_EVENTS.has(event.kind)) {
+          convStream.clearConversation(convId);
+          scheduleDraftRefresh(wsId, prId, gen);
+        } else if (event.kind === "timeline_item_added") {
+          scheduleDraftRefresh(wsId, prId, gen);
+        }
+        scheduleConvRefresh(wsId, prId, convId, gen);
+      }
+    };
+    stopHostEvents = listenHostEvents(handleConvEvent);
     try {
       const sub = await ThreadHost.subscribeEvents(
         wsId,
         "",
         convId,
         afterSeq,
-        (event: EventEnvelopeDto) => {
-          if (disposed || gen !== convGen || selectedPrId() !== prId) return;
-          if (event.kind === "attempt_context_updated") {
-            convSnapshot.update((snapshot) => applyContextUpdate(snapshot, event.payloadJson));
-            return;
-          }
-          if (event.kind === "assistant_delta") {
-            try {
-              const payload = JSON.parse(event.payloadJson) as { delta?: string };
-              if (payload.delta) convStreamingText.update((prev) => prev + payload.delta);
-            } catch {}
-            return;
-          }
-          if (event.kind === "tool_started") {
-            try {
-              const payload = JSON.parse(event.payloadJson) as { tool?: string };
-              if (payload.tool) convToolActivity.set(`Running ${payload.tool}…`);
-            } catch {}
-            return;
-          }
-          if (event.kind === "tool_finished") {
-            convToolActivity.set("");
-            // Agent may have called draft_pr_comment or materialize_pr_checkout
-            void refreshDrafts(wsId, prId);
-            return;
-          }
-          if (
-            event.kind === "timeline_item_created"
-            || event.kind === "attempt_status_changed"
-            || event.kind === "attempt_started"
-            || event.kind === "attempt_acknowledged"
-            || event.kind === "attempt_settled"
-            || event.kind === "runtime_request_created"
-            || event.kind === "runtime_request_resolved"
-            || event.kind === "work_request_status_changed"
-          ) {
-            if (event.kind === "attempt_status_changed" || event.kind === "attempt_settled") {
-              convStreamingText.set("");
-              convToolActivity.set("");
-              void refreshDrafts(wsId, prId);
-            }
-            void ThreadHost.getConversation(wsId, "", convId, timelinePageSize, 0)
-              .then((snap) => {
-                if (!disposed && gen === convGen && selectedPrId() === prId) {
-                  convSnapshot.set(snap);
-                }
-              })
-              .catch(() => {});
-          }
-        },
+        handleConvEvent,
         () => {},
       );
       if (disposed || gen !== convGen) {
@@ -766,8 +813,6 @@ export function PullRequestView(props: {
       convDraft.set("");
       convDraftAnchors.set([]);
       composerFocusRequest.set(0);
-      convStreamingText.set("");
-      convToolActivity.set("");
       convActionBusy.set(false);
       convActionError.set("");
     });
@@ -2754,9 +2799,30 @@ export function PullRequestView(props: {
         </Button>
       </View>
     );
-    const reportError = (error: unknown) => {
-      if (selectionIsCurrent(scope)) convActionError.set(String(error));
-    };
+    const convActions = createConversationActions({
+      scope: () => ({ workspaceId: workspaceId(), profileId: "" }),
+      prefix: "pr",
+      onAfter: async () => {
+        const active = convSnapshot();
+        if (!active) return;
+        const updated = await ThreadHost.getConversation(
+          workspaceId(),
+          "",
+          active.summary.conversationId,
+          timelinePageSize,
+          0,
+        );
+        if (selectionIsCurrent(scope)) convSnapshot.set(updated);
+      },
+      onError: (msg) => {
+        if (selectionIsCurrent(scope)) convActionError.set(msg);
+      },
+      setBusy: (busy) => {
+        if (selectionIsCurrent(scope)) convActionBusy.set(busy);
+      },
+      isBusy: () => convActionBusy(),
+      isCurrent: () => selectionIsCurrent(scope),
+    });
     return (
       <>
         <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] px-3">
@@ -2814,26 +2880,18 @@ export function PullRequestView(props: {
               }
             }}
             compact={convCompact()}
-            streamingText={convStreamingText()}
-            toolActivity={convToolActivity()}
+            streamingText={convStream.textFor(snap.summary.conversationId)}
+            toolActivity={convStream.toolFor(snap.summary.conversationId)}
             actionBusy={convActionBusy()}
             actionError={convActionError()}
             onDraft={(text) => convDraft.set(text)}
             onSubmit={(text) => void submitPrMessage(text)}
             onCompact={() => convCompact.update((value) => !value)}
             onSelectionChange={(selection) => convSelection.set(selection)}
-            onCancelAttempt={(attemptId) => {
-              void ThreadHost.cancelAttempt(nextCommandId("pr-cancel"), workspaceId(), "", attemptId).catch(reportError);
-            }}
-            onRetryRequest={(requestId) => {
-              void ThreadHost.retryAttempt(nextCommandId("pr-retry"), workspaceId(), "", requestId).catch(reportError);
-            }}
-            onResolveUncertain={(attemptId, resolution) => {
-              void ThreadHost.resolveUncertainAttempt(nextCommandId("pr-resolve"), workspaceId(), "", attemptId, resolution, "").catch(reportError);
-            }}
-            onAnswerRequest={(requestId, decision, answerJson) => {
-              void ThreadHost.answerRequest(nextCommandId("pr-answer"), workspaceId(), "", requestId, decision, answerJson).catch(reportError);
-            }}
+            onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
+            onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
+            onResolveUncertain={(attemptId, resolution) => void convActions.resolveUncertain(attemptId, resolution)}
+            onAnswerRequest={(requestId, decision, answerJson) => void convActions.answerRequest(requestId, decision, answerJson)}
           />
         ) : (
           <View class="flex-1 items-center justify-center gap-2 p-4">

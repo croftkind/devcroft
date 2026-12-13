@@ -13,6 +13,17 @@ import {
   type ProviderInstanceDto,
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
+import {
+  ATTEMPT_TERMINAL_EVENTS,
+  CONVERSATION_LIFECYCLE_EVENTS,
+  createConversationActions,
+  createStreamingBuffers,
+  listenHostEvents,
+  parseEventPayload,
+  parseTextDelta,
+  parseToolActivity,
+  payloadString,
+} from "./conversationStream";
 import { applyContextUpdate } from "./providerUsage";
 import { maxArtifactAnchors, type MessageAnchor } from "./artifactAnchors";
 import { WorkspaceConversation } from "./WorkspaceConversation";
@@ -91,8 +102,7 @@ export function GeneralChatsView(props: {
   const isRenaming = signal(false);
   const renamingTitle = signal("");
   const compact = signal(false);
-  const streamingText = signal("");
-  const toolActivity = signal("");
+  const stream = createStreamingBuffers();
   const selection = signal<ThreadModelSelection>({
     providerInstanceId: "",
     model: "",
@@ -114,9 +124,12 @@ export function GeneralChatsView(props: {
   let listGen = 0;
   let snapGen = 0;
   let subscription: EventSubscription | undefined;
+  let stopHostEvents: (() => void) | undefined;
   let handledTargetNonce = 0;
 
   const unsubscribe = () => {
+    stopHostEvents?.();
+    stopHostEvents = undefined;
     const current = subscription;
     subscription = undefined;
     if (current) {
@@ -131,6 +144,7 @@ export function GeneralChatsView(props: {
   cleanup(() => {
     disposed = true;
     unsubscribe();
+    stream.dispose();
   });
 
   const selectedProfile = computed(() => {
@@ -150,8 +164,7 @@ export function GeneralChatsView(props: {
     if (!conversationId) {
       batch(() => {
         activeSnapshot.set(null);
-        streamingText.set("");
-        toolActivity.set("");
+        stream.resetAll();
       });
       return;
     }
@@ -171,8 +184,7 @@ export function GeneralChatsView(props: {
         }
         const st = snap.summary.activeAttemptStatus;
         if (st !== "running" && st !== "dispatching" && st !== "waiting_for_input" && st !== "cancelling") {
-          streamingText.set("");
-          toolActivity.set("");
+          stream.clearConversation(snap.summary.conversationId);
         }
       });
     } catch (error) {
@@ -226,28 +238,28 @@ export function GeneralChatsView(props: {
     }
     const profileId = untracked(selectedProfileId);
     const activeId = untracked(activeConversationId);
-    let payload: Record<string, unknown> = {};
-    try {
-      payload = JSON.parse(event.payloadJson || "{}");
-    } catch {
-      payload = {};
-    }
-    const eventConvId = typeof payload.conversation_id === "string" ? payload.conversation_id : "";
+    const payload = parseEventPayload(event.payloadJson);
+    const eventConvId = payloadString(payload, "conversation_id");
 
     if (event.resnapshotRequired) {
+      stream.resetAll();
       void refreshList(profileId, activeId);
       return;
     }
 
-    if (event.kind === "text_delta" && eventConvId === activeId) {
-      const delta = typeof payload.text === "string" ? payload.text : "";
-      if (delta) streamingText.set(untracked(streamingText) + delta);
+    if (event.kind === "text_delta") {
+      const delta = parseTextDelta(payload);
+      if (delta && delta.conversationId === activeId) {
+        stream.pushTextDelta(delta.conversationId, delta.text);
+      }
       return;
     }
 
-    if (event.kind === "tool_activity" && eventConvId === activeId) {
-      const summary = typeof payload.summary === "string" ? payload.summary : "";
-      if (summary) toolActivity.set(summary);
+    if (event.kind === "tool_activity") {
+      const activity = parseToolActivity(payload);
+      if (activity && activity.conversationId === activeId) {
+        stream.setToolActivity(activity.conversationId, activity.summary);
+      }
       return;
     }
 
@@ -255,20 +267,10 @@ export function GeneralChatsView(props: {
       event.kind === "conversation_created"
       || event.kind === "conversation_renamed"
       || event.kind === "general_chat_deleted"
-      || event.kind === "attempt_started"
-      || event.kind === "attempt_acknowledged"
-      || event.kind === "attempt_cancelling"
-      || event.kind === "attempt_uncertain"
-      || event.kind === "attempt_settled"
-      || event.kind === "timeline_item_added"
-      || event.kind === "runtime_request_created"
-      || event.kind === "runtime_request_answered"
-      || event.kind === "work_request_enqueued"
-      || event.kind === "work_request_retried"
+      || CONVERSATION_LIFECYCLE_EVENTS.has(event.kind)
     ) {
-      if (event.kind === "attempt_settled" && eventConvId === activeId) {
-        streamingText.set("");
-        toolActivity.set("");
+      if (ATTEMPT_TERMINAL_EVENTS.has(event.kind) && eventConvId) {
+        stream.clearConversation(eventConvId);
       }
       if (eventConvId && eventConvId === activeId) {
         void loadSnapshot(profileId, activeId);
@@ -278,8 +280,7 @@ export function GeneralChatsView(props: {
         || event.kind === "conversation_renamed"
         || event.kind === "general_chat_deleted"
         || event.kind === "attempt_started"
-        || event.kind === "attempt_settled"
-        || event.kind === "attempt_uncertain"
+        || ATTEMPT_TERMINAL_EVENTS.has(event.kind)
         || event.kind === "runtime_request_created"
         || event.kind === "runtime_request_answered"
         || event.kind === "work_request_enqueued"
@@ -331,6 +332,7 @@ export function GeneralChatsView(props: {
   effect(() => {
     const profileId = selectedProfileId();
     unsubscribe();
+    stream.resetAll();
     if (!profileId) {
       chats.set([]);
       activeConversationId.set("");
@@ -340,6 +342,7 @@ export function GeneralChatsView(props: {
     const profile = props.profiles.find((p) => p.profileId === profileId);
     selection.set(defaultSelectionForProfile(profile?.providerInstances ?? []));
     void refreshList(profileId);
+    stopHostEvents = listenHostEvents(handleHostEvent);
     void ThreadHost.subscribeEvents(
       "",
       profileId,
@@ -384,8 +387,7 @@ export function GeneralChatsView(props: {
         activeConversationId.set(snap.summary.conversationId);
         activeSnapshot.set(snap);
         draft.set("");
-        streamingText.set("");
-        toolActivity.set("");
+        stream.clearConversation(snap.summary.conversationId);
       });
       await refreshList(profile.profileId, snap.summary.conversationId);
     } catch (error) {
@@ -463,8 +465,7 @@ export function GeneralChatsView(props: {
     actionError.set("");
     draft.set("");
     draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
-    streamingText.set("");
-    toolActivity.set("");
+    stream.clearConversation(snap.summary.conversationId);
     try {
       const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
       const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
@@ -496,69 +497,26 @@ export function GeneralChatsView(props: {
     }
   };
 
-  const cancelAttempt = async (attemptId: string) => {
-    const profile = selectedProfile();
-    const convId = activeConversationId();
-    if (!profile || !attemptId) return;
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.cancelAttempt(nextCommandId("cancel-general"), "", profile.profileId, attemptId);
-      if (!disposed && convId) await loadSnapshot(profile.profileId, convId);
-    } catch (error) {
-      if (!disposed) actionError.set(String(error));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const retryRequest = async (requestId: string) => {
-    const profile = selectedProfile();
-    const convId = activeConversationId();
-    if (!profile || !requestId) return;
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.retryAttempt(nextCommandId("retry-general"), "", profile.profileId, requestId);
-      if (!disposed && convId) await loadSnapshot(profile.profileId, convId);
-    } catch (error) {
-      if (!disposed) actionError.set(String(error));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const resolveUncertain = async (attemptId: string, resolution: string) => {
-    const profile = selectedProfile();
-    const convId = activeConversationId();
-    if (!profile || !attemptId) return;
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.resolveUncertainAttempt(nextCommandId("resolve-general"), "", profile.profileId, attemptId, resolution, "");
-      if (!disposed && convId) await loadSnapshot(profile.profileId, convId);
-    } catch (error) {
-      if (!disposed) actionError.set(String(error));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const answerRequest = async (runtimeRequestId: string, decision: string, answerJson: string) => {
-    const profile = selectedProfile();
-    const convId = activeConversationId();
-    if (!profile || !runtimeRequestId) return;
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.answerRequest(nextCommandId("answer-general"), "", profile.profileId, runtimeRequestId, decision, answerJson);
-      if (!disposed && convId) await loadSnapshot(profile.profileId, convId);
-    } catch (error) {
-      if (!disposed) actionError.set(String(error));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
+  const convActions = createConversationActions({
+    scope: () => ({
+      workspaceId: "",
+      profileId: selectedProfile()?.profileId ?? "",
+      conversationId: activeConversationId(),
+    }),
+    prefix: "general",
+    onAfter: async (_action, { profileId, conversationId = "" }) => {
+      if (profileId && conversationId && activeConversationId() === conversationId) {
+        await loadSnapshot(profileId, conversationId);
+      }
+    },
+    onError: (msg) => {
+      if (!disposed) actionError.set(msg);
+    },
+    setBusy: (busy) => {
+      if (!disposed) actionBusy.set(busy);
+    },
+    isCurrent: () => !disposed,
+  });
 
   const loadEarlier = async () => {
     const profile = selectedProfile();
@@ -869,18 +827,18 @@ export function GeneralChatsView(props: {
             onOpenWiki={props.onOpenWiki}
             onLoadEarlier={loadEarlier}
             compact={compact()}
-            streamingText={streamingText()}
-            toolActivity={toolActivity()}
+            streamingText={stream.textFor(activeSnapshot()?.summary.conversationId ?? "")}
+            toolActivity={stream.toolFor(activeSnapshot()?.summary.conversationId ?? "")}
             actionBusy={actionBusy()}
             actionError={actionError()}
             onDraft={(value) => draft.set(value)}
             onSubmit={(text) => void submitPrompt(text)}
             onCompact={() => compact.set(!compact())}
             onSelectionChange={(next) => selection.set(next)}
-            onCancelAttempt={(attemptId) => void cancelAttempt(attemptId)}
-            onRetryRequest={(requestId) => void retryRequest(requestId)}
-            onResolveUncertain={(attemptId, res) => void resolveUncertain(attemptId, res)}
-            onAnswerRequest={(rrId, decision, answerJson) => void answerRequest(rrId, decision, answerJson)}
+            onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
+            onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
+            onResolveUncertain={(attemptId, res) => void convActions.resolveUncertain(attemptId, res)}
+            onAnswerRequest={(rrId, decision, answerJson) => void convActions.answerRequest(rrId, decision, answerJson)}
           />
         ) : (
           <View class="flex-1 items-center justify-center gap-3 p-6">

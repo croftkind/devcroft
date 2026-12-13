@@ -9166,3 +9166,345 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   expect(wsGetCount).toBe(1);
   expect(getSessionCount).toBe(0);
 });
+
+test("PR review conversation streams canonical text_delta, tool_activity, and clears on attempt_settled while refreshing snapshot and drafts", async () => {
+  const state = createFixtureState();
+  const prRecord: PullRequestDto = {
+    taskIds: [],
+    pullRequestId: "pr-live-77",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-1",
+    prNumber: 77,
+    title: "Stream PR review events live",
+    author: "alice",
+    state: "open",
+    baseRef: "main",
+    headRef: "feat/live-pr-stream",
+    baseOid: "aaaa1111bbbb2222",
+    headOid: "cccc3333dddd4444",
+    watched: false,
+    sessionId: "",
+    checksJson: "[]",
+    syncedAtMs: Date.now(),
+    url: "https://github.com/acme/api/pull/77",
+    refreshError: "",
+    body: "Verifies live streaming in PR review chats.",
+    isDraft: false,
+    reviewDecision: "REVIEW_REQUIRED",
+    participating: true,
+    authoredByMe: false,
+    reviewRequested: true,
+    labels: ["review"],
+    additions: 4,
+    deletions: 1,
+    unresolvedThreads: 0,
+    repoName: "api-server",
+    updatedAtMs: Date.now(),
+  };
+  const prDiff: PullRequestDiffDto = {
+    pullRequestId: "pr-live-77",
+    baseOid: prRecord.baseOid,
+    headOid: prRecord.headOid,
+    diffText: "",
+    files: [
+      {
+        path: "src/limiter.rs",
+        oldPath: "",
+        status: "modified",
+        additions: 4,
+        deletions: 1,
+        patch: [
+          "diff --git a/src/limiter.rs b/src/limiter.rs",
+          "--- a/src/limiter.rs",
+          "+++ b/src/limiter.rs",
+          "@@ -1,3 +1,6 @@",
+          " pub fn check_limit(tokens: u32) -> bool {",
+          "-    tokens > 0",
+          "+    if tokens == 0 {",
+          "+        return false;",
+          "+    }",
+          "+    true",
+          " }",
+        ].join("\n"),
+      },
+    ],
+  };
+
+  const prConvId = "conv-pr-77";
+  const baseConv = state.conversations["conv-session-1"];
+  state.conversations[prConvId] = {
+    ...baseConv,
+    summary: {
+      ...baseConv.summary,
+      conversationId: prConvId,
+      workspaceId: "ws-1",
+      sessionId: "",
+      pullRequestId: prRecord.pullRequestId,
+      kind: "pr_review",
+      title: "PR #77 Review",
+      activeAttemptStatus: "running",
+      pendingRequestCount: 0,
+      blocked: false,
+    },
+    items: [
+      {
+        ...baseConv.items[0],
+        itemId: "item-pr-user-1",
+        conversationId: prConvId,
+        itemSeq: 1,
+        role: "user",
+        kind: "user_message",
+        content: "Review this pull request for edge cases.",
+      },
+    ],
+    workRequests: [
+      {
+        ...baseConv.workRequests[0],
+        requestId: "req-pr-77",
+        conversationId: prConvId,
+        status: "running",
+      },
+    ],
+    attempts: [
+      {
+        ...baseConv.attempts[0],
+        attemptId: "att-pr-77",
+        requestId: "req-pr-77",
+        status: "running",
+      },
+    ],
+    pendingRequests: [],
+    pendingChildRequestIds: [],
+  };
+
+  let drafts: PrDraftCommentDto[] = [];
+  let prConvGetCount = 0;
+  let draftListCount = 0;
+
+  const baseMocks = buildNativeMocks(state);
+  const mocks = {
+    ...baseMocks,
+    "ContentHost.listPullRequests": async () => [{ ...prRecord }],
+    "ContentHost.getPullRequest": async () => ({ ...prRecord }),
+    "ContentHost.getPullRequestDiff": async () => ({ ...prDiff }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => {
+      draftListCount += 1;
+      return drafts.map((d) => ({ ...d }));
+    },
+    "ThreadHost.getConversation": async (wsId: string, profId: string, convId: string, limit = 100, before = 0) => {
+      if (convId === prConvId) prConvGetCount += 1;
+      return baseMocks["ThreadHost.getConversation"](wsId, profId, convId, limit, before);
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Pull Requests >> nth=0");
+  await app.waitFor("Stream PR review events live");
+  await app.press("label:Open PR #77 Stream PR review events live");
+  await app.waitFor("PR #77 Review");
+  await app.waitFor("Review this pull request for edge cases.");
+  await app.waitUntil(() =>
+    state.calls.some((c) => c.name === "ThreadHost.subscribeEvents" && c.args[1] === prConvId),
+  );
+
+  // Emit canonical host text_delta chunks and tool_activity events.
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: `conversation:${prConvId}`,
+    kind: "text_delta",
+    payloadJson: JSON.stringify({ conversation_id: prConvId, text: "Reviewing burst " }),
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: `conversation:${prConvId}`,
+    kind: "text_delta",
+    payloadJson: JSON.stringify({ conversation_id: prConvId, text: "limit check." }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Reviewing burst limit check.");
+
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: `conversation:${prConvId}`,
+    kind: "tool_activity",
+    payloadJson: JSON.stringify({ conversation_id: prConvId, summary: "Drafting PR comment on src/limiter.rs" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Drafting PR comment on src/limiter.rs");
+
+  // Settle attempt with a new agent draft comment and final assistant message.
+  state.conversations[prConvId].summary.activeAttemptStatus = "completed";
+  state.conversations[prConvId].workRequests[0].status = "completed";
+  state.conversations[prConvId].attempts[0].status = "completed";
+  state.conversations[prConvId].items.push({
+    ...baseConv.items[1],
+    itemId: "item-pr-assistant-2",
+    conversationId: prConvId,
+    itemSeq: 2,
+    role: "assistant",
+    kind: "assistant_message",
+    content: "PR #77 final review summary.",
+    attemptId: "att-pr-77",
+  });
+  drafts = [
+    {
+      draftId: "draft-agent-live-1",
+      pullRequestId: prRecord.pullRequestId,
+      authorKind: "agent",
+      headOid: prRecord.headOid,
+      filePath: "src/limiter.rs",
+      lineStart: 4,
+      lineEnd: 4,
+      side: "RIGHT",
+      body: "Check edge case when tokens == 0.",
+      status: "draft",
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+      submitCommandId: "",
+      githubCommentId: "",
+      githubReviewId: "",
+      submitError: "",
+    },
+  ];
+
+  prConvGetCount = 0;
+  draftListCount = 0;
+
+  app.clock!.pause();
+  await app.host.send("devcroft:event", {
+    seq: 11,
+    scope: `conversation:${prConvId}`,
+    kind: "timeline_item_added",
+    payloadJson: JSON.stringify({ conversation_id: prConvId }),
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:event", {
+    seq: 12,
+    scope: `conversation:${prConvId}`,
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: prConvId, status: "completed" }),
+    resnapshotRequired: false,
+  });
+  await app.clock!.runFor(120);
+  app.clock!.resume();
+
+  await app.waitFor("PR #77 final review summary.");
+  await app.waitFor("Check edge case when tokens == 0.");
+  await app.waitUntil(() => !app.shows("Reviewing burst limit check."));
+  await app.waitUntil(() => !app.shows("Drafting PR comment on src/limiter.rs"));
+  expect(prConvGetCount).toBe(1);
+  expect(draftListCount).toBe(1);
+});
+
+test("General Chats batches rapid text_delta chunks and clears live buffers on attempt_settled", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+
+  const app = await open("./App.tsx", {
+    width: 1100,
+    height: 760,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:General Chat");
+  await app.waitFor("Host access (unsandboxed)");
+
+  await app.press("label:New General Chat");
+  await app.waitFor("Start a general chat with full host access (no workspace repository context; actions require approval).");
+
+  const generalConv = Object.values(state.conversations).find((c) => c.summary.kind === "general");
+  expect(generalConv).toBeDefined();
+  const convId = generalConv!.summary.conversationId;
+
+  generalConv!.summary.activeAttemptStatus = "running";
+  generalConv!.attempts = [
+    {
+      ...state.conversations["conv-session-1"].attempts[0],
+      attemptId: "att-general-live",
+      requestId: "req-general-live",
+      status: "running",
+    },
+  ];
+  await app.host.send("devcroft:event", {
+    seq: 1,
+    scope: "profile:prof-work",
+    kind: "attempt_started",
+    payloadJson: JSON.stringify({ conversation_id: convId }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("Working…");
+
+  // Emit multiple text_delta chunks back-to-back + tool_activity.
+  await Promise.all([
+    app.host.send("devcroft:event", {
+      seq: 0,
+      scope: `conversation:${convId}`,
+      kind: "text_delta",
+      payloadJson: JSON.stringify({ conversation_id: convId, text: "First chunk, " }),
+      resnapshotRequired: false,
+    }),
+    app.host.send("devcroft:event", {
+      seq: 0,
+      scope: `conversation:${convId}`,
+      kind: "text_delta",
+      payloadJson: JSON.stringify({ conversation_id: convId, text: "second chunk, " }),
+      resnapshotRequired: false,
+    }),
+    app.host.send("devcroft:event", {
+      seq: 0,
+      scope: `conversation:${convId}`,
+      kind: "text_delta",
+      payloadJson: JSON.stringify({ conversation_id: convId, text: "third chunk." }),
+      resnapshotRequired: false,
+    }),
+    app.host.send("devcroft:event", {
+      seq: 0,
+      scope: `conversation:${convId}`,
+      kind: "tool_activity",
+      payloadJson: JSON.stringify({ conversation_id: convId, summary: "Checking /etc/hosts" }),
+      resnapshotRequired: false,
+    }),
+  ]);
+
+  await app.waitFor("First chunk, second chunk, third chunk.");
+  await app.waitFor("Checking /etc/hosts");
+
+  generalConv!.summary.activeAttemptStatus = "completed";
+  generalConv!.attempts[0].status = "completed";
+  generalConv!.items.push({
+    ...state.conversations["conv-session-1"].items[1],
+    itemId: "item-general-settled",
+    conversationId: convId,
+    itemSeq: 1,
+    role: "assistant",
+    kind: "assistant_message",
+    content: "Final general chat reply.",
+    attemptId: "att-general-live",
+  });
+  await app.host.send("devcroft:event", {
+    seq: 2,
+    scope: `conversation:${convId}`,
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: convId, status: "completed" }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("Final general chat reply.");
+  await app.waitUntil(() => !app.shows("First chunk, second chunk, third chunk."));
+  await app.waitUntil(() => !app.shows("Checking /etc/hosts"));
+});

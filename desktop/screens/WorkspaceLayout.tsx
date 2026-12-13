@@ -2,6 +2,15 @@ import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
+import {
+  ATTEMPT_TERMINAL_EVENTS,
+  createConversationActions,
+  createStreamingBuffers,
+  parseEventPayload,
+  parseTextDelta,
+  parseToolActivity,
+  payloadString,
+} from "./conversationStream";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import {
@@ -506,21 +515,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const draftAnchors = signal<Record<string, MessageAnchor[]>>({});
   const enqueueReceipts = new Map<string, { key: string; commandId: string }>();
   const modelSelections = signal<Record<string, ThreadModelSelection>>({});
-  const streamingByConv = signal<Record<string, string>>({});
-  const pendingText = new Map<string, string>();
-  let textFrame: number | undefined;
-  const toolActivityByConv = signal<Record<string, string>>({});
+  const stream = createStreamingBuffers();
   const actionBusy = signal(false);
   const actionError = signal("");
   const compact = signal(false);
-
-  const resetStreaming = () => {
-    cancelAnimationFrame(textFrame);
-    textFrame = undefined;
-    pendingText.clear();
-    streamingByConv.set({});
-    toolActivityByConv.set({});
-  };
 
   // --- Shell layout state ---
   const query = signal("");
@@ -1114,21 +1112,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     "task_comment_deleted",
   ]);
 
-  const parseEventPayload = (payloadJson: string): Record<string, unknown> => {
-    if (!payloadJson) return {};
-    try {
-      const parsed: unknown = JSON.parse(payloadJson);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    } catch {
-      return {};
-    }
-  };
-
-  const payloadString = (payload: Record<string, unknown>, key: string): string =>
-    typeof payload[key] === "string" ? payload[key] : "";
-
   const handleWorkspaceEvent = (wsId: string, env: EventEnvelopeDto) => {
     if (disposed || activeWorkspaceIdRef !== wsId) return;
     if (env.seq > lastEventSeq) {
@@ -1138,7 +1121,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       lastEventSeq = 0;
       reconnectAttempt = 0;
       clearPendingEventRefresh();
-      resetStreaming();
+      stream.resetAll();
       resnapshotWorkspace(wsId);
       void subscribeWorkspaceEvents(wsId, 0);
       return;
@@ -1164,41 +1147,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
 
     if (env.kind === "text_delta") {
-      const text = payloadString(payload, "text");
-      if (eventConvId && text) {
-        pendingText.set(eventConvId, (pendingText.get(eventConvId) ?? "") + text);
-        textFrame ??= requestAnimationFrame(() => {
-          textFrame = undefined;
-          if (!pendingText.size) return;
-          streamingByConv.update((previous) => {
-            const next = { ...previous };
-            for (const [id, delta] of pendingText) next[id] = (previous[id] ?? "") + delta;
-            return next;
-          });
-          pendingText.clear();
-        });
+      const delta = parseTextDelta(payload);
+      if (delta) {
+        stream.pushTextDelta(delta.conversationId, delta.text);
       }
       return;
     }
 
     if (env.kind === "tool_activity") {
-      const summary = payloadString(payload, "summary");
-      if (eventConvId && summary) {
-        toolActivityByConv.update((prev) => ({
-          ...prev,
-          [eventConvId]: summary,
-        }));
+      const activity = parseToolActivity(payload);
+      if (activity) {
+        stream.setToolActivity(activity.conversationId, activity.summary);
       }
       return;
     }
 
-    if (env.kind === "attempt_settled" || env.kind === "attempt_uncertain" || env.kind === "attempt_uncertain_resolved") {
+    if (ATTEMPT_TERMINAL_EVENTS.has(env.kind)) {
       if (eventConvId) {
-        pendingText.delete(eventConvId);
-        batch(() => {
-          streamingByConv.update((prev) => ({ ...prev, [eventConvId]: "" }));
-          toolActivityByConv.update((prev) => ({ ...prev, [eventConvId]: "" }));
-        });
+        stream.clearConversation(eventConvId);
       }
       const status = payloadString(payload, "status");
       if (env.kind === "attempt_settled" && (!status || status === "completed")) {
@@ -1337,7 +1303,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     activeWorkspaceIdRef = ws.summary.workspaceId;
     void Storage.setItem(lastWorkspaceStorageKey, ws.summary.workspaceId).catch(() => {});
     batch(() => {
-      resetStreaming();
+      stream.resetAll();
       workspaces.update((list) => [ws.summary, ...list.filter((w) => w.workspaceId !== ws.summary.workspaceId)]);
       activeWorkspace.set(ws);
       sessionDraft.set(null);
@@ -1380,7 +1346,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     activeWorkspaceIdRef = workspaceId;
     void Storage.setItem(lastWorkspaceStorageKey, workspaceId).catch(() => {});
     batch(() => {
-      resetStreaming();
+      stream.resetAll();
       sessionDraft.set(null);
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
@@ -1500,7 +1466,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   }
   cleanup(() => {
     disposed = true;
-    cancelAnimationFrame(textFrame);
+    stream.dispose();
     clearReconnectTimer();
     clearPendingEventRefresh();
     stopHostEvents?.();
@@ -2185,101 +2151,40 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ? artifactOrigin()?.sessionId === sessionId
       : page() === "sessions" && selectedEntry()?.id === `session:${sessionId}`);
 
-  const cancelAttempt = async (attemptId: string) => {
-    const ws = activeWorkspace();
-    if (!ws || actionBusy()) return;
-    const wsId = ws.summary.workspaceId;
-    const convId = activeConversationId();
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.cancelAttempt(nextCommandId("cancel"), wsId, "", attemptId);
-      if (isConversationStillSelected(wsId, convId)) {
-        await loadConversationSnapshot(wsId, convId);
+  const convActions = createConversationActions({
+    scope: () => ({
+      workspaceId: activeWorkspace()?.summary.workspaceId ?? "",
+      profileId: "",
+      conversationId: activeConversationId(),
+      sessionId: activeSession()?.summary.sessionId ?? "",
+    }),
+    prefix: "workspace",
+    resolveNote: "Resolved from desktop UI",
+    isBusy: () => actionBusy(),
+    setBusy: (busy) => {
+      if (!disposed) actionBusy.set(busy);
+    },
+    onError: (msg, { workspaceId: wsId }) => {
+      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(msg);
+    },
+    isCurrent: () => !disposed,
+    onAfter: async (action, { workspaceId: wsId, conversationId = "", sessionId = "" }) => {
+      if (activeWorkspaceIdRef !== wsId) return;
+      if (action === "resolve") {
+        if (sessionId && activeSession()?.summary.sessionId === sessionId) {
+          await loadSession(wsId, sessionId);
+          void editorStore.refreshOpenBuffersForSession(wsId, sessionId);
+        } else if (isConversationStillSelected(wsId, conversationId)) {
+          await loadConversationSnapshot(wsId, conversationId);
+        }
+        void refreshWorkspace(wsId);
+        return;
       }
-    } catch (err) {
-      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const retryRequest = async (requestId: string) => {
-    const ws = activeWorkspace();
-    if (!ws || actionBusy()) return;
-    const wsId = ws.summary.workspaceId;
-    const convId = activeConversationId();
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.retryAttempt(nextCommandId("retry"), wsId, "", requestId);
-      if (isConversationStillSelected(wsId, convId)) {
-        await loadConversationSnapshot(wsId, convId);
+      if (isConversationStillSelected(wsId, conversationId)) {
+        await loadConversationSnapshot(wsId, conversationId);
       }
-    } catch (err) {
-      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const resolveUncertain = async (attemptId: string, resolution: string) => {
-    const ws = activeWorkspace();
-    if (!ws || actionBusy()) return;
-    const wsId = ws.summary.workspaceId;
-    const sessionId = activeSession()?.summary.sessionId ?? "";
-    const convId = activeConversationId();
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.resolveUncertainAttempt(
-        nextCommandId("resolve-uncertain"),
-        wsId,
-        "",
-        attemptId,
-        resolution,
-        "Resolved from desktop UI",
-      );
-      if (disposed || activeWorkspaceIdRef !== wsId) return;
-      if (sessionId && activeSession()?.summary.sessionId === sessionId) {
-        await loadSession(wsId, sessionId);
-        void editorStore.refreshOpenBuffersForSession(wsId, sessionId);
-      } else if (isConversationStillSelected(wsId, convId)) {
-        await loadConversationSnapshot(wsId, convId);
-      }
-      void refreshWorkspace(wsId);
-    } catch (err) {
-      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const answerRequest = async (runtimeRequestId: string, decision: string, answerJson: string) => {
-    const ws = activeWorkspace();
-    if (!ws || actionBusy()) return;
-    const wsId = ws.summary.workspaceId;
-    const convId = activeConversationId();
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      await ThreadHost.answerRequest(
-        nextCommandId("answer"),
-        wsId,
-        "",
-        runtimeRequestId,
-        decision,
-        answerJson,
-      );
-      if (isConversationStillSelected(wsId, convId)) {
-        await loadConversationSnapshot(wsId, convId);
-      }
-    } catch (err) {
-      if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
+    },
+  });
 
   const checkoutSessionRepo = async (repoId: string) => {
     const workspaceId = activeWorkspaceIdRef;
@@ -3775,8 +3680,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           [convId()]: (all[convId()] ?? []).filter((item) => item !== anchor),
         }))}
         compact={compact()}
-        streamingText={streamingByConv()[convId()] ?? ""}
-        toolActivity={toolActivityByConv()[convId()] ?? ""}
+        streamingText={stream.textFor(convId())}
+        toolActivity={stream.toolFor(convId())}
         actionBusy={actionBusy()}
         actionError={actionError()}
         sessionRepos={props.session?.repos}
@@ -3786,10 +3691,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
         onCompact={() => compact.update((v) => !v)}
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
-        onCancelAttempt={(attId) => void cancelAttempt(attId)}
-        onRetryRequest={(reqId) => void retryRequest(reqId)}
-        onResolveUncertain={(attId, res) => void resolveUncertain(attId, res)}
-        onAnswerRequest={(reqId, dec, ans) => void answerRequest(reqId, dec, ans)}
+        onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
+        onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}
+        onResolveUncertain={(attId, res) => void convActions.resolveUncertain(attId, res)}
+        onAnswerRequest={(reqId, dec, ans) => void convActions.answerRequest(reqId, dec, ans)}
         onRetryCheckouts={props.session ? () => void retrySessionCheckouts() : undefined}
         onBackToMain={
           props.session && props.snapshot?.summary.kind !== "session_main"
