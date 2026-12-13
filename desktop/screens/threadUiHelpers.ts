@@ -259,7 +259,7 @@ export type CoordinationCardData =
       wakeDepth: number;
     };
 
-function parseMetadataObject(raw: string): Record<string, unknown> {
+export function parseMetadataObject(raw: string): Record<string, unknown> {
   if (!raw || !raw.trim()) return {};
   try {
     const parsed = JSON.parse(raw) as unknown;

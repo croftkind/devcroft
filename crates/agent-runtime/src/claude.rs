@@ -1093,11 +1093,14 @@ async fn run_turn(
                                 && let Some(text) = ev["delta"]["text"].as_str()
                                 && !text.is_empty()
                             {
+                                let text = if !streamed_partial_for_msg && !accumulated_text.is_empty() {
+                                    format!("\n\n{text}")
+                                } else {
+                                    text.to_owned()
+                                };
                                 streamed_partial_for_msg = true;
-                                accumulated_text.push_str(text);
-                                let _ = events.send(ProviderEvent::TextDelta {
-                                    text: text.to_owned(),
-                                });
+                                accumulated_text.push_str(&text);
+                                let _ = events.send(ProviderEvent::TextDelta { text });
                             }
                         }
                         _ => {}
@@ -1118,13 +1121,13 @@ async fn run_turn(
                                         && let Some(text) = block["text"].as_str()
                                         && !text.is_empty()
                                     {
-                                        if !accumulated_text.is_empty() {
-                                            accumulated_text.push('\n');
-                                        }
-                                        accumulated_text.push_str(text);
-                                        let _ = events.send(ProviderEvent::TextDelta {
-                                            text: text.to_owned(),
-                                        });
+                                        let text = if !accumulated_text.is_empty() {
+                                            format!("\n\n{text}")
+                                        } else {
+                                            text.to_owned()
+                                        };
+                                        accumulated_text.push_str(&text);
+                                        let _ = events.send(ProviderEvent::TextDelta { text });
                                     }
                                 }
                                 "tool_use" => {

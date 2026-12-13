@@ -388,6 +388,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         )
         .expect("dispatch turn 1");
 
+    let mut stream = String::new();
     let mut saw_pid = false;
     let mut ack_thread = String::new();
     let mut final_text = String::new();
@@ -435,6 +436,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
                         .unwrap();
                 }
             },
+            ProviderEvent::TextDelta { text } => stream.push_str(&text),
             ProviderEvent::Completed { final_text: txt } => {
                 final_text = txt;
                 break;
@@ -451,6 +453,10 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     assert!(saw_permission);
     assert!(saw_question);
     assert!(saw_command_completed);
+    assert_eq!(
+        stream,
+        "Checking files.\n\nRunning tests.\n\nMock turn completed cleanly."
+    );
     assert_eq!(final_text, "Mock turn completed cleanly.");
 
     let rec1: Value = serde_json::from_str(&fs::read_to_string(&record_file_1).unwrap()).unwrap();
@@ -1232,6 +1238,13 @@ for raw in sys.stdin:
             })
         elif awaiting_question and msg.get("id") == 101:
             awaiting_question = False
+            for parts in [["Checking ", "files."], ["Running tests."]]:
+                for part in parts:
+                    send({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+                          "params": {"delta": part, "threadId": active_thread, "turnId": active_turn}})
+                send({"jsonrpc": "2.0", "method": "item/completed",
+                      "params": {"threadId": active_thread, "turnId": active_turn,
+                                 "item": {"type": "agentMessage", "phase": "commentary", "text": "".join(parts)}}})
             send({
                 "jsonrpc": "2.0",
                 "method": "item/agentMessage/delta",

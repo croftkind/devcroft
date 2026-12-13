@@ -34,6 +34,7 @@ import {
   buildReviewRepoPills,
   extractFullReviewFindings,
   parseCoordinationCard,
+  parseMetadataObject,
   providerBadgeLabel,
   reviewPillText,
   threadStatusMeta,
@@ -701,6 +702,11 @@ function TimelineEntry(props: {
     );
   }
 
+  const progressOpen = signal(false);
+  const progress = computed(() => {
+    const text = parseMetadataObject(props.item.metadataJson).progress;
+    return typeof text === "string" ? text.trim() : "";
+  });
   const usageOpen = signal(false);
   const footerTime = () => {
     const parts: string[] = [];
@@ -748,6 +754,28 @@ function TimelineEntry(props: {
       accessibilityLabel={props.inboxFocus?.item.title}
       class={`gap-2.5 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-4"}`}
     >
+      {progress() && (
+        <View class="gap-1.5">
+          <Button
+            accessibilityLabel={progressOpen() ? "Hide progress updates" : "Show progress updates"}
+            onPress={() => progressOpen.set(!progressOpen())}
+            class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
+          >
+            <Icon name={progressOpen() ? "chevronUp" : "chevron"} size={12} color="#9898ac" />
+            <Text class="text-[12px] font-medium text-[#a6a6b4]">Progress updates</Text>
+          </Button>
+          {progressOpen() && (
+            <View class="ml-2 border-l-2 border-[#353545] py-1 pl-3">
+              <RichMessage
+                markdown={progress()}
+                workspaceId={props.workspaceId}
+                onOpenWiki={props.onOpenWiki}
+                onOpenArtifact={props.onOpenArtifactRevision}
+              />
+            </View>
+          )}
+        </View>
+      )}
       <If when={hasContent()}>
         <RichMessage
           markdown={props.item.content}
@@ -2065,7 +2093,7 @@ export function WorkspaceConversation(props: {
           <Input
             ref={(node) => { input = node; }}
             autoFocus={Boolean(props.composerFocusRequest)}
-            class="h-8 text-[14px] leading-[20px] text-[#ededf4] placeholder:text-[#777785]"
+            class="min-h-8 max-h-[200px] text-[14px] leading-[20px] text-[#ededf4] placeholder:text-[#777785]"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}

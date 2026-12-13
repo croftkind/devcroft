@@ -1706,12 +1706,8 @@ impl Orchestrator {
                         );
                     }
                     ProviderEvent::Completed { final_text } => {
-                        let text = if final_text.trim().is_empty() {
-                            streamed_text.clone()
-                        } else {
-                            final_text
-                        };
-                        terminal_outcome = Some(SettlementOutcome::Completed { final_text: text });
+                        terminal_outcome =
+                            Some(SettlementOutcome::completed(&streamed_text, final_text));
                         break;
                     }
                     ProviderEvent::Failed { message } => {
@@ -1906,7 +1902,7 @@ impl Orchestrator {
         let now = now_ms();
         let status_str = outcome.status_str();
         let (assistant_text, summary_text, error_msg) = match &outcome {
-            SettlementOutcome::Completed { final_text } => (
+            SettlementOutcome::Completed { final_text, .. } => (
                 Some(final_text.clone()),
                 truncate_summary(final_text),
                 String::new(),
@@ -1942,7 +1938,7 @@ impl Orchestrator {
                         text,
                         "[]",
                         Some(&dispatch.attempt_id),
-                        &json!({ "status": status_str }),
+                        &json!({ "status": status_str, "progress": outcome.progress() }),
                         now,
                     )?;
                     events.push(item_evt);

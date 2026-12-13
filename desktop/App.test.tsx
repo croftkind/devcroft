@@ -2385,6 +2385,48 @@ test("toggles the session terminal and switches between session checkout shells"
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
 });
 
+test("Completed replies keep progress updates collapsed until opened", async () => {
+  const state = createFixtureState();
+  const reply = state.conversations["conv-session-1"].items[1];
+  reply.content = "Finished the change.";
+  reply.metadataJson = JSON.stringify({ progress: "Checking the code.\n\nRunning the tests." });
+  const app = await open("./App.tsx", {
+    width: 1280, height: 820, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor(reply.content);
+  expect(app.shows("Checking the code.")).toBe(false);
+  await app.press("label:Show progress updates");
+  await app.waitFor("Checking the code.");
+  await app.waitFor("Running the tests.");
+  await app.press("label:Hide progress updates");
+  expect(app.shows("Running the tests.")).toBe(false);
+  expect(app.shows(reply.content)).toBe(true);
+});
+
+test("Message composer grows with wrapped text and newlines and shrinks when cleared", async () => {
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(createFixtureState()) },
+  });
+  const message = "label:Message";
+  await app.waitFor(message);
+  const height = () => app.layout(message)!.height;
+  const initial = height();
+  await app.type(message, "A longer message that wraps naturally. ".repeat(6));
+  expect(height()).toBeGreaterThan(initial);
+  await app.clear(message);
+  expect(height()).toBe(initial);
+  await app.type(message, "First line\nSecond line\nThird line");
+  expect(height()).toBeGreaterThan(initial);
+  await app.type(message, "\nAnother line".repeat(20));
+  expect(height()).toBe(200);
+  await app.clear(message);
+  expect(height()).toBe(initial);
+});
+
 test("Backspace edits the composer and palette while using Neovim navigation", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -6776,6 +6818,9 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut r: Rename");
+  const help = app.layout("label:Shortcut ?: Help")!;
+  expect(help.x + help.width).toBeGreaterThan(1420);
+  expect(app.layout("label:Shortcut r: Rename")!.x).toBeLessThan(app.layout("label:Shortcut f: Flash")!.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("r");
   await app.waitFor("Rename Session");
@@ -6799,10 +6844,12 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   // 4. Center conversation: Ctrl-h -> center -> i focuses composer (INSERT) -> Esc returns to NORMAL.
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut i: Insert");
+  expect(app.layout("label:Shortcut ?: Help")!.x).toBe(help.x);
   expect(app.shows("label:Shortcut r: Rename")).toBe(false);
   await app.keyboard.press("i");
   await app.waitFor("label:Navigation mode: INSERT");
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
+  expect(app.shows("label:Shortcut ?: Help")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
@@ -6812,6 +6859,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("label:Allow request");
+  await app.waitFor("label:Shortcut yy: Allow once");
 
   await app.keyboard.press("y");
   await app.keyboard.press("y");

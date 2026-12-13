@@ -972,6 +972,9 @@ async fn run(
         });
         let mut pending = std::collections::HashMap::<String, Pending>::new();
         let mut text = String::new();
+        // ACP streams a single sequence of chunks, with tool calls between messages.
+        let mut after_tool = false;
+        let mut message_start = 0;
         let mut cancel_deadline = None;
         let turn = loop {
             tokio::select! {
@@ -1011,7 +1014,7 @@ async fn run(
                         }
                         break match response {
                             Ok(result) if cancel_deadline.is_some() || result["stopReason"] == "cancelled" => ProviderEvent::Cancelled,
-                            Ok(result) if result["stopReason"] == "end_turn" => ProviderEvent::Completed { final_text: text },
+                            Ok(result) if result["stopReason"] == "end_turn" => ProviderEvent::Completed { final_text: text.split_off(message_start) },
                             Ok(_) => ProviderEvent::Failed { message: "Antigravity stopped before completing the turn".into() },
                             Err(err) => ProviderEvent::Failed { message: err.to_string() },
                         };
@@ -1023,13 +1026,21 @@ async fn run(
                                 crate::usage::report(&events, crate::usage::antigravity_context(update));
                             }
                             Some("agent_message_chunk") => {
-                                if let Some(chunk) = update["content"]["text"].as_str() {
+                                if let Some(chunk) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) {
                                     ensure!(text.len() + chunk.len() <= MAX_FRAME, "Antigravity exceeded the turn text limit");
+                                    let delta = if after_tool && !text.is_empty() {
+                                        message_start = text.len();
+                                        format!("\n\n{chunk}")
+                                    } else {
+                                        chunk.to_owned()
+                                    };
+                                    after_tool = false;
                                     text.push_str(chunk);
-                                    let _ = events.send(ProviderEvent::TextDelta { text: chunk.into() });
+                                    let _ = events.send(ProviderEvent::TextDelta { text: delta });
                                 }
                             }
                             Some("tool_call") => {
+                                after_tool = true;
                                 let _ = events.send(ProviderEvent::ToolActivity {
                                     summary: summarize(&update["title"], "Antigravity tool call"),
                                 });

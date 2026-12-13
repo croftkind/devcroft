@@ -276,6 +276,7 @@ struct PreparedDispatch {
 pub(crate) enum SettlementOutcome {
     Completed {
         final_text: String,
+        progress: String,
     },
     Failed {
         message: String,
@@ -290,6 +291,35 @@ pub(crate) enum SettlementOutcome {
 }
 
 impl SettlementOutcome {
+    pub(crate) fn completed(stream: &str, final_text: String) -> Self {
+        if final_text.trim().is_empty() {
+            return Self::Completed {
+                final_text: stream.to_owned(),
+                progress: String::new(),
+            };
+        }
+        // Providers may stream the answer after the updates, or only send it at completion.
+        let progress = stream
+            .trim_end()
+            .strip_suffix(final_text.trim())
+            .filter(|prefix| {
+                prefix.trim().is_empty() || prefix.trim_end_matches([' ', '\t']).ends_with("\n\n")
+            })
+            .unwrap_or(stream)
+            .trim();
+        Self::Completed {
+            final_text,
+            progress: progress.to_owned(),
+        }
+    }
+
+    pub(crate) fn progress(&self) -> &str {
+        match self {
+            Self::Completed { progress, .. } => progress,
+            _ => "",
+        }
+    }
+
     pub(crate) fn status_str(&self) -> &'static str {
         match self {
             Self::Completed { .. } => "completed",
@@ -1908,6 +1938,7 @@ impl Orchestrator {
                                     let resolved_outcome = match target_status {
                                         "completed" => SettlementOutcome::Completed {
                                             final_text: summary.clone(),
+                                            progress: String::new(),
                                         },
                                         "cancelled" => SettlementOutcome::Cancelled {
                                             partial_text: String::new(),
@@ -3174,12 +3205,7 @@ impl Orchestrator {
                     }
                 }
                 ProviderEvent::Completed { final_text } => {
-                    let text = if final_text.is_empty() {
-                        streamed_text.clone()
-                    } else {
-                        final_text
-                    };
-                    terminal = Some(Ok(SettlementOutcome::Completed { final_text: text }));
+                    terminal = Some(Ok(SettlementOutcome::completed(&streamed_text, final_text)));
                     break;
                 }
                 ProviderEvent::Cancelled => {
@@ -8518,7 +8544,7 @@ fn finalize_and_commit_attempt_settlement(
                 let mut evts = Vec::new();
 
                 let (assistant_text, summary_text, error_text) = match outcome {
-                    SettlementOutcome::Completed { final_text } => (
+                    SettlementOutcome::Completed { final_text, .. } => (
                         Some(final_text.as_str()),
                         truncate_summary(final_text),
                         String::new(),
@@ -8564,7 +8590,7 @@ fn finalize_and_commit_attempt_settlement(
                             next_seq,
                             text,
                             attempt_id,
-                            json!({ "request_id": request_id, "status": outcome.status_str() })
+                            json!({ "request_id": request_id, "status": outcome.status_str(), "progress": outcome.progress() })
                                 .to_string(),
                             now
                         ],
@@ -8711,7 +8737,7 @@ fn finalize_and_commit_attempt_settlement(
                         review_title.as_str()
                     };
                     match outcome {
-                        SettlementOutcome::Completed { final_text } => {
+                        SettlementOutcome::Completed { final_text, .. } => {
                             let summary = truncate_summary(final_text);
                             let content = if summary.is_empty() {
                                 format!("Review '{label}' ({badge_text}) completed.")
@@ -9795,7 +9821,7 @@ fn settle_delegation_in_tx(
 
     let mut inbox_upserts = Vec::new();
     match outcome {
-        SettlementOutcome::Completed { final_text } => {
+        SettlementOutcome::Completed { final_text, .. } => {
             let summary = truncate_summary(final_text);
             tx.execute(
                 "UPDATE delegations
@@ -10779,6 +10805,23 @@ fn _assert_proto_types(
         &RuntimeRequestRecord,
     ),
 ) {
+}
+
+#[test]
+fn completed_turn_keeps_only_updates_before_the_reply() {
+    for (stream, answer, updates) in [
+        ("First.\n\nSecond.\n\nDone.\n", "Done.", "First.\n\nSecond."),
+        ("First.", "Done.", "First."),
+        ("Almost Done.", "Done.", "Almost Done."),
+        ("Done.", "Done.", ""),
+        ("Done.", "", ""),
+    ] {
+        let outcome = SettlementOutcome::completed(stream, answer.into());
+        assert_eq!(outcome.progress(), updates);
+        assert!(
+            matches!(outcome, SettlementOutcome::Completed { final_text, .. } if final_text == "Done.")
+        );
+    }
 }
 
 #[cfg(test)]

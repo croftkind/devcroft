@@ -281,12 +281,15 @@ export type KeymapEngineOptions = {
   onCloseHeaderDialog: (dialog: string) => void;
 };
 
-export function normalPaneShortcuts(
+type Shortcut = { key: string; label: string };
+
+export function normalModeShortcuts(
   registry: ActionRegistry,
   settingsOpen: boolean,
-): { key: string; label: string }[] {
+): { pane: Shortcut[]; global: Shortcut[] } {
   const pane = getPaneController(activePane());
-  const shortcuts: { key: string; label: string }[] = [];
+  const shortcuts: Shortcut[] = [];
+  const global: Shortcut[] = [];
   if (pane?.move) shortcuts.push({ key: "j/k", label: "Move" });
   if (pane?.collapse || pane?.expand) shortcuts.push({ key: "h/l", label: "Fold" });
   if (pane?.activate) shortcuts.push({ key: "o", label: "Open" });
@@ -298,11 +301,15 @@ export function normalPaneShortcuts(
     }
   }
   if (!settingsOpen) {
-    if (registry.canRun("session.terminal")) shortcuts.push({ key: "t", label: "Terminal" });
+    if (pane?.canItemAction?.y?.()) {
+      shortcuts.push({ key: "yy", label: "Allow once" }, { key: "a", label: "Allow session" }, { key: "n", label: "Deny" });
+    }
     if (pane?.top) shortcuts.push({ key: "gg", label: "Top" });
-    shortcuts.push({ key: "f", label: "Flash" }, { key: ":", label: "Commands" });
+    if (registry.canRun("session.terminal")) global.push({ key: "t", label: "Terminal" });
+    global.push({ key: "f", label: "Flash" }, { key: ":", label: "Commands" }, { key: "?", label: "Help" });
   }
-  return shortcuts;
+  if (pane?.bottom) shortcuts.push({ key: "G", label: "Bottom" });
+  return { pane: shortcuts, global };
 }
 
 /**

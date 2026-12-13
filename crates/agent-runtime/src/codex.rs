@@ -784,6 +784,7 @@ async fn run_codex_turn(
     let mut pending_requests: HashMap<String, PendingCodexRequest> = HashMap::new();
     let mut turn_usage = crate::usage::CodexTurnUsage::default();
     let mut streamed_text = String::new();
+    let mut new_message = false;
     let mut final_answer_text: Option<String> = None;
     let mut last_agent_text: Option<String> = None;
     let mut last_error: Option<String> = None;
@@ -923,10 +924,14 @@ async fn run_codex_turn(
                         if let Some(delta) = params.get("delta").and_then(Value::as_str)
                             && !delta.is_empty()
                         {
-                            streamed_text.push_str(delta);
-                            let _ = events.send(ProviderEvent::TextDelta {
-                                text: delta.to_owned(),
-                            });
+                            let text = if new_message && !streamed_text.is_empty() {
+                                format!("\n\n{delta}")
+                            } else {
+                                delta.to_owned()
+                            };
+                            new_message = false;
+                            streamed_text.push_str(&text);
+                            let _ = events.send(ProviderEvent::TextDelta { text });
                         }
                     }
                     "item/started" => {
@@ -945,6 +950,7 @@ async fn run_codex_turn(
                                     final_answer_text = Some(owned.clone());
                                 }
                                 last_agent_text = Some(owned);
+                                new_message = true;
                             } else {
                                 if item.get("type").and_then(Value::as_str)
                                     == Some("commandExecution")
