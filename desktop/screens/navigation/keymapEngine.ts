@@ -328,6 +328,15 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     registry.run(actionId);
   };
 
+  effect(() => {
+    if (isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
+    return keymap.bind({
+      m: () => runIfUnblocked("nav.inbox"),
+      u: () => runIfUnblocked("nav.usage"),
+      w: () => runIfUnblocked("palette.open"),
+    }, { when: "notEditing" });
+  });
+
   // 1. Always-active desktop chords (both Default and Neovim presets), paused while recording a shortcut
   effect(() => {
     if (isRecordingShortcut()) return;
@@ -364,18 +373,6 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+shift+f": () => runIfUnblocked("search.code"),
         "mod+f": () => runIfUnblocked("search.filterPane"),
         "mod+`": () => {
-          if (isWorkspaceBlocked()) return;
-          const dialog = activeHeaderDialog();
-          if (dialog === "terminal") {
-            onCloseHeaderDialog("terminal");
-            return;
-          }
-          if (dialog) return;
-          if (!registry.run("session.terminal")) {
-            registry.run("workspace.terminal");
-          }
-        },
-        "mod+shift+`": () => {
           if (isWorkspaceBlocked()) return;
           const dialog = activeHeaderDialog();
           if (dialog === "terminal") {

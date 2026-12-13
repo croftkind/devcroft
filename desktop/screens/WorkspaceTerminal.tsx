@@ -46,14 +46,17 @@ const tabClass =
 export function WorkspaceTerminal(props: {
   open: boolean;
   workspace: WorkspaceSummaryDto | null;
+  repoNames: string[];
   defaultBranch?: string;
   onClose: () => void;
 }) {
-  const scope = signal<"workspace_root" | "unspecified">("workspace_root");
+  const selectedRepo = signal("");
   const workspaceId = computed(() => props.workspace?.workspaceId ?? "");
-  const terminalTarget = computed(() => scope() === "unspecified" || !workspaceId()
-    ? { scope: "unspecified", workspaceId: "" }
-    : { scope: "workspace_root", workspaceId: workspaceId() });
+  const repoName = computed(() => props.repoNames.includes(selectedRepo()) ? selectedRepo() : "");
+  const terminalTarget = computed(() => ({
+    workspaceId: workspaceId(),
+    repoName: repoName(),
+  }));
   const terminals = signal<TerminalInfoDto[]>([]);
   const activeId = signal<string>("");
   const status = signal("detached");
@@ -76,13 +79,13 @@ export function WorkspaceTerminal(props: {
   const displayPath = computed(() => {
     const cwd = activeTerminal()?.cwd;
     const home = homedir();
-    if (!cwd) return terminalTarget().scope === "workspace_root" ? `${props.workspace?.name}/repos` : "~";
+    if (!cwd) return `${props.workspace?.name}/repos`;
     return cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd;
   });
 
-  const openTerminal = (target: { scope: string; workspaceId: string }, index: number) =>
-    TerminalHost.open(target.scope, target.workspaceId, "", "", target.scope === "unspecified" ? homedir() : "", 110, 32,
-      `${target.scope === "workspace_root" ? "ws" : "global"}-${index}`);
+  const openTerminal = (target: { workspaceId: string; repoName: string }, index: number) =>
+    TerminalHost.open("workspace_root", target.workspaceId, "", target.repoName, "", 110, 32,
+      `${target.repoName || "ws"}-${index}`);
 
   const openNewTab = async () => {
     const target = terminalTarget();
@@ -121,13 +124,14 @@ export function WorkspaceTerminal(props: {
   effect(() => {
     if (!props.open) return;
     const target = terminalTarget();
+    if (!target.workspaceId) return;
     let current = true;
     terminals.set([]);
     loading.set(true);
     error.set("");
     void TerminalHost.list(target.workspaceId, "").then(async (list) => {
       if (!current) return;
-      const tabs = list.filter((t) => t.scope === target.scope && t.workspaceId === target.workspaceId && !t.sessionId && !t.repoName && t.alive);
+      const tabs = list.filter((t) => t.scope === "workspace_root" && t.workspaceId === target.workspaceId && !t.sessionId && t.repoName === target.repoName && t.alive);
       if (!tabs.length) tabs.push(await openTerminal(target, 1));
       if (!current) return;
       batch(() => {
@@ -157,20 +161,19 @@ export function WorkspaceTerminal(props: {
         style={{ ...paneBorderStyle("terminal"), borderColor: "#976824", width: Math.min(1140, windowSize().width - 32), height: Math.min(738, windowSize().height - 56) }}
       >
         <View class="h-12 shrink-0 flex-row items-center gap-2">
-          <View role="toolbar" accessibilityLabel="Terminal scope" class="shrink-0 flex-row rounded-lg border border-[#252528] bg-[#151517] p-0.5">
-            {(["workspace_root", "unspecified"] as const).map((value) => (
-              <Button selected={terminalTarget().scope === value}
-                disabled={value === "workspace_root" && !props.workspace} onPress={() => scope.set(value)}
-                class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#222225] selected:bg-[#303033] disabled:opacity-45">
-                {terminalTarget().scope === value
-                  ? <View class="h-1.5 w-1.5 rounded-full bg-[#449871]" />
-                  : <Icon name="terminal" size={11} color="#90909d" />}
-                <Text class={terminalTarget().scope === value ? "text-[11px] text-[#f1f1f4]" : "text-[11px] text-[#93939f]"}>
-                  {value === "workspace_root" ? "Workspace Root" : "Global (~)"}
-                </Text>
-              </Button>
+          <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+            trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class="h-7 flex-row items-center gap-2 px-2">
+              <Icon name="folder" size={12} />
+              <Text class="text-[12px] text-[#ededf2]">{terminalTarget().repoName || "Workspace repositories"}</Text>
+              <Icon name="chevron" size={10} />
+            </View>}>
+            {() => ["", ...props.repoNames].map((name) => (
+              <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-[#252529]" onSelect={() => selectedRepo.set(name)}>
+                <Icon name={terminalTarget().repoName === name ? "check" : "folder"} size={11} />
+                <Text class="text-[11px] text-[#dddddf]">{name || "Workspace repositories"}</Text>
+              </MenuItem>
             ))}
-          </View>
+          </Menu>
           <View class="h-3 w-px bg-[#252528]" />
           <View class="min-w-0 flex-1">
             <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl" popupStyle={{ width: 220 }}
@@ -195,7 +198,7 @@ export function WorkspaceTerminal(props: {
               </MenuItem>
             </Menu>
           </View>
-          {terminalTarget().scope === "workspace_root" && props.defaultBranch && (
+          {!terminalTarget().repoName && props.defaultBranch && (
             <View accessibilityLabel="Default branch" class="h-5 max-w-[140px] flex-row items-center gap-1 rounded border border-[#252528] bg-[#151517] px-1.5">
               <Icon name="branch" size={10} color="#797986" />
               <Text class="line-clamp-1 font-mono text-[10px] text-[#93939f]">default {props.defaultBranch}</Text>
@@ -481,8 +484,7 @@ export function SessionTerminal(props: {
   const activeTerminalId = computed(() => activeTab()?.terminalId);
   const selectedRepoName = computed(() => activeTab()?.repoName ?? "");
   const readyRepos = computed(() => props.session?.repos.filter((repo) => repo.checkoutPhase === "ready") ?? []);
-  const rootScope = computed(() => readyRepos().length ? "session_scoped" : "workspace_root");
-  const rootLabel = computed(() => rootScope() === "workspace_root" ? "Workspace repositories" : "Session root");
+  const defaultRepo = computed(() => (readyRepos().find((repo) => repo.modified) ?? readyRepos()[0])?.repoName ?? "");
   const activeRepoLock = computed(() => {
     const tab = activeTab();
     const session = props.session;
@@ -518,12 +520,12 @@ export function SessionTerminal(props: {
   };
 
   const createSessionTab = (wsId: string, tid: string, repoName: string, index: number) =>
-    TerminalHost.open("session_scoped", wsId, tid, repoName, "", 100, 24, `${repoName || "session"} #${index}`);
+    TerminalHost.open("session_scoped", wsId, tid, repoName, "", 100, 24, `${repoName || "workspace"} #${index}`);
 
   const openSessionTab = (repoName: string) =>
     withSessionTabs(async (wsId, tid, key) => {
       const currentTabs = terminalsBySession()[key] ?? [];
-      const labelPrefix = `${repoName || "session"} #`;
+      const labelPrefix = `${repoName || "workspace"} #`;
       let index = currentTabs.length + 1;
       while (currentTabs.some((tab) => tab.label === `${labelPrefix}${index}`)) index++;
       const created = await createSessionTab(wsId, tid, repoName, index);
@@ -535,9 +537,8 @@ export function SessionTerminal(props: {
 
   const selectRepo = (repoName: string) => {
     const current = activeTab();
-    const expectedScope = repoName ? "session_scoped" : rootScope();
-    if (current?.alive && current.repoName === repoName && current.scope === expectedScope) return;
-    const existing = tabs().find((tab) => tab.alive && tab.repoName === repoName && tab.scope === expectedScope);
+    if (current?.alive && current.repoName === repoName) return;
+    const existing = tabs().find((tab) => tab.alive && tab.repoName === repoName);
     if (existing) {
       error.set("");
       activateTab(sessionKey(), existing);
@@ -564,10 +565,11 @@ export function SessionTerminal(props: {
       const previous = (terminalsBySession()[key] ?? []).find((tab) => tab.terminalId === activeTabBySession()[key]);
       const eligible = live.filter((tab) => tab.repoName
         ? readyRepos().some((repo) => repo.repoName === tab.repoName)
-        : tab.scope === rootScope());
-      const existing = eligible.find((tab) => tab.terminalId === previous?.terminalId) ?? eligible[0];
-      const selected = existing ?? await createSessionTab(wsId, tid, "", live.length + 1);
-      const available = existing ? live : [...live, selected];
+        : !defaultRepo() && tab.scope === "workspace_root");
+      const existing = eligible.find((tab) => tab.terminalId === previous?.terminalId)
+        ?? eligible.find((tab) => tab.repoName === defaultRepo());
+      const selected = existing ?? await createSessionTab(wsId, tid, defaultRepo(), eligible.length + 1);
+      const available = existing ? eligible : [...eligible, selected];
       batch(() => {
         terminalsBySession.update((prev) => ({ ...prev, [key]: available }));
         activateTab(key, selected);
@@ -598,25 +600,12 @@ export function SessionTerminal(props: {
                 >
                   <Icon name="terminal" size={12} />
                   <Text class="font-mono text-[11px] text-[#eeeef2]">
-                    {selectedRepoName() || (activeTab()?.scope === "workspace_root" ? "Workspace repositories" : rootLabel())}
+                    {selectedRepoName() || defaultRepo() || "Workspace repositories"}
                   </Text>
                   <Icon name="chevron" size={10} />
                 </View>
               }
             >
-              <MenuItem
-                accessibilityLabel={`Terminal repository: ${rootLabel()}`}
-                role="menuitemradio"
-                checked={!selectedRepoName() && activeTab()?.scope === rootScope()}
-                class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
-                indicatorClass="absolute right-2"
-                indicator={<View>{!selectedRepoName() && activeTab()?.scope === rootScope() && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                disabled={loading()}
-                onSelect={() => selectRepo("")}
-              >
-                <Icon name="folder" size={11} />
-                <Text class="font-mono text-[11px] text-[#dedee6]">{rootLabel()}</Text>
-              </MenuItem>
               {readyRepos().map((repo) => (
                 <MenuItem
                   accessibilityLabel={`Terminal repository: ${repo.repoName}`}
@@ -677,7 +666,7 @@ export function SessionTerminal(props: {
             <Button
               accessibilityLabel="New session terminal tab"
               disabled={loading()}
-              onPress={() => void openSessionTab(selectedRepoName())}
+              onPress={() => void openSessionTab(selectedRepoName() || defaultRepo())}
               class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d35] bg-[#17171d] px-2 hover:bg-[#23232b] disabled:opacity-45"
             >
               <Icon name="plus" size={10} color="#62c99d" />
@@ -743,7 +732,7 @@ export function SessionTerminal(props: {
                   <Button
                     accessibilityLabel="Open session terminal"
                     disabled={loading()}
-                    onPress={() => void openSessionTab(selectedRepoName())}
+                    onPress={() => void openSessionTab(selectedRepoName() || defaultRepo())}
                     class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
                   >
                     <Text class="text-[11.5px] text-[#ededf2]">Open Session Shell</Text>

@@ -1,5 +1,6 @@
 import { Scroll, View, computed, effect, signal, type ScrollRef, type ViewRef } from "nsh";
-import { Text, Input } from "./fontScale";
+import { CreateTaskDialog } from "./CreateTaskDialog";
+import { Text } from "./fontScale";
 import { Button, Collapsible, MenuButton, TitleBar } from "nsh/base";
 import {
   HostBridge,
@@ -351,7 +352,6 @@ export function SessionInspector(props: {
   const checkoutError = signal("");
   const linkChoices = signal<TaskSummaryDto[] | null>(null);
   const createOpen = signal(false);
-  const taskTitle = signal("");
   const taskBusy = signal(false);
   const taskError = signal("");
 
@@ -373,7 +373,6 @@ export function SessionInspector(props: {
     props.session.summary.sessionId;
     linkChoices.set(null);
     createOpen.set(false);
-    taskTitle.set("");
     taskError.set("");
   });
 
@@ -403,12 +402,9 @@ export function SessionInspector(props: {
     linkChoices.set(null);
   });
 
-  const createTask = () => updateTasks(async (workspaceId, sessionId) => {
-    const title = taskTitle().trim();
-    if (!title) return;
-    await TaskHost.create(nextCommandId("create-task"), workspaceId, title, [sessionId]);
+  const createTask = (title: string, description: string) => updateTasks(async (workspaceId, sessionId) => {
+    await TaskHost.create(nextCommandId("create-task"), workspaceId, title, description, [sessionId]);
     createOpen.set(false);
-    taskTitle.set("");
   });
 
   const checkout = async (repoId: string) => {
@@ -675,7 +671,7 @@ export function SessionInspector(props: {
                   <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => void loadTaskChoices()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
                     <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-[#9393a0]">Link</Text></View>
                   </Button>
-                  <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => createOpen.update((open) => !open)} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                  <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => { taskError.set(""); createOpen.set(true); }} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
                     <Text class="text-[10.5px] text-[#9393a0]">+ New</Text>
                   </Button>
                 </>
@@ -696,21 +692,8 @@ export function SessionInspector(props: {
                 </Button>
               </View>
             )}
-            {createOpen() && (
-              <View class="flex-row items-center gap-1">
-                <Input
-                  autoFocus
-                  accessibilityLabel="New task title"
-                  class="min-w-0 flex-1 rounded border border-[#303039] px-1.5 py-1 text-[11px] text-[#e6e6ee]"
-                  value={taskTitle()}
-                  onChange={({ value }) => taskTitle.set(value)}
-                  onSubmit={() => void createTask()}
-                />
-                <Button disabled={taskBusy() || !taskTitle().trim()} onPress={() => void createTask()} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                  <Text class="text-[11px] text-[#a4baf0]">Create</Text>
-                </Button>
-              </View>
-            )}
+            {createOpen() && <CreateTaskDialog busy={taskBusy()} error={taskError()}
+              onCancel={() => createOpen.set(false)} onCreate={createTask} />}
             {props.session.linkedTasks.map((task) => {
               const status = taskStateToLabel(task.status);
               return (

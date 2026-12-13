@@ -1,3 +1,4 @@
+import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Checkbox, Dialog, MenuButton } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
@@ -87,8 +88,6 @@ export function createTaskTabState() {
     inspectorTab: signal<"subtasks" | "sessions" | "prs" | "artifacts">("subtasks"),
     comment: signal(""),
     draftTaskId: "",
-    newTaskTitle: signal<string | null>(null),
-    newSubtaskTitle: signal<string | null>(null),
     titleDraft: signal<string | null>(null),
     descriptionDraft: signal<string | null>(null),
     expanded: signal(new Set<string>()),
@@ -115,7 +114,8 @@ export function TasksView(props: {
   onOpenPullRequest: (pullRequestId: string) => void;
 }) {
   const { tasks, detail, loading, search, filtersOpen, collapsed, status, inspectorTab, comment } = props.tab;
-  const { newTaskTitle, newSubtaskTitle, titleDraft, descriptionDraft, expanded, activeSection, drafts } = props.tab;
+  const creating = signal<"task" | "subtask" | null>(null);
+  const { titleDraft, descriptionDraft, expanded, activeSection, drafts } = props.tab;
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const pullRequests = signal<PullRequestDto[]>([]);
   const inspectorOverride = signal<boolean | undefined>();
@@ -215,7 +215,7 @@ export function TasksView(props: {
     expanded.set(new Set());
     activeSection.set("");
     drafts.set({});
-    newSubtaskTitle.set(null);
+    creating.set(null);
     titleDraft.set(null);
     descriptionDraft.set(null);
     mutationError.set("");
@@ -271,19 +271,18 @@ export function TasksView(props: {
   const update = (taskId: string, changes: TaskUpdateDto, onDone?: () => void) =>
     run((ws) => TaskHost.update(nextCommandId("update-task"), ws, taskId, changes), onDone);
 
-  const createTask = (title: string | null, asSubtask: boolean) => {
-    const trimmed = title?.trim();
-    if (!trimmed) return;
+  const createTask = (title: string, description: string) => {
+    const asSubtask = creating() === "subtask";
     void run(async (ws, taskId) => {
-      const created = await TaskHost.create(nextCommandId("create-task"), ws, trimmed, [], asSubtask ? taskId : undefined);
+      const created = await TaskHost.create(nextCommandId("create-task"), ws, title, description, [], asSubtask ? taskId : undefined);
       if (disposed || workspaceId() !== ws) return;
       if (asSubtask) {
         if (props.taskId === taskId) {
-          newSubtaskTitle.set(null);
+          creating.set(null);
           expanded.update((ids) => new Set(ids).add(created.taskId));
         }
       } else {
-        newTaskTitle.set(null);
+        creating.set(null);
         search.set("");
         status.set("all");
         openTask(created.taskId);
@@ -307,28 +306,12 @@ export function TasksView(props: {
     props.onSidebarOpen(true);
   });
 
-  const TaskForm = (form: { subtask: boolean }) => {
-    const value = form.subtask ? newSubtaskTitle : newTaskTitle;
-    const label = form.subtask ? "Subtask title" : "New task title";
-    return (
-      <View class="flex-row items-center gap-1.5">
-        <Input autoFocus accessibilityLabel={label} placeholder={label} class={`${fieldClass} h-8 flex-1`}
-          value={value() ?? ""} onChange={({ value: next }) => value.set(next)}
-          onSubmit={() => createTask(value(), form.subtask)} readonly={busy()} />
-        <Button class={toolbarButtonClass} disabled={busy() || !value()?.trim()}
-          accessibilityLabel={form.subtask ? "Create subtask" : "Create task"} onPress={() => createTask(value(), form.subtask)}>
-          <Text class={labelClass}>Add</Text>
-        </Button>
-        <IconButton icon="close" label={`Cancel ${form.subtask ? "subtask" : "new task"}`} size={12} onPress={() => value.set(null)} />
-      </View>
-    );
-  };
-
   const NewTaskButton = () => (
     <Button accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle}
       onPress={() => {
         if (!props.sidebarOpen) props.onSidebarOpen(true);
-        if (newTaskTitle() === null) newTaskTitle.set("");
+        mutationError.set("");
+        creating.set("task");
       }}>
       <Icon name="plus" size={12} color="#7caaf8" />
       <Text class="text-[12px] font-medium text-[#efeff2]">New Task</Text>
@@ -337,7 +320,6 @@ export function TasksView(props: {
 
   const TaskListBody = () => (
     <View accessibilityLabel="Task list" class="min-h-0 flex-1">
-      {newTaskTitle() !== null && <View class="p-2"><TaskForm subtask={false} /></View>}
       {filtersOpen() && <View class="gap-2 px-3 py-2">
         <Input accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
           onChange={({ value }) => search.set(value)} class={`${fieldClass} h-8`} />
@@ -522,7 +504,8 @@ export function TasksView(props: {
   };
   const addSubtask = () => {
     if (!inspectorDocked()) inspectorOverride.set(false);
-    newSubtaskTitle.set("");
+    mutationError.set("");
+    creating.set("subtask");
   };
 
   const inspectorTabs = (task: () => TaskDetailDto) => [
@@ -662,7 +645,7 @@ export function TasksView(props: {
                   <Text class={mutedClass}>Archived</Text>
                 </Button>
               ))}
-              {!task().subtasks.length && !archivedSubtasks().length && newSubtaskTitle() === null && <Text class={mutedClass}>No subtasks.</Text>}
+              {!task().subtasks.length && !archivedSubtasks().length && <Text class={mutedClass}>No subtasks.</Text>}
             </TaskSection>
           )}
           {inspectorTab() === "artifacts" && (
@@ -837,7 +820,6 @@ export function TasksView(props: {
                   )}
                   {editable() && <Button class="p-1" onPress={addSubtask}><Text class={mutedClass}>+ Add subtask</Text></Button>}
                 </View>
-                {newSubtaskTitle() !== null && <TaskForm subtask />}
                 {task().subtasks.map((subtask, index) => {
                   const id = subtask.taskId;
                   const open = () => expanded().has(id);
@@ -918,6 +900,8 @@ export function TasksView(props: {
           {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
         </View>
       )}
+      {creating() && <CreateTaskDialog subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
+        onCancel={() => creating.set(null)} onCreate={createTask} />}
       {confirmDelete() && current() && (
         <Dialog accessibilityLabel="Delete task confirmation" animation="fade" backdropClass="bg-[#000000ba]"
           class="absolute inset-0 items-center justify-center" closeOnBackdropPress={false}

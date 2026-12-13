@@ -154,7 +154,6 @@ const ACTIVE_APP_SHORTCUTS = new Set([
   "mod+shift+f",
   "mod+f",
   "mod+`",
-  "mod+shift+`",
   "mod+[",
   "mod+]",
   "mod+shift+a",

@@ -71,7 +71,8 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+shift+`")}` },
+    { action: "Inbox / Usage / Workspace Switcher", binding: "M · U · W" },
+    { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+`")}` },
     { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
     { action: "New Session", binding: keymap.label("mod+n") },
   ];

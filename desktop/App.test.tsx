@@ -2172,7 +2172,8 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
         comments.push({ commentId: "comment-1", authorKind: "user", authorLabel: "You", sessionId: "", conversationId: "", body, createdAtMs: Date.now() });
         return clone(comments[0]);
       },
-      "TaskHost.create": async (_cmd: string, _ws: string, title: string, _sessions: string[], parentTaskId?: string) => {
+      "TaskHost.create": async (_cmd: string, _ws: string, title: string, description: string, _sessions: string[], parentTaskId?: string) => {
+        expect(description).toBe(parentTaskId ? "Add tests" : "Write docs");
         const task: TaskSummaryDto = {
           ...parent, taskId: `ticket-${state.tickets.length + 7}`, taskNumber: state.tickets.length + 7,
           title, parentTaskId: parentTaskId ?? "", status: "todo", progress: { ...parent.progress },
@@ -2231,11 +2232,13 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
 
   await app.press("label:New Task");
   await app.type("label:New task title", "Document rollout");
+  await app.type("label:New task description", "Write docs");
   await app.press("label:Create task");
   await app.waitFor("label:Open task #8 Document rollout");
   await app.press("label:Open task #7 Limit account requests");
   await app.press("label:Add subtask");
   await app.type("label:Subtask title", "Cover account limits");
+  await app.type("label:New task description", "Add tests");
   await app.press("label:Create subtask");
   await app.waitFor("label:View subtask #9 Cover account limits");
   expect(app.shows("label:Open task #9 Cover account limits")).toBe(false);
@@ -2278,7 +2281,33 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
   await app.type("label:Message", "Review the account limits");
   await app.press("label:Send message");
-  expect(state.calls.find(({ name }) => name === "WorkspaceHost.createSession")?.args[2]).toEqual(["ticket-7"]);
+  const created = state.calls.find(({ name }) => name === "WorkspaceHost.createSession")!;
+  expect(created.args[2]).toEqual(["ticket-7"]);
+  expect(JSON.parse(created.args[7] as string).approval_policy).toBe("never");
+});
+
+test("creates a linked task with a description from the session inspector", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "TaskHost.create": async (...args: unknown[]) => {
+        state.calls.push({ name: "TaskHost.create", args });
+        return state.tickets[0];
+      },
+    } },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Linked Tasks inspector tab");
+  await app.press("label:Create linked task");
+  await app.type("label:New task title", "Check limits");
+  await app.type("label:New task description", "Verify account limits");
+  await app.press("label:Create task");
+  await app.waitUntil(() => !app.shows("label:Create task dialog"));
+  expect(state.calls.find((call) => call.name === "TaskHost.create")?.args.slice(1, 5))
+    .toEqual(["ws-1", "Check limits", "Verify account limits", ["session-1"]]);
 });
 
 test("passes task links selected in the session pull request form", async () => {
@@ -2339,12 +2368,13 @@ test("supports exploratory sessions before and after their first checkout", asyn
   const checkout = state.calls.find(({ name }) => name === "WorkspaceHost.checkoutSessionRepos");
   expect(checkout?.args.slice(1, 3)).toEqual(["ws-1", "session-explore"]);
   await app.keyboard.press("mod+/");
-  await app.waitFor("label:Session terminal tab session #2");
-  expect(state.terminals[1].cwd).toBe("/tmp/ws/sessions/session-explore/repos");
+  await app.waitFor("label:Session terminal tab web #1");
+  expect(state.terminals[1].cwd).toBe("/tmp/ws/sessions/session-explore/repos/web");
 });
 
 test("toggles the session terminal and switches between session checkout shells", async () => {
   const state = createFixtureState();
+  state.sessions["session-1"].repos.reverse();
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
@@ -2360,7 +2390,7 @@ test("toggles the session terminal and switches between session checkout shells"
   expect(terminalAction.height).toBe(sessionActions.height);
   await app.press("label:Terminal");
   await app.waitFor("label:Session terminal panel");
-  await app.waitFor("label:Session terminal tab session #1");
+  await app.waitFor("label:Session terminal tab api #1");
   await app.waitFor("label:Session terminal agent lock badge");
   await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: web");
@@ -2370,26 +2400,36 @@ test("toggles the session terminal and switches between session checkout shells"
 
   await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: api");
-  await app.waitFor("label:Session terminal tab api #3");
-  expect(state.terminals[2].cwd).toBe("/tmp/ws/sessions/session-1/repos/api");
+  await app.waitFor("label:Session terminal tab api #1");
+  expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/api");
   await app.waitFor("label:Session terminal agent lock badge");
 
   await app.press("label:Session terminal repository");
   await app.press("label:Terminal repository: web");
   await app.waitUntil(() => !app.shows("label:Session terminal agent lock badge"));
-  expect(state.terminals.length).toBe(3);
-  await app.press("label:Session terminal tab api #3");
+  expect(state.terminals.length).toBe(2);
+  await app.press("label:Session terminal tab api #1");
   await app.waitFor("label:Session terminal agent lock badge");
 
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Session terminal panel"));
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Session terminal agent lock badge");
-  expect(state.terminals.length).toBe(3);
+  expect(state.terminals.length).toBe(2);
 
-  await app.press("label:Open terminal");
+  await app.keyboard.press("mod+`");
   await app.waitFor("label:Workspace Terminal");
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
+  await app.press("label:Workspace terminal repository");
+  await app.press("label:Workspace Terminal >> text:api");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  await app.press("label:Workspace terminal repository");
+  await app.press("label:Workspace Terminal >> text:web");
+  await app.waitFor("label:Workspace terminal tab web-1");
+  await app.press("label:Workspace terminal repository");
+  await app.press("label:Workspace Terminal >> text:api");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  expect(state.terminals.length).toBe(5);
 });
 
 test("Completed replies keep progress updates collapsed until opened", async () => {
@@ -3631,6 +3671,23 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(switched?.args[6]).toBe("");
 });
 
+test("workspace shortcuts open inbox, usage and switcher outside text inputs", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.keyboard.press("m");
+  await app.waitFor("label:Inbox tab");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("u");
+  await app.waitFor("id:usage-limits-popover");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("w");
+  await app.waitFor("label:Search Command Palette");
+});
+
 test("new workspace chat can send a selected live Claude model", async () => {
   const state = createFixtureState();
   state.profiles[0].providerInstances.push({
@@ -3687,6 +3744,13 @@ test("new workspace chat can send a selected live Claude model", async () => {
   expect(queued?.args[3]).toBe("pi-claude-1");
   expect(queued?.args[5]).toBe("sonnet");
   expect(queued?.args[6]).toBe("high");
+  await app.waitFor("Explore with Claude");
+  await app.press("label:New Session");
+  await app.type("label:Message", "Reuse my selection");
+  await app.press("label:Send message");
+  const next = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[1];
+  expect(next.args.slice(5, 7)).toEqual(["sonnet", "high"]);
+  expect(next.args[3]).toBe("pi-claude-1");
 });
 
 test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {

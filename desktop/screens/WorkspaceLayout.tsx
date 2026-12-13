@@ -176,7 +176,7 @@ const globalDestinations = [
 
 type Page = (typeof globalDestinations)[number]["id"] | "tasks" | "repositories" | "artifacts" | "pull-requests" | "workspace-settings";
 
-type HeaderDialog = "terminal" | "switcher" | "inbox" | "keybindingsHelp";
+type HeaderDialog = "terminal" | "switcher" | "inbox" | "usage" | "keybindingsHelp";
 const timelinePageSize = 100;
 const draftComposerId = "new-session";
 
@@ -1977,11 +1977,23 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return () => { current = false; };
   });
 
+  const lastModelKey = "devcroft.ui.lastModelByWorkspace";
+  const lastModels = signal<Record<string, ThreadModelSelection>>({});
+  void Storage.getItem(lastModelKey).then((raw) => {
+    if (raw && !disposed) lastModels.set({ ...JSON.parse(raw), ...lastModels() });
+  }).catch(() => {});
+  const rememberModel = (workspaceId: string, selection: ThreadModelSelection) => {
+    lastModels.update((all) => ({ ...all, [workspaceId]: selection }));
+    void Storage.setItem(lastModelKey, JSON.stringify(lastModels())).catch(() => {});
+  };
+
   const defaultSessionSelection = (ws: WorkspaceDto) => {
     const rules = parseRoutingRules(ws.routingRulesJson);
+    const instances = profiles().find((profile) => profile.profileId === ws.summary.profileId)?.providerInstances ?? [];
+    const last = lastModels()[ws.summary.workspaceId];
     return defaultSelectionForInstances(
-      profiles().find((profile) => profile.profileId === ws.summary.profileId)?.providerInstances ?? [],
-      {
+      instances,
+      last && instances.some((instance) => instance.providerInstanceId === last.providerInstanceId) ? last : {
         providerInstanceId: rules.defaultProviderInstanceId,
         model: rules.defaultModel,
         effort: rules.defaultEffort as ThreadModelSelection["effort"] | undefined,
@@ -2048,6 +2060,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         commandId, workspaceId, taskIds, selection.providerInstanceId, text,
         selection.model, effortToWire(selection.effort), serializeTurnExecutionOptions(options), JSON.stringify(anchors),
       );
+      rememberModel(workspaceId, selection);
       if (disposed || activeWorkspaceIdRef !== workspaceId) return;
       if (stillSelected()) {
         const conversationId = session.mainConversationId;
@@ -2078,13 +2091,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
   };
 
+  const newSessionOptions = (selection: ThreadModelSelection): TurnExecutionOptions => {
+    const instance = activeProfile()?.providerInstances.find((item) => item.providerInstanceId === selection.providerInstanceId);
+    return { ...defaultExecutionOptionsForInstance(instance), approvalPolicy: "never" };
+  };
+
   const sendFirstSessionMessage = (text: string) => {
     const draft = sessionDraft();
     const selection = draftModelSelection();
     if (!draft || actionBusy() || !selection.providerInstanceId) return;
-    const instances = activeProfile()?.providerInstances ?? [];
-    const instance = instances.find((item) => item.providerInstanceId === selection.providerInstanceId);
-    const options = executionOptionsByConv()[draftComposerId] ?? defaultExecutionOptionsForInstance(instance);
+    const options = executionOptionsByConv()[draftComposerId] ?? newSessionOptions(selection);
     const optionsJson = serializeTurnExecutionOptions(options);
     const anchors = draftAnchors()[draftComposerId] ?? [];
     const taskIds = draft.tasks.map((task) => task.taskId);
@@ -2102,9 +2118,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy() || workspace.summary.workspaceId !== draft.workspaceId
       || workspace.summary.profileId !== draft.profileId || !draft.prompt.trim() || !draft.selection.providerInstanceId) return;
-    const instance = activeProfile()?.providerInstances.find((item) => item.providerInstanceId === draft.selection.providerInstanceId);
     return createSessionFromPrompt(draft.commandId, draft.prompt.trim(), draft.selection, [], [draft.anchor],
-      defaultExecutionOptionsForInstance(instance),
+      newSessionOptions(draft.selection),
       () => artifactChatDraft()?.commandId === draft.commandId && page() === "artifacts");
   };
 
@@ -2187,6 +2202,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     await ThreadHost.enqueueWork(
       receipt.commandId, wsId, "", convId, providerId, sel.model, effort, optionsJson, text, [], anchorsJson, 0,
     );
+    rememberModel(wsId, sel);
     enqueueReceipts.delete(convId);
     if (disposed) return;
     batch(() => {
@@ -3337,7 +3353,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         run: () => navigate("workspace-settings"),
       },
       {
+        id: "nav.usage",
+        title: "Toggle Usage and Limits",
+        category: "Navigation",
+        icon: "barChart",
+        defaultShortcut: "u",
+        run: () => toggleHeaderDialog("usage"),
+      },
+      {
         id: "nav.inbox",
+        defaultShortcut: "m",
         title: "Toggle Inbox",
         category: "Navigation",
         icon: "inbox",
@@ -3384,7 +3409,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Persistent PTY at workspace/repos",
         category: "Workspace",
         icon: "terminal",
-        defaultShortcut: "mod+shift+`",
+        defaultShortcut: terminalShortcut,
         neovimShortcut: "<Space>T",
         when: () => Boolean(activeWorkspace()),
         run: () => toggleHeaderDialog("terminal"),
@@ -3681,7 +3706,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           : undefined}
         instances={profileInstances()}
         selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : draftModelSelection()}
-        executionOptions={executionOptionsByConv()[convId()]}
+        executionOptions={executionOptionsByConv()[convId()] ?? (convId() === draftComposerId ? newSessionOptions(draftModelSelection()) : undefined)}
         onExecutionOptionsChange={(next) =>
           executionOptionsByConv.update((current) => ({ ...current, [convId()]: next }))}
         artifacts={workspaceArtifacts()?.entries ?? []}
@@ -4188,6 +4213,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           onPress={() => toggleHeaderDialog("terminal")}
         />
         <UsageLimitsPopover
+          open={headerDialog() === "usage"}
+          onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
           toolbarAnchor={utility.docked ? utilitiesAnchor() : undefined}
           profiles={profiles()}
           activeProfileId={activeWorkspace()?.summary.profileId}
@@ -5577,6 +5604,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       <WorkspaceTerminal
+        repoNames={activeRepos().map((repo) => repo.repoName)}
         defaultBranch={sharedDefaultBranch()}
         open={headerDialog() === "terminal"}
         workspace={activeWorkspace()?.summary ?? null}

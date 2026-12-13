@@ -1026,6 +1026,7 @@ impl TaskHost {
         command_id: String,
         workspace_id: String,
         title: String,
+        description: String,
         session_ids: Vec<String>,
         parent_task_id: Option<String>,
     ) -> Result<TaskSummaryDto, String> {
@@ -1036,6 +1037,7 @@ impl TaskHost {
                     command_id,
                     workspace_id,
                     title,
+                    description,
                     session_ids,
                     parent_task_id: parent_task_id.unwrap_or_default(),
                     ..Default::default()

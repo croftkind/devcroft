@@ -18,13 +18,15 @@ const REFRESH_INTERVAL_MS = 60_000;
 const LOW_CAPACITY_THRESHOLD = 20;
 
 export function UsageLimitsPopover(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   aboveTrigger?: boolean;
   toolbarAnchor?: ViewRef;
   profiles: ProfileDto[];
   activeProfileId?: string;
   onManageProfiles: () => void;
 }) {
-  const open = signal(false);
+  const open = () => props.open;
   const refreshSeq = signal(0);
   const loading = signal(false);
   const lastFetchedMs = signal(0);
@@ -109,7 +111,7 @@ export function UsageLimitsPopover(props: {
     <Popover
       open={open()}
       onOpenChange={({ open: next }) => {
-        open.set(next);
+        props.onOpenChange(next);
         if (next) nowMs.set(Date.now());
       }}
       placement={props.aboveTrigger ? "top" : "right"}
@@ -317,7 +319,7 @@ export function UsageLimitsPopover(props: {
           <Button
             accessibilityLabel="Manage profiles"
             onPress={() => {
-              open.set(false);
+              props.onOpenChange(false);
               props.onManageProfiles();
             }}
             class="rounded px-1 py-0.5 hover:bg-[#1a253a]"
