@@ -50,11 +50,6 @@ import type {
   WikiEntryDto,
   WikiSummaryDto,
 } from "devcroft-next/native";
-import {
-  SAMPLE_ARTIFACT_INNER_HTML,
-  buildArtifactHostHtml,
-  parseArtifactMessage,
-} from "./screens/artifactSandbox";
 import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, parseMessageAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
 import { buildSafeNotificationContent } from "./screens/notificationCenter";
 import { renderWikiLinks, wikiLinkTarget } from "./screens/wikiLinks";
@@ -3143,26 +3138,6 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
   await app.waitFor("label:Jump to Updated guide");
   expect(app.shows(advanced)).toBe(false);
   expect(app.accessibility("label:Jump to Updated guide")?.selected).toBe(true);
-});
-
-test("sandboxed artifact bridge builds hardened srcdoc and parses selection messages", () => {
-  const html = buildArtifactHostHtml(SAMPLE_ARTIFACT_INNER_HTML);
-  expect(html).toContain('sandbox="allow-scripts"');
-  expect(html).not.toContain("allow-same-origin");
-  const parsed = parseArtifactMessage(
-    JSON.stringify({
-      channel: "devcroft-artifact-v1",
-      kind: "selection",
-      elementSelector: "#hero",
-      quote: "Hello",
-      tag: "div",
-      sandboxIsolated: true,
-    }),
-  );
-  expect(parsed?.kind).toBe("selection");
-  if (parsed?.kind === "selection") {
-    expect(parsed.elementSelector).toBe("#hero");
-  }
 });
 
 test("pins repeated Markdown selections by UTF-8 source range and refuses stale quotes", () => {

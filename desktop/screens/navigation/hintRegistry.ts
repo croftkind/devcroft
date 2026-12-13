@@ -123,25 +123,6 @@ export function invalidateHintsOnScroll(): void {
   }
 }
 
-export function registerHintTarget(descriptor: HintTargetDescriptor): () => void {
-  targets.set(descriptor.id, descriptor);
-  return () => {
-    if (targets.get(descriptor.id) === descriptor) {
-      targets.delete(descriptor.id);
-      invalidateIfActiveTarget(descriptor.id);
-    }
-  };
-}
-
-/**
- * Component-scoped helper that registers a hint target and automatically unregisters
- * on component cleanup.
- */
-export function useHintTarget(descriptor: HintTargetDescriptor): void {
-  const dispose = registerHintTarget(descriptor);
-  cleanup(dispose);
-}
-
 /**
  * Ref callback factory for attaching a Flash hint directly to a `<View ref={hintRef(...)}>`
  * (safe inside components and reactive `.map(...)` scopes; automatically cleans up when the

@@ -101,10 +101,6 @@ export function setAppFontPreset(id: FontScalePresetId): void {
   if (index >= 0) setPresetIndex(index);
 }
 
-export function setAppFontScale(next: number): void {
-  setPresetIndex(nearestPresetIndexByFactor(next));
-}
-
 export function stepAppFontScale(delta: number): void {
   if (delta === 0) return;
   const step = delta > 0 ? 1 : -1;

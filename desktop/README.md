@@ -1,8 +1,32 @@
 # Devcroft Next desktop
 
-`App.tsx` opens the native NSH demo. Task conversations, agent approvals, diffs,
-editor buffers, workspace settings, and terminal output use sample data held
-in memory. From this directory, run `mise exec -- nsh run`.
+Native macOS desktop client built with NSH 0.9.0.
 
-The Rust bridge in `src/` still targets the earlier host protocol. The demo
-build uses the TSX entry by itself while the host integration is pending.
+## Architecture
+
+- **`App.tsx` & `screens/`** — TypeScript/React UI for workspaces, sessions, tasks, pull requests, diffs, artifacts, and terminals.
+- **`src/`** — Rust native bridge (excluded from the root Cargo workspace) embedding:
+  - `devcroft-next-client` gRPC client connected to the local host daemon
+  - Local `libghostty-vt` terminal renderer
+  - Mermaid/resvg diagram renderer
+  - Native sandboxed `WKWebView` HTML artifact preview
+
+## Running in development
+
+From the repository root, launch the desktop app and local host in an isolated dev sandbox:
+
+```sh
+mise run dev
+# Or start with a clean dev data directory:
+mise run dev -- --fresh
+```
+
+## Verification
+
+From this directory (`desktop/`):
+
+```sh
+mise exec -- nsh check App.tsx
+mise exec -- nsh test App.test.tsx
+cargo test --manifest-path Cargo.toml --locked
+```

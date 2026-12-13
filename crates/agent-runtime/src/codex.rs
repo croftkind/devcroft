@@ -1320,12 +1320,7 @@ async fn setup_codex_turn(
     Ok((thread_id, turn_id, limits_request))
 }
 
-/// Maps Devcroft's `ApprovalPolicy` to Codex v2 `AskForApproval`.
-///
-/// For `OnRequest`, uses Codex's `GranularAskForApproval` with `sandbox_approval: false` and
-/// `request_permissions: false` so Codex never escalates outside the host-admitted Seatbelt
-/// writable roots even if an interactive approval is requested, while keeping MCP elicitations
-/// enabled.
+/// Builds the Codex turn input array containing the formatted prompt text and any local image attachments.
 pub fn build_codex_turn_input(prompt: &str, attachments: &[crate::PromptAttachment]) -> Value {
     let text = crate::format_non_image_attachments_for_prompt(prompt, attachments);
     let mut items = vec![json!({ "type": "text", "text": text })];

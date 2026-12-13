@@ -73,17 +73,6 @@ export function taskStateToLabel(userState: string): TaskStatusLabel {
   }
 }
 
-export function labelToTaskState(label: TaskStatusLabel): string {
-  switch (label) {
-    case "In Progress":
-      return "in_progress";
-    case "Done":
-      return "done";
-    default:
-      return "todo";
-  }
-}
-
 export type WorkspaceRoutingRules = {
   defaultProviderInstanceId?: string;
   defaultModel?: string;

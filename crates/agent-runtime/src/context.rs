@@ -199,7 +199,7 @@ pub struct LaunchContextInput {
     pub profile_agent_roles: Vec<AgentRoleSpec>,
     /// Profile-level routing guidance markdown (falls back to `DEFAULT_ROUTING_RULES_MD` when empty).
     pub profile_routing_rules_md: String,
-    /// Configured provider instances in the active Profile (surfaced to `task_main`).
+    /// Configured provider instances in the active Profile (surfaced to `session_main`).
     pub profile_providers: Vec<ProviderRoutingSummary>,
 }
 
