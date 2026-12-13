@@ -1,6 +1,19 @@
 import { Canvas, Path2D, Storage, View, createMotion, signal, type ViewRef, type ViewStyle } from "nsh";
+import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
+import type { PaneId } from "./navigation/navigationStore";
+
+export interface SidebarSlot {
+  /** Pane ID for keyboard navigation focus ring & focus tracking (none when omitted). */
+  pane?: () => PaneId | null;
+  /** True when the view replaces workspace section tabs and utilities footer (SessionDiff / SessionEditor). */
+  hideWorkspaceChrome?: boolean;
+  /** Optional trailing search/filter action rendered beside the workspace section tabs. */
+  searchAction?: () => JSX.Element;
+  /** Sidebar body rendered inside the shared sidebar. */
+  render: () => JSX.Element;
+}
 
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";

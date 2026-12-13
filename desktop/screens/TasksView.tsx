@@ -10,7 +10,7 @@ import { artifactFormat } from "./ArtifactView";
 import { formatRelativeTime, nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { messageMarkdownClasses } from "./RichMessage";
 import { pullRequestCheckSummary } from "./SessionPullRequests";
-import { appSidebarWidth, Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass, type SidebarSlot } from "./workspaceUI";
 
 const statuses = [
   { id: "in_progress", label: "In Progress" },
@@ -99,9 +99,9 @@ export function TasksView(props: {
   revision: number;
   width: number;
   sidebarOpen: boolean;
-  sidebarHeader: JSX.Element;
-  sidebarTabs: JSX.Element;
-  sidebarFooter: JSX.Element;
+  columnTitleBar?: boolean;
+  workspacePicker?: () => JSX.Element;
+  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
   onNewSession: (task: TaskSummaryDto) => void;
@@ -124,7 +124,7 @@ export function TasksView(props: {
   const refresh = signal(0);
   const confirmDelete = signal(false);
   const workspaceId = () => props.workspace.summary.workspaceId;
-  const wide = () => props.width >= 1040;
+  const sidebarDocked = () => props.width >= 800;
   const current = computed(() => detail()?.summary.taskId === props.taskId ? detail() : null);
   const displayedTaskId = computed(() => current()?.summary.taskId);
   const editable = () => !!current() && !current()?.summary.archivedAtMs && !busy();
@@ -241,7 +241,7 @@ export function TasksView(props: {
 
   const openTask = (taskId: string) => {
     props.onSelect(taskId);
-    if (!wide()) props.onSidebarOpen(false);
+    if (!sidebarDocked()) props.onSidebarOpen(false);
   };
 
   const run = async (operation: (ws: string, taskId: string) => Promise<unknown>, onDone?: () => void) => {
@@ -330,17 +330,8 @@ export function TasksView(props: {
     </Button>
   );
 
-  const TaskList = () => (
-    <View accessibilityLabel="Task list" class={`min-h-0 shrink-0 border-r border-[#26262e] bg-[#101016] ${wide() ? "" : "flex-1"}`}
-      style={{ width: wide() ? appSidebarWidth() : undefined }}>
-      {props.sidebarHeader}
-      <View class="shrink-0 flex-row items-center pr-1.5">
-        <View class="min-w-0 flex-1">{props.sidebarTabs}</View>
-        <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
-          badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
-          class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]" onPress={() => filtersOpen.update((open) => !open)} />
-      </View>
-      {!wide() && newTaskTitle() === null && <View class="items-center"><NewTaskButton /></View>}
+  const TaskListBody = () => (
+    <View accessibilityLabel="Task list" class="min-h-0 flex-1">
       {newTaskTitle() !== null && <View class="p-2"><TaskForm subtask={false} /></View>}
       {filtersOpen() && <View class="gap-2 px-3 py-2">
         <Input accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
@@ -387,9 +378,20 @@ export function TasksView(props: {
           </View>
         ))}
       </Scroll>
-      {props.width >= 800 && props.sidebarFooter}
     </View>
   );
+
+  const sidebarSlot: SidebarSlot = {
+    searchAction: () => (
+      <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
+        badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
+        class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
+        onPress={() => filtersOpen.update((open) => !open)} />
+    ),
+    render: () => <TaskListBody />,
+  };
+  props.onSidebar?.(sidebarSlot);
+  cleanup(() => props.onSidebar?.(null, sidebarSlot));
 
   const submitComment = () => {
     const body = comment().trim();
@@ -541,6 +543,7 @@ export function TasksView(props: {
         <View class="relative min-h-0 min-w-0 flex-1 flex-row">
           <View class="min-h-0 min-w-0 flex-1">
             <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
+              {!props.sidebarOpen && props.workspacePicker?.()}
               <IconButton icon="panelLeft" class="border-[#414147] bg-[#28282d]" size={14} label={props.sidebarOpen ? "Hide task list" : "Show task list"}
                 onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
               {!!summary().parentTaskId && (
@@ -865,20 +868,29 @@ export function TasksView(props: {
   };
 
   return (
-    <View accessibilityLabel="Tasks view" class="min-h-0 min-w-0 flex-1 flex-row">
-      {(props.sidebarOpen || (!wide() && !props.taskId)) && <TaskList />}
-      {(wide() || (!props.sidebarOpen && !!props.taskId)) && (
-        <View class="min-h-0 min-w-0 flex-1 bg-[#09090b]">
-          {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
-          {displayedTaskId() ? <TaskDetail task={current()!} /> : (
-            <View class="flex-1 items-center justify-center gap-2 p-4">
-              {!props.sidebarOpen && <Button class={toolbarButtonClass} onPress={() => props.onSidebarOpen(true)}>
-                <Text class={labelClass}>Show task list</Text>
-              </Button>}
+    <View accessibilityLabel="Tasks view" class="min-h-0 min-w-0 flex-1 bg-[#09090b]">
+      {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
+      {displayedTaskId() ? <TaskDetail task={current()!} /> : (
+        <View class="min-h-0 flex-1">
+          {props.columnTitleBar !== false && (
+            <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
+              {!props.sidebarOpen && props.workspacePicker?.()}
+              <IconButton icon="panelLeft" class="border-[#414147] bg-[#28282d]" size={14}
+                label={props.sidebarOpen ? "Hide task list" : "Show task list"}
+                onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
+              <View class="flex-1" />
               <NewTaskButton />
-              {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
-            </View>
+            </TitleBar>
           )}
+          <View class="flex-1 items-center justify-center gap-2 p-4">
+            {!props.sidebarOpen && props.columnTitleBar === false && (
+              <Button class={toolbarButtonClass} onPress={() => props.onSidebarOpen(true)}>
+                <Text class={labelClass}>Show task list</Text>
+              </Button>
+            )}
+            <NewTaskButton />
+            {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
+          </View>
         </View>
       )}
       {confirmDelete() && current() && (

@@ -9758,3 +9758,97 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   await app.waitFor("label:Open repository api");
   expect(app.accessibility("label:Workspace Repositories")?.selected).toBe(true);
 });
+
+test("all workspace and session tabs share one persistent sidebar with identical width and header geometry", async () => {
+  for (const width of [1440, 960]) {
+    const state = createFixtureState();
+    const baseMocks = buildNativeMocks(state);
+    const taskSummary = state.tickets[0];
+    const app = await open("./App.tsx", {
+      width,
+      height: 900,
+      platform: "macos",
+      host: {},
+      modules: {
+        "nsh": {
+          "Storage.getItem": async (key: string) => (key === "devcroft.ui.sidebarWidth" ? "312" : null),
+          "Storage.setItem": async () => {},
+        },
+        "devcroft-next/native": {
+          ...baseMocks,
+          "TaskHost.get": async () => ({
+            summary: { ...taskSummary },
+            description: "Shared sidebar geometry check.",
+            subtasks: [],
+            comments: [],
+            sessions: [],
+            artifacts: [],
+            pullRequests: [],
+          }),
+        },
+      },
+    });
+
+    await app.waitFor("Add rate limiting");
+    await app.waitUntil(() => Math.round(app.layout("label:Resize sidebar")?.x ?? 0) >= 300);
+
+    const expectedHandle = app.layout("label:Resize sidebar")!;
+    const expectedPicker = app.layout("label:Workspace")!;
+    const expectedTabs = app.layout("label:Workspace sections")!;
+    const expectedFooter = app.layout("label:Workspace utilities")!;
+
+    const expectSharedSidebar = (includeChrome: boolean) => {
+      const handle = app.layout("label:Resize sidebar")!;
+      const picker = app.layout("label:Workspace")!;
+      expect(handle.x).toBe(expectedHandle.x);
+      expect(picker.x).toBe(expectedPicker.x);
+      expect(picker.y).toBe(expectedPicker.y);
+      expect(picker.width).toBe(expectedPicker.width);
+      expect(picker.height).toBe(expectedPicker.height);
+      if (includeChrome) {
+        const tabs = app.layout("label:Workspace sections")!;
+        const footer = app.layout("label:Workspace utilities")!;
+        expect(tabs.x).toBe(expectedTabs.x);
+        expect(tabs.y).toBe(expectedTabs.y);
+        expect(tabs.width).toBe(expectedTabs.width);
+        expect(footer.x).toBe(expectedFooter.x);
+        expect(footer.y).toBe(expectedFooter.y);
+        expect(footer.width).toBe(expectedFooter.width);
+      }
+    };
+
+    // Switch across all 5 workspace tabs
+    await app.press("label:Workspace Tasks");
+    await app.waitFor("label:Task list");
+    expectSharedSidebar(true);
+
+    await app.press("label:Pull Requests");
+    await app.waitFor("label:Hide pull request views");
+    expectSharedSidebar(true);
+
+    await app.press("label:Workspace Artifacts");
+    await app.waitFor("label:Hide sidebar");
+    expectSharedSidebar(true);
+
+    await app.press("label:Workspace Repositories");
+    await app.waitFor("label:Open repository api");
+    expectSharedSidebar(true);
+
+    await app.press("label:Sessions");
+    await app.waitFor("label:Conversation messages");
+    expectSharedSidebar(true);
+
+    // Switch across Session sub-tabs (Diff, Editor, Chat)
+    await app.press("label:Diff");
+    await app.waitFor("label:Diff changed files");
+    expectSharedSidebar(false);
+
+    await app.press("label:Editor");
+    await app.waitFor("label:Editor explorer");
+    expectSharedSidebar(false);
+
+    await app.press("label:Chat");
+    await app.waitFor("label:Conversation messages");
+    expectSharedSidebar(true);
+  }
+});

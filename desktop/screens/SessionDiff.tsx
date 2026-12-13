@@ -1,5 +1,5 @@
 import type { JSX } from "nsh";
-import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, windowSize, type ViewRef } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuItem, type DiffLineRange, type DiffViewRef } from "nsh/base";
 import {
@@ -10,10 +10,9 @@ import {
   type SessionDto,
 } from "devcroft-next/native";
 import { extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
-import { appSidebarWidth, Icon } from "./workspaceUI";
+import { Icon, type SidebarSlot } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
-import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { createDiffVisualController } from "./navigation/vimDiff";
@@ -142,6 +141,7 @@ export function SessionDiff(props: {
   refreshToken: number;
   onReferenceInChat: (token: string) => void;
   sidebarOpen: boolean;
+  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
 }) {
   const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
   const selectedAttemptId = signal<string>(props.initialAttemptId ?? "");
@@ -562,21 +562,14 @@ export function SessionDiff(props: {
 
   const optionsOpen = signal(false);
   const showFileTree = () => props.sidebarOpen;
-  const sidebarDocked = () => windowSize().width >= 800;
 
-  return (
-    <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
-        <View class="relative min-h-0 flex-1 flex-row">
-          {() => showFileTree() && (
-            <View
-              ref={(node) => { diffFilesContainerRef = node; }}
-              focusable
-              onFocusIn={() => setActivePane("diff-files")}
-              accessibilityLabel="Diff changed files"
-              class={`min-h-0 shrink-0 border-r border-[#24242a] bg-[#101016] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
-              style={{ width: appSidebarWidth() }}
-            >
-              <PaneFocusRing pane="diff-files" />
+  const renderDiffSidebar = () => (
+    <View
+      ref={(node) => { diffFilesContainerRef = node; }}
+      focusable
+      accessibilityLabel="Diff changed files"
+      class="min-h-0 flex-1 pt-1.5"
+    >
               <View class="mx-1.5 shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#19191f] p-0.5">
                 {diffModes.map((option) => (
                   <Button
@@ -696,9 +689,20 @@ export function SessionDiff(props: {
                   );
                 })}
               </Scroll>
-            </View>
-          )}
+    </View>
+  );
 
+  const sidebarSlot: SidebarSlot = {
+    pane: () => "diff-files",
+    hideWorkspaceChrome: true,
+    render: renderDiffSidebar,
+  };
+  props.onSidebar?.(sidebarSlot);
+  cleanup(() => props.onSidebar?.(null, sidebarSlot));
+
+  return (
+    <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
+        <View class="relative min-h-0 flex-1 flex-row">
           <View
             ref={(node) => { diffBodyContainerRef = node; }}
             focusable

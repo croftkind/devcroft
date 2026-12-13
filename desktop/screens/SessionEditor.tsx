@@ -1,4 +1,4 @@
-import { View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { View, cleanup, computed, effect, keymap, signal, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
 import { HostBridge, type SessionDto, type SessionRepoDto, type WorkspaceRepoDto } from "devcroft-next/native";
@@ -13,8 +13,7 @@ import { EditorFileList } from "./EditorFileList";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
-import { appSidebarWidth, Icon } from "./workspaceUI";
-import { PaneFocusRing } from "./navigation/PaneFocusRing";
+import { Icon, type SidebarSlot } from "./workspaceUI";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -28,6 +27,7 @@ export function SessionEditor(props: {
   lockOwner: (attemptId: string) => { title: string; conversationId: string } | undefined;
   onOpenThread: (id: string) => void;
   sidebarOpen: boolean;
+  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
 }) {
   const explorerActions = signal(false);
   const externalStatus = signal("");
@@ -380,22 +380,15 @@ export function SessionEditor(props: {
     </View>
   );
 
-  const sidebarDocked = () => windowSize().width >= 800;
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
-  return (
-    <View accessibilityLabel="Session editor" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
-        <View class="relative min-h-0 flex-1 flex-row">
-          {() => showExplorer() && (
-            <View
-              ref={(node) => { treeContainerRef = node; }}
-              focusable
-              onFocusIn={() => setActivePane("editor-tree")}
-              accessibilityLabel="Editor explorer"
-              class={`min-h-0 shrink-0 border-r border-[#24242a] bg-[#101016] ${sidebarDocked() ? "relative" : "absolute bottom-0 left-0 top-0 z-10 shadow-xl"}`}
-              style={{ width: appSidebarWidth() }}
-            >
-              <PaneFocusRing pane="editor-tree" />
+  const renderExplorerSidebar = () => (
+    <View
+      ref={(node) => { treeContainerRef = node; }}
+      focusable
+      accessibilityLabel="Editor explorer"
+      class="min-h-0 flex-1 pt-1.5"
+    >
               <View class="border-b border-[#222228] px-1.5 pb-1.5">
                 {activeRepo() ? (
                   <Menu
@@ -602,9 +595,20 @@ export function SessionEditor(props: {
                   if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
                 }}
               />
-            </View>
-          )}
+    </View>
+  );
 
+  const sidebarSlot: SidebarSlot = {
+    pane: () => "editor-tree",
+    hideWorkspaceChrome: true,
+    render: renderExplorerSidebar,
+  };
+  props.onSidebar?.(sidebarSlot);
+  cleanup(() => props.onSidebar?.(null, sidebarSlot));
+
+  return (
+    <View accessibilityLabel="Session editor" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
+        <View class="relative min-h-0 flex-1 flex-row">
           <View
             ref={(node) => { codeContainerRef = node; }}
             focusable

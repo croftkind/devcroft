@@ -12,7 +12,6 @@ import {
   type ScrollRef,
   type ViewRef,
 } from "nsh";
-import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
@@ -75,16 +74,12 @@ import { type ThreadModelSelection } from "./workspaceModels";
 import {
   Icon,
   IconButton,
-  SIDEBAR_MAX_WIDTH,
-  SIDEBAR_MIN_WIDTH,
-  appSidebarWidth,
-  setAppSidebarWidth,
-  sidebarResizeHandleClass,
   glassControlStyle,
   glassControlClass,
   glassPillClass,
   glassPopupClass,
   glassStyle,
+  type SidebarSlot,
 } from "./workspaceUI";
 
 const timelinePageSize = 100;
@@ -275,9 +270,8 @@ export function PullRequestView(props: {
   target?: PullRequestTarget;
   width: number;
   sidebarOpen: boolean;
-  workspaceHeader: JSX.Element;
-  sidebarHeader: JSX.Element;
-  sidebarFooter: JSX.Element;
+  workspacePicker?: () => JSX.Element;
+  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
@@ -1914,19 +1908,8 @@ export function PullRequestView(props: {
     if (view.id === "merged") includeMerged.set(true);
   });
 
-  const renderIndexSidebar = () => {
-    return (
-      <>
-        <View class="shrink-0 flex-row items-center pr-1.5">
-          <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
-          <IconButton icon="search" label="Focus pull request search" size={13}
-            class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
-            onPress={() => {
-              if (!sidebarDocked()) props.onSidebarOpen(false);
-              prSearchInput?.focus();
-            }} />
-        </View>
-        <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-3 px-1.5 py-2.5">
+  const renderIndexSidebar = () => (
+    <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-3 px-1.5 py-2.5">
           <View class="gap-0.5">
             <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Views</Text>
             {prViews.map((view) => (
@@ -1985,11 +1968,7 @@ export function PullRequestView(props: {
             </View>
           )}
         </Scroll>
-
-        {sidebarDocked() && props.sidebarFooter}
-      </>
-    );
-  };
+  );
 
   const renderPrDashboard = () => {
     return (
@@ -2001,6 +1980,7 @@ export function PullRequestView(props: {
       >
         {/* Top bar */}
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
+          {!props.sidebarOpen && props.workspacePicker?.()}
           <IconButton label={props.sidebarOpen ? "Hide pull request views" : "Show pull request views"} icon="panelLeft" size={14}
             class="h-8 w-8 rounded-full border border-[#414147] bg-[#28282d]" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
           <View class={`${glassPillClass} gap-2`} style={glassStyle}>
@@ -2374,21 +2354,8 @@ export function PullRequestView(props: {
     <View
       ref={(node) => { fileNavContainerRef = node; }}
       focusable
-      onFocusIn={() => setActivePane("diff-files")}
       class="relative min-h-0 flex-1"
     >
-      <PaneFocusRing pane="diff-files" />
-      <View class="shrink-0 flex-row items-center pr-1.5">
-        <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
-        <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
-          class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-[#29292f] bg-[#19191f] selected:bg-[#323238]"
-          onPress={() => {
-            if (fileSearchOpen()) fileSearch.set("");
-            fileSearchOpen.update((open) => !open);
-          }}>
-          <Icon name="search" size={13} />
-        </Button>
-      </View>
       {fileSearchOpen() && (
         <View class="shrink-0 px-2 pb-2">
           <View class="h-[29px] flex-row items-center gap-1.5 rounded-lg border border-[#24242b] bg-[#0a0a0c] px-2">
@@ -2517,7 +2484,6 @@ export function PullRequestView(props: {
           </View>
         )}
       </Scroll>
-      {sidebarDocked() && props.sidebarFooter}
     </View>
   );
 
@@ -3002,6 +2968,7 @@ export function PullRequestView(props: {
       <>
         <View class="shrink-0 gap-1.5 bg-[#09090b] px-2.5">
           <TitleBar class="min-h-[52px] min-w-0 flex-wrap items-center gap-1.5 py-2">
+            {!props.sidebarOpen && props.workspacePicker?.()}
             <Button accessibilityLabel={props.sidebarOpen ? "Hide changed files" : "Show changed files"}
               class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
               onPress={() => props.onSidebarOpen(!props.sidebarOpen)}>
@@ -3314,47 +3281,36 @@ export function PullRequestView(props: {
     );
   };
 
+  const sidebarSlot: SidebarSlot = {
+    pane: () => (selectedPrId() ? "diff-files" : null),
+    searchAction: () => () => selectedPrId() ? (
+      <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
+        class="h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] border border-[#2a2a30] bg-[#1b1b20] selected:bg-[#323238]"
+        onPress={() => {
+          if (fileSearchOpen()) fileSearch.set("");
+          fileSearchOpen.update((open) => !open);
+        }}>
+        <Icon name="search" size={13} />
+      </Button>
+    ) : (
+      <IconButton icon="search" label="Focus pull request search" size={13}
+        class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
+        onPress={() => {
+          if (!sidebarDocked()) props.onSidebarOpen(false);
+          prSearchInput?.focus();
+        }} />
+    ),
+    render: () => () => selectedPrId() ? renderFileNavigator() : renderIndexSidebar(),
+  };
+  props.onSidebar?.(sidebarSlot);
+  cleanup(() => props.onSidebar?.(null, sidebarSlot));
+
   return (
-    <View class="relative min-h-0 min-w-0 flex-1 flex-row bg-[#101012]">
-      {!sidebarDocked() && props.sidebarOpen && (
-        <View
-          class="absolute bottom-0 left-0 top-0 z-20 min-h-0 shrink-0 border-r border-[#25252a] bg-[#101016] shadow-xl"
-          style={{ width: appSidebarWidth() }}
-        >
-          <IconButton label="Close PR sidebar" icon="close" size={12} class="self-end" onPress={() => props.onSidebarOpen(false)} />
-          {selectedPrId() ? renderFileNavigator() : renderIndexSidebar()}
-        </View>
-      )}
-      <ResizablePanelGroup
-        axis="horizontal"
-        handleAccessibilityLabel="Resize sidebar"
-        handleClass={sidebarResizeHandleClass}
-        class="min-h-0 min-w-0 flex-1"
-      >
-        <ResizablePanel
-          fixed
-          size={appSidebarWidth()}
-          minSize={SIDEBAR_MIN_WIDTH}
-          maxSize={SIDEBAR_MAX_WIDTH}
-          visible={sidebarDocked() && props.sidebarOpen}
-          onResize={({ size }) => setAppSidebarWidth(size)}
-          class="min-h-0 border-r border-[#26262a] bg-[#101016]"
-        >
-          {() => sidebarDocked() && props.sidebarOpen && (
-            <View class="min-h-0 flex-1">
-              {props.workspaceHeader}
-              {selectedPrId() ? renderFileNavigator() : renderIndexSidebar()}
-            </View>
-          )}
-        </ResizablePanel>
-        <ResizablePanel
-          minSize={300}
-          class="min-h-0 min-w-0 flex-1 border border-transparent"
-          style={paneBorderStyle(selectedPrId() ? "pr-diff" : "pr-list")}
-        >
-          {selectedPrId() ? renderReview() : renderPrDashboard()}
-        </ResizablePanel>
-      </ResizablePanelGroup>
+    <View
+      class="relative min-h-0 min-w-0 flex-1 border border-transparent bg-[#101012]"
+      style={paneBorderStyle(selectedPrId() ? "pr-diff" : "pr-list")}
+    >
+      {selectedPrId() ? renderReview() : renderPrDashboard()}
     </View>
   );
 }
