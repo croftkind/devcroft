@@ -879,7 +879,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
   const artifactColumns = computed(() => page() === "artifacts" && hasArtifactSelection() && workspacePickerInSidebar() && !hostUpdateVisible());
-  const columnTitleBar = computed(() => sessionChatColumns() || artifactColumns() || (
+  const repoColumns = computed(() => page() === "repositories" && !!activeWorkspace() && workspacePickerInSidebar() && !hostUpdateVisible());
+  const repoAssistantOverride = signal<boolean>();
+  const repoAssistantOpen = () => !!selectedWorkspaceRepo() && (repoAssistantOverride() ?? inspectorDocked());
+  const columnTitleBar = computed(() => repoColumns() || sessionChatColumns() || artifactColumns() || (
     (prSurface() || !!taskWorkspaceId()) && workspacePickerInSidebar() && !hostUpdateVisible()
   ));
   const floatingChatToolbarHeight = computed(() =>
@@ -2287,10 +2290,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const closeHeaderDialog = (dialog: HeaderDialog) => {
     if (headerDialog() === dialog) headerDialog.set(undefined);
   };
+  const collapsibleSearch = () => page() === "sessions" || page() === "artifacts" || page() === "repositories";
   const focusSearch = () => {
     if (settingsPage() || !usesSidebar() || page() === "pull-requests") return;
     if (sessionSurfaceOpen()) returnToSessionChat();
-    const input = sidebarOpen() && ((page() !== "sessions" && page() !== "artifacts") || sidebarSearchOpen()) ? searchInput : undefined;
+    const input = sidebarOpen() && (!collapsibleSearch() || sidebarSearchOpen()) ? searchInput : undefined;
     focusSearchOnMount = !input;
     sidebarSearchOpen.set(true);
     sidebarOverride.set(true);
@@ -4020,8 +4024,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </Button>
           ))}
       </View>
-      {(page() === "sessions" || page() === "artifacts") && (
-        <Button accessibilityLabel={page() === "sessions" ? "Search sessions" : "Search workspace artifacts"}
+      {collapsibleSearch() && (
+        <Button accessibilityLabel={page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
           class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-[#729ce3]`}
           onPress={focusSearch}>
           <Icon name="search" size={13} color={sidebarIconColor} />
@@ -4055,13 +4059,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
           )}
         </View>
-        {(page() === "sessions" || page() === "artifacts") && <IconButton label={page() === "sessions" ? "Close session search" : "Close artifact search"} icon="close" size={14} onPress={close} />}
+        {collapsibleSearch() && <IconButton label={page() === "sessions" ? "Close session search" : page() === "repositories" ? "Close file search" : "Close artifact search"} icon="close" size={14} onPress={close} />}
       </View>
     );
   };
 
   const WorkspaceSidebarControls = () => () => (
-    page() === "sessions" || page() === "artifacts"
+    collapsibleSearch()
       ? sidebarSearchOpen() ? <WorkspaceSidebarSearch /> : <WorkspaceSectionTabs />
       : <><WorkspaceSectionTabs /><WorkspaceSidebarSearch /></>
   );
@@ -4414,6 +4418,99 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return main?.sessionId === activeSession()?.summary.sessionId ? main : null;
   };
 
+  const RepositoryToolbar = () => (
+    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+      <View class={glassControlClass} style={glassControlStyle}>
+        <Icon name="folder" size={12} color="#7aa2f7" />
+        <Text class="line-clamp-1 text-[12px] font-medium text-[#efeff4]">
+          {selectedWorkspaceRepo()?.repoName ?? (selectedRepoId() === null ? "Repositories" : "Workspace Root")}
+        </Text>
+      </View>
+      <View class="flex-1" />
+      {selectedRepoId() !== null && repoDirty() && (
+        <Button accessibilityLabel="Save repository file" onPress={() => saveRepoFile?.()} class={glassControlClass}>
+          <Text class="text-[11px] text-[#74d6af]">Save</Text>
+        </Button>
+      )}
+      <IconButton label="Open repository terminal" icon="terminal" size={14} class={windowActionButtonClass}
+        selected={repoTerminalVisible()} onPress={() => {
+          if (selectedRepoId() !== null) repoTerminalOpen.update((open) => !open);
+          else headerDialog.set("terminal");
+        }} />
+      <MenuButton accessibilityLabel="Repository actions" class={windowActionButtonClass}
+        items={[{ id: "all", label: "All Repositories" }, { id: "root", label: "Workspace Root" }]}
+        onSelect={({ id }) => selectWorkspaceRepo(id === "root" ? "" : null)}>
+        <Icon name="more" size={14} />
+      </MenuButton>
+      {!!selectedWorkspaceRepo() && <IconButton label="Toggle repository assistant" icon="panelRight" size={15}
+        class={windowActionButtonClass} selected={repoAssistantOpen()} onPress={() => repoAssistantOverride.set(!repoAssistantOpen())} />}
+    </View>
+  );
+
+  type RepoDraft = { question?: string; selection?: ThreadModelSelection };
+  const repoDrafts = signal<Record<string, RepoDraft>>({});
+  const RepositoryAssistant = () => {
+    const repo = () => selectedWorkspaceRepo();
+    const key = repoExplorerKey;
+    const path = () => editorStore.activeTabByRepo()[key()] ?? "";
+    const count = () => editorStore.fileListsByRepo()[key()]?.entries.filter((entry) => !entry.isDir).length ?? 0;
+    const question = () => repoDrafts()[key()]?.question ?? "";
+    const model = () => repoDrafts()[key()]?.selection ?? defaultSessionSelection(activeWorkspace()!);
+    const updateDraft = (patch: RepoDraft) => {
+      const id = key();
+      repoDrafts.update((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
+    };
+    const prepare = () => {
+      const name = repo()?.repoName;
+      if (!name || !question().trim() || actionBusy()) return;
+      const prompt = [`Repository: ${name}`, path() && `File: ${path()}`, "", question().trim()].join("\n");
+      const chosen = model();
+      batch(() => {
+        updateDraft({ question: "" });
+        openSessionDraft();
+        drafts.update((all) => ({ ...all, [draftComposerId]: prompt }));
+        modelSelections.update((all) => ({ ...all, [draftComposerId]: chosen }));
+      });
+    };
+    return (
+      <View accessibilityLabel="Repository assistant"
+        class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#111116] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20"}`}>
+        <View class="h-12 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
+          <Icon name="folder" size={12} color="#7aa2f7" />
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{repo()?.repoName}</Text>
+          <Text class="font-mono text-[10px] text-[#757584]">{repo()?.defaultBranch}</Text>
+          {!inspectorDocked() && <IconButton label="Close repository assistant" icon="close" size={12} onPress={() => repoAssistantOverride.set(false)} />}
+        </View>
+        <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center px-6 py-4">
+          <View class="w-full max-w-[248px] items-center gap-2">
+            <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="fileCode" size={15} color="#aa92ff" /></View>
+            <Text class="text-center text-[13px] font-semibold text-[#eeeef2]">{repo()?.repoName} Assistant</Text>
+            <Text class="mb-2 text-center text-[12px] leading-[19px] text-[#90909e]">Ask about the repository or trace symbols across files. Review your question in a new session before sending.</Text>
+            {() => [path() ? `Explain ${path().split("/").pop()}` : "Explain this repository", "Trace symbol references", "Find edge cases"].map((label, index) => (
+              <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-[#26262c] ${index ? "border-[#24242a]" : "border-[#39393e] bg-[#222227]"}`}
+                onPress={() => updateDraft({ question: label })}>
+                <Icon name={index ? "code" : "spark"} size={11} color="#ad9cea" />
+                <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#c5c5cf]">{label}</Text>
+              </Button>
+            ))}
+            <View class="mt-2 w-full items-center border-t border-[#24242a] pt-3">
+              <Text class="font-mono text-[10px] text-[#81818f]">{[repo()?.defaultBranch, shortSha(repo()?.indexedCommitSha ?? ""), `${count()} files`].filter(Boolean).join(" · ")}</Text>
+            </View>
+          </View>
+        </Scroll>
+        <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
+          <Input accessibilityLabel="Repository question" multiline value={question()} onChange={({ value }) => updateDraft({ question: value })}
+            placeholder="Ask about this file or repository…" class="h-10 text-[12px] text-[#ededf2] placeholder:text-[#777785]" />
+          <View class="flex-row items-center justify-end gap-1">
+            <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={model()} onChange={(selection) => updateDraft({ selection })} />
+            <Button accessibilityLabel="Prepare repository session" disabled={actionBusy() || !question().trim()} onPress={prepare}
+              class="h-6 w-6 items-center justify-center rounded-full bg-[#393940] disabled:opacity-40"><Icon name="send" size={12} /></Button>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
   const ChatInspector = () => () => {
     const workspaceId = chatInspectorWorkspaceId();
     if (!workspaceId || !isSessionSelected() || sessionSurfaceOpen() || !inspectorOpen()) return null;
@@ -4726,7 +4823,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   };
                   return (
                     <View class="min-h-0 flex-1">
-                      <View class="shrink-0 flex-row items-center gap-1.5 border-b border-[#1f1f24] px-2.5 py-2">
+                      <View class="shrink-0 flex-row items-center gap-1.5 px-2 pb-1">
                         <View class="min-w-0 flex-1">
                           <Menu
                             placement="bottom"
@@ -4738,7 +4835,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               <View
                                 role="button"
                                 accessibilityLabel="Select repository"
-                                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#0d0d11] px-2 hover:bg-[#17171f]"
+                                class="h-[30px] flex-row items-center gap-1.5 rounded-[10px] border border-[#2a2a33] bg-[#1b1b20] px-2 hover:bg-[#25252a]"
                               >
                                 <Icon name={!hasSelection ? "grid" : repo ? "folder" : "layers"} size={12} color={hasSelection ? "#7aa2f7" : "#7c7c8a"} />
                                 <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] font-medium ${hasSelection ? "text-[#ececf2]" : "text-[#9b9ba9]"}`}>
@@ -4824,7 +4921,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                             label="Refresh repository files"
                             icon="refresh"
                             size={12}
-                            class="h-7 w-7"
+                            class="h-[30px] w-[30px] rounded-[10px] border-[#354261] bg-[#1d2331]"
+                            color="#85adf6"
                             onPress={refreshCurrentFiles}
                           />
                         )}
@@ -4956,7 +5054,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       <HostUpdateBanner />
                     </View>
                   )}
-                  {() => !workspaceDashboard() && !isSessionSelected() && (page() !== "artifacts" || !hasArtifactSelection()) && (
+                  {repoColumns() && <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 border-b border-[#24242a] px-2.5">
+                    <SidebarToggle />
+                    <RepositoryToolbar />
+                  </TitleBar>}
+                  {() => !repoColumns() && !workspaceDashboard() && !isSessionSelected() && (page() !== "artifacts" || !hasArtifactSelection()) && (
                   <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
                     {() => {
                       const ws = activeWorkspace();
@@ -4969,50 +5071,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           </View>
                         );
                       }
-                      if (page() === "repositories" && ws) {
-                        const hasSelection = selectedRepoId() !== null;
-                        const repo = selectedWorkspaceRepo();
-                        return (
-                          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                            <WorkspaceMark initials={workspaceInitials(ws.summary.name)} color={workspaceAccentColor(ws.summary.workspaceId)} />
-                            <Text class="text-[12px] text-[#8d8d9b]">{ws.summary.name}</Text>
-                            <Text class="text-[12px] text-[#4e4e5a]">/</Text>
-                            <Text class="text-[12px] font-semibold text-[#efeff4]">
-                              {!hasSelection ? "Repositories" : repo ? repo.repoName : "Workspace Root"}
-                            </Text>
-                            <View class="flex-1" />
-                            {hasSelection && (
-                              <Button
-                                accessibilityLabel={repoDirty() ? "Save repository file" : "Saved"}
-                                disabled={!repoDirty()}
-                                onPress={() => saveRepoFile?.()}
-                                class={`h-6 flex-row items-center gap-1 rounded-md border px-2 ${
-                                  repoDirty()
-                                    ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
-                                    : "border-[#27272e] bg-[#151519] opacity-80"
-                                }`}
-                              >
-                                <Icon name="check" size={11} color={repoDirty() ? "#62c99d" : "#6c6c79"} />
-                                <Text class={`text-[11px] font-medium ${repoDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
-                                  {repoDirty() ? "Save" : "Saved"}
-                                </Text>
-                              </Button>
-                            )}
-                            <Button
-                              accessibilityLabel="Open repository terminal"
-                              selected={repoTerminalVisible()}
-                              onPress={() => {
-                                if (hasSelection) repoTerminalOpen.update((open) => !open);
-                                else headerDialog.set("terminal");
-                              }}
-                              class={`${toolbarButtonClass} selected:border-[#355c4c] selected:bg-[#162922]`}
-                            >
-                              <Icon name="terminal" size={11} color={repoTerminalVisible() ? "#74d6af" : "#9b9ba9"} />
-                              <Text class="text-[11px] font-medium text-[#d2d2dc]">Terminal</Text>
-                            </Button>
-                          </View>
-                        );
-                      }
+                      if (page() === "repositories" && ws) return <RepositoryToolbar />;
 
                       return (
                         <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#efeff4]">
@@ -5306,6 +5365,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </View>
+                {page() === "repositories" && repoAssistantOpen() && <RepositoryAssistant />}
                 <ChatInspector />
               </View>
             </ResizablePanel>

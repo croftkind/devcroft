@@ -308,6 +308,17 @@ export function TasksView(props: {
     );
   };
 
+  const NewTaskButton = () => (
+    <Button accessibilityLabel="New Task" disabled={busy()} class={pill}
+      onPress={() => {
+        if (!props.sidebarOpen) props.onSidebarOpen(true);
+        if (newTaskTitle() === null) newTaskTitle.set("");
+      }}>
+      <Icon name="plus" size={12} color="#7caaf8" />
+      <Text class="text-[12px] font-medium text-[#efeff2]">New Task</Text>
+    </Button>
+  );
+
   const TaskList = () => (
     <View accessibilityLabel="Task list" class={`min-h-0 shrink-0 border-r border-[#26262e] bg-[#101016] ${wide() ? "w-[300px]" : "flex-1"}`}>
       {props.sidebarHeader}
@@ -316,8 +327,8 @@ export function TasksView(props: {
         <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
           badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
           class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]" onPress={() => filtersOpen.update((open) => !open)} />
-        <IconButton icon="plus" size={14} label="New Task" onPress={() => newTaskTitle.set("")} />
       </View>
+      {!wide() && newTaskTitle() === null && <View class="items-center"><NewTaskButton /></View>}
       {newTaskTitle() !== null && <View class="p-2"><TaskForm subtask={false} /></View>}
       {filtersOpen() && <View class="gap-2 px-3 py-2">
         <Input accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
@@ -538,12 +549,7 @@ export function TasksView(props: {
                 <Icon name="chevron" size={10} />
               </MenuButton>
               {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
-              {!summary().archivedAtMs && (
-                <Button accessibilityLabel="New session from task" disabled={busy()} class={pill}
-                  onPress={() => props.onNewSession(summary())}>
-                  <Icon name="plus" size={12} color="#7caaf8" /><Text class="text-[12px] font-medium text-[#efeff2]">New Session</Text>
-                </Button>
-              )}
+              <NewTaskButton />
               <MenuButton accessibilityLabel="Task actions" class="h-8 w-8 items-center justify-center rounded-full border border-[#37373e] bg-[#1b1b21] hover:bg-[#29292e]" disabled={busy()}
                 items={[{ id: "archive", label: summary().archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
                 onSelect={({ id }) => id === "archive" ? archiveTask() : confirmDelete.set(true)}>
@@ -857,6 +863,7 @@ export function TasksView(props: {
               {!props.sidebarOpen && <Button class={toolbarButtonClass} onPress={() => props.onSidebarOpen(true)}>
                 <Text class={labelClass}>Show task list</Text>
               </Button>}
+              <NewTaskButton />
               {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
             </View>
           )}

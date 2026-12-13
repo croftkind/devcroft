@@ -1,4 +1,4 @@
-import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { View, cleanup, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
 import { HostBridge, type SessionDto, type SessionRepoDto, type WorkspaceRepoDto } from "devcroft-next/native";
@@ -10,9 +10,10 @@ import {
 } from "./editorStore";
 import { preferredExternalEditor } from "./editorPreference";
 import { EditorFileList } from "./EditorFileList";
+import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
-import { appSidebarWidth, Icon, StatusDot } from "./workspaceUI";
+import { appSidebarWidth, Icon } from "./workspaceUI";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
@@ -611,55 +612,10 @@ export function SessionEditor(props: {
             class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
             style={paneBorderStyle("editor-code")}
           >
-            <View accessibilityLabel="Editor tabs and actions" class="h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-[#0b0b0e] pr-2">
-              <Scroll horizontal class="h-full min-w-0 flex-1" contentClass="flex-row items-stretch gap-0.5 px-1 pt-1">
-                {() => openTabPaths().map((path) => {
-                  const name = fileName(path);
-                  const active = () => activePath() === path;
-                  const bKey = activeRepo()
-                    ? bufferKeyFor("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path)
-                    : "";
-                  const buf = () => props.store.buffers()[bKey];
-                  const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
-                  return (
-                    <View
-                      class={`group h-full shrink-0 flex-row items-center rounded-t-md border border-b-0 ${
-                        active()
-                          ? "border-[#24242a] bg-[#09090b]"
-                          : "border-transparent hover:bg-[#15151b]"
-                      }`}
-                    >
-                      <Button
-                        accessibilityLabel={`Tab ${name}`}
-                        selected={active()}
-                        onPress={() => {
-                          if (activeRepo()) {
-                            props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
-                          }
-                        }}
-                        class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
-                      >
-                        <Icon name="fileCode" size={11} color={active() ? "#7da5f8" : "#6b6b78"} />
-                        <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
-                          {name}
-                        </Text>
-                        {dirty() && <StatusDot color="#e9b343" />}
-                      </Button>
-                      <Button
-                        accessibilityLabel={`Close tab ${name}`}
-                        onPress={() => {
-                          if (activeRepo()) {
-                            props.store.closeTab("session_repo", props.workspaceId, props.session.summary.sessionId, activeRepo()!.workspaceRepoId, path);
-                          }
-                        }}
-                        class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-                      >
-                        <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
-                      </Button>
-                    </View>
-                  );
-                })}
-              </Scroll>
+            <View accessibilityLabel="Editor tabs and actions" class={editorTabBarClass}>
+              <EditorTabs store={props.store} scope="session_repo" workspaceId={props.workspaceId}
+                sessionId={props.session.summary.sessionId} repoId={activeRepo()?.workspaceRepoId ?? ""}
+                paths={openTabPaths()} activePath={activePath()} />
               <View class="mr-0.5 h-full w-px bg-[#24242a]" />
               <Button
                 accessibilityLabel={isDirty() ? "Save file" : "Saved"}

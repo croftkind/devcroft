@@ -1911,7 +1911,15 @@ export function PullRequestView(props: {
   const renderIndexSidebar = () => {
     return (
       <>
-        {props.sidebarHeader}
+        <View class="shrink-0 flex-row items-center pr-2">
+          <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
+          <IconButton icon="search" label="Focus pull request search" size={13}
+            class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
+            onPress={() => {
+              if (!sidebarDocked()) props.onSidebarOpen(false);
+              prSearchInput?.focus();
+            }} />
+        </View>
         <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-3 px-1.5 py-2.5">
           <View class="gap-0.5">
             <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Views</Text>

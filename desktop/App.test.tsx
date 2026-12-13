@@ -2254,12 +2254,12 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.press("label:Open subtask #9 Cover account limits");
   await app.press("label:Task actions");
   await app.chooseMenuItem("Archive task");
-  await app.waitUntil(() => !app.shows("label:New session from task"));
+  await app.waitUntil(() => !app.shows("label:Edit description"));
   await app.press("label:Back to parent task");
   await app.press("label:View archived subtask #9 Cover account limits");
   await app.press("label:Task actions");
   await app.chooseMenuItem("Restore task");
-  await app.waitFor("label:New session from task");
+  await app.waitFor("label:Edit description");
   await app.press("label:Back to parent task");
   await app.press("label:Mark #9 Cover account limits done");
   await app.waitFor("label:Progress 1/1");
@@ -2267,10 +2267,12 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
 
   await app.press("label:Task actions");
   await app.chooseMenuItem("Archive task");
-  await app.waitUntil(() => parent.archivedAtMs > 0 && !app.shows("label:New session from task"));
+  await app.waitUntil(() => parent.archivedAtMs > 0 && !app.shows("label:Edit description"));
   await app.press("label:Task actions");
   await app.chooseMenuItem("Restore task");
-  await app.press("label:New session from task");
+  await app.waitFor("label:Edit description");
+  await app.press("label:Sessions task tab");
+  await app.press("label:New linked session");
   await app.waitFor("label:Message");
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
   await app.type("label:Message", "Review the account limits");
@@ -2411,6 +2413,44 @@ test("Backspace edits the composer and palette while using Neovim navigation", a
   await app.type("label:Search Command Palette", "Terminalx");
   await app.keyboard.press("backspace");
   expect(app.value("label:Search Command Palette")).toBe("Terminal");
+});
+
+test("repository search and assistant use the selected file without sending a message", async () => {
+  const state = createFixtureState();
+  state.files["workspace_root::repo-api:README.md"] = { content: "# API", sha: "sha-readme" };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace Repositories");
+  await app.press("label:Open repository api");
+  await app.waitFor("label:Repo folder src");
+  expect(app.shows("label:Filter files")).toBe(false);
+  await app.press("label:Search repository files");
+  await app.type("label:Filter files", "missing-file");
+  expect(app.shows("label:Repo folder src")).toBe(false);
+  await app.press("label:Close file search");
+  await app.press("label:Repo folder src");
+  await app.press("label:Open repo file limiter.rs");
+  await app.waitFor("label:Repository code editor: limiter.rs");
+  await app.press("label:Open repo file README.md");
+  await app.waitFor("label:Repo tab README.md");
+  await app.press("label:Repo tab limiter.rs");
+  expect(app.accessibility("label:Repo tab limiter.rs")?.selected).toBe(true);
+  await app.press("label:Close repo tab README.md");
+  expect(app.shows("label:Repo tab README.md")).toBe(false);
+  await app.press("Explain limiter.rs");
+  await app.press("label:Toggle repository assistant");
+  expect(app.shows("label:Repository assistant")).toBe(false);
+  await app.press("label:Toggle repository assistant");
+  expect(app.value("label:Repository question")).toBe("Explain limiter.rs");
+  await app.press("label:Prepare repository session");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("Repository: api\nFile: src/limiter.rs\n\nExplain limiter.rs");
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
 });
 
 test("docks a resizable terminal below the selected repository editor and reuses its shell", async () => {
@@ -9618,14 +9658,19 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.waitFor("label:Hide task list");
   await app.press("label:Hide task list");
   await app.waitFor("label:Show task list");
-  await app.waitFor("label:New session from task");
-  await app.press("label:Show task list");
+  await app.press("label:New Task");
+  await app.waitFor("label:New task title");
+  await app.press("label:Cancel new task");
   await app.waitFor("label:Hide task list");
 
   // Pull Requests: toggle PR views sidebar closed and open via TitleBar control
   await app.press("label:Pull Requests");
   await app.waitFor("label:Hide pull request views");
   await app.waitFor("Pull Requests");
+  await app.press("label:Focus pull request search");
+  await app.keyboard.press("z");
+  expect(app.value("label:Search pull requests")).toBe("z");
+  await app.press("label:Clear PR search");
   await app.press("label:Hide pull request views");
   await app.waitFor("label:Show pull request views");
   await app.waitFor("label:Pull request actions");
