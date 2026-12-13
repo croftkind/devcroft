@@ -8964,3 +8964,205 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
     network_access: true,
   });
 });
+
+test("ignores burst of ephemeral command_completed events without triggering workspace or session refreshes", async () => {
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  let wsGetCount = 0;
+  let getSessionCount = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...baseMocks,
+        "WorkspaceHost.get": async (wsId: string) => {
+          wsGetCount += 1;
+          return baseMocks["WorkspaceHost.get"](wsId);
+        },
+        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+          getSessionCount += 1;
+          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
+
+  wsGetCount = 0;
+  getSessionCount = 0;
+
+  app.clock!.pause();
+  for (let i = 0; i < 5; i += 1) {
+    await app.host.send("devcroft:event", {
+      seq: 10 + i,
+      scope: "conversation:conv-session-1",
+      kind: "command_completed",
+      payloadJson: JSON.stringify({
+        session_id: "session-1",
+        conversation_id: "conv-session-1",
+        command: `cargo test --part ${i}`,
+        exit_code: 0,
+      }),
+      resnapshotRequired: false,
+    });
+  }
+
+  await app.clock!.runFor(200);
+  expect(wsGetCount).toBe(0);
+  expect(getSessionCount).toBe(0);
+});
+
+test("coalesces rapid lifecycle event bursts into a single workspace and session refresh", async () => {
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  let wsGetCount = 0;
+  let getSessionCount = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...baseMocks,
+        "WorkspaceHost.get": async (wsId: string) => {
+          wsGetCount += 1;
+          return baseMocks["WorkspaceHost.get"](wsId);
+        },
+        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+          getSessionCount += 1;
+          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
+
+  wsGetCount = 0;
+  getSessionCount = 0;
+
+  const conv = state.conversations["conv-session-1"];
+  conv.summary.activeAttemptStatus = "completed";
+  conv.items.push({
+    ...conv.items[1],
+    itemId: "item-coalesced-settled",
+    itemSeq: conv.items.at(-1)!.itemSeq + 1,
+    content: "Coalesced burst final settled output.",
+  });
+  state.workspaces[0].sessions[0].runningThreadCount = 0;
+  state.workspaces[0].sessions[0].pendingApprovalCount = 0;
+
+  const burst: EventEnvelopeDto[] = [
+    {
+      seq: 20,
+      scope: "conversation:conv-session-1",
+      kind: "attempt_started",
+      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 21,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 22,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 23,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 24,
+      scope: "conversation:conv-session-1",
+      kind: "attempt_settled",
+      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1", status: "completed" }),
+      resnapshotRequired: false,
+    },
+  ];
+  app.clock!.pause();
+  for (const env of burst) {
+    await app.host.send("devcroft:event", env);
+  }
+  await app.clock!.runFor(120);
+  app.clock!.resume();
+
+  await app.waitFor("Coalesced burst final settled output.");
+  await app.clock!.runFor(120);
+  expect(wsGetCount).toBe(1);
+  expect(getSessionCount).toBe(1);
+});
+
+test("background session attempt_settled refreshes workspace sidebar and marks ready badge without reloading active session", async () => {
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  let wsGetCount = 0;
+  let getSessionCount = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...baseMocks,
+        "WorkspaceHost.get": async (wsId: string) => {
+          wsGetCount += 1;
+          return baseMocks["WorkspaceHost.get"](wsId);
+        },
+        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+          getSessionCount += 1;
+          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
+  await app.waitFor("RECENT");
+  await app.waitFor("Architecture exploration");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
+
+  wsGetCount = 0;
+  getSessionCount = 0;
+
+  state.workspaces[0].sessions[1].title = "Architecture exploration (ready)";
+  app.clock!.pause();
+  await app.host.send("devcroft:event", {
+    seq: 30,
+    scope: "conversation:conv-chat-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ session_id: "session-explore", conversation_id: "conv-chat-1", status: "completed" }),
+    resnapshotRequired: false,
+  });
+  await app.clock!.runFor(120);
+  app.clock!.resume();
+
+  await app.waitFor("Architecture exploration (ready)");
+  await app.waitUntil(() => !app.shows("RECENT"));
+  await app.clock!.runFor(120);
+  expect(wsGetCount).toBe(1);
+  expect(getSessionCount).toBe(0);
+});

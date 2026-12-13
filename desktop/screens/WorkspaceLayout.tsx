@@ -635,6 +635,51 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
   };
 
+  const EVENT_REFRESH_COALESCE_MS = 60;
+  let pendingEventRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingEventRefresh: {
+    wsId: string;
+    workspace: boolean;
+    sessionId: string;
+    conversationId: string;
+  } | null = null;
+
+  const clearPendingEventRefresh = () => {
+    if (pendingEventRefreshTimer !== undefined) {
+      clearTimeout(pendingEventRefreshTimer);
+      pendingEventRefreshTimer = undefined;
+    }
+    pendingEventRefresh = null;
+  };
+
+  const scheduleEventRefresh = (
+    wsId: string,
+    opts: { workspace?: boolean; sessionId?: string; conversationId?: string },
+  ) => {
+    if (disposed || activeWorkspaceIdRef !== wsId) return;
+    if (!opts.workspace && !opts.sessionId && !opts.conversationId) return;
+    if (!pendingEventRefresh || pendingEventRefresh.wsId !== wsId) {
+      pendingEventRefresh = { wsId, workspace: false, sessionId: "", conversationId: "" };
+    }
+    if (opts.workspace) pendingEventRefresh.workspace = true;
+    if (opts.sessionId) pendingEventRefresh.sessionId = opts.sessionId;
+    if (opts.conversationId) pendingEventRefresh.conversationId = opts.conversationId;
+    if (pendingEventRefreshTimer !== undefined) return;
+    pendingEventRefreshTimer = setTimeout(() => {
+      pendingEventRefreshTimer = undefined;
+      const req = pendingEventRefresh;
+      pendingEventRefresh = null;
+      if (!req || disposed || activeWorkspaceIdRef !== req.wsId) return;
+      if (req.workspace) void refreshWorkspace(req.wsId);
+      const current = activeSession();
+      if (req.sessionId && current?.summary.sessionId === req.sessionId) {
+        void loadSession(req.wsId, req.sessionId);
+      } else if (req.conversationId && activeConversationId() === req.conversationId) {
+        void loadConversationSnapshot(req.wsId, req.conversationId);
+      }
+    }, EVENT_REFRESH_COALESCE_MS);
+  };
+
   const editorStore = createEditorStore();
   const inbox = props.inbox ?? createInboxStore(true);
   const agentActivity = props.agentActivity ?? createInboxStore(false);
@@ -1031,6 +1076,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const resnapshotWorkspace = (wsId: string) => {
+    clearPendingEventRefresh();
     if (page() === "tasks") taskRevision.update((version) => version + 1);
     void refreshWorkspace(wsId);
     artifactVersion.update((n) => n + 1);
@@ -1058,6 +1104,31 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }, delayMs);
   };
 
+  const TASK_ONLY_EVENT_KINDS = new Set([
+    "task_created",
+    "task_updated",
+    "task_archived",
+    "task_deleted",
+    "task_comment_added",
+    "task_comment_updated",
+    "task_comment_deleted",
+  ]);
+
+  const parseEventPayload = (payloadJson: string): Record<string, unknown> => {
+    if (!payloadJson) return {};
+    try {
+      const parsed: unknown = JSON.parse(payloadJson);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const payloadString = (payload: Record<string, unknown>, key: string): string =>
+    typeof payload[key] === "string" ? payload[key] : "";
+
   const handleWorkspaceEvent = (wsId: string, env: EventEnvelopeDto) => {
     if (disposed || activeWorkspaceIdRef !== wsId) return;
     if (env.seq > lastEventSeq) {
@@ -1066,23 +1137,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (env.resnapshotRequired) {
       lastEventSeq = 0;
       reconnectAttempt = 0;
+      clearPendingEventRefresh();
       resetStreaming();
       resnapshotWorkspace(wsId);
       void subscribeWorkspaceEvents(wsId, 0);
       return;
     }
 
-    if (env.kind === "session_deleted") {
-      try {
-        const { session_id } = JSON.parse(env.payloadJson);
-        if (session_id) {
-          if (page() === "tasks") taskRevision.update((version) => version + 1);
-          removeDeletedEntry(wsId, session_id);
-          return;
-        }
-      } catch {
-        // Refresh below if the event has no usable ID.
-      }
+    if (env.kind === "command_completed") {
+      return;
     }
 
     if (env.kind === "attempt_context_updated") {
@@ -1090,65 +1153,65 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       return;
     }
 
+    const payload = parseEventPayload(env.payloadJson);
+    const eventSessionId = payloadString(payload, "session_id");
+    const eventConvId = payloadString(payload, "conversation_id");
+
+    if (env.kind === "session_deleted" && eventSessionId) {
+      if (page() === "tasks") taskRevision.update((version) => version + 1);
+      removeDeletedEntry(wsId, eventSessionId);
+      return;
+    }
+
     if (env.kind === "text_delta") {
-      try {
-        const { conversation_id: id, text } = JSON.parse(env.payloadJson);
-        if (typeof id === "string" && id && typeof text === "string" && text) {
-          pendingText.set(id, (pendingText.get(id) ?? "") + text);
-          textFrame ??= requestAnimationFrame(() => {
-            textFrame = undefined;
-            if (!pendingText.size) return;
-            streamingByConv.update((previous) => {
-              const next = { ...previous };
-              for (const [id, delta] of pendingText) next[id] = (previous[id] ?? "") + delta;
-              return next;
-            });
-            pendingText.clear();
+      const text = payloadString(payload, "text");
+      if (eventConvId && text) {
+        pendingText.set(eventConvId, (pendingText.get(eventConvId) ?? "") + text);
+        textFrame ??= requestAnimationFrame(() => {
+          textFrame = undefined;
+          if (!pendingText.size) return;
+          streamingByConv.update((previous) => {
+            const next = { ...previous };
+            for (const [id, delta] of pendingText) next[id] = (previous[id] ?? "") + delta;
+            return next;
           });
-        }
-      } catch {
-        // Ignore malformed delta payload.
+          pendingText.clear();
+        });
       }
       return;
     }
 
     if (env.kind === "tool_activity") {
-      try {
-        const payload = JSON.parse(env.payloadJson) as { conversation_id?: string; summary?: string };
-        if (payload.conversation_id && payload.summary) {
-          toolActivityByConv.update((prev) => ({
-            ...prev,
-            [payload.conversation_id!]: payload.summary!,
-          }));
-        }
-      } catch {
-        // Ignore malformed tool payload.
+      const summary = payloadString(payload, "summary");
+      if (eventConvId && summary) {
+        toolActivityByConv.update((prev) => ({
+          ...prev,
+          [eventConvId]: summary,
+        }));
       }
       return;
     }
 
     if (env.kind === "attempt_settled" || env.kind === "attempt_uncertain" || env.kind === "attempt_uncertain_resolved") {
-      try {
-        const payload = JSON.parse(env.payloadJson) as { conversation_id?: string; session_id?: string; status?: string };
-        if (payload.conversation_id) {
-          pendingText.delete(payload.conversation_id);
-          batch(() => {
-            streamingByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
-            toolActivityByConv.update((prev) => ({ ...prev, [payload.conversation_id!]: "" }));
+      if (eventConvId) {
+        pendingText.delete(eventConvId);
+        batch(() => {
+          streamingByConv.update((prev) => ({ ...prev, [eventConvId]: "" }));
+          toolActivityByConv.update((prev) => ({ ...prev, [eventConvId]: "" }));
+        });
+      }
+      const status = payloadString(payload, "status");
+      if (env.kind === "attempt_settled" && (!status || status === "completed")) {
+        const settledEntryId = eventSessionId ? `session:${eventSessionId}` : "";
+        const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
+        if (settledEntryId && settledEntryId !== focused) {
+          readyEntryIds.update((prev) => {
+            const next = new Set(prev);
+            next.add(settledEntryId);
+            return next;
           });
         }
-        if (env.kind === "attempt_settled" && (!payload.status || payload.status === "completed")) {
-          const settledEntryId = payload.session_id ? `session:${payload.session_id}` : "";
-          const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
-          if (settledEntryId && settledEntryId !== focused) {
-            readyEntryIds.update((prev) => {
-              const next = new Set(prev);
-              next.add(settledEntryId);
-              return next;
-            });
-          }
-        }
-      } catch {}
+      }
     }
 
     if (page() === "tasks" && /^(task_|session_|attempt_|pull_request_|artifact_)/.test(env.kind)) {
@@ -1160,22 +1223,57 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
 
     // Refresh workspace, active session, active conversation, diffs, and lock-aware editor buffers.
-    void refreshWorkspace(wsId);
+    const needsWorkspaceRefresh = env.kind !== "timeline_item_added";
     const currentSession = activeSession();
-    if (currentSession) {
-      void loadSession(wsId, currentSession.summary.sessionId);
-      if (
+    const activeConvId = activeConversationId();
+    const eventTaskId = payloadString(payload, "task_id");
+    const eventPullRequestId = payloadString(payload, "pull_request_id");
+    const eventRuntimeRequestId = payloadString(payload, "runtime_request_id");
+    const matchesPendingChildRequest = Boolean(eventRuntimeRequestId)
+      && Boolean(activeSnapshot()?.pendingChildRequestIds.includes(eventRuntimeRequestId));
+
+    let affectsActiveSession = Boolean(currentSession)
+      && (!eventSessionId || eventSessionId === currentSession!.summary.sessionId)
+      && (!eventConvId
+        || sessionContainsConversation(currentSession!, eventConvId)
+        || matchesPendingChildRequest
+        || (env.kind === "conversation_created" && eventSessionId === currentSession!.summary.sessionId));
+    if (affectsActiveSession && TASK_ONLY_EVENT_KINDS.has(env.kind) && !eventSessionId) {
+      affectsActiveSession = Boolean(eventTaskId)
+        && currentSession!.linkedTasks.some((t) => t.taskId === eventTaskId);
+    }
+    if (affectsActiveSession && env.kind.startsWith("pull_request_")) {
+      affectsActiveSession = eventSessionId === currentSession!.summary.sessionId
+        || (Boolean(eventPullRequestId)
+          && currentSession!.pullRequests.some((pr) => pr.pullRequestId === eventPullRequestId));
+    }
+
+    const affectsActiveConversation = !currentSession
+      && Boolean(activeConvId)
+      && (!eventConvId || eventConvId === activeConvId)
+      && !eventSessionId
+      && !TASK_ONLY_EVENT_KINDS.has(env.kind)
+      && !env.kind.startsWith("pull_request_");
+
+    scheduleEventRefresh(wsId, {
+      workspace: needsWorkspaceRefresh,
+      sessionId: currentSession && affectsActiveSession ? currentSession.summary.sessionId : "",
+      conversationId: affectsActiveConversation ? activeConvId : "",
+    });
+
+    if (
+      currentSession
+      && affectsActiveSession
+      && (
         env.kind === "session_repo_locks_changed"
         || env.kind === "session_checkout_changed"
         || env.kind === "attempt_settled"
         || env.kind === "attempt_uncertain_resolved"
         || env.kind === "file_saved"
-      ) {
-        void editorStore.refreshOpenBuffersForSession(wsId, currentSession.summary.sessionId);
-        diffRefreshToken.update((n) => n + 1);
-      }
-    } else if (activeConversationId()) {
-      void loadConversationSnapshot(wsId, activeConversationId());
+      )
+    ) {
+      void editorStore.refreshOpenBuffersForSession(wsId, currentSession.summary.sessionId);
+      diffRefreshToken.update((n) => n + 1);
     }
 
     if (env.kind === "file_saved") {
@@ -1185,6 +1283,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const subscribeWorkspaceEvents = async (wsId: string, afterSeq = lastEventSeq) => {
     clearReconnectTimer();
+    clearPendingEventRefresh();
     closeSubscription(workspaceSub);
     workspaceSub = null;
     const mySubGen = ++subGen;
@@ -1226,6 +1325,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const activateWorkspaceState = (ws: WorkspaceDto) => {
     clearReconnectTimer();
+    clearPendingEventRefresh();
     closeSubscription(workspaceSub);
     workspaceSub = null;
     workspaceGen += 1;
@@ -1268,6 +1368,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const openWorkspace = async (workspaceId: string, loaded?: WorkspaceDto) => {
     if (!activeJumpOpenWorkspace) jumpRestoreGen += 1;
     clearReconnectTimer();
+    clearPendingEventRefresh();
     closeSubscription(workspaceSub);
     workspaceSub = null;
     const myWsGen = ++workspaceGen;
@@ -1401,6 +1502,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     disposed = true;
     cancelAnimationFrame(textFrame);
     clearReconnectTimer();
+    clearPendingEventRefresh();
     stopHostEvents?.();
     stopHostStreamError?.();
     closeSubscription(workspaceSub);
