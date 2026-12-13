@@ -36,9 +36,6 @@ import {
   DiffView,
   MenuButton,
   Popover,
-  ResizablePanel,
-  TitleBar,
-  ResizablePanelGroup,
   Select,
   type DiffAnnotation,
   type DiffLayout,
@@ -75,10 +72,13 @@ import {
   Icon,
   IconButton,
   glassControlStyle,
-  glassControlClass,
   glassPillClass,
   glassPopupClass,
   glassStyle,
+  headerIconButtonClass,
+  headerPillButtonClass,
+  type CenterHeaderSlot,
+  type RightPaneSlot,
   type SidebarSlot,
 } from "./workspaceUI";
 
@@ -270,8 +270,9 @@ export function PullRequestView(props: {
   target?: PullRequestTarget;
   width: number;
   sidebarOpen: boolean;
-  workspacePicker?: () => JSX.Element;
   onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
+  onRightPane?: (slot: RightPaneSlot | null, owner?: RightPaneSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
@@ -1978,30 +1979,6 @@ export function PullRequestView(props: {
         onFocusIn={() => setActivePane("pr-list")}
         class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
       >
-        {/* Top bar */}
-        <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
-          {!props.sidebarOpen && props.workspacePicker?.()}
-          <IconButton label={props.sidebarOpen ? "Hide pull request views" : "Show pull request views"} icon="panelLeft" size={14}
-            class="h-8 w-8 rounded-full border border-[#414147] bg-[#28282d]" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-          <View class={`${glassPillClass} gap-2`} style={glassStyle}>
-            <Icon name="branch" size={12} color="#62ba59" />
-            <Text class="text-[12px] font-medium text-[#efeff4]">Pull Requests</Text>
-          </View>
-          <View class="flex-1" />
-          {props.onAddPullRequest && (
-            <Button accessibilityLabel="Add PR" onPress={props.onAddPullRequest}
-              class={`${glassControlClass} h-8`} style={glassControlStyle}>
-              <Icon name="plus" size={12} color="#7caaf8" />
-              <Text class="text-[12px] font-medium text-[#efeff4]">Add PR</Text>
-            </Button>
-          )}
-          <MenuButton accessibilityLabel="Pull request actions" class="h-8 w-8 items-center justify-center rounded-full border border-[#37373e] bg-[#1b1b21] hover:bg-[#29292e]"
-            items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
-            onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
-            <Icon name="more" size={15} />
-          </MenuButton>
-        </TitleBar>
-
         {/* Filter & grouping toolbar */}
         <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1b1b21] bg-[#09090b] px-4 py-2">
           <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-1.5">
@@ -2809,20 +2786,6 @@ export function PullRequestView(props: {
     });
     return (
       <>
-        {chatDocked() ? (
-          <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 border-b border-[#24242a] px-3">
-            <Icon name="spark" size={13} color="#bba6f3" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
-            <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
-          </TitleBar>
-        ) : (
-          <View class="h-[52px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] px-3">
-            <Icon name="spark" size={13} color="#bba6f3" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
-            <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
-            <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />
-          </View>
-        )}
         {snap ? (
           <WorkspaceConversation
             snapshot={snap}
@@ -2961,98 +2924,11 @@ export function PullRequestView(props: {
     const decision = reviewDecisionMeta(pr.reviewDecision);
     const checks = parseChecks(pr.checksJson);
     const rollup = checksRollup(checks);
-    const dockChat = chatOpen() && chatDocked();
     const queuedCount = () => queuedDrafts().length;
 
-    const renderReviewHeader = () => (
+    const renderReviewSubHeader = () => (
       <>
         <View class="shrink-0 gap-1.5 bg-[#09090b] px-2.5">
-          <TitleBar class="min-h-[52px] min-w-0 flex-wrap items-center gap-1.5 py-2">
-            {!props.sidebarOpen && props.workspacePicker?.()}
-            <Button accessibilityLabel={props.sidebarOpen ? "Hide changed files" : "Show changed files"}
-              class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
-              onPress={() => props.onSidebarOpen(!props.sidebarOpen)}>
-              <Icon name="panelLeft" size={14} />
-            </Button>
-            <View class={`${glassPillClass} min-w-[150px] flex-1`} style={glassStyle}>
-              <Button
-                accessibilityLabel="Back to pull requests"
-                onPress={() => {
-                  resetReview("");
-                }}
-                class="h-6 shrink-0 flex-row items-center gap-1 border-r border-[#373740] pr-2"
-              >
-                <Icon name="arrowLeft" size={11} color="#9b9ba9" />
-                <Text class="text-[11px] text-[#b2b2bf]">All PRs</Text>
-              </Button>
-              <Text class="shrink-0 font-mono text-[11px] text-[#93939e]">#{pr.prNumber}</Text>
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#eeeef2]">{pr.title}</Text>
-              <DiffTotals additions={totals().additions} deletions={totals().deletions} />
-            </View>
-            <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-1.5">
-              {rollup && (
-                <Popover
-                  open={showChecks()}
-                  onOpenChange={({ open }) => showChecks.set(open)}
-                  placement="bottom"
-                  align="start"
-                  offset={2}
-                  popupClass={glassPopupClass}
-                  popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
-                  trigger={
-                    <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
-                      class={`${glassControlClass} h-8 gap-1.5`}
-                      style={{ ...glassControlStyle, borderColor: checkColors[rollup] + "66" }}>
-                      {rollup === "pending"
-                        ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
-                        : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
-                      <Text class="text-[11px] font-medium" style={{ color: checkColors[rollup] }}>
-                        {pr.isDraft ? "Draft · " : ""}CI {checkLabels[rollup]}
-                      </Text>
-                      <Icon name="chevron" size={10} color={checkColors[rollup]} />
-                    </Button>
-                  }
-                >
-                  <View class="px-3 pb-1">
-                    <View class="h-[28px] flex-row items-center justify-between">
-                      <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">GitHub checks</Text>
-                      <Text class="font-mono text-[10px] text-[#777785]">{shortSha(pr.headOid).toUpperCase()}</Text>
-                    </View>
-                    <Scroll class="max-h-[224px]">
-                      {checks.map((check) => (
-                        <View class="h-7 flex-row items-center gap-1.5" accessibilityLabel={`${check.name} · ${checkLabels[check.status]}`}>
-                          {check.status === "pending"
-                            ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
-                            : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
-                          <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
-                          <Text class="shrink-0 font-mono text-[11px] text-[#858594]">
-                            {check.status === "pending" ? "running" : check.durationSeconds != null
-                              ? `${check.durationSeconds}s` : check.status}
-                          </Text>
-                        </View>
-                      ))}
-                    </Scroll>
-                  </View>
-                </Popover>
-              )}
-              <Button
-                accessibilityLabel="Open submit review bar"
-                selected={reviewBarOpen()}
-                onPress={() => reviewBarOpen.update((value) => !value)}
-                class="h-8 shrink-0 flex-row items-center gap-1 rounded-full bg-[#f3f3f5] px-2.5 hover:bg-white"
-              >
-                <Icon name="check" size={13} color="#19191e" />
-                <Text class="text-[11px] font-semibold text-[#19191e]">
-                  {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
-                </Text>
-              </Button>
-              <Button accessibilityLabel="PR review actions" selected={reviewOptions()} class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
-                onPress={() => reviewOptions.update((open) => !open)}>
-                <Icon name="more" size={14} />
-              </Button>
-              <IconButton label="Toggle PR review chat" icon="panelRight" size={13} class="h-8 w-8 rounded-full border border-[#38383e] bg-[#232329]" selected={chatOpen()} onPress={() => setChatOpen(!chatOpen())} />
-            </View>
-          </TitleBar>
           {reviewOptions() && (
             <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1 pb-2">
               <IconButton
@@ -3248,38 +3124,180 @@ export function PullRequestView(props: {
 
     return (
       <View class="min-h-0 min-w-0 flex-1">
-        <View class="relative min-h-0 flex-1 flex-row">
-          <ResizablePanelGroup axis="horizontal" class="min-h-0 min-w-0 flex-1" handleAccessibilityLabel="Resize PR review chat" handleClass="bg-[#29292d] group-hover:bg-[#555568]">
-            <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
-              {renderReviewHeader()}
-              <View
-                ref={(node) => { prDiffContainerRef = node; }}
-                focusable
-                onFocusIn={() => setActivePane("pr-diff")}
-                class="min-h-0 min-w-0 flex-1"
-              >
-                {renderDiff()}
-              </View>
-            </ResizablePanel>
-            <ResizablePanel
-              size={Math.min(340, Math.max(294, Math.round(props.width * 0.23)))}
-              minSize={255}
-              maxSize={640}
-              visible={dockChat}
-              class="min-h-0 bg-[#101016]"
-            >
-              {dockChat && renderChat()}
-            </ResizablePanel>
-          </ResizablePanelGroup>
-          {chatOpen() && !chatDocked() && (
-            <View class="absolute bottom-0 right-0 top-0 z-10 w-[380px] max-w-full border-l border-[#36363d] bg-[#101016] shadow-xl">
-              {renderChat()}
-            </View>
-          )}
+        {renderReviewSubHeader()}
+        <View
+          ref={(node) => { prDiffContainerRef = node; }}
+          focusable
+          onFocusIn={() => setActivePane("pr-diff")}
+          class="min-h-0 min-w-0 flex-1"
+        >
+          {renderDiff()}
         </View>
       </View>
     );
   };
+
+  const centerHeaderSlot: CenterHeaderSlot = {
+    sidebarToggleLabel: () => (selectedPrId()
+      ? { hide: "Hide changed files", show: "Show changed files" }
+      : { hide: "Hide pull request views", show: "Show pull request views" }),
+    wrap: () => !!selectedPrId() && !!selectedPr(),
+    leading: () => () => {
+      if (!selectedPrId()) {
+        return (
+          <View class={`${glassPillClass} gap-2`} style={glassStyle}>
+            <Icon name="branch" size={12} color="#62ba59" />
+            <Text class="text-[12px] font-medium text-[#efeff4]">Pull Requests</Text>
+          </View>
+        );
+      }
+      const pr = selectedPr();
+      if (!pr) return null;
+      return (
+        <View class={`${glassPillClass} min-w-[150px] flex-1`} style={glassStyle}>
+          <Button
+            accessibilityLabel="Back to pull requests"
+            onPress={() => {
+              resetReview("");
+            }}
+            class="h-6 shrink-0 flex-row items-center gap-1 border-r border-[#373740] pr-2"
+          >
+            <Icon name="arrowLeft" size={11} color="#9b9ba9" />
+            <Text class="text-[11px] text-[#b2b2bf]">All PRs</Text>
+          </Button>
+          <Text class="shrink-0 font-mono text-[11px] text-[#93939e]">#{pr.prNumber}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#eeeef2]">{pr.title}</Text>
+          <DiffTotals additions={totals().additions} deletions={totals().deletions} />
+        </View>
+      );
+    },
+    trailing: () => () => {
+      if (!selectedPrId()) {
+        return (
+          <>
+            {props.onAddPullRequest && (
+              <Button accessibilityLabel="Add PR" onPress={props.onAddPullRequest}
+                class={headerPillButtonClass} style={glassControlStyle}>
+                <Icon name="plus" size={12} color="#7caaf8" />
+                <Text class="text-[12px] font-medium text-[#efeff4]">Add PR</Text>
+              </Button>
+            )}
+            <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle}
+              items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
+              onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
+              <Icon name="more" size={15} />
+            </MenuButton>
+          </>
+        );
+      }
+      const pr = selectedPr();
+      if (!pr) return null;
+      const badge = stateBadgeMeta(pr.state, pr.isDraft);
+      const checks = parseChecks(pr.checksJson);
+      const rollup = checksRollup(checks);
+      return (
+        <>
+          {rollup && (
+            <Popover
+              open={showChecks()}
+              onOpenChange={({ open }) => showChecks.set(open)}
+              placement="bottom"
+              align="start"
+              offset={2}
+              popupClass={glassPopupClass}
+              popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
+              trigger={
+                <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
+                  class={`${headerPillButtonClass} gap-1.5`}
+                  style={{ ...glassControlStyle, borderColor: checkColors[rollup] + "66" }}>
+                  {rollup === "pending"
+                    ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
+                    : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
+                  <Text class="text-[11px] font-medium" style={{ color: checkColors[rollup] }}>
+                    {pr.isDraft ? "Draft · " : ""}CI {checkLabels[rollup]}
+                  </Text>
+                  <Icon name="chevron" size={10} color={checkColors[rollup]} />
+                </Button>
+              }
+            >
+              <View class="px-3 pb-1">
+                <View class="h-[28px] flex-row items-center justify-between">
+                  <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">GitHub checks</Text>
+                  <Text class="font-mono text-[10px] text-[#777785]">{shortSha(pr.headOid).toUpperCase()}</Text>
+                </View>
+                <Scroll class="max-h-[224px]">
+                  {checks.map((check) => (
+                    <View class="h-7 flex-row items-center gap-1.5" accessibilityLabel={`${check.name} · ${checkLabels[check.status]}`}>
+                      {check.status === "pending"
+                        ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
+                        : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
+                      <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
+                      <Text class="shrink-0 font-mono text-[11px] text-[#858594]">
+                        {check.status === "pending" ? "running" : check.durationSeconds != null
+                          ? `${check.durationSeconds}s` : check.status}
+                      </Text>
+                    </View>
+                  ))}
+                </Scroll>
+              </View>
+            </Popover>
+          )}
+          <Button
+            accessibilityLabel="Open submit review bar"
+            selected={reviewBarOpen()}
+            onPress={() => reviewBarOpen.update((value) => !value)}
+            class="h-8 shrink-0 flex-row items-center gap-1 rounded-full bg-[#f3f3f5] px-2.5 hover:bg-white"
+          >
+            <Icon name="check" size={13} color="#19191e" />
+            <Text class="text-[11px] font-semibold text-[#19191e]">
+              {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
+            </Text>
+          </Button>
+          <Button accessibilityLabel="PR review actions" selected={reviewOptions()} class={headerIconButtonClass} style={glassControlStyle}
+            onPress={() => reviewOptions.update((open) => !open)}>
+            <Icon name="more" size={14} />
+          </Button>
+          <Button accessibilityLabel="Toggle PR review chat" selected={chatOpen()} class={headerIconButtonClass} style={glassControlStyle}
+            onPress={() => setChatOpen(!chatOpen())}>
+            <Icon name="panelRight" size={15} color={chatOpen() ? "#e2e2e9" : undefined} />
+          </Button>
+        </>
+      );
+    },
+  };
+  props.onCenterHeader?.(centerHeaderSlot);
+  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
+
+  const rightPaneSlot: RightPaneSlot = {
+    open: () => !!selectedPrId() && !!selectedPr() && chatOpen(),
+    docked: chatDocked,
+    label: () => "PR review chat",
+    width: () => 380,
+    resizable: {
+      size: () => Math.min(340, Math.max(294, Math.round(props.width * 0.23))),
+      minSize: 255,
+      maxSize: 640,
+      handleLabel: "Resize PR review chat",
+    },
+    headerBorder: () => true,
+    header: () => () => {
+      const pr = selectedPr();
+      if (!pr) return null;
+      return (
+        <>
+          <Icon name="spark" size={13} color="#bba6f3" />
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
+          <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
+          {!chatDocked() && (
+            <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />
+          )}
+        </>
+      );
+    },
+    render: () => () => renderChat(),
+  };
+  props.onRightPane?.(rightPaneSlot);
+  cleanup(() => props.onRightPane?.(null, rightPaneSlot));
 
   const sidebarSlot: SidebarSlot = {
     pane: () => (selectedPrId() ? "diff-files" : null),

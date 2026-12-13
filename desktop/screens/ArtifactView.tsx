@@ -1,15 +1,18 @@
-import { Scroll, View, batch, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { Text, TextView, scaleFont } from "./fontScale";
-import { Button, Editor, MenuButton, TitleBar, type EditorRef } from "nsh/base";
+import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
-import { Icon, glassControlClass, glassControlStyle, glassStyle, segmentedToolbarClass, toolbarButtonClass } from "./workspaceUI";
+import {
+  Icon, glassControlStyle, glassStyle, headerIconButtonClass, headerPillButtonClass,
+  segmentedToolbarClass, toolbarButtonClass, type CenterHeaderSlot,
+} from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
   return mimeType === "text/markdown" ? "Markdown" : "HTML";
@@ -29,7 +32,7 @@ export function ArtifactView(props: {
   historyVersion: () => number;
   inspectorOpen: boolean;
   onToggleInspector?: () => void;
-  sidebarToggle?: () => JSX.Element;
+  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
   originControls?: () => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
@@ -166,6 +169,77 @@ export function ArtifactView(props: {
   };
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
+  const centerHeaderSlot: CenterHeaderSlot = {
+    leading: () => (
+      <View class="min-w-0 shrink" ref={hintRef({
+        id: "artifact-viewer:header", label: "Artifact", paneId: "center", priority: 9,
+        getYankText: () => currentBody()?.content || artifactId() || undefined,
+      })}>
+        <MenuButton
+          accessibilityLabel="Revision history"
+          class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle}
+          disabled={!history().length}
+          items={history().map((revision, index) => ({
+            id: String(revision.rev),
+            label: [
+              `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
+              revision.summary.slice(0, 70),
+              revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
+              formatRelativeTime(revision.createdAtMs),
+            ].filter(Boolean).join(" · "),
+            checked: revision.rev === rev(),
+          }))}
+          onSelect={({ id }) => {
+            const selectedId = artifactId();
+            if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
+          }}
+        >
+          <Icon name="layers" size={13} color="#aa92ff" />
+          <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+          <Text class="font-mono text-[11px] text-[#858594]">v{rev()}</Text>
+        </MenuButton>
+      </View>
+    ),
+    center: () => () => (currentBody() && canPreview() ? (
+      <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
+        <Button
+          ref={hintRef({ id: "artifact-viewer:preview", label: "Preview artifact", paneId: "center", onActivate: () => changeMode("preview") })}
+          class={`${toolbarButtonClass} h-6`}
+          selected={!sourceVisible()}
+          onPress={() => changeMode("preview")}
+        >
+          <Icon name="eye" size={11} />
+          <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
+        </Button>
+        <Button
+          ref={hintRef({ id: "artifact-viewer:source", label: "Source artifact", paneId: "center", onActivate: () => changeMode("source") })}
+          class={`${toolbarButtonClass} h-6`}
+          selected={sourceVisible()}
+          onPress={() => changeMode("source")}
+        >
+          <Icon name="code" size={11} />
+          <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
+        </Button>
+      </View>
+    ) : null),
+    trailing: () => (
+      <>
+        {() => props.originControls?.()}
+        {metadata() && !metadata()?.archived && (
+          <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
+        )}
+        {props.onToggleInspector && (
+          <Button accessibilityLabel="Toggle artifact inspector" class={headerIconButtonClass}
+            style={glassControlStyle} selected={props.inspectorOpen} onPress={props.onToggleInspector}>
+            <Icon name="panelRight" size={15} color={props.inspectorOpen ? "#e2e2e9" : undefined} />
+          </Button>
+        )}
+      </>
+    ),
+  };
+  props.onCenterHeader?.(centerHeaderSlot);
+  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
+
   return (
     <View
       ref={(node) => { artifactContainerRef = node; }}
@@ -175,73 +249,6 @@ export function ArtifactView(props: {
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
-      <TitleBar class="h-[52px] shrink-0 items-center gap-2 bg-[#09090b] px-2.5">
-        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-          {() => props.sidebarToggle?.()}
-          <View class="min-w-0 shrink" ref={hintRef({
-            id: "artifact-viewer:header", label: "Artifact", paneId: "center", priority: 9,
-            getYankText: () => currentBody()?.content || artifactId() || undefined,
-          })}>
-            <MenuButton
-              accessibilityLabel="Revision history"
-              class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle}
-              disabled={!history().length}
-              items={history().map((revision, index) => ({
-                id: String(revision.rev),
-                label: [
-                  `Revision ${revision.rev}${index === 0 ? " (latest)" : ""}`,
-                  revision.summary.slice(0, 70),
-                  revision.authorKind === "user" ? "User" : revision.authorKind === "agent" ? "Agent" : "",
-                  formatRelativeTime(revision.createdAtMs),
-                ].filter(Boolean).join(" · "),
-                checked: revision.rev === rev(),
-              }))}
-              onSelect={({ id }) => {
-                const selectedId = artifactId();
-                if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
-              }}
-            >
-              <Icon name="layers" size={13} color="#aa92ff" />
-              <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
-              <Text class="font-mono text-[11px] text-[#858594]">v{rev()}</Text>
-            </MenuButton>
-          </View>
-        </View>
-        {currentBody() && canPreview() && (
-          <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
-            <Button
-              ref={hintRef({ id: "artifact-viewer:preview", label: "Preview artifact", paneId: "center", onActivate: () => changeMode("preview") })}
-              class={`${toolbarButtonClass} h-6`}
-              selected={!sourceVisible()}
-              onPress={() => changeMode("preview")}
-            >
-              <Icon name="eye" size={11} />
-              <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
-            </Button>
-            <Button
-              ref={hintRef({ id: "artifact-viewer:source", label: "Source artifact", paneId: "center", onActivate: () => changeMode("source") })}
-              class={`${toolbarButtonClass} h-6`}
-              selected={sourceVisible()}
-              onPress={() => changeMode("source")}
-            >
-              <Icon name="code" size={11} />
-              <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
-            </Button>
-          </View>
-        )}
-        <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1">
-          {() => props.originControls?.()}
-          {metadata() && !metadata()?.archived && (
-            <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
-          )}
-          {props.onToggleInspector && (
-            <Button accessibilityLabel="Toggle artifact inspector" class={`${glassControlClass} h-8 w-8 px-0`}
-              style={glassControlStyle} selected={props.inspectorOpen} onPress={props.onToggleInspector}>
-              <Icon name="panelRight" size={15} />
-            </Button>
-          )}
-        </View>
-      </TitleBar>
       <View class="h-[34px] shrink-0 flex-row items-center gap-2 border-b border-[#212126] px-3">
         <View class="min-w-0 flex-1">
           {metadata() && (
@@ -266,7 +273,7 @@ export function ArtifactView(props: {
       {!!historyError() && (
         <View class="flex-row items-center gap-2 border-b border-[#32282d] px-3 py-2">
           <Text role="alert" class="flex-1 text-[12px] text-[#f2a8ac]">Could not load revision history. {historyError()}</Text>
-          <Button class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
+          <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
             <Text class="text-[11px] text-[#d8d8e1]">Retry history</Text>
           </Button>
         </View>
@@ -279,7 +286,7 @@ export function ArtifactView(props: {
               {bodyError() ? (
                 <>
                   <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not open revision {rev()}. {bodyError()}</Text>
-                  <Button class={`${glassControlClass} h-8 min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
+                  <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
                     <Text class="text-[11px] text-[#d8d8e1]">Retry revision</Text>
                   </Button>
                 </>

@@ -143,10 +143,15 @@ import {
   Spinner,
   WorkspaceMark,
   appSidebarWidth,
+  centerPaneSurfaceClass,
   glassControlClass,
   glassControlStyle,
+  glassPillClass,
   glassPopupClass,
   glassStyle,
+  headerIconButtonClass,
+  headerPillButtonClass,
+  rightPaneSurfaceClass,
   segmentedToolbarClass,
   setAppSidebarWidth,
   sidebarControlSurfaceClass,
@@ -156,6 +161,8 @@ import {
   sidebarTabsClass,
   toolbarButtonClass,
   workspaceSurfaceClass,
+  type CenterHeaderSlot,
+  type RightPaneSlot,
   type SidebarSlot,
 } from "./workspaceUI";
 
@@ -229,7 +236,7 @@ const sidebarRowTone = (selected: boolean, cursor: boolean) =>
       : "border-transparent hover:bg-[#ffffff0f]";
 const actionMenuClass = `${glassPopupClass} w-[184px] gap-0.5 rounded-[12px] p-1`;
 const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
-const windowActionButtonClass = `${glassControlClass} h-8 w-8 px-0`;
+const windowActionButtonClass = headerIconButtonClass;
 
 const sessionViews = [
   { id: "chat", title: "Chat", icon: "bubble" },
@@ -623,6 +630,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       sidebarSlot.set(slot);
     }
   };
+  const centerHeaderSlot = signal<CenterHeaderSlot | null>(null);
+  const registerCenterHeader = (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => {
+    if (slot === null) {
+      if (!owner || untracked(centerHeaderSlot) === owner) centerHeaderSlot.set(null);
+    } else {
+      centerHeaderSlot.set(slot);
+    }
+  };
+  const rightPaneSlot = signal<RightPaneSlot | null>(null);
+  const registerRightPane = (slot: RightPaneSlot | null, owner?: RightPaneSlot) => {
+    if (slot === null) {
+      if (!owner || untracked(rightPaneSlot) === owner) rightPaneSlot.set(null);
+    } else {
+      rightPaneSlot.set(slot);
+    }
+  };
   const hideSidebarWorkspaceChrome = computed(() => !!sidebarSlot()?.hideWorkspaceChrome);
   const activeSidebarPane = computed<PaneId | null>(() => {
     const slot = sidebarSlot();
@@ -912,11 +935,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     workspacePage() && sidebarDocked() && !connecting() && !connectionError() && !onboardingActive() && !hostUpdateVisible(),
   );
   const sessionColumns = computed(() => isSessionSelected() && columnTitleBar());
-  const artifactColumns = computed(() => page() === "artifacts" && columnTitleBar());
-  const repoColumns = computed(() => page() === "repositories" && !!activeWorkspace() && columnTitleBar());
   const repoAssistantOverride = signal<boolean>();
   const repoAssistantOpen = () => !!selectedWorkspaceRepo() && (repoAssistantOverride() ?? inspectorDocked());
-  const emptySessionColumns = computed(() => page() === "sessions" && !isSessionSelected() && columnTitleBar());
+  const resizableRightPane = computed(() => {
+    const slot = rightPaneSlot();
+    return slot?.resizable && slot.open() && (slot.docked ? slot.docked() : true) ? slot : null;
+  });
   const floatingChatToolbarHeight = computed(() =>
     sessionColumns() && !sessionSurfaceOpen() && conversationLoaded() && !sessionDraft()
       ? Math.max(52, titleBar().height) + (sessionViewInColumnHeader() ? 0 : 36)
@@ -3843,20 +3867,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (draft) void sendArtifactSession(draft);
     };
     return (
-      <View accessibilityLabel="Artifact chat" class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
-        {inspectorDocked() ? (
-          <TitleBar class="h-[50px] shrink-0 items-center gap-2 border-b border-[#24242a] px-3">
+      <View accessibilityLabel="Artifact chat" class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}>
+        {inspectorDocked() && columnTitleBar() ? (
+          <TitleBar class="h-[52px] shrink-0 items-center gap-2 border-b border-[#24242a] px-2.5">
             <Icon name="layers" size={13} color="#aa92ff" />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
             <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
             {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
           </TitleBar>
         ) : (
-          <View class="h-[50px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
+          <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-2.5">
             <Icon name="layers" size={13} color="#aa92ff" />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
             <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
-            <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />
+            {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
             {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
           </View>
         )}
@@ -3913,27 +3937,39 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const ready = () => activeConversationId() === conversationId()
       && activeSnapshot()?.summary.sessionId === artifactSession()?.summary.sessionId;
 
+    const headerContent = () => (
+      <>
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#9696a3]">{artifactSessionTitle()}</Text>
+        <MenuButton
+          accessibilityLabel="Choose session thread"
+          class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`}
+          disabled={threads().length < 2}
+          items={threads().map((thread) => ({ ...thread, checked: thread.id === conversationId() }))}
+          onSelect={({ id }) => selectSessionConversation(id)}
+        >
+          <Icon name="bubble" size={12} />
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected()?.label ?? conversationTitle(origin())}</Text>
+          {threads().length > 1 && <Icon name="chevron" size={10} />}
+        </MenuButton>
+        {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
+        <IconButton label="Fresh artifact chat" icon="plus" size={12} onPress={() => useOriginThread.set(false)} />
+      </>
+    );
+
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}
+        class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
       >
-        <View class="h-[50px] shrink-0 flex-row items-center border-b border-[#26262d] px-2.5">
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#9696a3]">{artifactSessionTitle()}</Text>
-          <MenuButton
-            accessibilityLabel="Choose session thread"
-            class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`}
-            disabled={threads().length < 2}
-            items={threads().map((thread) => ({ ...thread, checked: thread.id === conversationId() }))}
-            onSelect={({ id }) => selectSessionConversation(id)}
-          >
-            <Icon name="bubble" size={12} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected()?.label ?? conversationTitle(origin())}</Text>
-            {threads().length > 1 && <Icon name="chevron" size={10} />}
-          </MenuButton>
-          {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
-          <IconButton label="Fresh artifact chat" icon="plus" size={12} onPress={() => useOriginThread.set(false)} />
-        </View>
+        {inspectorDocked() && columnTitleBar() ? (
+          <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#24242a] px-2.5">
+            {headerContent()}
+          </TitleBar>
+        ) : (
+          <View class="h-[52px] shrink-0 flex-row items-center border-b border-[#24242a] px-2.5">
+            {headerContent()}
+          </View>
+        )}
         {ready() ? (
           <>
             <ConversationSurface workspaceId={artifactWorkspaceId()} snapshot={activeSnapshot()!} session={artifactSession()} sidePane />
@@ -4317,14 +4353,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const session = () => activeSession()!;
     return (
       <View accessibilityLabel="Session chat pane"
-        class={`min-h-0 max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
         style={{ width: SESSION_INSPECTOR_WIDTH }}>
         {inspectorDocked() && columnTitleBar() ? (
-          <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#202026] px-2">
+          <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#202026] px-2.5">
             <ToolThreadPicker />
           </TitleBar>
         ) : (
-          <View class="h-10 shrink-0 flex-row items-center border-b border-[#202026] px-2">
+          <View class="h-[52px] shrink-0 flex-row items-center border-b border-[#202026] px-2.5">
             <ToolThreadPicker />
           </View>
         )}
@@ -4416,10 +4452,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </Dialog>
   );
 
-  const SidebarToggle = () => (
+  const SidebarToggle = (toggle?: { labels?: { hide: string; show: string } }) => (
     <Button
       ref={hintRef({ id: "header:sidebar-toggle", label: "Toggle sidebar", onActivate: () => sidebarOverride.set(!sidebarOpen()) })}
-      accessibilityLabel={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
+      accessibilityLabel={sidebarOpen() ? (toggle?.labels?.hide ?? "Hide sidebar") : (toggle?.labels?.show ?? "Show sidebar")}
       selected={sidebarOpen()}
       onPress={() => sidebarOverride.set(!sidebarOpen())}
       class={windowActionButtonClass}
@@ -4472,32 +4508,51 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return main?.sessionId === activeSession()?.summary.sessionId ? main : null;
   };
 
-  const RepositoryToolbar = () => (
-    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-      <View class={glassControlClass} style={glassControlStyle}>
-        <Icon name="folder" size={12} color="#7aa2f7" />
-        <Text class="line-clamp-1 text-[12px] font-medium text-[#efeff4]">
-          {selectedWorkspaceRepo()?.repoName ?? (selectedRepoId() === null ? "Repositories" : "Workspace Root")}
-        </Text>
-      </View>
-      <View class="flex-1" />
+  const RepositoryHeaderLeading = () => (
+    <View class={glassPillClass} style={glassStyle}>
+      <Icon name="folder" size={12} color="#7aa2f7" />
+      <Text class="line-clamp-1 text-[12px] font-medium text-[#efeff4]">
+        {selectedWorkspaceRepo()?.repoName ?? (selectedRepoId() === null ? "Repositories" : "Workspace Root")}
+      </Text>
+    </View>
+  );
+
+  const RepositoryHeaderTrailing = () => (
+    <>
       {selectedRepoId() !== null && repoDirty() && (
-        <Button accessibilityLabel="Save repository file" onPress={() => saveRepoFile?.()} class={glassControlClass}>
-          <Text class="text-[11px] text-[#74d6af]">Save</Text>
+        <Button accessibilityLabel="Save repository file" onPress={() => saveRepoFile?.()}
+          class={headerPillButtonClass} style={glassControlStyle}>
+          <Text class="text-[11px] font-medium text-[#74d6af]">Save</Text>
         </Button>
       )}
-      <IconButton label="Open repository terminal" icon="terminal" size={14} class={windowActionButtonClass}
-        selected={repoTerminalVisible()} onPress={() => {
+      <Button accessibilityLabel="Open repository terminal" selected={repoTerminalVisible()}
+        class={windowActionButtonClass} style={glassControlStyle}
+        onPress={() => {
           if (selectedRepoId() !== null) repoTerminalOpen.update((open) => !open);
           else headerDialog.set("terminal");
-        }} />
-      <MenuButton accessibilityLabel="Repository actions" class={windowActionButtonClass}
+        }}>
+        <Icon name="terminal" size={14} color={repoTerminalVisible() ? "#e2e2e9" : undefined} />
+      </Button>
+      <MenuButton accessibilityLabel="Repository actions" class={windowActionButtonClass} style={glassControlStyle}
         items={[{ id: "all", label: "All Repositories" }, { id: "root", label: "Workspace Root" }]}
         onSelect={({ id }) => selectWorkspaceRepo(id === "root" ? "" : null)}>
-        <Icon name="more" size={14} />
+        <Icon name="more" size={15} />
       </MenuButton>
-      {!!selectedWorkspaceRepo() && <IconButton label="Toggle repository assistant" icon="panelRight" size={15}
-        class={windowActionButtonClass} selected={repoAssistantOpen()} onPress={() => repoAssistantOverride.set(!repoAssistantOpen())} />}
+      {!!selectedWorkspaceRepo() && (
+        <Button accessibilityLabel="Toggle repository assistant" selected={repoAssistantOpen()}
+          class={windowActionButtonClass} style={glassControlStyle}
+          onPress={() => repoAssistantOverride.set(!repoAssistantOpen())}>
+          <Icon name="panelRight" size={15} color={repoAssistantOpen() ? "#e2e2e9" : undefined} />
+        </Button>
+      )}
+    </>
+  );
+
+  const RepositoryToolbar = () => (
+    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+      <RepositoryHeaderLeading />
+      <View class="flex-1" />
+      <RepositoryHeaderTrailing />
     </View>
   );
 
@@ -4526,15 +4581,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         modelSelections.update((all) => ({ ...all, [draftComposerId]: chosen }));
       });
     };
+    const assistantHeader = () => (
+      <>
+        <Icon name="folder" size={12} color="#7aa2f7" />
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{repo()?.repoName}</Text>
+        <Text class="font-mono text-[10px] text-[#757584]">{repo()?.defaultBranch}</Text>
+        {!inspectorDocked() && <IconButton label="Close repository assistant" icon="close" size={12} onPress={() => repoAssistantOverride.set(false)} />}
+      </>
+    );
     return (
       <View accessibilityLabel="Repository assistant"
-        class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#111116] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20"}`}>
-        <View class="h-12 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
-          <Icon name="folder" size={12} color="#7aa2f7" />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{repo()?.repoName}</Text>
-          <Text class="font-mono text-[10px] text-[#757584]">{repo()?.defaultBranch}</Text>
-          {!inspectorDocked() && <IconButton label="Close repository assistant" icon="close" size={12} onPress={() => repoAssistantOverride.set(false)} />}
-        </View>
+        class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}>
+        {inspectorDocked() && columnTitleBar() ? (
+          <TitleBar class="h-[52px] shrink-0 items-center gap-2 border-b border-[#24242a] px-2.5">
+            {assistantHeader()}
+          </TitleBar>
+        ) : (
+          <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-2.5">
+            {assistantHeader()}
+          </View>
+        )}
         <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center px-6 py-4">
           <View class="w-full max-w-[248px] items-center gap-2">
             <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="fileCode" size={15} color="#aa92ff" /></View>
@@ -4603,26 +4669,99 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const SessionColumnToolbar = () => (
-    <>
-      <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2.5">
-        <View class={`min-w-0 flex-1 flex-row items-center ${sidebarOpen() ? "gap-1.5" : "gap-3"}`}>
-          {!sidebarOpen() && <WorkspacePicker inToolbar />}
-          <SidebarToggle />
-          {sidebarOpen() && !sessionSurfaceOpen() && <DevBadge />}
-          {sessionSurfaceOpen() && <SessionTitlePill />}
-          {showChatTitlePill() && <SessionTitlePill chatTitle />}
-        </View>
-        {sessionViewInColumnHeader() && <SessionViewPicker />}
-        <WindowActions balanced={sessionViewInColumnHeader()} compact={compactChatToolbar()} />
-      </TitleBar>
-      {!sessionViewInColumnHeader() && (
-        <View class="h-9 shrink-0 flex-row items-center justify-center gap-2">
-          <SessionViewPicker />
-        </View>
-      )}
-    </>
-  );
+  const activeCenterHeader = computed<CenterHeaderSlot>(() => {
+    const slot = centerHeaderSlot();
+    if (slot) return slot;
+    if (isSessionSelected()) {
+      return {
+        floating: () => floatingChatToolbarHeight() > 0,
+        leading: () => (
+          <>
+            {sidebarOpen() && !sessionSurfaceOpen() && <DevBadge />}
+            {sessionSurfaceOpen() && <SessionTitlePill />}
+            {showChatTitlePill() && <SessionTitlePill chatTitle />}
+          </>
+        ),
+        center: () => () => (sessionViewInColumnHeader() ? <SessionViewPicker /> : null),
+        trailing: () => <WindowActions compact={compactChatToolbar()} />,
+        subHeader: () => () => (!sessionViewInColumnHeader() ? (
+          <View class="h-9 shrink-0 flex-row items-center justify-center gap-2">
+            <SessionViewPicker />
+          </View>
+        ) : null),
+      };
+    }
+    if (page() === "repositories" && activeWorkspace()) {
+      return {
+        leading: () => <RepositoryHeaderLeading />,
+        trailing: () => <RepositoryHeaderTrailing />,
+      };
+    }
+    if (page() === "sessions") {
+      return {
+        leading: () => (
+          <>
+            <DevBadge />
+            <View class="min-w-0 flex-1">
+              <Text class="text-[12px] font-semibold text-[#efeff4]">
+                {sessionDraft() ? "New Session" : activeWorkspace()?.summary.name}
+              </Text>
+            </View>
+          </>
+        ),
+        trailing: () => <WindowActions />,
+      };
+    }
+    return {};
+  });
+
+  const CenterPaneHeader = () => {
+    const header = () => activeCenterHeader();
+    const floating = () => !!header().floating?.();
+    const wrap = () => !!header().wrap?.();
+    const hasCenter = () => !!header().center;
+    return (
+      <View
+        class={floating()
+          ? "absolute left-0 right-0 top-0 z-10"
+          : `shrink-0 ${centerPaneSurfaceClass}`}
+        onFocusIn={() => {
+          if (isSessionSelected()) setActivePane("center");
+        }}
+      >
+        <TitleBar class={`${wrap() ? "min-h-[52px] flex-wrap py-2" : "h-[52px]"} shrink-0 items-center gap-2 px-2.5`}>
+          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+            {!sidebarOpen() && <WorkspacePicker inToolbar />}
+            <SidebarToggle labels={header().sidebarToggleLabel?.()} />
+            {() => header().leading?.()}
+          </View>
+          {() => header().center?.()}
+          <View class={`flex-row items-center justify-end gap-1.5 ${hasCenter() ? "min-w-0 flex-1" : "shrink-0"}`}>
+            {() => header().trailing?.()}
+          </View>
+        </TitleBar>
+        {() => header().subHeader?.()}
+      </View>
+    );
+  };
+
+  const renderRightPaneSlotContent = (slot: RightPaneSlot, docked: boolean) => {
+    const headerCls = `h-[52px] shrink-0 items-center gap-1.5 px-2.5 ${slot.headerBorder?.() ? "border-b border-[#24242a]" : ""} ${slot.headerClass?.() ?? ""}`;
+    return (
+      <>
+        {slot.header && (docked && columnTitleBar() ? (
+          <TitleBar class={headerCls}>
+            {slot.header()}
+          </TitleBar>
+        ) : (
+          <View class={`flex-row ${headerCls}`}>
+            {slot.header()}
+          </View>
+        ))}
+        {slot.render()}
+      </>
+    );
+  };
 
   const HostUpdateBanner = () => (
     <>
@@ -5052,69 +5191,59 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
             <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
               <View class="relative min-h-0 min-w-0 flex-1 flex-row">
-                <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-[#08080a]" : ""}`}>
-                  {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
-                  {sessionColumns() && (
-                    <View
-                      class={floatingChatToolbarHeight()
-                        ? "absolute left-0 right-0 top-0 z-10"
-                        : `shrink-0 ${sessionSurfaceOpen() ? "border-b border-[#202026] bg-[#09090b]" : ""}`}
-                      onFocusIn={() => setActivePane("center")}
-                    >
-                      <SessionColumnToolbar />
-                    </View>
-                  )}
-                  {repoColumns() && (
-                    <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 border-b border-[#24242a] px-2.5">
-                      {!sidebarOpen() && <WorkspacePicker inToolbar />}
-                      <SidebarToggle />
-                      <RepositoryToolbar />
-                    </TitleBar>
-                  )}
-                  {emptySessionColumns() && (
-                    <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2.5">
-                      {!sidebarOpen() && <WorkspacePicker inToolbar />}
-                      <SidebarToggle />
-                      <DevBadge />
-                      <View class="min-w-0 flex-1">
-                        <Text class="text-[12px] font-semibold text-[#efeff4]">
-                          {sessionDraft() ? "New Session" : activeWorkspace()?.summary.name}
-                        </Text>
-                      </View>
-                      <WindowActions />
-                    </TitleBar>
-                  )}
-                  {() => !emptySessionColumns() && !repoColumns() && !artifactColumns() && !prSurface() && page() !== "tasks" && !isSessionSelected() && (page() !== "artifacts" || !hasArtifactSelection()) && (
-                  <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
-                    {() => {
-                      const ws = activeWorkspace();
-                      if (!usesSidebar() || page() === "pull-requests") {
-                        const destination = currentGlobalDestination();
-                        return (
-                          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                            <Icon name={destination?.icon ?? "branch"} size={13} color="#7aa2f7" />
-                            <Text class="text-[12px] font-semibold text-[#efeff4]">{destination?.label ?? "Pull Requests"}</Text>
+                <ResizablePanelGroup
+                  axis="horizontal"
+                  class="min-h-0 min-w-0 flex-1"
+                  handleAccessibilityLabel={resizableRightPane()?.resizable?.handleLabel ?? "Resize right pane"}
+                  handleClass="bg-[#29292d] group-hover:bg-[#555568]"
+                >
+                  <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
+                    <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-[#08080a]" : centerPaneSurfaceClass}`}>
+                      {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
+                      {columnTitleBar() && <CenterPaneHeader />}
+                      {() => !columnTitleBar() && !isSessionSelected() && (
+                        centerHeaderSlot() ? (
+                          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-2.5">
+                            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                              {() => centerHeaderSlot()?.leading?.()}
+                            </View>
+                            {() => centerHeaderSlot()?.center?.()}
+                            <View class="shrink-0 flex-row items-center justify-end gap-1.5">
+                              {() => centerHeaderSlot()?.trailing?.()}
+                            </View>
                           </View>
-                        );
-                      }
-                      if (page() === "repositories" && ws) return <RepositoryToolbar />;
+                        ) : (
+                          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
+                            {() => {
+                              const ws = activeWorkspace();
+                              if (!usesSidebar() || page() === "pull-requests") {
+                                const destination = currentGlobalDestination();
+                                return (
+                                  <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                                    <Icon name={destination?.icon ?? "branch"} size={13} color="#7aa2f7" />
+                                    <Text class="text-[12px] font-semibold text-[#efeff4]">{destination?.label ?? "Pull Requests"}</Text>
+                                  </View>
+                                );
+                              }
+                              if (page() === "repositories" && ws) return <RepositoryToolbar />;
 
-                      return (
-                        <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#efeff4]">
-                          {sessionDraft() ? "New Session" : ws?.summary.name ?? "Welcome to Devcroft Next"}
-                        </Text>
-                      );
-                    }}
-                  </View>
-                  )}
+                              return (
+                                <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#efeff4]">
+                                  {sessionDraft() ? "New Session" : ws?.summary.name ?? "Welcome to Devcroft Next"}
+                                </Text>
+                              );
+                            }}
+                          </View>
+                        )
+                      )}
 
-                  <ResizablePanelGroup
-                    axis="vertical"
-                    class="min-h-0 flex-1"
-                    handleAccessibilityLabel={repoTerminalVisible() ? "Resize repository terminal" : "Resize session terminal"}
-                    handleClass="bg-[#28282e] group-hover:bg-[#50505c] group-active:bg-[#62a78b]"
-                    handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]"
-                  >
+                      <ResizablePanelGroup
+                        axis="vertical"
+                        class="min-h-0 flex-1"
+                        handleAccessibilityLabel={repoTerminalVisible() ? "Resize repository terminal" : "Resize session terminal"}
+                        handleClass="bg-[#28282e] group-hover:bg-[#50505c] group-active:bg-[#62a78b]"
+                        handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]"
+                      >
                     <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
                       {keepSessionChat() && (
                         <View class={page() === "sessions" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
@@ -5168,9 +5297,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               revision={taskRevision()}
                               width={windowSize().width}
                               sidebarOpen={sidebarOpen()}
-                              columnTitleBar={columnTitleBar()}
-                              workspacePicker={() => <WorkspacePicker inToolbar />}
                               onSidebar={registerSidebar}
+                              onCenterHeader={registerCenterHeader}
+                              onRightPane={registerRightPane}
                               onSidebarOpen={(open) => sidebarOverride.set(open)}
                               onSelect={(taskId) => selectedTaskId.set(taskId)}
                               onNewSession={openSessionDraft}
@@ -5197,8 +5326,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               target={prTarget()}
                               width={windowSize().width}
                               sidebarOpen={sidebarOpen()}
-                              workspacePicker={() => <WorkspacePicker inToolbar />}
                               onSidebar={registerSidebar}
+                              onCenterHeader={registerCenterHeader}
+                              onRightPane={registerRightPane}
                               onSidebarOpen={(open) => sidebarOverride.set(open)}
                               onOpenWiki={openWikiEntry}
                               onOpenArtifactRevision={(id, rev) => {
@@ -5239,44 +5369,25 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         }
 
                         if (page() === "artifacts" && artifactWorkspaceId()) {
-                          return (
-                            <>
-                              {hasArtifactSelection() ? (
-                                <ArtifactView
-                                  tab={tabs.artifact}
-                                  workspaceId={artifactWorkspaceId()}
-                                  selection={selectedArtifact}
-                                  metadata={selectedArtifactMetadata}
-                                  historyVersion={artifactVersion}
-                                  sidebarToggle={artifactColumns() ? () => (
-                                    <>
-                                      {!sidebarOpen() && <WorkspacePicker inToolbar />}
-                                      <SidebarToggle />
-                                    </>
-                                  ) : undefined}
-                                  inspectorOpen={artifactInspectorOpen()}
-                                  onToggleInspector={() => artifactInspectorOverride.set(!artifactInspectorOpen())}
-                                  originControls={ArtifactOriginControls}
-                                  onMetadataLoaded={(metadata) => loadedArtifactMetadata.set(metadata)}
-                                  onAttach={attachArtifactSelection}
-                                  onOpenRevision={openArtifact}
-                                />
-                              ) : (
-                                <View class="flex-1">
-                                  {artifactColumns() && (
-                                    <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-2.5">
-                                      {!sidebarOpen() && <WorkspacePicker inToolbar />}
-                                      <SidebarToggle />
-                                    </TitleBar>
-                                  )}
-                                  <View class="flex-1 items-center justify-center p-6">
-                                    <Text class="text-[13px] text-[#9696a3]">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
-                                  </View>
-                                </View>
-                              )}
-                              <If when={hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
-                              <If when={hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
-                            </>
+                          return hasArtifactSelection() ? (
+                            <ArtifactView
+                              tab={tabs.artifact}
+                              workspaceId={artifactWorkspaceId()}
+                              selection={selectedArtifact}
+                              metadata={selectedArtifactMetadata}
+                              historyVersion={artifactVersion}
+                              inspectorOpen={artifactInspectorOpen()}
+                              onToggleInspector={() => artifactInspectorOverride.set(!artifactInspectorOpen())}
+                              onCenterHeader={registerCenterHeader}
+                              originControls={ArtifactOriginControls}
+                              onMetadataLoaded={(metadata) => loadedArtifactMetadata.set(metadata)}
+                              onAttach={attachArtifactSelection}
+                              onOpenRevision={openArtifact}
+                            />
+                          ) : (
+                            <View class="flex-1 items-center justify-center p-6">
+                              <Text class="text-[13px] text-[#9696a3]">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
+                            </View>
                           );
                         }
 
@@ -5404,8 +5515,44 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         onClose={() => repoTerminalOpen.set(false)}
                       />
                     </ResizablePanel>
-                  </ResizablePanelGroup>
-                </View>
+                      </ResizablePanelGroup>
+                    </View>
+                  </ResizablePanel>
+                  <ResizablePanel
+                    size={resizableRightPane()?.resizable?.size() ?? 340}
+                    minSize={resizableRightPane()?.resizable?.minSize ?? 255}
+                    maxSize={resizableRightPane()?.resizable?.maxSize ?? 640}
+                    visible={!!resizableRightPane()}
+                    class={`min-h-0 ${rightPaneSurfaceClass}`}
+                  >
+                    {() => {
+                      const slot = resizableRightPane();
+                      if (!slot) return null;
+                      return (
+                        <View accessibilityLabel={slot.label()} class="min-h-0 flex-1">
+                          {renderRightPaneSlotContent(slot, true)}
+                        </View>
+                      );
+                    }}
+                  </ResizablePanel>
+                </ResizablePanelGroup>
+                {() => {
+                  const slot = rightPaneSlot();
+                  if (!slot || !slot.open()) return null;
+                  const docked = slot.docked ? slot.docked() : true;
+                  if (docked && slot.resizable) return null;
+                  return (
+                    <View
+                      accessibilityLabel={slot.label()}
+                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${docked ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+                      style={{ width: slot.width?.() ?? 340 }}
+                    >
+                      {renderRightPaneSlotContent(slot, docked)}
+                    </View>
+                  );
+                }}
+                <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
+                <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
                 {page() === "repositories" && repoAssistantOpen() && <RepositoryAssistant />}
                 {sessionSurfaceOpen() && inspectorOpen() && artifactWorkspaceId() && (
                   <SessionToolChat workspaceId={artifactWorkspaceId()} />

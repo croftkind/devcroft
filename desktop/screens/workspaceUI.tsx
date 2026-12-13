@@ -15,9 +15,60 @@ export interface SidebarSlot {
   render: () => JSX.Element;
 }
 
+export interface CenterHeaderSlot {
+  /** Accessibility labels for the shared sidebar toggle button (defaults to "Hide sidebar" / "Show sidebar"). */
+  sidebarToggleLabel?: () => { hide: string; show: string };
+  /** Controls rendered immediately after the shared workspace picker & sidebar toggle. */
+  leading?: () => JSX.Element;
+  /** Optional centered control (e.g., Session view picker or Artifact preview/source toggle). */
+  center?: () => JSX.Element;
+  /** Trailing action buttons rendered on the right edge of the center header. */
+  trailing?: () => JSX.Element;
+  /** Optional secondary bar rendered directly below the 52px header bar. */
+  subHeader?: () => JSX.Element;
+  /** True when the header floats transparently over scrolling center content (active session chat). */
+  floating?: () => boolean;
+  /** True when the TitleBar allows wrapping on narrow widths. */
+  wrap?: () => boolean;
+}
+
+export interface RightPaneSlot {
+  /** Whether the right pane is currently open. */
+  open: () => boolean;
+  /** Whether the right pane is docked inline (true) or overlaid on the center pane (false). */
+  docked?: () => boolean;
+  /** Accessibility label for the right pane container. */
+  label: () => string;
+  /** Pane ID for keyboard navigation focus ring & focus tracking. */
+  pane?: () => PaneId | null;
+  /** Fixed width in pixels (or overlay width when resizable is set). Defaults to 340. */
+  width?: () => number;
+  /** Optional resizable docked configuration (e.g., PR review chat). */
+  resizable?: {
+    size: () => number;
+    minSize: number;
+    maxSize: number;
+    handleLabel: string;
+  };
+  /** Optional header content rendered inside the shared 52px right-pane header. */
+  header?: () => JSX.Element;
+  /** Optional extra classes for the right-pane header (e.g., "justify-center"). */
+  headerClass?: () => string;
+  /** Optional bottom border on the right-pane header. */
+  headerBorder?: () => boolean;
+  /** Right pane body rendered below the shared header. */
+  render: () => JSX.Element;
+}
+
+export const PANE_HEADER_HEIGHT = 52;
+export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
+export const centerPaneSurfaceClass = "bg-[#09090b]";
+export const rightPaneSurfaceClass = "border-l border-[#26262a] bg-[#101016]";
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
 export const glassControlClass = `${toolbarButtonClass} border-[#ffffff20] bg-[#25252766]`;
+export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
+export const headerPillButtonClass = `${glassControlClass} h-8`;
 export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#ffffff20] bg-[#25252766] px-2.5";
 export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-[#ffffff20] bg-[#25252766] p-0.5";
 export const sidebarControlSurfaceClass = "rounded-[10px] border border-[#2a2a30] bg-[#1b1b20]";

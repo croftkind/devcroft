@@ -3437,7 +3437,8 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   const preview = app.layout("label:Artifact viewer")!;
   const thread = app.layout("label:Artifact session thread")!;
   expect(thread.x >= preview.x + preview.width - 1).toBe(true);
-  expect(thread.y).toBe(preview.y);
+  expect(thread.y).toBe(0);
+  expect(preview.y).toBe(52);
   expect(app.shows("Inspect the canary logs.")).toBe(true);
   expect(app.value("label:Message")).toBe("Compare both regions");
   await app.type("label:Message", " before release");
@@ -9710,17 +9711,23 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.waitFor("label:Hide sidebar");
 
   const tabBounds = app.layout("label:Workspace sections")!;
-  const checkTabBounds = () => {
+  const sidebarToggleBounds = app.layout("label:Hide sidebar")!;
+  const checkTabBounds = (toggleLabel = "label:Hide sidebar") => {
     const bounds = app.layout("label:Workspace sections")!;
     expect(bounds.y).toBe(tabBounds.y);
     expect(bounds.x).toBe(tabBounds.x);
     expect(bounds.width).toBe(tabBounds.width);
+    const toggle = app.layout(toggleLabel)!;
+    expect(toggle.x).toBe(sidebarToggleBounds.x);
+    expect(toggle.y).toBe(sidebarToggleBounds.y);
+    expect(toggle.width).toBe(sidebarToggleBounds.width);
+    expect(toggle.height).toBe(sidebarToggleBounds.height);
   };
 
   // Tasks: toggle task list sidebar closed and open via TitleBar control
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Hide task list");
-  checkTabBounds();
+  checkTabBounds("label:Hide task list");
   await app.press("label:Hide task list");
   await app.waitFor("label:Show task list");
   await app.press("label:New Task");
@@ -9742,7 +9749,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.press("label:Pull Requests");
   await app.waitFor("label:Hide pull request views");
   await app.waitFor("Pull Requests");
-  checkTabBounds();
+  checkTabBounds("label:Hide pull request views");
   await app.press("label:Focus pull request search");
   await app.keyboard.press("z");
   expect(app.value("label:Search pull requests")).toBe("z");

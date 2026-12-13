@@ -1,5 +1,5 @@
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Checkbox, Dialog, MenuButton, TitleBar } from "nsh/base";
+import { Button, Checkbox, Dialog, MenuButton } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   ContentHost, TaskHost, type ArtifactSummaryDto, type PullRequestDto, type TaskDetailDto, type SubtaskDto,
@@ -10,7 +10,12 @@ import { artifactFormat } from "./ArtifactView";
 import { formatRelativeTime, nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { messageMarkdownClasses } from "./RichMessage";
 import { pullRequestCheckSummary } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass, type SidebarSlot } from "./workspaceUI";
+import {
+  Icon, IconButton, Spinner, StatusDot,
+  glassControlStyle, glassPillClass, glassStyle, headerIconButtonClass, headerPillButtonClass,
+  sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass,
+  type CenterHeaderSlot, type RightPaneSlot, type SidebarSlot,
+} from "./workspaceUI";
 
 const statuses = [
   { id: "in_progress", label: "In Progress" },
@@ -27,7 +32,7 @@ const taskMarkdown = {
   paragraph: "m-0 text-[14px] leading-[23px] text-[#d0d0da]",
   code: "rounded border border-[#242429] bg-[#151518] font-mono text-[12px] text-[#e1e1e8]",
 };
-const pill = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-[#38383e] bg-[#1b1b21] px-2.5 hover:bg-[#2a2a30] disabled:opacity-45";
+const pill = `${headerPillButtonClass} disabled:opacity-45`;
 const cardClass = "min-w-0 flex-row items-center gap-2 rounded-lg border border-[#282830] bg-[#15151a]";
 const rowLabel = (task: Pick<TaskSummaryDto, "taskNumber" | "title">) => `#${task.taskNumber} ${task.title}`;
 
@@ -99,9 +104,9 @@ export function TasksView(props: {
   revision: number;
   width: number;
   sidebarOpen: boolean;
-  columnTitleBar?: boolean;
-  workspacePicker?: () => JSX.Element;
   onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
+  onRightPane?: (slot: RightPaneSlot | null, owner?: RightPaneSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
   onNewSession: (task: TaskSummaryDto) => void;
@@ -320,7 +325,7 @@ export function TasksView(props: {
   };
 
   const NewTaskButton = () => (
-    <Button accessibilityLabel="New Task" disabled={busy()} class={pill}
+    <Button accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle}
       onPress={() => {
         if (!props.sidebarOpen) props.onSidebarOpen(true);
         if (newTaskTitle() === null) newTaskTitle.set("");
@@ -493,17 +498,266 @@ export function TasksView(props: {
     );
   };
 
+  let detailScroll: ScrollRef | undefined;
+  const detailTargets = new Map<string, ViewRef>();
+  const detailPositions = new Map<string, number>();
+  const showToolbarTitle = signal(false);
+  effect(() => {
+    displayedTaskId();
+    showToolbarTitle.set(false);
+    detailTargets.clear();
+    detailPositions.clear();
+  });
+
+  const jumpToSection = (id: string) => {
+    if (!inspectorDocked()) inspectorOverride.set(false);
+    activeSection.set(id);
+    if (!id) {
+      detailScroll?.scrollTo({ y: 0, animated: false });
+      return;
+    }
+    expanded.update((prev) => new Set(prev).add(id));
+    detailTargets.get(id)?.reveal({ vertical: "start", animated: false });
+  };
+  const addSubtask = () => {
+    if (!inspectorDocked()) inspectorOverride.set(false);
+    newSubtaskTitle.set("");
+  };
+
+  const inspectorTabs = (task: () => TaskDetailDto) => [
+    { id: "subtasks", label: "Subtasks", icon: "checkCircle", count: () => `${task().subtasks.filter((s) => s.status === "done").length}/${task().subtasks.length}` },
+    { id: "sessions", label: "Sessions", icon: "bubble", count: () => task().sessions.length },
+    { id: "prs", label: "Pull Requests", icon: "branch", count: () => task().pullRequests.length },
+    { id: "artifacts", label: "Artifacts", icon: "layers", count: () => task().artifacts.length },
+  ] as const;
+
+  const centerHeaderSlot: CenterHeaderSlot = {
+    sidebarToggleLabel: () => ({ hide: "Hide task list", show: "Show task list" }),
+    leading: () => () => {
+      const task = displayedTaskId() ? current() : null;
+      if (!task) return null;
+      const summary = task.summary;
+      return (
+        <>
+          {!!summary.parentTaskId && (
+            <Button accessibilityLabel="Back to parent task" class={headerIconButtonClass} style={glassControlStyle}
+              onPress={() => openTask(summary.parentTaskId)}>
+              <Icon name="arrowLeft" size={14} />
+            </Button>
+          )}
+          <View class={`${glassPillClass} min-w-0 shrink`} style={glassStyle}>
+            <Text class="font-mono text-[11px] text-[#90909e]">#{summary.taskNumber}</Text>
+            {showToolbarTitle() && (
+              <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#b2b2bf]">{summary.title}</Text>
+            )}
+          </View>
+        </>
+      );
+    },
+    trailing: () => () => {
+      const task = displayedTaskId() ? current() : null;
+      if (!task) return <NewTaskButton />;
+      const summary = task.summary;
+      return (
+        <>
+          <MenuButton accessibilityLabel="Task status" disabled={!editable()} class={pill} style={glassControlStyle}
+            items={statuses.map((entry) => ({ ...entry, checked: summary.status === entry.id }))}
+            onSelect={({ id }) => void update(summary.taskId, { status: id })}>
+            <StatusDot color={taskStatusColors[taskStateToLabel(summary.status)]} />
+            <Text class={labelClass}>{taskStateToLabel(summary.status)}</Text>
+            <Icon name="chevron" size={10} />
+          </MenuButton>
+          {!!summary.archivedAtMs && <Text class={mutedClass}>Archived</Text>}
+          <NewTaskButton />
+          <MenuButton accessibilityLabel="Task actions" class={headerIconButtonClass} style={glassControlStyle} disabled={busy()}
+            items={[{ id: "archive", label: summary.archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
+            onSelect={({ id }) => id === "archive" ? archiveTask() : confirmDelete.set(true)}>
+            <Icon name="more" size={15} />
+          </MenuButton>
+          <Button accessibilityLabel="Toggle task inspector" class={headerIconButtonClass} style={glassControlStyle}
+            selected={inspectorOpen()} onPress={() => inspectorOverride.set(!inspectorOpen())}>
+            <Icon name="panelRight" size={15} color={inspectorOpen() ? "#e2e2e9" : undefined} />
+          </Button>
+        </>
+      );
+    },
+  };
+  props.onCenterHeader?.(centerHeaderSlot);
+  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
+
+  const rightPaneSlot: RightPaneSlot = {
+    open: () => !!displayedTaskId() && inspectorOpen(),
+    docked: inspectorDocked,
+    label: () => "Task inspector",
+    width: () => 316,
+    headerClass: () => "justify-center",
+    header: () => () => {
+      const task = current();
+      if (!task) return null;
+      const tabs = inspectorTabs(() => current() ?? task);
+      return (
+        <>
+          <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
+            {tabs.map(({ id, label, icon, count }) => (
+              <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
+                selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
+                <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
+                <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+              </Button>
+            ))}
+          </View>
+          {!inspectorDocked() && (
+            <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
+          )}
+        </>
+      );
+    },
+    render: () => () => {
+      const task = () => current()!;
+      if (!current()) return null;
+      const summary = () => task().summary;
+      const completed = () => task().subtasks.filter((subtask) => subtask.status === "done").length;
+      const percent = () => Math.round(100 * completed() / Math.max(1, task().subtasks.length));
+      const archivedSubtasks = () => tasks().filter((item) => item.parentTaskId === summary().taskId && item.archivedAtMs);
+      const unlinkedArtifacts = () => artifacts().filter((artifact) => !task().artifacts.some((link) => link.artifactId === artifact.artifactId));
+      const unlinkedPrs = () => pullRequests().filter((pr) => !task().pullRequests.some((link) => link.pullRequestId === pr.pullRequestId));
+      const unlinkedSessions = () => props.workspace.sessions
+        .filter((session) => session.cleanupPhase === "active" && !task().sessions.some(({ sessionId }) => sessionId === session.sessionId));
+      const tabs = inspectorTabs(task);
+      return (
+        <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-3 pb-3" scrollbar={false}>
+          {inspectorTab() === "subtasks" && (
+            <TaskSection title={`Subtasks  ${tabs[0].count()}`} action={editable() ? (
+              <Button accessibilityLabel="Add subtask" class={toolbarButtonClass} onPress={addSubtask}><Text class={mutedClass}>+ Add</Text></Button>
+            ) : undefined}>
+              <View class="flex-row items-center gap-2 pb-1">
+                <View class="h-[3px] flex-1 overflow-hidden rounded-full bg-[#25252d]">
+                  <View class="h-full rounded-full bg-[#74a4fc]" style={{ width: `${percent()}%` }} />
+                </View>
+                <Text class="font-mono text-[10px] text-[#82828f]">{percent()}%</Text>
+              </View>
+              <Button selected={!activeSection()} class="h-7 flex-row items-center gap-2 rounded-md px-1.5 selected:bg-[#24242c] hover:bg-[#1c1c23]" onPress={() => jumpToSection("")}>
+                <Icon name="checkCircle" size={12} /><Text class={labelClass}>Overview</Text>
+              </Button>
+              {task().subtasks.map((subtask) => (
+                <View class={`min-w-0 flex-row items-start gap-1.5 rounded-md px-1.5 py-1.5 hover:bg-[#1a1a21] ${activeSection() === subtask.taskId ? "bg-[#24242c]" : ""}`}>
+                  <View class="pt-0.5"><SubtaskCheck subtask={subtask} /></View>
+                  <Button accessibilityLabel={`View subtask ${rowLabel(subtask)}`} selected={activeSection() === subtask.taskId}
+                    class="min-w-0 flex-1 gap-1" onPress={() => jumpToSection(subtask.taskId)}>
+                    <Text class="text-[12px] leading-[17px] text-[#dfdfe5]" style={subtask.status === "done" ? { color: "#717180", textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
+                    <View class="flex-row flex-wrap gap-2">
+                      {!!criteria(subtask.taskId) && <Text class={`font-mono text-[10px] ${subtask.status === "done" ? "text-[#60c999]" : "text-[#82828f]"}`}>{criteria(subtask.taskId)} criteria</Text>}
+                      {linkedPrs(subtask.taskId).map((pr) => <Text class="font-mono text-[10px] text-[#82828f]">PR #{pr.prNumber}</Text>)}
+                    </View>
+                  </Button>
+                </View>
+              ))}
+              {archivedSubtasks().map((subtask) => (
+                <Button accessibilityLabel={`View archived subtask ${rowLabel(subtask)}`}
+                  class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-[#1a1a21]"
+                  onPress={() => openTask(subtask.taskId)}>
+                  <Icon name="archive" size={12} color="#777785" />
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#858594]">{subtask.title}</Text>
+                  <Text class={mutedClass}>Archived</Text>
+                </Button>
+              ))}
+              {!task().subtasks.length && !archivedSubtasks().length && newSubtaskTitle() === null && <Text class={mutedClass}>No subtasks.</Text>}
+            </TaskSection>
+          )}
+          {inspectorTab() === "artifacts" && (
+            <TaskSection title="Artifacts" action={editable() ? (
+              <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
+                items={unlinkedArtifacts().map((artifact) => ({ id: artifact.artifactId, label: artifact.title }))}
+                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact(nextCommandId("link-artifact"), ws, taskId, id))}>
+                <Text class={labelClass}>+ Link artifact</Text>
+              </MenuButton>
+            ) : undefined}>
+              {task().artifacts.map((artifact) => (
+                <View class={`${cardClass} pr-2`}>
+                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenArtifact(artifact.artifactId, artifact.latestRev)}>
+                    <Icon name="layers" size={13} color="#9baee0" />
+                    <View class="min-w-0 flex-1">
+                      <Text class={labelClass}>{artifact.title}</Text>
+                      <Text class={mutedClass}>{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
+                    </View>
+                  </Button>
+                  {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12}
+                    onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
+                </View>
+              ))}
+              {!task().artifacts.length && <Text class={mutedClass}>No linked artifacts.</Text>}
+            </TaskSection>
+          )}
+          {inspectorTab() === "prs" && (
+            <TaskSection title="Pull requests" action={editable() ? (
+              <MenuButton accessibilityLabel="Link pull request" class={toolbarButtonClass} disabled={!unlinkedPrs().length}
+                items={unlinkedPrs().map((pr) => ({ id: pr.pullRequestId, label: `${pr.repoName} #${pr.prNumber} ${pr.title}` }))}
+                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, taskId, id))}>
+                <Text class={labelClass}>+ Link PR</Text>
+              </MenuButton>
+            ) : undefined}>
+              {task().pullRequests.map((pr) => (
+                <View class={`${cardClass} pr-2`}>
+                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
+                    <Icon name="branch" size={13} color="#8ccab5" />
+                    <View class="min-w-0 flex-1">
+                      <Text class={labelClass}>#{pr.prNumber} {pr.title}</Text>
+                      <Text class={mutedClass}>{pr.repoName} · {pr.state} · {pullRequestCheckSummary(pr.checksJson)}</Text>
+                    </View>
+                  </Button>
+                  {editable() && <IconButton label={`Unlink PR #${pr.prNumber}`} icon="close" size={12}
+                    onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, taskId, pr.pullRequestId))} />}
+                </View>
+              ))}
+              {!task().pullRequests.length && <Text class={mutedClass}>No linked pull requests.</Text>}
+              {!!linkOptionsError() && <Text class="text-[11px] text-[#f2a8ac]">{linkOptionsError()}</Text>}
+            </TaskSection>
+          )}
+          {inspectorTab() === "sessions" && (
+            <TaskSection title="Sessions" action={editable() ? (
+              <View class="flex-row items-center gap-1">
+                <MenuButton accessibilityLabel="Link session to task" class={toolbarButtonClass} disabled={!unlinkedSessions().length}
+                  items={unlinkedSessions().map(({ sessionId, title }) => ({ id: sessionId, label: title }))}
+                  onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkSession(nextCommandId("link-session"), ws, id, taskId))}>
+                  <Text class={labelClass}>Link</Text>
+                </MenuButton>
+                <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(summary())}>
+                  <Text class={labelClass}>New</Text>
+                </Button>
+              </View>
+            ) : undefined}>
+              {task().sessions.map((session) => {
+                const state = session.pendingApprovalCount > 0 ? "Waiting for approval" : session.blockerCount > 0 ? "Blocked"
+                  : session.runningThreadCount > 0 ? "Running" : session.cleanupPhase === "archived" ? "Archived" : "Idle";
+                return (
+                  <View class={`${cardClass} pr-2`}>
+                    <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenSession(session.sessionId)}>
+                      <StatusDot color={state === "Running" ? "#79a9ff" : state === "Waiting for approval" || state === "Blocked" ? "#eab854" : "#838393"} />
+                      <Text class={`${labelClass} min-w-0 flex-1`}>{session.title}</Text>
+                      <Text class={mutedClass}>{state}</Text>
+                    </Button>
+                    {editable() && <IconButton label={`Unlink session ${session.title}`} icon="close" size={12}
+                      onPress={() => void run((ws, taskId) => TaskHost.unlinkSession(nextCommandId("unlink-session"), ws, session.sessionId, taskId))} />}
+                  </View>
+                );
+              })}
+              {!task().sessions.length && <Text class={mutedClass}>No linked sessions.</Text>}
+            </TaskSection>
+          )}
+        </Scroll>
+      );
+    },
+  };
+  props.onRightPane?.(rightPaneSlot);
+  cleanup(() => props.onRightPane?.(null, rightPaneSlot));
+
   const TaskDetail = (pane: { task: TaskDetailDto }) => {
     const task = () => pane.task;
     const summary = () => task().summary;
-    let scroll: ScrollRef | undefined;
     let scrollY = 0;
     let headingHeight = Infinity;
-    const showToolbarTitle = signal(false);
-    const targets = new Map<string, ViewRef>();
-    const positions = new Map<string, number>();
-    const completed = () => task().subtasks.filter((subtask) => subtask.status === "done").length;
-    const percent = () => Math.round(100 * completed() / Math.max(1, task().subtasks.length));
+    const targets = detailTargets;
+    const positions = detailPositions;
     const toggleCard = (id: string) => {
       expanded.update((prev) => {
         const next = new Set(prev);
@@ -513,77 +767,18 @@ export function TasksView(props: {
       });
       activeSection.set(expanded().has(id) ? id : "");
     };
-    const jump = (id: string) => {
-      if (!inspectorDocked()) inspectorOverride.set(false);
-      activeSection.set(id);
-      if (!id) {
-        scroll?.scrollTo({ y: 0, animated: false });
-        return;
-      }
-      expanded.update((prev) => new Set(prev).add(id));
-      targets.get(id)?.reveal({ vertical: "start", animated: false });
-    };
-    const addSubtask = () => {
-      if (!inspectorDocked()) inspectorOverride.set(false);
-      newSubtaskTitle.set("");
-    };
-    const archivedSubtasks = () => tasks().filter((item) => item.parentTaskId === summary().taskId && item.archivedAtMs);
-    const unlinkedArtifacts = () => artifacts().filter((artifact) => !task().artifacts.some((link) => link.artifactId === artifact.artifactId));
-    const unlinkedPrs = () => pullRequests().filter((pr) => !task().pullRequests.some((link) => link.pullRequestId === pr.pullRequestId));
-    const unlinkedSessions = () => props.workspace.sessions
-      .filter((session) => session.cleanupPhase === "active" && !task().sessions.some(({ sessionId }) => sessionId === session.sessionId));
-    const tabs = [
-      { id: "subtasks", label: "Subtasks", icon: "checkCircle", count: () => `${completed()}/${task().subtasks.length}` },
-      { id: "sessions", label: "Sessions", icon: "bubble", count: () => task().sessions.length },
-      { id: "prs", label: "Pull Requests", icon: "branch", count: () => task().pullRequests.length },
-      { id: "artifacts", label: "Artifacts", icon: "layers", count: () => task().artifacts.length },
-    ] as const;
     return (
-      <>
-        <View class="relative min-h-0 min-w-0 flex-1 flex-row">
-          <View class="min-h-0 min-w-0 flex-1">
-            <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
-              {!props.sidebarOpen && props.workspacePicker?.()}
-              <IconButton icon="panelLeft" class="border-[#414147] bg-[#28282d]" size={14} label={props.sidebarOpen ? "Hide task list" : "Show task list"}
-                onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-              {!!summary().parentTaskId && (
-                <IconButton icon="arrowLeft" label="Back to parent task" size={14} onPress={() => openTask(summary().parentTaskId)} />
-              )}
-              <View class="h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-full border border-[#38383e] bg-[#1b1b21] px-2.5">
-                <Text class="font-mono text-[11px] text-[#90909e]">#{summary().taskNumber}</Text>
-                {showToolbarTitle() && (
-                  <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#b2b2bf]">{summary().title}</Text>
-                )}
-              </View>
-              <View class="flex-1" />
-              <MenuButton accessibilityLabel="Task status" disabled={!editable()} class={pill}
-                items={statuses.map((entry) => ({ ...entry, checked: summary().status === entry.id }))}
-                onSelect={({ id }) => void update(summary().taskId, { status: id })}>
-                <StatusDot color={taskStatusColors[taskStateToLabel(summary().status)]} />
-                <Text class={labelClass}>{taskStateToLabel(summary().status)}</Text>
-                <Icon name="chevron" size={10} />
-              </MenuButton>
-              {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
-              <NewTaskButton />
-              <MenuButton accessibilityLabel="Task actions" class="h-8 w-8 items-center justify-center rounded-full border border-[#37373e] bg-[#1b1b21] hover:bg-[#29292e]" disabled={busy()}
-                items={[{ id: "archive", label: summary().archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
-                onSelect={({ id }) => id === "archive" ? archiveTask() : confirmDelete.set(true)}>
-                <Icon name="more" size={15} />
-              </MenuButton>
-              <IconButton label="Toggle task inspector" icon="panelRight" class="border-[#414147] bg-[#28282d]" size={15} selected={inspectorOpen()}
-                onPress={() => inspectorOverride.set(!inspectorOpen())} />
-            </TitleBar>
-            <Scroll accessibilityLabel="Task detail" ref={(node) => { scroll = node; }}
-              onScroll={({ offset, size, contentSize }) => {
-                scrollY = offset.y;
-                showToolbarTitle.set(scrollY >= headingHeight);
-                if (offset.y <= 1) activeSection.set("");
-                else if (offset.y + size.height < contentSize.height - 1) {
-                  const card = task().subtasks.findLast((item) => (positions.get(item.taskId) ?? Infinity) <= offset.y + 32);
-                  activeSection.set(card?.taskId ?? "");
-                }
-              }}
-              class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5 pb-8">
+      <Scroll accessibilityLabel="Task detail" ref={(node) => { detailScroll = node; }}
+        onScroll={({ offset, size, contentSize }) => {
+          scrollY = offset.y;
+          showToolbarTitle.set(scrollY >= headingHeight);
+          if (offset.y <= 1) activeSection.set("");
+          else if (offset.y + size.height < contentSize.height - 1) {
+            const card = task().subtasks.findLast((item) => (positions.get(item.taskId) ?? Infinity) <= offset.y + 32);
+            activeSection.set(card?.taskId ?? "");
+          }
+        }}
+        class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5 pb-8">
               <View class="w-full max-w-[668px] gap-3">
                 <View class="gap-2.5 pt-3.5" onLayout={({ bounds }) => {
                   headingHeight = bounds.size.height;
@@ -633,7 +828,7 @@ export function TasksView(props: {
                 ) : <Text class={mutedClass}>No description.</Text>}
                 <View class="mt-3 flex-row items-center gap-2 border-t border-[#1d1d21] pt-4">
                   <Text class="text-[13px] font-medium text-[#b7b7c3]">Subtasks</Text>
-                  <Text class="flex-1 font-mono text-[11px] text-[#737381]">{tabs[0].count()}</Text>
+                  <Text class="flex-1 font-mono text-[11px] text-[#737381]">{inspectorTabs(task)[0].count()}</Text>
                   {!!task().subtasks.length && (
                     <Button class="p-1" onPress={() => expanded.set(expanded().size ? new Set() : new Set(task().subtasks.map((item) => item.taskId)))}>
                       <Text class={mutedClass}>{expanded().size ? "Collapse all" : "Expand all"}</Text>
@@ -709,188 +904,17 @@ export function TasksView(props: {
                   )}
                 </View>
               </View>
-            </Scroll>
-          </View>
-          {inspectorOpen() && (
-            <View accessibilityLabel="Task inspector"
-              class={`min-h-0 w-[316px] max-w-full shrink-0 border-l border-[#222228] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
-              {inspectorDocked() ? (
-                <TitleBar class="h-[52px] shrink-0 items-center justify-center">
-                  <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
-                    {tabs.map(({ id, label, icon, count }) => (
-                      <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
-                        selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
-                        <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
-                        <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
-                      </Button>
-                    ))}
-                  </View>
-                </TitleBar>
-              ) : (
-                <View class="h-[52px] shrink-0 flex-row items-center justify-center">
-                  <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
-                    {tabs.map(({ id, label, icon, count }) => (
-                      <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
-                        selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
-                        <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
-                        <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
-                      </Button>
-                    ))}
-                  </View>
-                  <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
-                </View>
-              )}
-              <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-3 pb-3" scrollbar={false}>
-                {inspectorTab() === "subtasks" && (
-                  <TaskSection title={`Subtasks  ${tabs[0].count()}`} action={editable() ? (
-                    <Button accessibilityLabel="Add subtask" class={toolbarButtonClass} onPress={addSubtask}><Text class={mutedClass}>+ Add</Text></Button>
-                  ) : undefined}>
-                    <View class="flex-row items-center gap-2 pb-1">
-                      <View class="h-[3px] flex-1 overflow-hidden rounded-full bg-[#25252d]">
-                        <View class="h-full rounded-full bg-[#74a4fc]" style={{ width: `${percent()}%` }} />
-                      </View>
-                      <Text class="font-mono text-[10px] text-[#82828f]">{percent()}%</Text>
-                    </View>
-                    <Button selected={!activeSection()} class="h-7 flex-row items-center gap-2 rounded-md px-1.5 selected:bg-[#24242c] hover:bg-[#1c1c23]" onPress={() => jump("")}>
-                      <Icon name="checkCircle" size={12} /><Text class={labelClass}>Overview</Text>
-                    </Button>
-                    {task().subtasks.map((subtask) => (
-                      <View class={`min-w-0 flex-row items-start gap-1.5 rounded-md px-1.5 py-1.5 hover:bg-[#1a1a21] ${activeSection() === subtask.taskId ? "bg-[#24242c]" : ""}`}>
-                        <View class="pt-0.5"><SubtaskCheck subtask={subtask} /></View>
-                        <Button accessibilityLabel={`View subtask ${rowLabel(subtask)}`} selected={activeSection() === subtask.taskId}
-                          class="min-w-0 flex-1 gap-1" onPress={() => jump(subtask.taskId)}>
-                          <Text class="text-[12px] leading-[17px] text-[#dfdfe5]" style={subtask.status === "done" ? { color: "#717180", textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
-                          <View class="flex-row flex-wrap gap-2">
-                            {!!criteria(subtask.taskId) && <Text class={`font-mono text-[10px] ${subtask.status === "done" ? "text-[#60c999]" : "text-[#82828f]"}`}>{criteria(subtask.taskId)} criteria</Text>}
-                            {linkedPrs(subtask.taskId).map((pr) => <Text class="font-mono text-[10px] text-[#82828f]">PR #{pr.prNumber}</Text>)}
-                          </View>
-                        </Button>
-                      </View>
-                    ))}
-                    {archivedSubtasks().map((subtask) => (
-                      <Button accessibilityLabel={`View archived subtask ${rowLabel(subtask)}`}
-                        class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-[#1a1a21]"
-                        onPress={() => openTask(subtask.taskId)}>
-                        <Icon name="archive" size={12} color="#777785" />
-                        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#858594]">{subtask.title}</Text>
-                        <Text class={mutedClass}>Archived</Text>
-                      </Button>
-                    ))}
-                    {!task().subtasks.length && !archivedSubtasks().length && newSubtaskTitle() === null && <Text class={mutedClass}>No subtasks.</Text>}
-                  </TaskSection>
-                )}
-                {inspectorTab() === "artifacts" && (
-                  <TaskSection title="Artifacts" action={editable() ? (
-                    <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
-                      items={unlinkedArtifacts().map((artifact) => ({ id: artifact.artifactId, label: artifact.title }))}
-                      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact(nextCommandId("link-artifact"), ws, taskId, id))}>
-                      <Text class={labelClass}>+ Link artifact</Text>
-                    </MenuButton>
-                  ) : undefined}>
-                    {task().artifacts.map((artifact) => (
-                      <View class={`${cardClass} pr-2`}>
-                        <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenArtifact(artifact.artifactId, artifact.latestRev)}>
-                          <Icon name="layers" size={13} color="#9baee0" />
-                          <View class="min-w-0 flex-1">
-                            <Text class={labelClass}>{artifact.title}</Text>
-                            <Text class={mutedClass}>{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
-                          </View>
-                        </Button>
-                        {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12}
-                          onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
-                      </View>
-                    ))}
-                    {!task().artifacts.length && <Text class={mutedClass}>No linked artifacts.</Text>}
-                  </TaskSection>
-                )}
-                {inspectorTab() === "prs" && (
-                  <TaskSection title="Pull requests" action={editable() ? (
-                    <MenuButton accessibilityLabel="Link pull request" class={toolbarButtonClass} disabled={!unlinkedPrs().length}
-                      items={unlinkedPrs().map((pr) => ({ id: pr.pullRequestId, label: `${pr.repoName} #${pr.prNumber} ${pr.title}` }))}
-                      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, taskId, id))}>
-                      <Text class={labelClass}>+ Link PR</Text>
-                    </MenuButton>
-                  ) : undefined}>
-                    {task().pullRequests.map((pr) => (
-                      <View class={`${cardClass} pr-2`}>
-                        <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
-                          <Icon name="branch" size={13} color="#8ccab5" />
-                          <View class="min-w-0 flex-1">
-                            <Text class={labelClass}>#{pr.prNumber} {pr.title}</Text>
-                            <Text class={mutedClass}>{pr.repoName} · {pr.state} · {pullRequestCheckSummary(pr.checksJson)}</Text>
-                          </View>
-                        </Button>
-                        {editable() && <IconButton label={`Unlink PR #${pr.prNumber}`} icon="close" size={12}
-                          onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, taskId, pr.pullRequestId))} />}
-                      </View>
-                    ))}
-                    {!task().pullRequests.length && <Text class={mutedClass}>No linked pull requests.</Text>}
-                    {!!linkOptionsError() && <Text class="text-[11px] text-[#f2a8ac]">{linkOptionsError()}</Text>}
-                  </TaskSection>
-                )}
-                {inspectorTab() === "sessions" && (
-                  <TaskSection title="Sessions" action={editable() ? (
-                    <View class="flex-row items-center gap-1">
-                      <MenuButton accessibilityLabel="Link session to task" class={toolbarButtonClass} disabled={!unlinkedSessions().length}
-                        items={unlinkedSessions().map(({ sessionId, title }) => ({ id: sessionId, label: title }))}
-                        onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkSession(nextCommandId("link-session"), ws, id, taskId))}>
-                        <Text class={labelClass}>Link</Text>
-                      </MenuButton>
-                      <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(summary())}>
-                        <Text class={labelClass}>New</Text>
-                      </Button>
-                    </View>
-                  ) : undefined}>
-                    {task().sessions.map((session) => {
-                      const state = session.pendingApprovalCount > 0 ? "Waiting for approval" : session.blockerCount > 0 ? "Blocked"
-                        : session.runningThreadCount > 0 ? "Running" : session.cleanupPhase === "archived" ? "Archived" : "Idle";
-                      return (
-                        <View class={`${cardClass} pr-2`}>
-                          <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenSession(session.sessionId)}>
-                            <StatusDot color={state === "Running" ? "#79a9ff" : state === "Waiting for approval" || state === "Blocked" ? "#eab854" : "#838393"} />
-                            <Text class={`${labelClass} min-w-0 flex-1`}>{session.title}</Text>
-                            <Text class={mutedClass}>{state}</Text>
-                          </Button>
-                          {editable() && <IconButton label={`Unlink session ${session.title}`} icon="close" size={12}
-                            onPress={() => void run((ws, taskId) => TaskHost.unlinkSession(nextCommandId("unlink-session"), ws, session.sessionId, taskId))} />}
-                        </View>
-                      );
-                    })}
-                    {!task().sessions.length && <Text class={mutedClass}>No linked sessions.</Text>}
-                  </TaskSection>
-                )}
-              </Scroll>
-            </View>
-          )}
-        </View>
-      </>
+      </Scroll>
     );
   };
 
   return (
-    <View accessibilityLabel="Tasks view" class="min-h-0 min-w-0 flex-1 bg-[#09090b]">
+    <View accessibilityLabel="Tasks view" class="min-h-0 min-w-0 flex-1">
       {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
-        <View class="min-h-0 flex-1">
-          {props.columnTitleBar !== false && (
-            <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
-              {!props.sidebarOpen && props.workspacePicker?.()}
-              <IconButton icon="panelLeft" class="border-[#414147] bg-[#28282d]" size={14}
-                label={props.sidebarOpen ? "Hide task list" : "Show task list"}
-                onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-              <View class="flex-1" />
-              <NewTaskButton />
-            </TitleBar>
-          )}
-          <View class="flex-1 items-center justify-center gap-2 p-4">
-            {!props.sidebarOpen && props.columnTitleBar === false && (
-              <Button class={toolbarButtonClass} onPress={() => props.onSidebarOpen(true)}>
-                <Text class={labelClass}>Show task list</Text>
-              </Button>
-            )}
-            <NewTaskButton />
-            {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
-          </View>
+        <View class="flex-1 items-center justify-center gap-2 p-4">
+          <NewTaskButton />
+          {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
         </View>
       )}
       {confirmDelete() && current() && (
