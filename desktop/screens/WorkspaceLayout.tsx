@@ -98,8 +98,9 @@ import { NavigationStatusBar } from "./navigation/NavigationStatusBar";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { WhichKeyHud } from "./navigation/WhichKeyHud";
 import { createActionRegistry } from "./navigation/actionRegistry";
-import { mountKeymapEngine } from "./navigation/keymapEngine";
+import { mountKeymapEngine, type PaneShortcut } from "./navigation/keymapEngine";
 import {
+  activePane,
   beginJumpRestore,
   clearActiveDiffVisual,
   jumpAlternate,
@@ -2336,8 +2337,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   // --- Shortcuts ---
+  const workspaceMenuOpen = signal(false);
   const modalOpen = () =>
-    createWorkspaceOpen()
+    workspaceMenuOpen()
+    || createWorkspaceOpen()
     || addPrOpen()
     || !!createChildDialog()
     || !!startReviewDialog()
@@ -2747,8 +2750,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           focusSearch();
           return true;
         },
-        itemShortcutLabels: { d: "Diff", r: "Rename", x: "Archive" },
-        canItemAction: { d: hasSessionAtCursor, r: hasSessionAtCursor, x: hasSessionAtCursor },
+        itemShortcutLabels: { d: "Diff", R: "Rename", x: "Archive" },
+        canItemAction: { d: hasSessionAtCursor, R: hasSessionAtCursor, x: hasSessionAtCursor },
         itemActions: {
           d: () => {
             const target = sessionAtCursor();
@@ -2760,7 +2763,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             setActivePane("center");
             return true;
           },
-          r: () => {
+          R: () => {
             const target = sessionAtCursor();
             if (!target) return false;
             openRenameSession(target.session);
@@ -2970,6 +2973,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     } finally {
       release();
     }
+  };
+
+  const rightSidebarToggle = () => {
+    const slot = rightPaneSlot();
+    if (slot?.available()) return slot.toggle;
+    if (page() === "artifacts" && hasArtifactSelection())
+      return () => artifactInspectorOverride.set(!artifactInspectorOpen());
+    if (page() === "repositories" && selectedWorkspaceRepo())
+      return () => repoAssistantOverride.set(!repoAssistantOpen());
+    if (isSessionSelected()) return () => inspectorOverride.set(!inspectorOpen());
   };
 
   // --- Central Action Registry & Keymap Engine ---
@@ -3353,6 +3366,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         run: () => navigate("workspace-settings"),
       },
       {
+        id: "nav.workspaces",
+        title: "Open Workspace Switcher",
+        category: "Navigation",
+        icon: "grid",
+        defaultShortcut: "w",
+        when: hasConnection,
+        run: () => workspaceMenuOpen.set(true),
+      },
+      {
         id: "nav.usage",
         title: "Toggle Usage and Limits",
         category: "Navigation",
@@ -3505,9 +3527,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "panelRight",
         defaultShortcut: "mod+alt+b",
-        neovimShortcut: "<Space>wi",
-        when: () => isSessionSelected(),
-        run: () => inspectorOverride.set(!inspectorOpen()),
+        neovimShortcut: "<Space>r",
+        when: () => !!rightSidebarToggle(),
+        run: () => { rightSidebarToggle()?.(); },
       },
       {
         id: "view.toggleZen",
@@ -3545,8 +3567,44 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     ]),
   );
 
+  const paneShortcuts = (): PaneShortcut[] => {
+    if (settingsPage()) return [];
+    const id = activePane();
+    const pane = getPaneController(id);
+    const actions: PaneShortcut[] = [];
+    if (sidebarOpen() && id === activeSidebarPane()) {
+      const tabs = [
+        ["c", "Chat", "sessions"], ["t", "Tasks", "tasks"], ["p", "PRs", "pull-requests"],
+        ["a", "Artifacts", "artifacts"], ["r", "Repositories", "repositories"],
+      ] as const;
+      for (const [key, label, destination] of tabs) {
+        if (page() === destination && !sessionSurfaceOpen()) continue;
+        actions.push({ key, label, run: () => {
+          navigate(destination);
+          setActivePane(activeSidebarPane() ?? "sidebar");
+        } });
+      }
+      if (pane?.focusFilter) actions.push({ key: "s", label: "Search", run: pane.focusFilter });
+      else if (sessionSurfaceOpen()) actions.push({ key: "s", label: "Search", run: () => actionRegistry.run("search.code") });
+    } else if (page() === "sessions" && (id === "center" || id === "diff-body" || id === "editor-code")) {
+      if (sessionSurfaceOpen()) actions.push({ key: "c", label: "Chat", run: () => {
+        returnToSessionChat();
+        setActivePane("center");
+      } });
+      if (!sessionDiffOpen() && actionRegistry.canRun("session.diff"))
+        actions.push({ key: "d", label: "Diff", run: () => selectTool("diff") });
+      if (!sessionEditorOpen() && actionRegistry.canRun("session.editor"))
+        actions.push({ key: "e", label: "Editor", run: () => selectTool("editor") });
+      if (pane?.openModelPicker) actions.push({ key: "m", label: "Model", run: pane.openModelPicker });
+      if (!sessionDraft() && !actionBusy() && actionRegistry.canRun("create.session"))
+        actions.push({ key: "n", label: "New session", run: () => openSessionDraft() });
+    }
+    return actions;
+  };
+
   cleanup(
     mountKeymapEngine({
+      paneShortcuts,
       registry: actionRegistry,
       isModalOpen: modalOpen,
       isSettingsOpen: () => !!settingsPage(),
@@ -4010,6 +4068,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const WorkspacePicker = (picker: { inToolbar?: boolean }) => (
     <WorkspaceSwitcher
+      openState={workspaceMenuOpen}
       inToolbar={picker.inToolbar}
       workspace={activeWorkspace()?.summary ?? null}
       workspaces={workspaces()}
@@ -5592,6 +5651,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       )}
 
       <NavigationStatusBar
+        paneShortcuts={paneShortcuts}
         registry={actionRegistry}
         settingsOpen={!!settingsPage()}
         shortcutsBlocked={modalOpen() || !!headerDialog()}

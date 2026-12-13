@@ -10,6 +10,7 @@ const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus
 const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-[#81818f]";
 
 export function WorkspaceSwitcher(props: {
+  openState: ReturnType<typeof signal<boolean>>;
   inToolbar?: boolean;
   workspace: WorkspaceSummaryDto | null;
   workspaces: WorkspaceSummaryDto[];
@@ -19,7 +20,7 @@ export function WorkspaceSwitcher(props: {
   onSettings: () => void;
   destinations: readonly { label: string; description: string; icon: IconName; onSelect: () => void }[];
 }) {
-  const open = signal(false);
+  const open = props.openState;
   const createWorkspace = () => {
     open.set(false);
     props.onNew();

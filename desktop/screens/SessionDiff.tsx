@@ -489,11 +489,12 @@ export function SessionDiff(props: {
         if (diffContextExpanded) ref.expandAll();
         else ref.collapseAll();
       },
-      itemShortcutLabels: { v: "Select lines", c: "Reference" },
-      canItemAction: { v: () => Boolean(activeFile()?.patch), c: () => Boolean(activeFile()) },
+      itemShortcutLabels: { v: "Select lines", C: "Reference" },
+      canItemAction: { v: () => Boolean(activeFile()?.patch), C: () => Boolean(activeFile()) },
       itemActions: {
         v: () => diffVisual.start(),
         V: () => diffVisual.start(),
+        C: referenceActiveDiff,
         c: () => {
           if (diffVisual.isActive()) {
             diffVisual.commit((range) => referenceDiffRange(range));

@@ -1675,7 +1675,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(state.calls.filter((call) => call.name === "InboxHost.subscribe" && call.args[0] === false)
     .map((call) => call.args[1])).toEqual([5, 5]);
 
-  await app.press("label:Inbox");
+  await app.keyboard.press("m");
   // Inbox groups unread completions with global updates, below items that need attention.
   await app.waitFor("PR checks passed");
   await app.waitFor("Approve workspace test run");
@@ -1715,7 +1715,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
   await app.press("label:Inbox tab");
-  await app.press("label:Review: Approve workspace test run");
+  await app.waitFor("label:Review: Approve workspace test run");
+  await app.keyboard.press("j");
+  await app.keyboard.press("h");
+  await app.keyboard.press("enter");
   await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
   expect(committed.readAtMs).toBe(30);
 
@@ -3671,6 +3674,47 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(switched?.args[6]).toBe("");
 });
 
+test("Inbox takes Normal mode focus and moves between messages without opening them", async () => {
+  const items: InboxItemDto[] = [3, 2, 1].map(id => ({
+    inboxItemId: String(id), workspaceId: "ws-1", sessionId: "", conversationId: "",
+    sourceKind: "pull_request_check", sourceId: String(id), severity: "info",
+    title: `Update ${id}`, body: "", readAtMs: 0, resolvedAtMs: 0, createdAtMs: id, updatedAtMs: id,
+  }));
+  const opened: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "devcroft-next/native": {
+        ...buildNativeMocks(createFixtureState()),
+        "InboxHost.list": async (global: boolean) => ({
+          items: global ? items : [], unreadCount: global ? items.length : 0, highWaterSeq: 1,
+        }),
+        "InboxHost.markRead": async (_command: string, id: string) => {
+          opened.push(id);
+          return { ...items.find(item => item.inboxItemId === id)!, readAtMs: 10 };
+        },
+      },
+    },
+  });
+  await app.waitFor("label:Shortcut m: Model");
+  await app.keyboard.press("ctrl+h");
+  await app.keyboard.press("m");
+  await app.waitFor("label:Update 3");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => opened.length === 1);
+  expect(opened).toEqual(["3"]);
+  await app.keyboard.press("j");
+  await app.keyboard.press("j");
+  await app.keyboard.press("h");
+  expect(opened.length).toBe(1);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => opened.length === 2);
+  expect(opened).toEqual(["3", "2"]);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Shortcut t: Tasks");
+});
+
 test("workspace shortcuts open inbox, usage and switcher outside text inputs", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -3685,6 +3729,10 @@ test("workspace shortcuts open inbox, usage and switcher outside text inputs", a
   await app.waitFor("id:usage-limits-popover");
   await app.keyboard.press("escape");
   await app.keyboard.press("w");
+  await app.waitFor("WORKSPACES");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
 });
 
@@ -6843,6 +6891,88 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   expect(app.shows("No sessions yet.")).toBe(true);
 });
 
+test("Normal mode shows and dispatches shortcuts for the focused pane", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "TaskHost.get": async () => ({
+          summary: state.tickets[0], description: "", subtasks: [], comments: [], sessions: [], artifacts: [], pullRequests: [],
+        }),
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Shortcut n: New session");
+  await app.keyboard.press("mod+alt+b");
+  await app.waitUntil(() => !app.shows("label:Session inspector"));
+  await app.keyboard.press("space");
+  await app.keyboard.press("r");
+  await app.waitFor("label:Session inspector");
+  await app.keyboard.press("mod+b");
+  await app.keyboard.press("w");
+  await app.waitFor("WORKSPACES");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("mod+b");
+  await app.waitFor("label:Shortcut m: Model");
+  await app.keyboard.press("m");
+  await app.waitFor("PROVIDER");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Shortcut p: PRs");
+  await app.keyboard.press("p");
+  await app.waitFor("label:Shortcut c: Chat");
+  await app.keyboard.press("a");
+  await app.waitFor("label:Shortcut p: PRs");
+  await app.keyboard.press("c");
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Shortcut d: Diff");
+  await app.keyboard.press("d");
+  await app.waitFor("label:Session diff");
+  await app.waitFor("label:Shortcut c: Chat");
+  await app.keyboard.press("c");
+  await app.waitUntil(() => !app.shows("label:Session diff"));
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Shortcut t: Tasks");
+  expect(app.shows("label:Shortcut t: Terminal")).toBe(false);
+  await app.keyboard.press("r");
+  await app.waitFor("label:Shortcut c: Chat");
+  await app.keyboard.press("a");
+  await app.waitFor("label:Shortcut r: Repositories");
+  await app.keyboard.press("p");
+  await app.waitFor("label:Shortcut a: Artifacts");
+  await app.keyboard.press("t");
+  await app.waitFor("label:Tasks view");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Shortcut s: New subtask");
+  await app.waitFor("label:Task inspector");
+  await app.keyboard.press("mod+alt+b");
+  await app.waitUntil(() => !app.shows("label:Task inspector"));
+  await app.keyboard.press("mod+alt+b");
+  await app.waitFor("label:Task inspector");
+  await app.keyboard.press("s");
+  await app.waitFor("label:Subtask title");
+  await app.press("label:Cancel subtask");
+  await app.waitFor("label:Shortcut n: New task");
+  await app.keyboard.press("n");
+  await app.waitFor("label:New task title");
+  await app.press("label:Cancel new task");
+  await app.keyboard.press("ctrl+h");
+  await app.waitFor("label:Shortcut s: Search");
+  await app.keyboard.press("s");
+  await app.waitFor("label:Search tasks");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("c");
+  await app.waitFor("label:Shortcut t: Tasks");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Shortcut n: New session");
+  await app.keyboard.press("n");
+  await app.waitFor("label:Attach Task");
+});
+
 test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention jump + inline approval, and TERMINAL mode escape", async () => {
   const state = createFixtureState();
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
@@ -6887,14 +7017,14 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> r opens Rename Session dialog; d opens Task Diff.
+  // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> Shift+r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
-  await app.waitFor("label:Shortcut r: Rename");
+  await app.waitFor("label:Shortcut R: Rename");
   const help = app.layout("label:Shortcut ?: Help")!;
   expect(help.x + help.width).toBeGreaterThan(1420);
-  expect(app.layout("label:Shortcut r: Rename")!.x).toBeLessThan(app.layout("label:Shortcut f: Flash")!.x);
+  expect(app.layout("label:Shortcut R: Rename")!.x).toBeLessThan(app.layout("label:Shortcut f: Flash")!.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
-  await app.keyboard.press("r");
+  await app.keyboard.press("shift+r");
   await app.waitFor("Rename Session");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("Rename Session"));
@@ -6917,7 +7047,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut i: Insert");
   expect(app.layout("label:Shortcut ?: Help")!.x).toBe(help.x);
-  expect(app.shows("label:Shortcut r: Rename")).toBe(false);
+  expect(app.shows("label:Shortcut R: Rename")).toBe(false);
   await app.keyboard.press("i");
   await app.waitFor("label:Navigation mode: INSERT");
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);

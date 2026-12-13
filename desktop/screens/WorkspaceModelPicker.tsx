@@ -271,6 +271,7 @@ export function WorkspaceModelPicker(props: {
 }
 
 export function CompactModelSelector(props: {
+  openState?: ReturnType<typeof signal<boolean>>;
   instances: ProviderInstanceDto[];
   value: ThreadModelSelection;
   fixedProviderInstanceId?: string;
@@ -282,7 +283,7 @@ export function CompactModelSelector(props: {
   onNewChildThread?: () => void;
   onChange: (selection: ThreadModelSelection) => void;
 }) {
-  const open = signal(false);
+  const open = props.openState ?? signal(false);
   const providerListOpen = signal(false);
 
   const isLockedProvider = () => !!props.fixedProviderInstanceId;

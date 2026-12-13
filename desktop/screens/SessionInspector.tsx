@@ -556,9 +556,19 @@ export function SessionInspector(props: {
     rowRefs.get(target.id)?.reveal({ vertical: "nearest", animated: false });
   };
 
+  const selectTab = (id: ReturnType<typeof tab>) => {
+    tab.set(id);
+    setCursorByIndex(0);
+    scrollRef?.scrollTo({ y: 0 });
+    setActivePane("inspector");
+  };
+
   effect(() => {
     if (props.inactive) return;
     return registerPane({
+      itemShortcutLabels: { c: "Chat", p: "PRs", a: "Artifacts" },
+      canItemAction: { c: () => tab() !== "threads", p: () => tab() !== "prs", a: () => tab() !== "artifacts" },
+      itemActions: { c: () => selectTab("threads"), p: () => selectTab("prs"), a: () => selectTab("artifacts") },
       id: "inspector",
       focusTarget: () => inspectorContainerRef,
       clipTarget: () => inspectorContainerRef,
@@ -614,12 +624,7 @@ export function SessionInspector(props: {
             class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
             {tabs.map(({ id, label, icon, count }) => (
               <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
-                onPress={() => {
-                  tab.set(id);
-                  setCursorByIndex(0);
-                  scrollRef?.scrollTo({ y: 0 });
-                  setActivePane("inspector");
-                }}>
+                onPress={() => selectTab(id)}>
                 <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
                 <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
                 {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (
@@ -635,12 +640,7 @@ export function SessionInspector(props: {
             class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
             {tabs.map(({ id, label, icon, count }) => (
               <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
-                onPress={() => {
-                  tab.set(id);
-                  setCursorByIndex(0);
-                  scrollRef?.scrollTo({ y: 0 });
-                  setActivePane("inspector");
-                }}>
+                onPress={() => selectTab(id)}>
                 <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
                 <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
                 {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (

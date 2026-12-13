@@ -59,7 +59,7 @@ function previewRows(preset: KeybindingPreset, leader: string, termEscape: strin
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Go to Surface", binding: `${leaderBadge}g → t/k/r/a/p/w/g/o/,` },
       { action: "Session Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(sessionTerminalShortcut)}` },
-      { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}wi · ${leaderBadge}wz` },
+      { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}r · ${leaderBadge}wz` },
       { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];

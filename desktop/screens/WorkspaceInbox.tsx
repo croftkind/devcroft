@@ -1,4 +1,4 @@
-import { Scroll, View, computed, signal, windowSize } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
@@ -31,7 +31,7 @@ type RunningRow = {
 
 const tabClass = "h-[22px] shrink-0 flex-row items-center gap-1 rounded-[6px] px-2 hover:bg-[#ffffff0b] selected:bg-[#ffffff20] focus-visible:bg-[#ffffff19]";
 const rowClass = "min-h-[46px] rounded-[10px] hover:bg-[#ffffff0d]";
-const rowContentClass = "min-w-0 w-full flex-row items-start gap-2 rounded-[10px] px-2 py-2 focus-visible:bg-[#ffffff12]";
+const rowContentClass = "min-w-0 w-full flex-row items-start gap-2 rounded-[10px] px-2 py-2 focus:bg-[#ffffff18]";
 const titleClass = "min-w-0 flex-1 line-clamp-1 text-[12.5px] font-medium leading-[17px]";
 const detailClass = "text-[11px] leading-[15px] text-[#858593]";
 const ageClass = "shrink-0 px-0.5 text-[10px] leading-[17px] text-[#858593]";
@@ -166,6 +166,49 @@ export function WorkspaceInbox(props: {
     tab() !== "running" && props.store.nextPage() ? props.store : props.agentStore,
   );
 
+  // Keep keyboard order aligned with the visible sections, excluding secondary actions.
+  const messageIds = computed(() => [
+    ...(showAttention() ? allAttention().map(attentionKey) : []),
+    ...(showRunning() ? allRunning().map(runningKey) : []),
+    ...(showCompleted() ? allCompleted().map(itemKey) : []),
+    ...(showUpdates() ? updates().map(itemKey) : []),
+  ]);
+  const messageRefs = new Map<string, ViewRef>();
+  const messageRef = (id: string) => (node: ViewRef | null) => {
+    if (node) messageRefs.set(id, node);
+    else messageRefs.delete(id);
+  };
+  const cursor = signal("");
+  const focusMessage = (id: string) => {
+    cursor.set(id);
+    const node = messageRefs.get(id);
+    node?.focus();
+    node?.reveal({ vertical: "nearest", animated: false });
+  };
+  effect(() => {
+    if (!props.open) return;
+    tab();
+    cursor.set("");
+    const move = (delta: number) => {
+      const ids = messageIds();
+      if (!ids.length || busy()) return;
+      const index = Math.max(0, ids.indexOf(cursor()));
+      focusMessage(ids[Math.max(0, Math.min(ids.length - 1, index + delta))]);
+    };
+    return keymap.bind({
+      j: () => move(1), down: () => move(1),
+      h: () => move(-1), k: () => move(-1), up: () => move(-1),
+    }, { when: "notEditing", overFocused: true, repeat: true });
+  });
+  effect(() => {
+    if (!props.open || busy()) return;
+    const ids = messageIds();
+    if (!ids.length || ids.includes(cursor())) return;
+    // Wait for the popover and its row refs to mount, including late inbox results.
+    const frame = requestAnimationFrame(() => focusMessage(ids[0]));
+    return () => cancelAnimationFrame(frame);
+  });
+
   const combinedError = () => actionError() || props.store.error() || props.agentStore.error();
   const loading = () => props.store.loading() && props.agentStore.loading();
 
@@ -223,8 +266,9 @@ export function WorkspaceInbox(props: {
     const detail = () => [workspaceLabel(item().workspaceId), item().body].filter(Boolean).join(" · ");
 
     return (
-      <View class={`group ${rowClass}`}>
-        <Button accessibilityLabel={completed() ? `Jump to thread: ${item().title}` : item().title}
+      <View onFocusIn={() => cursor.set(itemKey(item()))} class={`group ${rowClass}`}>
+        <Button ref={messageRef(itemKey(item()))}
+          accessibilityLabel={completed() ? `Jump to thread: ${item().title}` : item().title}
           accessibilityHint={!rowProps.history && item().body ? item().body : undefined}
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
           class={rowContentClass}>
@@ -343,23 +387,26 @@ export function WorkspaceInbox(props: {
               <SectionHeader label="NEEDS ATTENTION" count={allAttention().length} color="#eab854" />
               <Each of={allAttention()} key={attentionKey}>
                 {(row) => (
-                  <Button accessibilityLabel={`Review: ${row().title}`} accessibilityHint={row().detail || row().statusLabel} disabled={busy()}
-                    onPress={() => void openAgentTarget(row().target)} class={`${rowClass} ${rowContentClass}`}>
-                    <View accessibilityElementsHidden
-                      class={`h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] ${row().critical ? "bg-[#42252d]" : "bg-[#493a25]"}`}>
-                      {row().critical ? <Icon name="alert" size={11} color="#f07c86" /> : <Spinner size={10} color="#eab854" />}
-                    </View>
-                    <View class="min-w-0 flex-1 gap-0.5">
-                      <View class="min-w-0 flex-row items-center gap-1">
-                        <Text class={`${titleClass} text-[#f0f0f5]`}>{row().title}</Text>
-                        <Text class={ageClass}>{formatRelativeTime(row().createdAtMs)}</Text>
+                  <View onFocusIn={() => cursor.set(attentionKey(row()))}>
+                    <Button ref={messageRef(attentionKey(row()))}
+                      accessibilityLabel={`Review: ${row().title}`} accessibilityHint={row().detail || row().statusLabel} disabled={busy()}
+                      onPress={() => void openAgentTarget(row().target)} class={`${rowClass} ${rowContentClass}`}>
+                      <View accessibilityElementsHidden
+                        class={`h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] ${row().critical ? "bg-[#42252d]" : "bg-[#493a25]"}`}>
+                        {row().critical ? <Icon name="alert" size={11} color="#f07c86" /> : <Spinner size={10} color="#eab854" />}
                       </View>
-                      <View class="min-w-0 flex-row items-center gap-1">
-                        <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? "#f07c86" : "#eab854" }}>{row().statusLabel}</Text>
-                        <Text class={`min-w-0 shrink line-clamp-1 font-mono ${detailClass}`}>· {workspaceLabel(row().workspaceId)}</Text>
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <View class="min-w-0 flex-row items-center gap-1">
+                          <Text class={`${titleClass} text-[#f0f0f5]`}>{row().title}</Text>
+                          <Text class={ageClass}>{formatRelativeTime(row().createdAtMs)}</Text>
+                        </View>
+                        <View class="min-w-0 flex-row items-center gap-1">
+                          <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? "#f07c86" : "#eab854" }}>{row().statusLabel}</Text>
+                          <Text class={`min-w-0 shrink line-clamp-1 font-mono ${detailClass}`}>· {workspaceLabel(row().workspaceId)}</Text>
+                        </View>
                       </View>
-                    </View>
-                  </Button>
+                    </Button>
+                  </View>
                 )}
               </Each>
             </View>
@@ -372,8 +419,9 @@ export function WorkspaceInbox(props: {
                 {(row) => {
                   const canStop = () => row().session.status === "running" || row().session.status === "dispatching";
                   return (
-                    <View class={`group ${rowClass}`}>
-                      <Button accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
+                    <View onFocusIn={() => cursor.set(runningKey(row()))} class={`group ${rowClass}`}>
+                      <Button ref={messageRef(runningKey(row()))}
+                        accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
                         onPress={() => void openAgentTarget(row().session)} class={rowContentClass}>
                         <View accessibilityElementsHidden class="h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] bg-[#243044]">
                           <Spinner size={10} color="#71a9fe" />

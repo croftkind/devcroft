@@ -33,6 +33,8 @@ export interface CenterHeaderSlot {
 }
 
 export interface RightPaneSlot {
+  available: () => boolean;
+  toggle: () => void;
   /** Whether the right pane is currently open. */
   open: () => boolean;
   /** Whether the right pane is docked inline (true) or overlaid on the center pane (false). */

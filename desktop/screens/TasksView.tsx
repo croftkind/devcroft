@@ -1,5 +1,8 @@
+import { registerPane } from "./navigation/paneRegistry";
+import { setActivePane } from "./navigation/navigationStore";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { CreateTaskDialog } from "./CreateTaskDialog";
-import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type ScrollRef, type ViewRef } from "nsh";
+import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Checkbox, Dialog, MenuButton } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
@@ -306,13 +309,18 @@ export function TasksView(props: {
     props.onSidebarOpen(true);
   });
 
+  const newTask = () => {
+    if (busy() || creating()) return;
+    if (!props.sidebarOpen) props.onSidebarOpen(true);
+    mutationError.set("");
+    creating.set("task");
+  };
+  let taskSearch: InputRef | undefined;
+  let taskPane: ViewRef | undefined;
+
   const NewTaskButton = () => (
     <Button accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle}
-      onPress={() => {
-        if (!props.sidebarOpen) props.onSidebarOpen(true);
-        mutationError.set("");
-        creating.set("task");
-      }}>
+      onPress={newTask}>
       <Icon name="plus" size={12} color="#7caaf8" />
       <Text class="text-[12px] font-medium text-[#efeff2]">New Task</Text>
     </Button>
@@ -321,7 +329,7 @@ export function TasksView(props: {
   const TaskListBody = () => (
     <View accessibilityLabel="Task list" class="min-h-0 flex-1">
       {filtersOpen() && <View class="gap-2 px-3 py-2">
-        <Input accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
+        <Input ref={(node) => { taskSearch = node; }} autoFocus accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
           onChange={({ value }) => search.set(value)} class={`${fieldClass} h-8`} />
         <View class="flex-row items-center gap-2">
           <MenuButton accessibilityLabel="Filter task status" class={toolbarButtonClass}
@@ -368,7 +376,17 @@ export function TasksView(props: {
     </View>
   );
 
+  effect(() => registerPane({
+    id: "sidebar",
+    isVisible: () => props.sidebarOpen,
+    focusFilter: () => {
+      if (filtersOpen()) taskSearch?.focus();
+      else filtersOpen.set(true);
+      return true;
+    },
+  }));
   const sidebarSlot: SidebarSlot = {
+    pane: () => "sidebar",
     searchAction: () => (
       <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
         badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
@@ -508,6 +526,14 @@ export function TasksView(props: {
     creating.set("subtask");
   };
 
+  effect(() => registerPane({
+    id: "center",
+    focusTarget: () => taskPane,
+    itemShortcutLabels: { n: "New task", s: "New subtask" },
+    canItemAction: { n: () => !busy() && !creating(), s: () => editable() && !creating() },
+    itemActions: { n: newTask, s: () => { if (editable() && !creating()) addSubtask(); } },
+  }));
+
   const inspectorTabs = (task: () => TaskDetailDto) => [
     { id: "subtasks", label: "Subtasks", icon: "checkCircle", count: () => `${task().subtasks.filter((s) => s.status === "done").length}/${task().subtasks.length}` },
     { id: "sessions", label: "Sessions", icon: "bubble", count: () => task().sessions.length },
@@ -570,7 +596,9 @@ export function TasksView(props: {
   cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
   const rightPaneSlot: RightPaneSlot = {
-    open: () => !!displayedTaskId() && inspectorOpen(),
+    available: () => !!displayedTaskId(),
+    toggle: () => inspectorOverride.set(!inspectorOpen()),
+    open: () => rightPaneSlot.available() && inspectorOpen(),
     docked: inspectorDocked,
     label: () => "Task inspector",
     width: () => 316,
@@ -892,7 +920,9 @@ export function TasksView(props: {
   };
 
   return (
-    <View accessibilityLabel="Tasks view" class="min-h-0 min-w-0 flex-1">
+    <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
+      ref={(node) => { taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
+      <PaneFocusRing pane="center" />
       {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
         <View class="flex-1 items-center justify-center gap-2 p-4">

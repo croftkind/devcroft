@@ -3269,7 +3269,9 @@ export function PullRequestView(props: {
   cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
   const rightPaneSlot: RightPaneSlot = {
-    open: () => !!selectedPrId() && !!selectedPr() && chatOpen(),
+    available: () => !!selectedPrId() && !!selectedPr(),
+    toggle: () => setChatOpen(!chatOpen()),
+    open: () => rightPaneSlot.available() && chatOpen(),
     docked: chatDocked,
     label: () => "PR review chat",
     width: () => 380,
@@ -3300,7 +3302,7 @@ export function PullRequestView(props: {
   cleanup(() => props.onRightPane?.(null, rightPaneSlot));
 
   const sidebarSlot: SidebarSlot = {
-    pane: () => (selectedPrId() ? "diff-files" : null),
+    pane: () => (selectedPrId() ? "diff-files" : "pr-list"),
     searchAction: () => () => selectedPrId() ? (
       <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
         class="h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] border border-[#2a2a30] bg-[#1b1b20] selected:bg-[#323238]"

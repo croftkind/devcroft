@@ -1653,6 +1653,7 @@ export function WorkspaceConversation(props: {
     return true;
   };
 
+  const modelPickerOpen = signal(false);
   let paneContainerRef: ViewRef | undefined;
 
   effect(() => {
@@ -1665,6 +1666,7 @@ export function WorkspaceConversation(props: {
     return registerPane({
       id,
       focusTarget: () => paneContainerRef,
+      openModelPicker: () => modelPickerOpen.set(true),
       clipTarget: () => paneContainerRef,
       move: (delta) => {
         followingLatest = false;
@@ -1700,7 +1702,7 @@ export function WorkspaceConversation(props: {
       itemActions: {
         y: () => resolveFocusedApproval("allow"),
         a: () => resolveFocusedApproval("allow_session"),
-        n: () => resolveFocusedApproval("deny"),
+        N: () => resolveFocusedApproval("deny"),
       },
     });
   });
@@ -2303,6 +2305,7 @@ export function WorkspaceConversation(props: {
                 onCompact={props.onCompact}
               />
               <CompactModelSelector
+                openState={modelPickerOpen}
                 instances={props.instances}
                 compact={props.sidePane}
                 variant="composer"

@@ -1,12 +1,13 @@
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { ActionRegistry } from "./actionRegistry";
-import { normalModeShortcuts } from "./keymapEngine";
+import { normalModeShortcuts, type PaneShortcut } from "./keymapEngine";
 import { navigationModeStyle } from "./modeStyle";
 import { isNeovimPreset, isRecordingShortcut, navigationMode, pendingKeys } from "./navigationStore";
 
 export function NavigationStatusBar(props: {
   registry: ActionRegistry;
+  paneShortcuts: () => PaneShortcut[];
   settingsOpen: boolean;
   shortcutsBlocked: boolean;
   onPress: () => void;
@@ -16,7 +17,7 @@ export function NavigationStatusBar(props: {
     const style = navigationModeStyle();
     const pending = pendingKeys();
     const shortcuts = navigationMode() === "normal" && !props.shortcutsBlocked && !isRecordingShortcut()
-      ? normalModeShortcuts(props.registry, props.settingsOpen)
+      ? normalModeShortcuts(props.registry, props.settingsOpen, props.paneShortcuts())
       : null;
 
     return (

@@ -89,6 +89,7 @@ export function buildLeaderTree(leader: string): KeyTreeNode[] {
     { kind: "action", key: "c", keyLabel: "c", label: "Focus Composer", actionId: "composer.focus" },
     { kind: "action", key: "t", keyLabel: "t", label: "Session Terminal", actionId: "session.terminal" },
     { kind: "action", key: "shift+t", keyLabel: "T", label: "Workspace Terminal", actionId: "workspace.terminal" },
+    { kind: "action", key: "r", keyLabel: "r", label: "Toggle Right Sidebar", actionId: "view.toggleInspector" },
     { kind: "action", key: "i", keyLabel: "i", label: "Inbox", actionId: "nav.inbox" },
     {
       kind: "group",
@@ -273,7 +274,10 @@ function nodesToWhichKeyItems(nodes: KeyTreeNode[], registry: ActionRegistry): W
   return items;
 }
 
+export type PaneShortcut = { key: string; label: string; run: () => void };
+
 export type KeymapEngineOptions = {
+  paneShortcuts: () => PaneShortcut[];
   registry: ActionRegistry;
   isModalOpen: () => boolean;
   isSettingsOpen: () => boolean;
@@ -286,26 +290,27 @@ type Shortcut = { key: string; label: string };
 export function normalModeShortcuts(
   registry: ActionRegistry,
   settingsOpen: boolean,
+  actions: PaneShortcut[],
 ): { pane: Shortcut[]; global: Shortcut[] } {
   const pane = getPaneController(activePane());
-  const shortcuts: Shortcut[] = [];
+  const shortcuts: Shortcut[] = [...actions];
   const global: Shortcut[] = [];
   if (pane?.move) shortcuts.push({ key: "j/k", label: "Move" });
   if (pane?.collapse || pane?.expand) shortcuts.push({ key: "h/l", label: "Fold" });
   if (pane?.activate) shortcuts.push({ key: "o", label: "Open" });
-  if (pane?.focusFilter) shortcuts.push({ key: "/", label: "Filter" });
+  if (pane?.focusFilter && !actions.some(action => action.key === "s")) shortcuts.push({ key: "/", label: "Filter" });
   if (pane?.primaryInput) shortcuts.push({ key: "i", label: "Insert" });
   for (const [key, label] of Object.entries(pane?.itemShortcutLabels ?? {})) {
-    if (pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
+    if (!actions.some(action => action.key === key) && pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
       shortcuts.push({ key, label });
     }
   }
   if (!settingsOpen) {
     if (pane?.canItemAction?.y?.()) {
-      shortcuts.push({ key: "yy", label: "Allow once" }, { key: "a", label: "Allow session" }, { key: "n", label: "Deny" });
+      shortcuts.push({ key: "yy", label: "Allow once" }, { key: "a", label: "Allow session" }, { key: "N", label: "Deny" });
     }
     if (pane?.top) shortcuts.push({ key: "gg", label: "Top" });
-    if (registry.canRun("session.terminal")) global.push({ key: "t", label: "Terminal" });
+    if (!actions.some(action => action.key === "t") && registry.canRun("session.terminal")) global.push({ key: "t", label: "Terminal" });
     global.push({ key: "f", label: "Flash" }, { key: ":", label: "Commands" }, { key: "?", label: "Help" });
   }
   if (pane?.bottom) shortcuts.push({ key: "G", label: "Bottom" });
@@ -331,9 +336,13 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   effect(() => {
     if (isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
     return keymap.bind({
-      m: () => runIfUnblocked("nav.inbox"),
+      m: () => {
+        const model = navigationPreset() === "neovim" && options.paneShortcuts().find(action => action.key === "m");
+        if (model) model.run();
+        else runIfUnblocked("nav.inbox");
+      },
       u: () => runIfUnblocked("nav.usage"),
-      w: () => runIfUnblocked("palette.open"),
+      w: () => runIfUnblocked("nav.workspaces"),
     }, { when: "notEditing" });
   });
 
@@ -446,7 +455,9 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
     const runPaneAction = (key: string) => {
       clearPendingKeys();
-      getActivePaneController()?.itemActions?.[key]?.();
+      const action = options.paneShortcuts().find(action => action.key === key);
+      if (action) action.run();
+      else getActivePaneController()?.itemActions?.[key]?.();
     };
 
     const focusActivePaneContainer = () => {
@@ -557,7 +568,9 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       t: () => {
         clearPendingKeys();
-        runIfUnblocked("session.terminal");
+        const task = options.paneShortcuts().find(action => action.key === "t");
+        if (task) task.run();
+        else runIfUnblocked("session.terminal");
       },
       i: () => {
         clearPendingKeys();
@@ -567,8 +580,13 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         }
       },
       c: () => runPaneAction("c"),
+      "shift+c": () => runPaneAction("C"),
       d: () => runPaneAction("d"),
+      e: () => runPaneAction("e"),
+      p: () => runPaneAction("p"),
+      s: () => runPaneAction("s"),
       r: () => runPaneAction("r"),
+      "shift+r": () => runPaneAction("R"),
       v: () => runPaneAction("v"),
       "shift+v": () => runPaneAction("V"),
       x: () => runPaneAction("x"),
@@ -579,6 +597,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       },
       a: () => runPaneAction("a"),
       n: () => runPaneAction("n"),
+      "shift+n": () => runPaneAction("N"),
       "]": () => openPrefix("]", NEXT_BRACKET_NODES),
       "[": () => openPrefix("[", PREV_BRACKET_NODES),
       escape: () => clearPendingKeys(),

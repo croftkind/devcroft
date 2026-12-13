@@ -34,6 +34,7 @@ export type PaneController = {
   expand?: () => boolean | void;
   collapse?: () => boolean | void;
   focusFilter?: () => boolean | void;
+  openModelPicker?: () => void;
   primaryInput?: () => boolean | void;
   nextSemantic?: () => boolean | void;
   prevSemantic?: () => boolean | void;
