@@ -238,7 +238,38 @@ function formatLineLabel(side: "LEFT" | "RIGHT", lineStart: number, lineEnd: num
   return lineStart === lineEnd ? `${prefix}L${lineStart}` : `${prefix}L${lineStart}-L${lineEnd}`;
 }
 
+export function createPrTabState() {
+  return {
+    prs: signal<PullRequestDto[]>([]),
+    activeRuleCount: signal(0),
+    listLoaded: signal(false),
+    search: signal(""),
+    stateFilter: signal<ListFilter>("all"),
+    activeView: signal<(typeof prViews)[number]>(prViews[0]),
+    includeMerged: signal(true),
+    repoFilter: signal(""),
+    authorFilter: signal(""),
+    ciFilter: signal<"" | CheckStatus>(""),
+    groupBy: signal<"repo" | "status" | "flat">("repo"),
+    sortBy: signal<"recent" | "number">("recent"),
+    collapsedGroups: signal<Record<string, boolean>>({}),
+    handledTargetNonce: 0,
+    selectedPrId: signal(""),
+    selectedPr: signal<PullRequestDto | null>(null),
+    diff: signal<PullRequestDiffDto | null>(null),
+    githubComments: signal<PrGitHubCommentDto[]>([]),
+    draftComments: signal<PrDraftCommentDto[]>([]),
+    activeFilePath: signal(""),
+    diffLayout: signal<DiffLayout>("unified"),
+    fileTab: signal<"files" | "unresolved">("files"),
+    composer: signal<FileSelection | null>(null),
+    composerBody: signal(""),
+    queuedDraftIds: signal<Record<string, boolean>>({}),
+  };
+}
+
 export function PullRequestView(props: {
+  tab: ReturnType<typeof createPrTabState>;
   workspace: WorkspaceDto;
   instances: readonly ProviderInstanceDto[];
   target?: PullRequestTarget;
@@ -254,23 +285,18 @@ export function PullRequestView(props: {
   onOpenWatchRules?: () => void;
   onSelectedChange?: (pullRequestId: string) => void;
 }) {
+  const {
+    prs, activeRuleCount, listLoaded, search, stateFilter, activeView, includeMerged,
+    repoFilter, authorFilter, ciFilter, groupBy, sortBy, collapsedGroups,
+    selectedPrId, selectedPr, diff, githubComments, draftComments, activeFilePath,
+    diffLayout, fileTab, composer, composerBody, queuedDraftIds,
+  } = props.tab;
+
   // List & filter state
-  const prs = signal<PullRequestDto[]>([]);
   const loadingList = signal(false);
   const syncing = signal(false);
   const listError = signal("");
-  const stateFilter = signal<ListFilter>("all");
-  const activeView = signal<(typeof prViews)[number]>(prViews[0]);
-  const includeMerged = signal(true);
   const mergedCount = computed(() => prs().filter((pr) => pr.state.toLowerCase() === "merged").length);
-  const repoFilter = signal("");
-  const authorFilter = signal("");
-  const ciFilter = signal<"" | CheckStatus>("");
-  const groupBy = signal<"repo" | "status" | "flat">("repo");
-  const sortBy = signal<"recent" | "number">("recent");
-  const collapsedGroups = signal<Record<string, boolean>>({});
-  const activeRuleCount = signal(0);
-  const search = signal("");
   const listOptions = signal<"filter" | "display" | null>(null);
   const reviewOptions = signal(false);
   const fileSearchOpen = signal(false);
@@ -285,19 +311,11 @@ export function PullRequestView(props: {
   const fileCursorPath = signal("");
 
   // Selected PR review state
-  const selectedPrId = signal("");
   effect(() => {
     props.onSelectedChange?.(selectedPrId());
   });
-  const selectedPr = signal<PullRequestDto | null>(null);
-  const diff = signal<PullRequestDiffDto | null>(null);
-  const githubComments = signal<PrGitHubCommentDto[]>([]);
-  const draftComments = signal<PrDraftCommentDto[]>([]);
   const loadingDetail = signal(false);
   const detailError = signal("");
-  const activeFilePath = signal("");
-  const diffLayout = signal<DiffLayout>("unified");
-  const fileTab = signal<"files" | "unresolved">("files");
   const diffCardVersion = signal(0);
   const viewedByRevision = signal(new Map<string, ReadonlySet<string>>());
   const chatOverride = signal<boolean | undefined>();
@@ -310,11 +328,8 @@ export function PullRequestView(props: {
 
   // Diff selection & inline draft composer state
   const selection = signal<FileSelection | null>(null);
-  const composer = signal<FileSelection | null>(null);
-  const composerBody = signal("");
   const editingDraftId = signal("");
   const editingDraftBody = signal("");
-  const queuedDraftIds = signal<Record<string, boolean>>({});
   const draftBusy = signal(false);
 
   // Pending review submission bar state
@@ -353,8 +368,6 @@ export function PullRequestView(props: {
   let stopHostEvents: (() => void) | undefined;
   let convRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let draftRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  let handledTargetNonce = 0;
-  let lastWorkspaceId = "";
   let reviewScope = 0;
 
   const clearPendingConvRefreshes = () => {
@@ -531,6 +544,7 @@ export function PullRequestView(props: {
       ]);
       if (disposed || gen !== listGen) return;
       prs.set(loaded);
+      listLoaded.set(true);
       activeRuleCount.set(rules.filter((rule) => rule.enabled).length);
     } catch (err) {
       if (!disposed && gen === listGen) {
@@ -777,6 +791,7 @@ export function PullRequestView(props: {
   };
 
   const resetReview = (prId: string) => {
+    if (!prId) ++detailGen;
     ++reviewScope;
     ++convGen;
     unsubscribe();
@@ -822,21 +837,12 @@ export function PullRequestView(props: {
     });
   };
 
-  // Dashboard filters operate on the complete local list.
-  effect(() => {
-    const wsId = workspaceId();
-    untracked(() => {
-      if (lastWorkspaceId !== wsId) {
-        lastWorkspaceId = wsId;
-        ++detailGen;
-        resetReview("");
-        prs.set([]);
-        syncing.set(false);
-        repoFilter.set("");
-        search.set("");
-      }
-      void loadList();
-    });
+  // The workspace owns this list. Refresh it in place whenever the tab opens.
+  untracked(() => {
+    void loadList();
+    if (selectedPrId() && (!props.target || props.target.nonce === props.tab.handledTargetNonce)) {
+      void loadPrDetail(selectedPrId());
+    }
   });
 
   const navigablePrs = computed(() => groupedPrs().flatMap((group) =>
@@ -1065,9 +1071,9 @@ export function PullRequestView(props: {
   effect(() => {
     const target = props.target;
     const wsId = workspaceId();
-    if (!target || !wsId || target.nonce === handledTargetNonce) return;
+    if (!target || !wsId || target.nonce === props.tab.handledTargetNonce) return;
     untracked(() => {
-      handledTargetNonce = target.nonce;
+      props.tab.handledTargetNonce = target.nonce;
       if (target.pullRequestId) {
         void loadList();
         void loadPrDetail(target.pullRequestId);
@@ -1911,7 +1917,7 @@ export function PullRequestView(props: {
   const renderIndexSidebar = () => {
     return (
       <>
-        <View class="shrink-0 flex-row items-center pr-2">
+        <View class="shrink-0 flex-row items-center pr-1.5">
           <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
           <IconButton icon="search" label="Focus pull request search" size={13}
             class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
@@ -2195,7 +2201,7 @@ export function PullRequestView(props: {
               <View class="items-center gap-2 rounded-xl border border-[#22222a] bg-[#111115] px-6 py-10">
                 <Icon name="branch" size={20} color="#666674" />
                 <Text class="text-[12.5px] text-[#9595a1]">
-                  {loadingList() ? "Loading pull requests…" : "No pull requests match these filters."}
+                  {loadingList() && !listLoaded() ? "Loading pull requests…" : "No pull requests match these filters."}
                 </Text>
               </View>
             ) : (
@@ -2372,7 +2378,7 @@ export function PullRequestView(props: {
       class="relative min-h-0 flex-1"
     >
       <PaneFocusRing pane="diff-files" />
-      <View class="shrink-0 flex-row items-center pr-2">
+      <View class="shrink-0 flex-row items-center pr-1.5">
         <View class="min-w-0 flex-1">{props.sidebarHeader}</View>
         <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
           class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-[#29292f] bg-[#19191f] selected:bg-[#323238]"
@@ -3332,7 +3338,7 @@ export function PullRequestView(props: {
           maxSize={SIDEBAR_MAX_WIDTH}
           visible={sidebarDocked() && props.sidebarOpen}
           onResize={({ size }) => setAppSidebarWidth(size)}
-          class="min-h-0 bg-[#101016]"
+          class="min-h-0 border-r border-[#26262a] bg-[#101016]"
         >
           {() => sidebarDocked() && props.sidebarOpen && (
             <View class="min-h-0 flex-1">

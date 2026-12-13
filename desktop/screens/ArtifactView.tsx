@@ -1,4 +1,4 @@
-import { Scroll, View, batch, computed, effect, platform, signal, type JSX, type ScrollRef, type ViewRef } from "nsh";
+import { Scroll, View, batch, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
@@ -18,6 +18,11 @@ export function artifactFormat(mimeType: string) {
 export type ArtifactLocation = { artifactId: string; rev: number; anchor?: ArtifactAnchor };
 
 export function ArtifactView(props: {
+  tab: {
+    body: Signal<ArtifactBodyDto | null>;
+    mode: Signal<"preview" | "source">;
+    location?: ArtifactLocation;
+  };
   workspaceId: string;
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
@@ -30,13 +35,12 @@ export function ArtifactView(props: {
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
   onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
 }) {
-  const body = signal<ArtifactBodyDto | null>(null);
+  const { body, mode } = props.tab;
   const history = signal<ArtifactRevisionDto[]>([]);
   const bodyError = signal("");
   const historyError = signal("");
   const bodyRetry = signal(0);
   const historyRetry = signal(0);
-  const mode = signal<"preview" | "source">("preview");
   const attachError = signal("");
   const selected = signal<ArtifactAnchor["selection"] | null>(null);
   const previewRangeUnavailable = signal(false);
@@ -82,7 +86,11 @@ export function ArtifactView(props: {
     rev();
     const selection = requested();
     batch(() => {
-      mode.set(selection?.kind === "markdown" ? "source" : "preview");
+      const location = props.selection();
+      if (location && location !== props.tab.location) {
+        props.tab.location = location;
+        mode.set(selection?.kind === "markdown" ? "source" : "preview");
+      }
       selected.set(null);
       attachError.set("");
       previewRangeUnavailable.set(false);
@@ -95,11 +103,11 @@ export function ArtifactView(props: {
     if (!id || !revision) return;
     const { workspaceId } = props;
     bodyRetry();
+    bodyError.set("");
+    // Revisions are immutable. Replacing an identical body rebuilds the native web view.
+    const cached = untracked(body);
+    if (cached?.artifact.artifactId === id && cached.rev === revision) return;
     let current = true;
-    batch(() => {
-      body.set(null);
-      bodyError.set("");
-    });
     void ContentHost.getArtifact(workspaceId, id, revision).then(
       (value) => {
         if (!current) return;

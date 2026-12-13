@@ -921,6 +921,7 @@ function TimelineEntry(props: {
 }
 
 export function WorkspaceConversation(props: {
+  inactive?: boolean;
   snapshot?: ConversationSnapshotDto;
   inboxFocus?: InboxFocus;
   workspaceId: string;
@@ -1003,7 +1004,7 @@ export function WorkspaceConversation(props: {
     historyRequest.set(null);
     historyError.set("");
     timeline?.scrollToEnd({ animated: false });
-    if (untracked(() => !props.emptyState && (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
+    if (untracked(() => !props.inactive && !props.emptyState && (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
   });
   effect(() => {
     if (props.inboxFocus) followingLatest = false;
@@ -1627,6 +1628,7 @@ export function WorkspaceConversation(props: {
   let paneContainerRef: ViewRef | undefined;
 
   effect(() => {
+    if (props.inactive) return;
     const id = paneId();
     const saved = getPaneCursor<number>(id);
     if (typeof saved === "number" && turnCursor() < 0) {

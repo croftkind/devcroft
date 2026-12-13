@@ -66,7 +66,6 @@ export function ArtifactHtmlPreview(props: {
           {missing() && (
             <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">The attached selection is unavailable in this revision.</Text>
           )}
-          {!ready() && <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Loading HTML preview…</Text>}
           {() => {
             const activeDocument = document();
             return activeDocument && (

@@ -10,7 +10,7 @@ import { artifactFormat } from "./ArtifactView";
 import { formatRelativeTime, nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { messageMarkdownClasses } from "./RichMessage";
 import { pullRequestCheckSummary } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass } from "./workspaceUI";
+import { appSidebarWidth, Icon, IconButton, Spinner, StatusDot, sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass } from "./workspaceUI";
 
 const statuses = [
   { id: "in_progress", label: "In Progress" },
@@ -70,7 +70,30 @@ function TaskSection(props: { title: string; action?: JSX.Element; children?: JS
   );
 }
 
+export function createTaskTabState() {
+  return {
+    tasks: signal<TaskSummaryDto[]>([]),
+    detail: signal<TaskDetailDto | null>(null),
+    loading: signal(true),
+    search: signal(""),
+    filtersOpen: signal(false),
+    collapsed: signal(new Set<string>()),
+    status: signal("all"),
+    inspectorTab: signal<"subtasks" | "sessions" | "prs" | "artifacts">("subtasks"),
+    comment: signal(""),
+    draftTaskId: "",
+    newTaskTitle: signal<string | null>(null),
+    newSubtaskTitle: signal<string | null>(null),
+    titleDraft: signal<string | null>(null),
+    descriptionDraft: signal<string | null>(null),
+    expanded: signal(new Set<string>()),
+    activeSection: signal(""),
+    drafts: signal<Record<string, { title: string; description: string }>>({}),
+  };
+}
+
 export function TasksView(props: {
+  tab: ReturnType<typeof createTaskTabState>;
   workspace: WorkspaceDto;
   taskId: string;
   revision: number;
@@ -86,37 +109,24 @@ export function TasksView(props: {
   onOpenArtifact: (artifactId: string, rev: number) => void;
   onOpenPullRequest: (pullRequestId: string) => void;
 }) {
-  const tasks = signal<TaskSummaryDto[]>([]);
-  const detail = signal<TaskDetailDto | null>(null);
+  const { tasks, detail, loading, search, filtersOpen, collapsed, status, inspectorTab, comment } = props.tab;
+  const { newTaskTitle, newSubtaskTitle, titleDraft, descriptionDraft, expanded, activeSection, drafts } = props.tab;
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const pullRequests = signal<PullRequestDto[]>([]);
-  const search = signal("");
-  const filtersOpen = signal(false);
-  const collapsed = signal(new Set<string>());
-  const status = signal("all");
-  const inspectorTab = signal<"subtasks" | "sessions" | "prs" | "artifacts">("subtasks");
   const inspectorOverride = signal<boolean | undefined>();
   const inspectorDocked = () => props.width >= 1140;
   const inspectorOpen = () => inspectorOverride() ?? inspectorDocked();
-  const loading = signal(true);
   const listError = signal("");
   const detailError = signal("");
   const linkOptionsError = signal("");
   const mutationError = signal("");
   const busy = signal(false);
   const refresh = signal(0);
-  const newTaskTitle = signal<string | null>(null);
-  const newSubtaskTitle = signal<string | null>(null);
-  const titleDraft = signal<string | null>(null);
-  const descriptionDraft = signal<string | null>(null);
-  const comment = signal("");
-  const expanded = signal(new Set<string>());
-  const activeSection = signal("");
-  const drafts = signal<Record<string, { title: string; description: string }>>({});
   const confirmDelete = signal(false);
   const workspaceId = () => props.workspace.summary.workspaceId;
   const wide = () => props.width >= 1040;
   const current = computed(() => detail()?.summary.taskId === props.taskId ? detail() : null);
+  const displayedTaskId = computed(() => current()?.summary.taskId);
   const editable = () => !!current() && !current()?.summary.archivedAtMs && !busy();
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -194,14 +204,15 @@ export function TasksView(props: {
   });
 
   effect(() => {
-    props.taskId;
+    if (props.tab.draftTaskId === props.taskId) return;
+    props.tab.draftTaskId = props.taskId;
+    comment.set("");
     expanded.set(new Set());
     activeSection.set("");
     drafts.set({});
     newSubtaskTitle.set(null);
     titleDraft.set(null);
     descriptionDraft.set(null);
-    comment.set("");
     mutationError.set("");
     confirmDelete.set(false);
   });
@@ -320,9 +331,10 @@ export function TasksView(props: {
   );
 
   const TaskList = () => (
-    <View accessibilityLabel="Task list" class={`min-h-0 shrink-0 border-r border-[#26262e] bg-[#101016] ${wide() ? "w-[300px]" : "flex-1"}`}>
+    <View accessibilityLabel="Task list" class={`min-h-0 shrink-0 border-r border-[#26262e] bg-[#101016] ${wide() ? "" : "flex-1"}`}
+      style={{ width: wide() ? appSidebarWidth() : undefined }}>
       {props.sidebarHeader}
-      <View class="shrink-0 flex-row items-center pr-2">
+      <View class="shrink-0 flex-row items-center pr-1.5">
         <View class="min-w-0 flex-1">{props.sidebarTabs}</View>
         <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
           badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
@@ -858,7 +870,7 @@ export function TasksView(props: {
       {(wide() || (!props.sidebarOpen && !!props.taskId)) && (
         <View class="min-h-0 min-w-0 flex-1 bg-[#09090b]">
           {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
-          {current() ? <TaskDetail task={current()!} /> : (
+          {displayedTaskId() ? <TaskDetail task={current()!} /> : (
             <View class="flex-1 items-center justify-center gap-2 p-4">
               {!props.sidebarOpen && <Button class={toolbarButtonClass} onPress={() => props.onSidebarOpen(true)}>
                 <Text class={labelClass}>Show task list</Text>

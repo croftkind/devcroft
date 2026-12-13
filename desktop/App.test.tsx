@@ -5779,6 +5779,9 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   // Opening a PR switches the left sidebar to changed files and adds an All PRs back button.
   await app.press("label:Open PR #42 Enforce token bucket burst limit");
   await app.waitFor("label:Back to pull requests");
+  await app.press("label:Sessions");
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Back to pull requests");
   await app.press("label:Toggle PR CI checks");
   await app.waitFor("CCCC333");
   await app.waitFor("ci/build");
@@ -9608,6 +9611,8 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
     archived: false,
     createdByConversationId: "",
   };
+  let delayRefresh = false;
+  let resumeRefresh: (() => void) | undefined;
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
@@ -9616,15 +9621,18 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
     modules: {
       "devcroft-next/native": {
         ...baseMocks,
-        "TaskHost.get": async () => ({
-          summary: { ...taskSummary },
-          description: "Verify TitleBar header controls.",
-          subtasks: [],
-          comments: [],
-          sessions: [],
-          artifacts: [],
-          pullRequests: [],
-        }),
+        "TaskHost.get": async () => {
+          if (delayRefresh) await new Promise<void>((resolve) => { resumeRefresh = resolve; });
+          return {
+            summary: { ...taskSummary },
+            description: "Verify TitleBar header controls.",
+            subtasks: [],
+            comments: [],
+            sessions: [],
+            artifacts: [],
+            pullRequests: [],
+          };
+        },
         "ContentHost.listArtifacts": async () => [{ ...artifactSummary }],
         "ContentHost.listArtifactRevisions": async () => [
           {
@@ -9653,9 +9661,18 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.press("label:Show sidebar");
   await app.waitFor("label:Hide sidebar");
 
+  const tabBounds = app.layout("label:Workspace sections")!;
+  const checkTabBounds = () => {
+    const bounds = app.layout("label:Workspace sections")!;
+    expect(bounds.y).toBe(tabBounds.y);
+    expect(bounds.x).toBe(tabBounds.x);
+    expect(bounds.width).toBe(tabBounds.width);
+  };
+
   // Tasks: toggle task list sidebar closed and open via TitleBar control
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Hide task list");
+  checkTabBounds();
   await app.press("label:Hide task list");
   await app.waitFor("label:Show task list");
   await app.press("label:New Task");
@@ -9663,12 +9680,26 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.press("label:Cancel new task");
   await app.waitFor("label:Hide task list");
 
+  await app.type("label:Task comment", "Draft before switching");
+  delayRefresh = true;
+  await app.press("label:Sessions");
+  const returning = app.press("label:Workspace Tasks");
+  await app.waitUntil(() => !!resumeRefresh);
+  const retainedComment = app.value("label:Task comment");
+  resumeRefresh!();
+  await returning;
+  expect(retainedComment).toBe("Draft before switching");
+
   // Pull Requests: toggle PR views sidebar closed and open via TitleBar control
   await app.press("label:Pull Requests");
   await app.waitFor("label:Hide pull request views");
   await app.waitFor("Pull Requests");
+  checkTabBounds();
   await app.press("label:Focus pull request search");
   await app.keyboard.press("z");
+  expect(app.value("label:Search pull requests")).toBe("z");
+  await app.press("label:Sessions");
+  await app.press("label:Pull Requests");
   expect(app.value("label:Search pull requests")).toBe("z");
   await app.press("label:Clear PR search");
   await app.press("label:Hide pull request views");
@@ -9679,11 +9710,51 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
 
   // Artifacts: toggle artifacts sidebar closed and open via TitleBar control
   await app.press("label:Workspace Artifacts");
+  checkTabBounds();
   await app.waitFor("label:Revision history");
+  checkTabBounds();
   await app.waitFor("label:Hide sidebar");
   await app.press("label:Hide sidebar");
   await app.waitFor("label:Show sidebar");
   await app.waitFor("label:Revision history");
   await app.press("label:Show sidebar");
   await app.waitFor("label:Hide sidebar");
+
+  await app.press("label:Workspace Repositories");
+  checkTabBounds();
+  await app.press("label:Sessions");
+  checkTabBounds();
+});
+
+test("workspace tabs accept consecutive presses without rebuilding the full sidebar and transcript", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "TaskHost.get": async () => ({
+        summary: state.tickets[0], description: "Task details", subtasks: [],
+        comments: [], sessions: [], artifacts: [], pullRequests: [],
+      }),
+    } },
+  });
+  await app.waitFor("Add rate limiting");
+  for (const label of ["Workspace Tasks", "Pull Requests", "Workspace Artifacts", "Workspace Repositories"]) {
+    await app.press(`label:${label}`);
+    expect(app.accessibility(`label:${label}`)?.selected).toBe(true);
+  }
+
+  // Rebuilding the entire session sent 1197 native mount items on this fixture.
+  const before = app.workCounts().mountItems;
+  await app.press("label:Sessions");
+  expect(app.accessibility("label:Sessions")?.selected).toBe(true);
+  expect(app.workCounts().mountItems - before).toBeLessThan(950);
+
+  await Promise.all([
+    app.press("label:Workspace Tasks"),
+    app.press("label:Pull Requests"),
+    app.press("label:Workspace Repositories"),
+  ]);
+  await app.waitFor("label:Open repository api");
+  expect(app.accessibility("label:Workspace Repositories")?.selected).toBe(true);
 });

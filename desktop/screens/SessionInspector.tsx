@@ -310,6 +310,7 @@ function ThreadRow(props: {
 export const SESSION_INSPECTOR_WIDTH = 322;
 
 export function SessionInspector(props: {
+  inactive: boolean;
   workspaceId: string;
   session: SessionDto;
   activeRepos: readonly WorkspaceRepoDto[];
@@ -560,6 +561,7 @@ export function SessionInspector(props: {
   };
 
   effect(() => {
+    if (props.inactive) return;
     return registerPane({
       id: "inspector",
       focusTarget: () => inspectorContainerRef,
@@ -605,7 +607,7 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`max-w-full shrink-0 bg-[#101016] ${props.columnHeader ? "border-l border-[#26262a]" : ""} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "relative min-h-0"}`}
+      class={`${props.inactive ? "hidden" : ""} max-w-full shrink-0 bg-[#101016] ${props.columnHeader ? "border-l border-[#26262a]" : ""} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-10 shadow-2xl" : "relative min-h-0"}`}
       style={{ width: SESSION_INSPECTOR_WIDTH }}
       onFocusIn={() => setActivePane("inspector")}
     >
