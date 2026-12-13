@@ -479,4 +479,44 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
             .len(),
         1
     );
+
+    // Discover a chat-created PR from an empty session, excluding a fork with the same head.
+    ws_db.with_tx(|tx| {
+        tx.execute("INSERT INTO sessions(session_id, session_rel_path, created_at_ms, updated_at_ms)
+                    VALUES ('chat', 'sessions/chat', 1, 1)", [])?;
+        tx.execute("INSERT INTO session_repos(session_id, workspace_repo_id, strategy, canonical_rel_path,
+                    branch_name, base_ref, base_oid, checkout_phase, updated_at_ms)
+                    VALUES ('chat', ?1, 'clone', 'repo', 'feat/95', 'main', ?2, 'ready', 1)", [&ws_repo_a, &oid_a])?;
+        Ok(())
+    }).unwrap();
+    let chat_pr = make_pr(
+        "cluster-service",
+        95,
+        "From chat",
+        "emruz",
+        &oid_a,
+        false,
+        None,
+        &[],
+    );
+    let mut fork = chat_pr.clone();
+    fork["number"] = json!(96);
+    fork["isCrossRepository"] = json!(true);
+    fs::write(
+        state_dir.join("pr_list.json"),
+        serde_json::to_vec(&[chat_pr, fork, seed_prs[0].clone()]).unwrap(),
+    )
+    .unwrap();
+    let linked = pull_requests
+        .sync(devcroft_next_protocol::v1::SyncPullRequestsRequest {
+            command_id: "sync-chat".into(),
+            workspace_id: ws_id,
+            session_id: "chat".into(),
+        })
+        .await
+        .unwrap()
+        .pull_requests;
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].pr_number, 95);
+    assert_eq!(linked[0].session_id, "chat");
 }

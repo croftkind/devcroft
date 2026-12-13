@@ -44,7 +44,7 @@ use crate::{
     profiles::{ProfileGitIdentity, ProfileManager},
 };
 
-const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels,additions,deletions";
+const PR_FIELDS: &str = "number,url,title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,isCrossRepository,baseRefOid,headRefOid,statusCheckRollup,assignees,reviewRequests,reviews,comments,labels,additions,deletions";
 const PR_COLUMNS: &str = "pull_request_id, workspace_repo_id, pr_number, title, author, state,
                          base_ref, head_ref, base_oid, head_oid, watched, session_id, checks_json,
                          synced_at_ms, url, refresh_error, body, is_draft, review_decision,
@@ -326,7 +326,10 @@ impl PullRequestManager {
                 continue;
             };
             github_repo_count += 1;
-            match self.list_repo_prs(&db, &gh_repo, viewer.as_deref()).await {
+            match self
+                .list_repo_prs(&db, &gh_repo, viewer.as_deref(), None)
+                .await
+            {
                 Ok(snapshots) => {
                     for snap in snapshots {
                         let existing = existing_map.get(&(repo_id.clone(), snap.number));
@@ -590,7 +593,10 @@ impl PullRequestManager {
             let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                 continue;
             };
-            let Ok(discovered) = self.list_repo_prs(db, &gh_repo, viewer.as_deref()).await else {
+            let Ok(discovered) = self
+                .list_repo_prs(db, &gh_repo, viewer.as_deref(), None)
+                .await
+            else {
                 continue;
             };
             for snapshot in discovered {
@@ -626,31 +632,40 @@ impl PullRequestManager {
         let db = self.registry.open(&req.workspace_id)?;
         let session_id = req.session_id.trim();
 
-        if !session_id.is_empty() {
-            for pr in list_filtered(&db, session_id, "", false, "", false, "")? {
-                self.refresh(&db, pr, None).await?;
-            }
-            return Ok(SyncPullRequestsResponse {
-                pull_requests: list_filtered(&db, session_id, "", false, "", false, "")?,
-            });
-        }
+        let branches: HashMap<_, _> = db
+            .list_session_repos(session_id)?
+            .into_iter()
+            .filter(|repo| repo.checkout_phase == "ready" && !repo.branch_name.is_empty())
+            .map(|repo| (repo.workspace_repo_id, repo.branch_name))
+            .collect();
 
-        let viewer = self.viewer_login(&db).await.ok().filter(|v| !v.is_empty());
+        let viewer = if session_id.is_empty() || !branches.is_empty() {
+            self.viewer_login(&db).await.ok().filter(|v| !v.is_empty())
+        } else {
+            None
+        };
         let enabled_rules: Vec<PrWatchRuleRecord> = list_watch_rules_db(&db)?
             .into_iter()
             .filter(|r| r.enabled)
             .collect();
 
-        // Workspace-wide discovery across all active workspace GitHub repos.
+        // Session sync also discovers PRs created outside the desktop, including via gh.
         let active_repos = list_active_workspace_repos(&db)?;
 
         let host = self.github_host_for_workspace(&db);
         let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
         for (repo_id, repo_name, clone_url) in &active_repos {
+            let head = branches.get(repo_id).map(String::as_str);
+            if !session_id.is_empty() && head.is_none() {
+                continue;
+            }
             let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                 continue;
             };
-            let Ok(discovered) = self.list_repo_prs(&db, &gh_repo, viewer.as_deref()).await else {
+            let Ok(discovered) = self
+                .list_repo_prs(&db, &gh_repo, viewer.as_deref(), head)
+                .await
+            else {
                 continue;
             };
             for snapshot in discovered {
@@ -666,7 +681,7 @@ impl PullRequestManager {
 
         // Refresh any already-tracked PRs (watched, session-linked, or previously open) that were not
         // returned in the open list (e.g. closed or merged since last sync).
-        let existing = list_filtered(&db, "", "", false, "", false, "")?;
+        let existing = list_filtered(&db, session_id, "", false, "", false, "")?;
         for pr in existing {
             if !seen_keys.contains(&(pr.workspace_repo_id.clone(), pr.pr_number))
                 && (pr.watched || !pr.session_id.is_empty() || pr.state == "open")
@@ -676,7 +691,7 @@ impl PullRequestManager {
         }
 
         Ok(SyncPullRequestsResponse {
-            pull_requests: list_filtered(&db, "", "", false, "", false, "")?,
+            pull_requests: list_filtered(&db, session_id, "", false, "", false, "")?,
         })
     }
 
@@ -2046,7 +2061,7 @@ impl PullRequestManager {
                         find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
                     let now = now_ms();
                     let is_new = existing.is_none();
-                    let (pr_id, session_id, watched, old_fp, old_state, old_head) = match existing {
+                    let (pr_id, mut session_id, watched, old_fp, old_state, old_head) = match existing {
                         Some((pr, fp)) => (
                             pr.pull_request_id,
                             pr.session_id,
@@ -2064,14 +2079,24 @@ impl PullRequestManager {
                             String::new(),
                         ),
                     };
+                    // Preserve explicit links and avoid guessing when branches are shared.
+                    if session_id.is_empty() && !snapshot.is_cross_repository && !snapshot.head_ref.is_empty() {
+                        session_id = tx.query_row(
+                            "SELECT MIN(sr.session_id) FROM session_repos sr JOIN sessions s USING(session_id)
+                             WHERE sr.workspace_repo_id = ?1 AND sr.branch_name = ?2
+                               AND sr.checkout_phase = 'ready' AND s.cleanup_phase = 'active'
+                             HAVING COUNT(*) = 1",
+                            params![repo_id, snapshot.head_ref], |row| row.get(0),
+                        ).optional()?.unwrap_or_default();
+                    }
                     let initial_watched = is_new && auto_watch_new;
                     tx.execute(
                         "INSERT INTO pull_requests (
                              pull_request_id, workspace_repo_id, pr_number, title, author, state,
                              base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms, url,
                              refresh_error, body, is_draft, review_decision, participating, repo_name,
-                             updated_at_ms, notification_fingerprint
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?13, ?20)
+                             updated_at_ms, notification_fingerprint, session_id
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?13, ?20, NULLIF(?21, ''))
                          ON CONFLICT(workspace_repo_id, pr_number) DO UPDATE SET
                              title = excluded.title, author = excluded.author, state = excluded.state,
                              base_ref = excluded.base_ref, head_ref = excluded.head_ref,
@@ -2081,6 +2106,7 @@ impl PullRequestManager {
                              is_draft = excluded.is_draft, review_decision = excluded.review_decision,
                              participating = excluded.participating, repo_name = excluded.repo_name,
                              updated_at_ms = excluded.updated_at_ms,
+                             session_id = excluded.session_id,
                              notification_fingerprint = excluded.notification_fingerprint",
                         params![
                             pr_id,
@@ -2103,6 +2129,7 @@ impl PullRequestManager {
                             snapshot.participating,
                             repo_name,
                             new_fp,
+                            session_id,
                         ],
                     )?;
                     snapshot.save_dashboard(tx, repo_id)?;
@@ -2381,23 +2408,25 @@ impl PullRequestManager {
         db: &WorkspaceDb,
         repo: &GitHubRepo,
         viewer: Option<&str>,
+        head: Option<&str>,
     ) -> Result<Vec<Snapshot>, String> {
         let gh = self.gh_for_workspace(db).map_err(|e| e.to_string())?;
         let repo_arg = repo.repo_arg();
-        let output = run_gh_read(
-            self.registry.data_root(),
-            &gh,
-            &[
-                "pr", "list", "--repo", &repo_arg, "--state", "open", "--limit", "50", "--json",
-                PR_FIELDS,
-            ],
-            MAX_GH_OUTPUT,
-        )
-        .await?;
+        let mut args = vec![
+            "pr", "list", "--repo", &repo_arg, "--state", "open", "--limit", "50", "--json",
+            PR_FIELDS,
+        ];
+        if let Some(branch) = head {
+            args.extend(["--head", branch]);
+        }
+        let output = run_gh_read(self.registry.data_root(), &gh, &args, MAX_GH_OUTPUT).await?;
         let prs: Vec<GhPullRequest> = serde_json::from_slice(&output)
             .map_err(|_| "GitHub CLI returned an unexpected PR list response")?;
         let mut snapshots = Vec::with_capacity(prs.len());
         for pr in prs {
+            if head.is_some_and(|branch| pr.head_ref_name != branch || pr.is_cross_repository) {
+                continue;
+            }
             if let Ok(snap) = snapshot_from_gh(repo, pr, viewer) {
                 snapshots.push(snap);
             }
@@ -3061,6 +3090,8 @@ struct GhPullRequest {
     review_decision: String,
     base_ref_name: String,
     head_ref_name: String,
+    #[serde(default)]
+    is_cross_repository: bool,
     base_ref_oid: String,
     head_ref_oid: String,
     status_check_rollup: Option<Vec<GhCheck>>,
@@ -3168,6 +3199,7 @@ impl From<GhCheck> for Check {
 }
 
 struct Snapshot {
+    is_cross_repository: bool,
     number: i64,
     url: String,
     title: String,
@@ -3276,6 +3308,7 @@ fn snapshot_from_gh(
         .map(Check::from)
         .collect();
     Ok(Snapshot {
+        is_cross_repository: pr.is_cross_repository,
         number: pr.number,
         url: repo.pr_url(pr.number),
         title: pr.title,
@@ -3571,6 +3604,7 @@ fn snapshot_from_rest_pr(
         _ => "open".to_owned(),
     };
     Snapshot {
+        is_cross_repository: true,
         number,
         url: v["html_url"].as_str().unwrap_or_default().to_owned(),
         title: v["title"]

@@ -435,6 +435,7 @@ export function TasksView(props: {
   const SubtaskBody = (item: { subtask: SubtaskDto }) => {
     const id = item.subtask.taskId;
     const draft = () => drafts()[id];
+    const editing = computed(() => !!draft());
     const edit = (change: Partial<{ title: string; description: string }>) => drafts.update((prev) => ({
       ...prev, [id]: { ...(prev[id] ?? { title: item.subtask.title, description: item.subtask.description }), ...change },
     }));
@@ -442,7 +443,7 @@ export function TasksView(props: {
     const available = () => pullRequests().filter((pr) => !pr.taskIds.includes(id));
     return (
       <View class="gap-3 border-t border-[#222228] p-3.5">
-        {draft() ? (
+        {editing() ? (
           <View class="gap-2">
             <Input accessibilityLabel="Subtask name" class={`${fieldClass} h-8`} value={draft().title}
               readonly={busy()} onChange={({ value }) => edit({ title: value })} />
@@ -469,7 +470,7 @@ export function TasksView(props: {
               onPress={() => void run((ws) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, id, pr.pullRequestId))} />}
           </View>
         ))}
-        {!draft() && (
+        {!editing() && (
           <View class="flex-row flex-wrap items-center gap-2 border-t border-[#1d1d22] pt-2">
             {editable() && (
               <>

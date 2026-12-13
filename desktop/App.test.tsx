@@ -2242,7 +2242,8 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.press("label:View subtask #9 Cover account limits");
   await app.waitFor("Wait for the rollout.");
   await app.press("label:Edit subtask #9 Cover account limits");
-  await app.type("label:Subtask description", "Check per-account quotas.");
+  await app.type("label:Subtask description", "Check per-account quo");
+  for (const key of ["t", "a", "s", "."]) await app.keyboard.press(key);
   await app.press("Save subtask");
   await app.waitFor("Check per-account quotas.");
   await app.press("Collapse all");
@@ -2291,6 +2292,10 @@ test("passes task links selected in the session pull request form", async () => 
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
+      "ContentHost.syncPullRequests": async (...args: unknown[]) => {
+        state.calls.push({ name: "ContentHost.syncPullRequests", args });
+        return [];
+      },
       "ContentHost.createPullRequest": async (...args: unknown[]) => {
         state.calls.push({ name: "ContentHost.createPullRequest", args });
       },
@@ -2299,6 +2304,8 @@ test("passes task links selected in the session pull request form", async () => 
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Pull Requests inspector tab");
+  await app.waitUntil(() => state.calls.some(({ name, args }) =>
+    name === "ContentHost.syncPullRequests" && args[2] === "session-1"));
   await app.press("Create PR");
   await app.waitFor("label:Remove PR task #7");
   await app.press("label:Link task on PR creation");

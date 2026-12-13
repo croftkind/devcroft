@@ -158,6 +158,7 @@ export function SessionPullRequests(props: {
 
   let currentScope = "";
   let initiallyRefreshed = false;
+  let previousRunning = 0;
   let generation = 0;
   cleanup(() => { generation++; });
 
@@ -165,6 +166,8 @@ export function SessionPullRequests(props: {
     const key = scope();
     const open = props.open;
     const linked = hasLinks();
+    const ready = canCreate();
+    const running = props.session.summary.runningThreadCount;
     untracked(() => {
       if (currentScope !== key) {
         currentScope = key;
@@ -179,7 +182,9 @@ export function SessionPullRequests(props: {
         prDraft.set(false);
         chosenRepo.set("");
       }
-      if (open && linked && !initiallyRefreshed) {
+      if (!open || running < previousRunning) initiallyRefreshed = false;
+      previousRunning = running;
+      if (open && (linked || ready) && !initiallyRefreshed) {
         initiallyRefreshed = true;
         void refresh();
       }
@@ -382,7 +387,7 @@ export function SessionPullRequests(props: {
             {!hasLinks() && <Text class={actionText}>Create PR</Text>}
           </Button>
         )}
-        {props.open && hasLinks() && (
+        {props.open && (hasLinks() || canCreate()) && (
           <Button class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22] disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
             <Icon name="refresh" size={11} color="#9292a0" />
           </Button>
