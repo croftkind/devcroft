@@ -682,6 +682,16 @@ pub fn GhosttyTerminal(
             *stream_task.borrow_mut() = Some(spawned);
         });
     }
+    {
+        let stream_task = Rc::clone(&stream_task);
+        let input_tx = Rc::clone(&input_tx);
+        cleanup(move || {
+            if let Some(prev) = stream_task.borrow_mut().take() {
+                prev.cancel();
+            }
+            *input_tx.borrow_mut() = None;
+        });
+    }
 
     let on_data_dispatch = Rc::clone(&dispatch_input);
     let resize_input_tx = Rc::clone(&input_tx);

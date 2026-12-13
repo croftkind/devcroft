@@ -1675,3 +1675,225 @@ async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() 
     }
     assert!(cancelled);
 }
+
+fn write_wedged_grandchild_script(dir: &Path, name: &str) -> PathBuf {
+    let script_path = dir.join(name);
+    let script = r#"#!/usr/bin/env python3
+import os, signal, subprocess, time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pids_path = os.environ["MOCK_PIDS_PATH"]
+grandchild = subprocess.Popen(
+    ["sleep", "30"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+tmp_path = pids_path + ".tmp"
+with open(tmp_path, "w") as f:
+    f.write(f"{os.getpid()} {grandchild.pid}\n")
+os.replace(tmp_path, pids_path)
+
+while True:
+    time.sleep(30)
+"#;
+    fs::write(&script_path, script).expect("write wedged grandchild script");
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))
+        .expect("chmod wedged grandchild script");
+    script_path
+}
+
+async fn wait_for_pid_pair(path: &Path) -> (u32, u32) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(raw) = fs::read_to_string(path) {
+                let mut parts = raw.split_whitespace();
+                if let (Some(parent), Some(grandchild)) = (parts.next(), parts.next())
+                    && let (Ok(parent), Ok(grandchild)) = (parent.parse(), grandchild.parse())
+                {
+                    return (parent, grandchild);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fake CLI must write parent and grandchild PIDs")
+}
+
+async fn assert_process_group_dead_within_1s(parent_pid: u32, grandchild_pid: u32) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if !devcroft_next_agent_runtime::is_process_group_alive(parent_pid)
+                && !devcroft_next_agent_runtime::is_process_alive(parent_pid, None)
+                && !devcroft_next_agent_runtime::is_process_alive(grandchild_pid, None)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("parent and grandchild process group must die within 1s of force_kill");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_force_kill_terminates_child_and_grandchild_process_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let claude_home = tmp.path().join("claude-home");
+    let pids_path = tmp.path().join("claude.pids");
+    fs::create_dir_all(&repo_dir).unwrap();
+    fs::create_dir_all(&claude_home).unwrap();
+
+    let mock_bin = write_wedged_grandchild_script(tmp.path(), "mock-wedged-claude");
+    let adapter = devcroft_next_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
+
+    let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Claude);
+    account.home_dir = Some(claude_home);
+
+    let mut launch_ctx = MaterializedLaunchContext::default();
+    launch_ctx.env_vars.insert(
+        "MOCK_PIDS_PATH".into(),
+        pids_path.to_string_lossy().into_owned(),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .dispatch_turn(
+            DispatchTurnRequest {
+                attempt_id: "att-claude-kill".into(),
+                conversation_id: "conv-claude-kill".into(),
+                provider_instance_id: "pi-claude".into(),
+                account,
+                cwd: repo_dir,
+                approval_policy: ApprovalPolicy::Never,
+                model: None,
+                effort: None,
+                prompt: "Hang forever".into(),
+                attachments: Vec::new(),
+                launch_context: launch_ctx,
+                resume_session: None,
+                mcp_servers: Vec::new(),
+                options_json: "{}".into(),
+                ephemeral: true,
+            },
+            tx,
+        )
+        .expect("dispatch Claude turn");
+
+    let started_pid = match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("ProcessStarted timeout")
+        .expect("ProcessStarted event")
+    {
+        ProviderEvent::ProcessStarted { process_pid, .. } => process_pid,
+        other => panic!("expected ProcessStarted, got {other:?}"),
+    };
+
+    let (parent_pid, grandchild_pid) = wait_for_pid_pair(&pids_path).await;
+    assert_eq!(parent_pid, started_pid);
+    assert!(devcroft_next_agent_runtime::is_process_group_alive(
+        parent_pid
+    ));
+    assert!(devcroft_next_agent_runtime::is_process_alive(
+        grandchild_pid,
+        None
+    ));
+
+    handle.force_kill().expect("force_kill Claude turn");
+
+    assert_process_group_dead_within_1s(parent_pid, grandchild_pid).await;
+
+    let terminal = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("terminal event timeout")
+        .expect("terminal event");
+    assert!(
+        matches!(terminal, ProviderEvent::Cancelled),
+        "expected Cancelled after force_kill, got {terminal:?}"
+    );
+    assert_eq!(handle.process_pid(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_force_kill_terminates_child_and_grandchild_process_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_root = tmp.path().join("data-root");
+    let repo_dir = tmp.path().join("repo");
+    let agy_home = tmp.path().join("agy-home");
+    let pids_path = tmp.path().join("agy.pids");
+    fs::create_dir_all(&data_root).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+
+    let mock_bin = write_wedged_grandchild_script(tmp.path(), "mock-wedged-agy");
+    let adapter =
+        devcroft_next_agent_runtime::AntigravityAdapter::with_binary(data_root, &mock_bin);
+
+    let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Antigravity);
+    account.home_dir = Some(agy_home);
+
+    let mut launch_ctx = MaterializedLaunchContext::default();
+    launch_ctx.env_vars.insert(
+        "MOCK_PIDS_PATH".into(),
+        pids_path.to_string_lossy().into_owned(),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .dispatch_turn(
+            DispatchTurnRequest {
+                attempt_id: "att-agy-kill".into(),
+                conversation_id: "conv-agy-kill".into(),
+                provider_instance_id: "pi-agy".into(),
+                account,
+                cwd: repo_dir,
+                approval_policy: ApprovalPolicy::Never,
+                model: None,
+                effort: None,
+                prompt: "Hang forever".into(),
+                attachments: Vec::new(),
+                launch_context: launch_ctx,
+                resume_session: None,
+                mcp_servers: Vec::new(),
+                options_json: "{}".into(),
+                ephemeral: true,
+            },
+            tx,
+        )
+        .expect("dispatch Antigravity turn");
+
+    let started_pid = match tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("ProcessStarted timeout")
+        .expect("ProcessStarted event")
+    {
+        ProviderEvent::ProcessStarted { process_pid, .. } => process_pid,
+        other => panic!("expected ProcessStarted, got {other:?}"),
+    };
+
+    let (parent_pid, grandchild_pid) = wait_for_pid_pair(&pids_path).await;
+    assert_eq!(parent_pid, started_pid);
+    assert!(devcroft_next_agent_runtime::is_process_group_alive(
+        parent_pid
+    ));
+    assert!(devcroft_next_agent_runtime::is_process_alive(
+        grandchild_pid,
+        None
+    ));
+
+    handle.force_kill().expect("force_kill Antigravity turn");
+
+    assert_process_group_dead_within_1s(parent_pid, grandchild_pid).await;
+
+    let terminal = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("terminal event timeout")
+        .expect("terminal event");
+    assert!(
+        matches!(terminal, ProviderEvent::Cancelled),
+        "expected Cancelled after force_kill, got {terminal:?}"
+    );
+    assert_eq!(handle.process_pid(), None);
+}

@@ -23,7 +23,10 @@ use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
     RuntimeRequestKind, ScrubbedEnv, canonical_or_normalized,
-    process::{process_start_time_ms, shutdown_child},
+    process::{
+        is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
+        terminate_process_group, terminate_remaining_process_group,
+    },
 };
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -215,7 +218,8 @@ impl ProviderAdapter for ClaudeAdapter {
         let (mut cmd, reuse_key, resumed_session_id) = build_turn_command(&binary, &req)?;
         let mut child = cmd.spawn().context("launch Claude CLI")?;
         let pid = child.id().context("Claude process has no PID")?;
-        let start_ms = process_start_time_ms(pid).unwrap_or(0);
+        let os_start_ms = process_start_time_ms(pid);
+        let start_ms = os_start_ms.unwrap_or(0);
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let _ = events.send(ProviderEvent::ProcessStarted {
@@ -224,11 +228,14 @@ impl ProviderAdapter for ClaudeAdapter {
         });
 
         let (control_tx, control_rx) = mpsc::unbounded_channel();
-        let alive = Arc::new(AtomicBool::new(true));
+        let leader_reaped = Arc::new(AtomicBool::new(pid == 0));
+        let group_alive = Arc::new(AtomicBool::new(pid != 0));
         let handle = ClaudeHandle {
             pid,
+            process_start_ms: os_start_ms,
+            leader_reaped: Arc::clone(&leader_reaped),
+            group_alive: Arc::clone(&group_alive),
             control: control_tx,
-            alive: Arc::clone(&alive),
         };
 
         tokio::spawn(run_turn(
@@ -240,7 +247,8 @@ impl ProviderAdapter for ClaudeAdapter {
             ClaudeStream::new(stdin, stdout),
             control_rx,
             events,
-            alive,
+            leader_reaped,
+            group_alive,
         ));
 
         Ok(Box::new(handle))
@@ -260,8 +268,10 @@ enum Control {
 
 struct ClaudeHandle {
     pid: u32,
+    process_start_ms: Option<i64>,
+    leader_reaped: Arc<AtomicBool>,
+    group_alive: Arc<AtomicBool>,
     control: mpsc::UnboundedSender<Control>,
-    alive: Arc<AtomicBool>,
 }
 
 impl ProviderTurnHandle for ClaudeHandle {
@@ -272,6 +282,17 @@ impl ProviderTurnHandle for ClaudeHandle {
 
     fn force_kill(&self) -> Result<()> {
         let _ = self.control.send(Control::Cancel { force: true });
+        if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
+            if !self.leader_reaped.load(Ordering::Acquire) {
+                if is_process_alive(self.pid, self.process_start_ms)
+                    || is_process_group_alive(self.pid)
+                {
+                    let _ = terminate_process_group(self.pid, Duration::from_millis(500));
+                }
+            } else if is_process_group_alive(self.pid) {
+                let _ = terminate_remaining_process_group(self.pid, Duration::from_millis(500));
+            }
+        }
         Ok(())
     }
 
@@ -291,7 +312,7 @@ impl ProviderTurnHandle for ClaudeHandle {
     }
 
     fn process_pid(&self) -> Option<u32> {
-        self.alive.load(Ordering::Acquire).then_some(self.pid)
+        (self.pid != 0 && self.group_alive.load(Ordering::Acquire)).then_some(self.pid)
     }
 }
 
@@ -885,7 +906,8 @@ async fn run_turn(
     mut stream: ClaudeStream,
     mut control: mpsc::UnboundedReceiver<Control>,
     events: mpsc::UnboundedSender<ProviderEvent>,
-    alive: Arc<AtomicBool>,
+    leader_reaped: Arc<AtomicBool>,
+    group_alive: Arc<AtomicBool>,
 ) {
     let mut force = false;
     let mut cancel_requested = false;
@@ -909,15 +931,16 @@ async fn run_turn(
             .await?;
 
         let init_res = tokio::select! {
-            res = tokio::time::timeout(SETUP_TIMEOUT, wait_for_control_response(&mut stream, &init_id)) => {
-                res.context("timed out initializing Claude CLI")??
-            }
+            biased;
             ctrl = control.recv() => {
                 if let Some(Control::Cancel { force: f }) = ctrl {
                     force = f;
                     return Ok(ProviderEvent::Cancelled);
                 }
                 return Ok(ProviderEvent::Cancelled);
+            }
+            res = tokio::time::timeout(SETUP_TIMEOUT, wait_for_control_response(&mut stream, &init_id)) => {
+                res.context("timed out initializing Claude CLI")??
             }
         };
         crate::usage::report(&events, crate::usage::claude_plan(&init_res));
@@ -1002,14 +1025,14 @@ async fn run_turn(
                             Some(Control::Cancel { force: f }) => {
                                 cancel_requested = true;
                                 force = f;
+                                if f {
+                                    return Ok(ProviderEvent::Cancelled);
+                                }
                                 // Deny any pending requests so Claude can unwind immediately.
                                 for (_, pending) in pending_requests.drain() {
                                     let _ = stream
                                         .send(&build_deny_response(&pending.request_id, "Turn cancelled"))
                                         .await;
-                                }
-                                if f {
-                                    return Ok(ProviderEvent::Cancelled);
                                 }
                                 let int_id = format!("int-{}", Uuid::new_v4());
                                 let _ = stream
@@ -1216,8 +1239,8 @@ async fn run_turn(
         Some(stream.stdin),
         &mut child,
         pid,
-        &AtomicBool::new(false),
-        &alive,
+        &leader_reaped,
+        &group_alive,
         force,
     )
     .await;

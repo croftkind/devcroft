@@ -23,7 +23,10 @@ use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
     RuntimeRequestKind, ScrubbedEnv,
-    process::{process_start_time_ms, shutdown_child},
+    process::{
+        is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
+        terminate_process_group, terminate_remaining_process_group,
+    },
 };
 
 pub const MAX_ACP_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -34,11 +37,31 @@ const CANCEL_GRACE: Duration = Duration::from_secs(3);
 
 pub struct AntigravityAdapter {
     data_root: PathBuf,
+    binary_override: Option<PathBuf>,
 }
 
 impl AntigravityAdapter {
     pub fn new(data_root: PathBuf) -> Self {
-        Self { data_root }
+        Self {
+            data_root,
+            binary_override: None,
+        }
+    }
+
+    pub fn with_binary(data_root: PathBuf, binary: impl Into<PathBuf>) -> Self {
+        Self {
+            data_root,
+            binary_override: Some(binary.into()),
+        }
+    }
+
+    fn resolve_binary(&self) -> Result<PathBuf> {
+        if let Some(path) = &self.binary_override {
+            return path
+                .canonicalize()
+                .context("resolve configured Antigravity binary");
+        }
+        resolve_binary()
     }
 
     fn command(&self, req: &DispatchTurnRequest) -> Result<(Command, String)> {
@@ -64,7 +87,8 @@ impl AntigravityAdapter {
                 req.account.config_json,
             ]))?)
         );
-        let cmd = acp_command(&req.account, &account_paths, &req.cwd, env)?;
+        let binary = self.resolve_binary()?;
+        let cmd = acp_command(&binary, &req.account, &account_paths, &req.cwd, env)?;
         Ok((cmd, reuse_key))
     }
 
@@ -73,7 +97,7 @@ impl AntigravityAdapter {
         account: &ProfileAccountConfig,
     ) -> Option<crate::ProviderAvailabilityReport> {
         use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
-        if let Err(err) = resolve_binary() {
+        if let Err(err) = self.resolve_binary() {
             return Some(ProviderAvailabilityReport {
                 state: ProviderAvailabilityState::MissingBinary,
                 detail: format!("{err:#}"),
@@ -95,7 +119,8 @@ impl AntigravityAdapter {
         let temp_dir = tempfile::tempdir().context("create temp dir for Antigravity model list")?;
         let cwd = canonical_directory(temp_dir.path())?;
         let paths = account_paths(account, &self.data_root, [&cwd as &Path])?;
-        let mut child = acp_command(account, &paths, &cwd, &BTreeMap::new())?
+        let binary = self.resolve_binary()?;
+        let mut child = acp_command(&binary, account, &paths, &cwd, &BTreeMap::new())?
             .spawn()
             .context("launch Antigravity to list models")?;
         let pid = child.id().context("Antigravity process has no PID")?;
@@ -134,17 +159,18 @@ impl AntigravityAdapter {
     }
 
     pub fn sign_in_binary(&self) -> Result<PathBuf> {
-        resolve_binary()
+        self.resolve_binary()
     }
 }
 
 fn acp_command(
+    binary: &Path,
     account: &ProfileAccountConfig,
     (home, _state): &(PathBuf, PathBuf),
     cwd: &Path,
     env_vars: &BTreeMap<String, String>,
 ) -> Result<Command> {
-    let mut cmd = Command::new(resolve_binary()?);
+    let mut cmd = Command::new(binary);
     cmd.args([
         "acp",
         "--stdio",
@@ -275,7 +301,9 @@ enum Control {
 
 struct Handle {
     pid: u32,
-    alive: Arc<AtomicBool>,
+    process_start_ms: Option<i64>,
+    leader_reaped: Arc<AtomicBool>,
+    group_alive: Arc<AtomicBool>,
     control: mpsc::UnboundedSender<Control>,
 }
 
@@ -287,6 +315,17 @@ impl ProviderTurnHandle for Handle {
 
     fn force_kill(&self) -> Result<()> {
         let _ = self.control.send(Control::Kill);
+        if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
+            if !self.leader_reaped.load(Ordering::Acquire) {
+                if is_process_alive(self.pid, self.process_start_ms)
+                    || is_process_group_alive(self.pid)
+                {
+                    let _ = terminate_process_group(self.pid, Duration::from_millis(500));
+                }
+            } else if is_process_group_alive(self.pid) {
+                let _ = terminate_remaining_process_group(self.pid, Duration::from_millis(500));
+            }
+        }
         Ok(())
     }
 
@@ -301,7 +340,7 @@ impl ProviderTurnHandle for Handle {
     }
 
     fn process_pid(&self) -> Option<u32> {
-        self.alive.load(Ordering::Acquire).then_some(self.pid)
+        (self.pid != 0 && self.group_alive.load(Ordering::Acquire)).then_some(self.pid)
     }
 }
 
@@ -324,7 +363,8 @@ impl ProviderAdapter for AntigravityAdapter {
         let pid = child.id().context("Antigravity process has no PID")?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
-        let process_start_ms = process_start_time_ms(pid).unwrap_or_else(|| {
+        let os_start_ms = process_start_time_ms(pid);
+        let process_start_ms = os_start_ms.unwrap_or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -335,8 +375,10 @@ impl ProviderAdapter for AntigravityAdapter {
             process_start_ms,
         });
         let (tx, rx) = mpsc::unbounded_channel();
-        let alive = Arc::new(AtomicBool::new(true));
-        let state = Arc::clone(&alive);
+        let leader_reaped = Arc::new(AtomicBool::new(pid == 0));
+        let group_alive = Arc::new(AtomicBool::new(pid != 0));
+        let task_leader_reaped = Arc::clone(&leader_reaped);
+        let task_group_alive = Arc::clone(&group_alive);
         tokio::spawn(async move {
             run(
                 req,
@@ -346,13 +388,16 @@ impl ProviderAdapter for AntigravityAdapter {
                 Acp::new(stdin, stdout),
                 rx,
                 events,
-                state,
+                task_leader_reaped,
+                task_group_alive,
             )
             .await;
         });
         Ok(Box::new(Handle {
             pid,
-            alive,
+            process_start_ms: os_start_ms,
+            leader_reaped,
+            group_alive,
             control: tx,
         }))
     }
@@ -885,13 +930,15 @@ async fn run(
     mut acp: Acp,
     mut control: mpsc::UnboundedReceiver<Control>,
     events: mpsc::UnboundedSender<ProviderEvent>,
-    alive: Arc<AtomicBool>,
+    leader_reaped: Arc<AtomicBool>,
+    group_alive: Arc<AtomicBool>,
 ) {
     let mut prompt_started = false;
     let mut session_closed = false;
     let mut force = false;
     let outcome = async {
         let result = tokio::select! {
+            biased;
             command = control.recv() => {
                 force = matches!(command, Some(Control::Kill));
                 return Ok(ProviderEvent::Cancelled);
@@ -1032,8 +1079,8 @@ async fn run(
         Some(acp.stdin),
         &mut child,
         pid,
-        &AtomicBool::new(false),
-        &alive,
+        &leader_reaped,
+        &group_alive,
         force,
     )
     .await;
