@@ -1,5 +1,5 @@
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import {
@@ -806,6 +806,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarOpen = computed(() => usesSidebar()
     && (sidebarOverride() ?? (sidebarDocked() && !onboardingActive())));
   const dirtySessions = signal<{ workspaceId: string; ids: ReadonlySet<string> } | null>(null);
+  const dirtyCheckRevision = signal(0);
+  const bumpDirtyCheck = () => dirtyCheckRevision.update((n) => n + 1);
+  const DIRTY_SESSION_DEBOUNCE_MS = 250;
+  const DIRTY_SESSION_FALLBACK_POLL_MS = 20_000;
+  const DIRTY_SESSION_EVENT_KINDS = new Set([
+    "attempt_settled",
+    "attempt_uncertain_resolved",
+    "session_checkout_changed",
+    "file_saved",
+    "session_created",
+    "session_archived",
+    "session_deleted",
+  ]);
   const dirtySessionWorkspace = computed(() => {
     const workspace = activeWorkspace();
     if (page() !== "sessions" || !sidebarOpen() || !workspace?.sessions.some(hasLiveCheckout)) {
@@ -813,9 +826,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
     return workspace.summary.workspaceId;
   });
+  let lastDirtyCheckWorkspaceId: string | undefined;
+  let lastDirtyCheckLifecycle: string | undefined;
   effect(() => {
     const workspaceId = dirtySessionWorkspace();
-    if (!workspaceId) return;
+    const appState = lifecycle();
+    const revision = dirtyCheckRevision();
+    const immediate = workspaceId !== lastDirtyCheckWorkspaceId || lastDirtyCheckLifecycle !== "active";
+    lastDirtyCheckWorkspaceId = workspaceId;
+    lastDirtyCheckLifecycle = appState;
+    if (!workspaceId || appState !== "active") return;
+    void revision;
 
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -828,11 +849,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             ? previous : { workspaceId, ids });
         }
       } catch {
-        // Keep the last successful status and retry on the next poll.
+        // Keep the last successful status and retry on the next refresh.
       }
-      if (!cancelled) timer = setTimeout(refresh, 2500);
+      if (!cancelled) timer = setTimeout(refresh, DIRTY_SESSION_FALLBACK_POLL_MS);
     };
-    void refresh();
+    if (immediate) {
+      void refresh();
+    } else {
+      timer = setTimeout(refresh, DIRTY_SESSION_DEBOUNCE_MS);
+    }
     return () => {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
@@ -1078,6 +1103,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (page() === "tasks") taskRevision.update((version) => version + 1);
     void refreshWorkspace(wsId);
     artifactVersion.update((n) => n + 1);
+    bumpDirtyCheck();
     const t = activeSession();
     if (t) {
       void loadSession(wsId, t.summary.sessionId);
@@ -1139,6 +1165,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const payload = parseEventPayload(env.payloadJson);
     const eventSessionId = payloadString(payload, "session_id");
     const eventConvId = payloadString(payload, "conversation_id");
+
+    if (DIRTY_SESSION_EVENT_KINDS.has(env.kind)) {
+      bumpDirtyCheck();
+    }
 
     if (env.kind === "session_deleted" && eventSessionId) {
       if (page() === "tasks") taskRevision.update((version) => version + 1);
@@ -2198,6 +2228,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       activeSession.set(updated);
       diffRefreshToken.update((value) => value + 1);
     }
+    bumpDirtyCheck();
     void refreshWorkspace(workspaceId);
   };
 
@@ -2208,6 +2239,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     try {
       const updated = await WorkspaceHost.retrySessionCheckouts(ws.summary.workspaceId, t.summary.sessionId);
       activeSession.set(updated);
+      bumpDirtyCheck();
       void refreshWorkspace(ws.summary.workspaceId);
     } catch (err) {
       actionError.set(String(err));

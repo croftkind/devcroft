@@ -1805,6 +1805,22 @@ pub fn repo_status_porcelain(repo_path: &Path) -> Result<String> {
     )
 }
 
+/// Fast boolean dirty check for sidebar indicators. Uses `--untracked-files=normal`
+/// so large untracked build directories are reported as a single `?? dir/` entry
+/// instead of walking every file inside them.
+pub fn repo_has_uncommitted_changes(repo_path: &Path) -> Result<bool> {
+    let out = git_checked(
+        repo_path,
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+        ],
+    )?;
+    Ok(!out.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoDiffResult {
     pub base_oid: String,
@@ -1981,22 +1997,73 @@ pub fn compute_repo_diff_commits(
 }
 
 /// Computes lightweight against-base diff stats (line counts, dirty flag, and whether any diff
-/// exists) without materializing full unified patch text. Accounts for real-index staged changes
-/// even when opposing unstaged edits restored the worktree to match `HEAD`/`base_oid`.
+/// exists) strictly read-only without copying `.git/index`, running `git add`, or writing loose
+/// objects to `.git/objects`. Accounts for real-index staged changes even when opposing unstaged
+/// edits restored the worktree to match `HEAD`/`base_oid`.
 pub fn compute_repo_stat_against_base(repo_path: &Path, base_oid: &str) -> Result<RepoDiffStat> {
     let head_oid = repo_head_oid(repo_path)?;
-    let temp_dir = tempfile::tempdir()?;
-    let temp_index = temp_dir.path().join("diff.index");
-    prepare_worktree_snapshot_index(repo_path, &temp_index)?;
-    let numstat = git_output_bytes_with_index(
+    let numstat = git_output_bytes(
         repo_path,
-        &temp_index,
-        ["diff", "--cached", "--numstat", "-z", base_oid, "--"],
+        [
+            "--no-optional-locks",
+            "diff",
+            "--numstat",
+            "-z",
+            base_oid,
+            "--",
+        ],
     )?;
-    let (mut lines_added, mut lines_deleted) = parse_numstat_z(&numstat);
-    let mut has_diff = !git_index_diff_quiet(repo_path, &temp_index, base_oid)?;
+    let (mut lines_added, mut lines_deleted, numstat_paths) = parse_numstat_z_with_paths(&numstat);
+    let mut has_diff = !numstat.is_empty();
 
-    let missing_staged = missing_staged_paths_against(repo_path, &temp_index, base_oid)?;
+    let status_bytes = git_output_bytes(
+        repo_path,
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )?;
+    let dirty = !status_bytes.is_empty();
+
+    let mut missing_staged = Vec::new();
+    let mut seen_missing = std::collections::HashSet::<Vec<u8>>::new();
+    let mut push_missing = |raw: &[u8]| {
+        if !raw.is_empty() && !numstat_paths.contains(raw) && seen_missing.insert(raw.to_vec()) {
+            missing_staged.push(bytes_to_os_string(raw));
+        }
+    };
+
+    let mut status_iter = status_bytes.split(|&b| b == 0);
+    while let Some(entry) = status_iter.next() {
+        if entry.len() < 4 || entry[2] != b' ' {
+            continue;
+        }
+        let x = entry[0];
+        let y = entry[1];
+        let path = &entry[3..];
+        let orig_path = if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            status_iter.next()
+        } else {
+            None
+        };
+
+        if x == b'?' && y == b'?' {
+            has_diff = true;
+            let full_path = repo_path.join(bytes_to_os_string(path));
+            lines_added = lines_added.saturating_add(count_untracked_file_lines(&full_path));
+        } else if !matches!(x, b' ' | b'?' | b'!' | b'U') && !matches!(y, b' ' | b'U') {
+            push_missing(path);
+            if x == b'R'
+                && let Some(orig) = orig_path
+            {
+                push_missing(orig);
+            }
+        }
+    }
+
     if !missing_staged.is_empty() {
         let (s_added, s_deleted) = numstat_real_index_paths(repo_path, base_oid, &missing_staged)?;
         lines_added = lines_added.saturating_add(s_added);
@@ -2004,8 +2071,11 @@ pub fn compute_repo_stat_against_base(repo_path: &Path, base_oid: &str) -> Resul
         has_diff = true;
     }
 
-    let dirty = !git_index_diff_quiet(repo_path, &temp_index, "HEAD")?
-        || !git_real_index_diff_quiet(repo_path, "HEAD")?;
+    if !has_diff {
+        has_diff = !git_worktree_diff_quiet(repo_path, base_oid)?
+            || (dirty && !git_real_index_diff_quiet(repo_path, base_oid)?);
+    }
+
     Ok(RepoDiffStat {
         head_oid,
         lines_added,
@@ -2013,6 +2083,55 @@ pub fn compute_repo_stat_against_base(repo_path: &Path, base_oid: &str) -> Resul
         dirty,
         has_diff,
     })
+}
+
+const UNTRACKED_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+const UNTRACKED_LINE_COUNT_CAP_BYTES: usize = 16 * 1024 * 1024;
+
+fn count_untracked_file_lines(path: &Path) -> i32 {
+    use std::io::Read as _;
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return 0;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return 0;
+    };
+    let mut buf = [0u8; UNTRACKED_BINARY_SNIFF_BYTES];
+    let mut total_read: usize = 0;
+    let mut newlines: i64 = 0;
+    let mut last_byte: u8 = b'\n';
+
+    while total_read < UNTRACKED_LINE_COUNT_CAP_BYTES {
+        let remaining = UNTRACKED_LINE_COUNT_CAP_BYTES - total_read;
+        let to_read = buf.len().min(remaining);
+        let n = match file.read(&mut buf[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return 0,
+        };
+        let chunk = &buf[..n];
+        if total_read < UNTRACKED_BINARY_SNIFF_BYTES {
+            let sniff_end = (UNTRACKED_BINARY_SNIFF_BYTES - total_read).min(n);
+            if chunk[..sniff_end].contains(&0) {
+                return 0;
+            }
+        }
+        newlines = newlines.saturating_add(chunk.iter().filter(|&&b| b == b'\n').count() as i64);
+        last_byte = chunk[n - 1];
+        total_read += n;
+    }
+
+    if total_read == 0 {
+        return 0;
+    }
+    if last_byte != b'\n' {
+        newlines = newlines.saturating_add(1);
+    }
+    newlines.min(i32::MAX as i64) as i32
 }
 
 fn append_patch(dst: &mut String, extra: &str) {
@@ -2215,6 +2334,7 @@ fn numstat_real_index_paths(
     paths: &[OsString],
 ) -> Result<(i32, i32)> {
     let mut args: Vec<&OsStr> = vec![
+        OsStr::new("--no-optional-locks"),
         OsStr::new("--literal-pathspecs"),
         OsStr::new("diff"),
         OsStr::new("--cached"),
@@ -2228,6 +2348,27 @@ fn numstat_real_index_paths(
     Ok(parse_numstat_z(&numstat))
 }
 
+/// Returns `Ok(true)` if the working tree matches `target_ref` (no tracked differences),
+/// `Ok(false)` if differences exist, and `Err` on actual Git failure.
+fn git_worktree_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["--no-optional-locks", "diff", "--quiet", target_ref, "--"])
+        .output()
+        .with_context(|| format!("execute git diff --quiet in {}", repo_path.display()))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => anyhow::bail!(
+            "git diff --quiet {target_ref} failed in {}: {}",
+            repo_path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
+}
+
 /// Returns `Ok(true)` if the repository's real `.git/index` matches `target_ref` (no staged
 /// differences), `Ok(false)` if staged differences exist, and `Err` on actual Git failure.
 fn git_real_index_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool> {
@@ -2235,7 +2376,14 @@ fn git_real_index_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool>
         .arg("-C")
         .arg(repo_path)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["diff", "--cached", "--quiet", target_ref, "--"])
+        .args([
+            "--no-optional-locks",
+            "diff",
+            "--cached",
+            "--quiet",
+            target_ref,
+            "--",
+        ])
         .output()
         .with_context(|| {
             format!(
@@ -2255,8 +2403,14 @@ fn git_real_index_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool>
 }
 
 fn parse_numstat_z(stdout: &[u8]) -> (i32, i32) {
+    let (added, deleted, _) = parse_numstat_z_with_paths(stdout);
+    (added, deleted)
+}
+
+fn parse_numstat_z_with_paths(stdout: &[u8]) -> (i32, i32, std::collections::HashSet<&[u8]>) {
     let mut added: i64 = 0;
     let mut deleted: i64 = 0;
+    let mut paths = std::collections::HashSet::new();
     let mut iter = stdout.split(|&b| b == 0);
     while let Some(rec) = iter.next() {
         if rec.is_empty() {
@@ -2272,25 +2426,39 @@ fn parse_numstat_z(stdout: &[u8]) -> (i32, i32) {
         let Some(t2) = tabs.next() else {
             continue;
         };
-        if let Ok(a_str) = std::str::from_utf8(&rec[..t1]) {
-            if let Ok(a) = a_str.parse::<i64>() {
-                added = added.saturating_add(a);
-            }
+        if let Ok(a_str) = std::str::from_utf8(&rec[..t1])
+            && let Ok(a) = a_str.parse::<i64>()
+        {
+            added = added.saturating_add(a);
         }
-        if let Ok(d_str) = std::str::from_utf8(&rec[t1 + 1..t2]) {
-            if let Ok(d) = d_str.parse::<i64>() {
-                deleted = deleted.saturating_add(d);
-            }
+        if let Ok(d_str) = std::str::from_utf8(&rec[t1 + 1..t2])
+            && let Ok(d) = d_str.parse::<i64>()
+        {
+            deleted = deleted.saturating_add(d);
         }
         // In `-z` mode, renames/copies emit `<added>\t<deleted>\t\0<old>\0<new>\0`.
         if t2 + 1 == rec.len() {
-            let _ = iter.next();
-            let _ = iter.next();
+            if let Some(old_path) = iter.next()
+                && !old_path.is_empty()
+            {
+                paths.insert(old_path);
+            }
+            if let Some(new_path) = iter.next()
+                && !new_path.is_empty()
+            {
+                paths.insert(new_path);
+            }
+        } else {
+            let path = &rec[t2 + 1..];
+            if !path.is_empty() {
+                paths.insert(path);
+            }
         }
     }
     (
         added.min(i32::MAX as i64) as i32,
         deleted.min(i32::MAX as i64) as i32,
+        paths,
     )
 }
 

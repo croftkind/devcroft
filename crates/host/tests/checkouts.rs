@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -7,9 +8,10 @@ use std::{
 use devcroft_next_host::{
     checkouts::{
         CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
-        LinkedWorktreeStrategy, RepoSelection, ReviewSnapshotRepoSpec, materialize_review_snapshot,
-        repo_diff_against_ref, repo_status_porcelain, resolve_default_base_ref,
-        resolve_explicit_base_ref,
+        LinkedWorktreeStrategy, RepoSelection, ReviewSnapshotRepoSpec,
+        compute_repo_stat_against_base, materialize_review_snapshot, repo_diff_against_ref,
+        repo_has_uncommitted_changes, repo_head_oid, repo_status_porcelain,
+        resolve_default_base_ref, resolve_explicit_base_ref,
     },
     db::WorkspaceDb,
     error::HostError,
@@ -1472,4 +1474,135 @@ fn review_snapshot_captures_outside_cone_modified_and_untracked_files_in_sparse_
             "outside-cone-untracked\n"
         );
     }
+}
+
+fn collect_git_object_files(repo_path: &Path) -> BTreeSet<PathBuf> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else if let Ok(rel) = path.strip_prefix(root) {
+                    out.insert(rel.to_path_buf());
+                }
+            }
+        }
+    }
+    let objects_dir = repo_path.join(".git/objects");
+    let mut out = BTreeSet::new();
+    walk(&objects_dir, &objects_dir, &mut out);
+    out
+}
+
+#[test]
+fn compute_repo_stat_against_base_does_not_write_git_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    fs::write(repo.join("tracked.txt"), "line1\nline2\n").unwrap();
+    run_git(&repo, ["add", "tracked.txt"]);
+    run_git(
+        &repo,
+        [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    );
+    let base_oid = repo_head_oid(&repo).unwrap();
+
+    // Modified tracked file (+2, -1), 3-line untracked text file (+3), untracked binary file (+0).
+    fs::write(repo.join("tracked.txt"), "line1\nline2-edited\nline3\n").unwrap();
+    fs::write(repo.join("untracked.txt"), "u1\nu2\nu3\n").unwrap();
+    fs::write(
+        repo.join("untracked.bin"),
+        [0x89, b'P', b'N', b'G', 0x00, b'\n', b'x'],
+    )
+    .unwrap();
+
+    let objects_before = collect_git_object_files(&repo);
+    let index_before = fs::read(repo.join(".git/index")).unwrap();
+
+    let stat = compute_repo_stat_against_base(&repo, &base_oid).unwrap();
+    assert_eq!(stat.head_oid, base_oid);
+    assert_eq!(stat.lines_added, 5);
+    assert_eq!(stat.lines_deleted, 1);
+    assert!(stat.dirty);
+    assert!(stat.has_diff);
+    assert_eq!(
+        collect_git_object_files(&repo),
+        objects_before,
+        "compute_repo_stat_against_base must not write loose objects into .git/objects"
+    );
+    assert_eq!(
+        fs::read(repo.join(".git/index")).unwrap(),
+        index_before,
+        "compute_repo_stat_against_base must not mutate .git/index"
+    );
+
+    // Staged + opposing unstaged edit: worktree matches base_oid while index diverges.
+    fs::remove_file(repo.join("untracked.txt")).unwrap();
+    fs::remove_file(repo.join("untracked.bin")).unwrap();
+    fs::write(repo.join("tracked.txt"), "line1\nstaged-change\n").unwrap();
+    run_git(&repo, ["add", "tracked.txt"]);
+    fs::write(repo.join("tracked.txt"), "line1\nline2\n").unwrap();
+
+    let objects_after_stage = collect_git_object_files(&repo);
+    let opposing_stat = compute_repo_stat_against_base(&repo, &base_oid).unwrap();
+    assert_eq!(opposing_stat.head_oid, base_oid);
+    assert_eq!(opposing_stat.lines_added, 1);
+    assert_eq!(opposing_stat.lines_deleted, 1);
+    assert!(opposing_stat.dirty);
+    assert!(opposing_stat.has_diff);
+    assert_eq!(
+        collect_git_object_files(&repo),
+        objects_after_stage,
+        "staged + opposing unstaged stat check must not write loose objects into .git/objects"
+    );
+}
+
+#[test]
+fn repo_has_uncommitted_changes_detects_untracked_and_modified() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    fs::write(repo.join("README.md"), "hello\n").unwrap();
+    run_git(&repo, ["add", "README.md"]);
+    run_git(
+        &repo,
+        [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    );
+
+    assert!(!repo_has_uncommitted_changes(&repo).unwrap());
+
+    // Nested untracked file inside a subdirectory (must be detected under --untracked-files=normal).
+    fs::create_dir_all(repo.join("nested/sub")).unwrap();
+    fs::write(repo.join("nested/sub/new.txt"), "untracked\n").unwrap();
+    assert!(repo_has_uncommitted_changes(&repo).unwrap());
+
+    fs::remove_dir_all(repo.join("nested")).unwrap();
+    assert!(!repo_has_uncommitted_changes(&repo).unwrap());
+
+    // Modified tracked file.
+    fs::write(repo.join("README.md"), "hello modified\n").unwrap();
+    assert!(repo_has_uncommitted_changes(&repo).unwrap());
 }

@@ -3875,6 +3875,13 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
   expect(app.shows("RECENT")).toBe(true);
   dirtySessionIds = [];
+  await app.host.send("devcroft:event", {
+    seq: 10,
+    scope: `workspace:${workspace.summary.workspaceId}`,
+    kind: "file_saved",
+    payloadJson: JSON.stringify({ session_id: sessionId }),
+    resnapshotRequired: false,
+  });
   await app.waitUntil(() => !app.shows("uncommitted changes"), { timeout: 5000 });
 });
 
@@ -9507,4 +9514,69 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   await app.waitFor("Final general chat reply.");
   await app.waitUntil(() => !app.shows("First chunk, second chunk, third chunk."));
   await app.waitUntil(() => !app.shows("Checking /etc/hosts"));
+});
+
+test("dirty session indicator refreshes on workspace events and focus without 2.5s idle polling", async () => {
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  let dirtySessionIds: string[] = [];
+  let dirtyCalls = 0;
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...baseMocks,
+        "WorkspaceHost.listDirtySessions": async () => {
+          dirtyCalls += 1;
+          return dirtySessionIds;
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitUntil(() => dirtyCalls >= 1);
+  const afterInit = dirtyCalls;
+
+  // Idle for 5000ms must trigger 0 extra polls (no 2.5s polling loop).
+  app.clock!.pause();
+  await app.clock!.runFor(5000);
+  expect(dirtyCalls).toBe(afterInit);
+
+  // Rapid event burst (file_saved + attempt_settled) coalesces into a single debounced refresh.
+  dirtySessionIds = ["session-1"];
+  await app.host.send("devcroft:event", {
+    seq: 50,
+    scope: "workspace:ws-1",
+    kind: "file_saved",
+    payloadJson: JSON.stringify({ session_id: "session-1" }),
+    resnapshotRequired: false,
+  });
+  await app.host.send("devcroft:event", {
+    seq: 51,
+    scope: "conversation:conv-session-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1", status: "completed" }),
+    resnapshotRequired: false,
+  });
+  await app.clock!.runFor(300);
+  expect(dirtyCalls).toBe(afterInit + 1);
+  app.clock!.resume();
+  await app.waitFor("uncommitted changes");
+
+  // Pausing lifecycle stops fallback polling even past 20s.
+  app.clock!.pause();
+  await app.setLifecycle("inactive");
+  await app.clock!.runFor(25_000);
+  expect(dirtyCalls).toBe(afterInit + 1);
+
+  // Returning to active refreshes immediately and clears the indicator.
+  dirtySessionIds = [];
+  await app.setLifecycle("active");
+  app.clock!.resume();
+  await app.waitUntil(() => dirtyCalls === afterInit + 2 && !app.shows("uncommitted changes"));
 });

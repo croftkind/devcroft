@@ -28,8 +28,8 @@ use crate::{
         compute_repo_diff_uncommitted, compute_repo_diff_worktree_against_oid,
         compute_repo_stat_against_base, discard_file_changes, discard_hunk_changes,
         fetch_discovery_repo, inspect_repo_cleanup_warnings, inspect_repo_head,
-        inspect_repo_index_entry, repo_head_oid, repo_status_porcelain, resolve_explicit_base_ref,
-        strategy_by_id,
+        inspect_repo_index_entry, repo_has_uncommitted_changes, repo_head_oid,
+        resolve_explicit_base_ref, strategy_by_id,
     },
     content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
@@ -750,7 +750,7 @@ impl WorkspaceManager {
             let path = db.workspace_dir().join(rel_path);
             if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
                 && path.join(".git").exists()
-                && repo_status_porcelain(&path).is_ok_and(|status| !status.is_empty())
+                && repo_has_uncommitted_changes(&path).unwrap_or(false)
             {
                 dirty.push(session_id);
             }
