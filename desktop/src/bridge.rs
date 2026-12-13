@@ -1682,6 +1682,29 @@ impl HostBridge {
         .map_err(|error| format!("file chooser worker: {error}"))?
     }
 
+    /// Saves image bytes from an input paste event and returns the local attachment path.
+    pub async fn save_pasted_image(mime: String, data: String) -> Result<String, String> {
+        background(async move {
+            let extension = match mime.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/gif" => "gif",
+                "image/webp" => "webp",
+                _ => return Err(format!("Unsupported pasted image format: {mime}")),
+            };
+            let bytes = STANDARD
+                .decode(data)
+                .map_err(|e| format!("decode image: {e}"))?;
+            let dir = std::env::temp_dir().join("devcroft-next-attachments");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("create attachment dir: {e}"))?;
+            let path = dir.join(format!("clipboard-{}.{extension}", uuid::Uuid::new_v4()));
+            std::fs::write(&path, bytes).map_err(|e| format!("save pasted image: {e}"))?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .await
+        .map_err(|error| format!("image attachment worker: {error}"))?
+    }
+
     /// Reads an image from the OS clipboard, saves it as a PNG under the Devcroft temp attachments
     /// folder, and returns its absolute path (or null if the clipboard has no image).
     pub async fn paste_clipboard_image() -> Result<Option<String>, String> {

@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, TextView } from "./fontScale";
 import { Button, Popover } from "nsh/base";
@@ -1437,6 +1438,33 @@ export function WorkspaceConversation(props: {
     }
   };
 
+  const pendingPastes = signal(0);
+  let mounted = true;
+  cleanup(() => { mounted = false; });
+
+  const pasteFiles = async (files: File[]) => {
+    const images = files.filter(file => file.type.startsWith("image/"));
+    if (!props.onAddDraftAnchor || !images.length) return;
+    const conversation = props.snapshot?.summary.conversationId;
+    const workspace = props.workspaceId;
+    const current = () => mounted && conversation === props.snapshot?.summary.conversationId
+      && workspace === props.workspaceId;
+    pendingPastes.set(pendingPastes() + 1);
+    attachError.set("");
+    try {
+      for (const file of images) {
+        const data = Buffer.from(await file.arrayBuffer()).toString("base64");
+        const path = await HostBridge.savePastedImage(file.type, data);
+        if (!current()) return;
+        attachLocalPaths([path]);
+      }
+    } catch (error) {
+      if (current()) attachError.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      pendingPastes.set(pendingPastes() - 1);
+    }
+  };
+
   const pasteImage = async () => {
     if (!props.onAddDraftAnchor) return;
     const originConvId = props.snapshot?.summary.conversationId;
@@ -1579,7 +1607,7 @@ export function WorkspaceConversation(props: {
 
   const submit = (text: string) => {
     const trimmed = text.trim();
-    if (props.actionBusy) return;
+    if (props.actionBusy || pendingPastes()) return;
     if (trimmed && runSlashCommand(trimmed)) return;
     if (!trimmed && props.draftAnchors.length === 0) return;
     const effectiveText = trimmed || "Please inspect the attached file(s).";
@@ -1588,7 +1616,7 @@ export function WorkspaceConversation(props: {
     timeline?.scrollToEnd({ animated: false });
   };
   const sendDisabled = () =>
-    props.actionBusy || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
+    props.actionBusy || pendingPastes() > 0 || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
 
   const composerPlaceholder = () => {
     if (isPrReview()) return "Ask about this PR or draft comments…";
@@ -2100,6 +2128,7 @@ export function WorkspaceConversation(props: {
             placeholder={composerPlaceholder()}
             value={props.draft}
             onChange={(event) => props.onDraft(event.value)}
+            onPaste={({ files }) => { void pasteFiles(files); }}
             onSubmit={(event) => submit(event.text)}
             multiline
             submitBehavior="submit"

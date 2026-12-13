@@ -758,6 +758,10 @@ function buildNativeMocks(state: MockState) {
       record("HostBridge.pickFiles", args);
       return ["/tmp/mock-screenshot.png"];
     },
+    "HostBridge.savePastedImage": async (...args: unknown[]) => {
+      record("HostBridge.savePastedImage", args);
+      return "/tmp/direct-paste.png";
+    },
     "HostBridge.pasteClipboardImage": async (...args: unknown[]) => {
       record("HostBridge.pasteClipboardImage", args);
       return "/tmp/clipboard-pasted.png";
@@ -6337,7 +6341,12 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.press("label:Upload File");
   await app.waitFor("label:Attached image mock-screenshot.png");
 
-  await app.type("label:Message", "Check these screenshots");
+  await app.paste("label:Message", { files: ["fixtures/paste.png"] });
+  await app.waitFor("label:Attached image direct-paste.png");
+  const pasted = state.calls.find(c => c.name === "HostBridge.savePastedImage")!;
+  expect(pasted.args[0]).toBe("image/png");
+  expect(String(pasted.args[1]).startsWith("iVBORw0KGgo")).toBe(true);
+  await app.paste("label:Message", { text: "Check these screenshots" });
   await app.press("label:Send message");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.enqueueWork"));
   const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork")!;
@@ -6346,10 +6355,12 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
     approval_policy: "on-request",
     network_access: true,
   });
+  expect(String(enqueueCall.args[8]).includes("Check these screenshots")).toBe(true);
   const anchorsArr = JSON.parse(enqueueCall.args[10] as string) as Array<{ kind: string; name: string }>;
   expect(anchorsArr.map((a) => `${a.kind}:${a.name}`)).toEqual([
     "file_attachment:clipboard-pasted.png",
     "file_attachment:mock-screenshot.png",
+    "file_attachment:direct-paste.png",
   ]);
 
   // 2. Open Settings -> Profiles & Providers, toggle Codex network access on, add custom MCP server
