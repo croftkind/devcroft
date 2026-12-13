@@ -1,5 +1,5 @@
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Checkbox, Dialog, MenuButton } from "nsh/base";
+import { Button, Checkbox, Dialog, MenuButton, TitleBar } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   ContentHost, TaskHost, type ArtifactSummaryDto, type PullRequestDto, type TaskDetailDto, type SubtaskDto,
@@ -517,7 +517,7 @@ export function TasksView(props: {
       <>
         <View class="relative min-h-0 min-w-0 flex-1 flex-row">
           <View class="min-h-0 min-w-0 flex-1">
-            <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 px-3">
+            <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
               <IconButton icon="panelLeft" class="border-[#414147] bg-[#28282d]" size={14} label={props.sidebarOpen ? "Hide task list" : "Show task list"}
                 onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
               {!!summary().parentTaskId && (
@@ -551,7 +551,7 @@ export function TasksView(props: {
               </MenuButton>
               <IconButton label="Toggle task inspector" icon="panelRight" class="border-[#414147] bg-[#28282d]" size={15} selected={inspectorOpen()}
                 onPress={() => inspectorOverride.set(!inspectorOpen())} />
-            </View>
+            </TitleBar>
             <Scroll accessibilityLabel="Task detail" ref={(node) => { scroll = node; }}
               onScroll={({ offset, size, contentSize }) => {
                 scrollY = offset.y;
@@ -693,18 +693,32 @@ export function TasksView(props: {
           {inspectorOpen() && (
             <View accessibilityLabel="Task inspector"
               class={`min-h-0 w-[316px] max-w-full shrink-0 border-l border-[#222228] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
-              <View desktop={{ windowDrag: inspectorDocked() }} class="h-[52px] shrink-0 flex-row items-center justify-center">
-                <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
-                  {tabs.map(({ id, label, icon, count }) => (
-                    <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
-                      selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
-                      <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
-                      <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
-                    </Button>
-                  ))}
+              {inspectorDocked() ? (
+                <TitleBar class="h-[52px] shrink-0 items-center justify-center">
+                  <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
+                    {tabs.map(({ id, label, icon, count }) => (
+                      <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
+                        selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
+                        <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
+                        <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                </TitleBar>
+              ) : (
+                <View class="h-[52px] shrink-0 flex-row items-center justify-center">
+                  <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
+                    {tabs.map(({ id, label, icon, count }) => (
+                      <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
+                        selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
+                        <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
+                        <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                  <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
                 </View>
-                {!inspectorDocked() && <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />}
-              </View>
+              )}
               <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-3 pb-3" scrollbar={false}>
                 {inspectorTab() === "subtasks" && (
                   <TaskSection title={`Subtasks  ${tabs[0].count()}`} action={editable() ? (

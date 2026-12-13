@@ -38,6 +38,7 @@ import {
   MenuButton,
   Popover,
   ResizablePanel,
+  TitleBar,
   ResizablePanelGroup,
   Select,
   type DiffAnnotation,
@@ -81,6 +82,9 @@ import {
   sidebarResizeHandleClass,
   glassControlStyle,
   glassControlClass,
+  glassPillClass,
+  glassPopupClass,
+  glassStyle,
 } from "./workspaceUI";
 
 const timelinePageSize = 100;
@@ -1982,10 +1986,10 @@ export function PullRequestView(props: {
         class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
       >
         {/* Top bar */}
-        <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 px-3">
+        <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 px-3">
           <IconButton label={props.sidebarOpen ? "Hide pull request views" : "Show pull request views"} icon="panelLeft" size={14}
             class="h-8 w-8 rounded-full border border-[#414147] bg-[#28282d]" onPress={() => props.onSidebarOpen(!props.sidebarOpen)} />
-          <View class={`${glassControlClass} h-8 gap-2`} style={glassControlStyle}>
+          <View class={`${glassPillClass} gap-2`} style={glassStyle}>
             <Icon name="branch" size={12} color="#62ba59" />
             <Text class="text-[12px] font-medium text-[#efeff4]">Pull Requests</Text>
           </View>
@@ -2002,7 +2006,7 @@ export function PullRequestView(props: {
             onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
             <Icon name="more" size={15} />
           </MenuButton>
-        </View>
+        </TitleBar>
 
         {/* Filter & grouping toolbar */}
         <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1b1b21] bg-[#09090b] px-4 py-2">
@@ -2825,12 +2829,20 @@ export function PullRequestView(props: {
     });
     return (
       <>
-        <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] px-3">
-          <Icon name="spark" size={13} color="#bba6f3" />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
-          <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
-          {!chatDocked() && <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />}
-        </View>
+        {chatDocked() ? (
+          <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 border-b border-[#24242a] px-3">
+            <Icon name="spark" size={13} color="#bba6f3" />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
+            <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
+          </TitleBar>
+        ) : (
+          <View class="h-[52px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] px-3">
+            <Icon name="spark" size={13} color="#bba6f3" />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ebebf0]">PR #{pr.prNumber} Review</Text>
+            <Text class="font-mono text-[10.5px] text-[#777785]">{diff()?.files.length ?? 0} files</Text>
+            <IconButton label="Hide PR review chat" icon="panelRight" size={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />
+          </View>
+        )}
         {snap ? (
           <WorkspaceConversation
             snapshot={snap}
@@ -2975,13 +2987,13 @@ export function PullRequestView(props: {
     const renderReviewHeader = () => (
       <>
         <View class="shrink-0 gap-1.5 bg-[#09090b] px-2.5">
-          <View desktop={{ windowDrag: true }} class="min-h-[52px] min-w-0 flex-row flex-wrap items-center gap-1.5 py-2">
+          <TitleBar class="min-h-[52px] min-w-0 flex-wrap items-center gap-1.5 py-2">
             <Button accessibilityLabel={props.sidebarOpen ? "Hide changed files" : "Show changed files"}
               class={`${glassControlClass} h-8 w-8 px-0`} style={glassControlStyle}
               onPress={() => props.onSidebarOpen(!props.sidebarOpen)}>
               <Icon name="panelLeft" size={14} />
             </Button>
-            <View class="h-8 min-w-[150px] flex-1 flex-row items-center gap-1.5 rounded-full border border-[#36363e] bg-[#19191f] px-2.5" style={glassControlStyle}>
+            <View class={`${glassPillClass} min-w-[150px] flex-1`} style={glassStyle}>
               <Button
                 accessibilityLabel="Back to pull requests"
                 onPress={() => {
@@ -3004,8 +3016,8 @@ export function PullRequestView(props: {
                   placement="bottom"
                   align="start"
                   offset={2}
-                  popupClass="overflow-hidden rounded-[10px] border border-[#404047] bg-[#15151b] shadow-xl"
-                  popupStyle={{ width: Math.min(270, props.width - 24) }}
+                  popupClass={glassPopupClass}
+                  popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
                   trigger={
                     <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
                       class={`${glassControlClass} h-8 gap-1.5`}
@@ -3059,7 +3071,7 @@ export function PullRequestView(props: {
               </Button>
               <IconButton label="Toggle PR review chat" icon="panelRight" size={13} class="h-8 w-8 rounded-full border border-[#38383e] bg-[#232329]" selected={chatOpen()} onPress={() => setChatOpen(!chatOpen())} />
             </View>
-          </View>
+          </TitleBar>
           {reviewOptions() && (
             <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1 pb-2">
               <IconButton

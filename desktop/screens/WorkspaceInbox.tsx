@@ -5,7 +5,7 @@ import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
 import { formatRelativeTime } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, glassControlClass, glassControlStyle, sidebarIconColor } from "./workspaceUI";
+import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
 
 type Tab = "inbox" | "running" | "all";
 
@@ -256,9 +256,9 @@ export function WorkspaceInbox(props: {
   return (
     <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }}
       placement={props.aboveTrigger ? "top" : "right"} align="start" offset={6}
-      popupClass="overflow-hidden rounded-[13px] border border-[#44444c] bg-[linear-gradient(to_bottom,#222228,#14141b)] shadow-xl"
+      popupClass={glassPopupClass}
       popupStyle={{
-        borderCurve: "continuous",
+        ...glassStyle,
         width: Math.min(344, windowSize().width - 16),
         height: Math.min(480, Math.max(120, windowSize().height - 88)),
       }}
@@ -267,13 +267,20 @@ export function WorkspaceInbox(props: {
           accessibilityLabel="Inbox"
           accessibilityHint={triggerHint()}
           selected={props.open}
-          style={props.aboveTrigger ? undefined : glassControlStyle}
+          style={props.aboveTrigger ? undefined : {
+            ...glassControlStyle,
+            ...(otherBlockedCount() > 0
+              ? { glassTintColor: "#77521866" }
+              : otherFinishedCount() > 0
+                ? { glassTintColor: "#1f564166" }
+                : {}),
+          }}
           class={props.aboveTrigger
             ? "h-7 min-w-0 shrink flex-row items-center gap-1 rounded-full border border-transparent px-1.5 hover:bg-[#ffffff0c] selected:bg-[#ffffff14] focus-visible:border-[#729ce3]"
             : `${glassControlClass} ${otherBlockedCount() > 0
-              ? "border-[#775218] bg-[#2c2110]"
+              ? "border-[#775218]"
               : otherFinishedCount() > 0
-                ? "border-[#1f5641] bg-[#12261e]"
+                ? "border-[#1f5641]"
                 : ""}`}
         >
           <Icon

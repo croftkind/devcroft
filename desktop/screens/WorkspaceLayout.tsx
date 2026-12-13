@@ -3805,13 +3805,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
     return (
       <View accessibilityLabel="Artifact chat" class={`min-h-0 w-[340px] max-w-full shrink-0 border-l border-[#24242a] bg-[#101016] ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-10 shadow-xl"}`}>
-        <View desktop={{ windowDrag: true }} class="h-[50px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
-          <Icon name="layers" size={13} color="#aa92ff" />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
-          <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
-          {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
-          {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
-        </View>
+        {inspectorDocked() ? (
+          <TitleBar class="h-[50px] shrink-0 items-center gap-2 border-b border-[#24242a] px-3">
+            <Icon name="layers" size={13} color="#aa92ff" />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
+            <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
+            {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
+          </TitleBar>
+        ) : (
+          <View class="h-[50px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-3">
+            <Icon name="layers" size={13} color="#aa92ff" />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
+            <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
+            <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />
+            {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
+          </View>
+        )}
         <View class="min-h-0 flex-1 items-center justify-center px-6">
           <View class="w-full max-w-[248px] items-center gap-2">
             <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="layers" size={16} color="#aa92ff" /></View>
@@ -3917,13 +3926,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   const WorkspaceSidebarHeader = () => () => workspacePickerInSidebar() && connection() && (
-    <View
-      desktop={{ windowDrag: columnTitleBar() }}
-      class={`shrink-0 flex-row items-center pr-2 ${columnTitleBar() ? "h-[52px]" : "h-9"}`}
-      style={columnTitleBar() ? { minHeight: titleBar().height, paddingLeft: titleBar().left } : { paddingLeft: 8 }}
-    >
-      <WorkspacePicker />
-    </View>
+    columnTitleBar() ? (
+      <TitleBar class="h-[52px] shrink-0 items-center pr-2">
+        <WorkspacePicker />
+      </TitleBar>
+    ) : (
+      <View class="h-9 shrink-0 flex-row items-center px-2">
+        <WorkspacePicker />
+      </View>
+    )
   );
 
   const ThreadsNewButton = (props: { compact?: boolean }) => (
@@ -4442,12 +4453,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const SessionColumnToolbar = () => (
     <>
-      <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-2"
-        style={{
-          minHeight: titleBar().height,
-          paddingLeft: sidebarOpen() ? 10 : Math.max(10, titleBar().left),
-          paddingRight: inspectorDocked() && inspectorOpen() ? 10 : titleBar().right + 10,
-        }}>
+      <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2.5">
         <View class={`min-w-0 flex-1 flex-row items-center ${sidebarOpen() ? "gap-1.5" : "gap-3"}`}>
           {!sidebarOpen() && <WorkspacePicker inToolbar />}
           <SidebarToggle />
@@ -4457,7 +4463,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
         {sessionViewInColumnHeader() && <SessionViewPicker />}
         <WindowActions balanced={sessionViewInColumnHeader()} compact={compactChatToolbar()} />
-      </View>
+      </TitleBar>
       {!sessionViewInColumnHeader() && (
         <View class="h-9 shrink-0 flex-row items-center justify-center gap-2">
           <SessionViewPicker />
@@ -4508,13 +4514,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     >
       {sessionSurfaceOpen() && sidebarDocked() ? (
         <>
-          <View desktop={{ windowDrag: true }} class="shrink-0 flex-row border-b border-[#202026] bg-[#09090b]"
+          <View class="shrink-0 flex-row border-b border-[#202026] bg-[#09090b]"
             style={{ filter: headerDialogBlur() }}>
             {sidebarOpen() && (
               <View class="shrink-0 bg-[#101016]" style={{ width: appSidebarWidth() }}>
-                <View class="h-[52px] flex-row items-center pr-2" style={{ minHeight: titleBar().height, paddingLeft: titleBar().left }}>
+                <TitleBar class="h-[52px] items-center pr-2">
                   <WorkspacePicker />
-                </View>
+                </TitleBar>
               </View>
             )}
             {/* Match the divider occupied by Chat's sidebar resize handle. */}
@@ -4533,8 +4539,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ) : !columnTitleBar() && (
         <>
           <TitleBar
-            class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e]"
-            style={{ paddingLeft: titleBar().left + 8, paddingRight: titleBar().right + 8, filter: headerDialogBlur() }}
+            class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e] px-2"
+            style={{ filter: headerDialogBlur() }}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-1">
               {workspacePickerInSidebar() ? (

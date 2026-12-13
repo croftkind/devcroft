@@ -2,7 +2,7 @@ import { Canvas, View, computed, signal, windowSize } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { Text } from "./fontScale";
 import { formatCompactTokens, type ContextUsage } from "./providerUsage";
-import { Icon } from "./workspaceUI";
+import { Icon, glassPopupClass, glassStyle } from "./workspaceUI";
 
 function ContextRing(props: { percent: number; size?: number }) {
   const size = props.size ?? 14;
@@ -86,8 +86,8 @@ export function ComposerStatus(props: {
         placement="top"
         align="end"
         offset={8}
-        popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
-        popupStyle={{ width: Math.min(312, windowSize().width - 24) }}
+        popupClass={glassPopupClass}
+        popupStyle={{ ...glassStyle, width: Math.min(312, windowSize().width - 24) }}
         trigger={
           <Button
             testID="composer-context-trigger"

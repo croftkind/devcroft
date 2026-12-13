@@ -3,7 +3,7 @@ import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { Text, TextView, scaleFont } from "./fontScale";
-import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
+import { Button, Editor, MenuButton, TitleBar, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
@@ -167,7 +167,7 @@ export function ArtifactView(props: {
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
-      <View desktop={{ windowDrag: true }} class="h-[52px] shrink-0 flex-row items-center gap-2 bg-[#09090b] px-2.5">
+      <TitleBar class="h-[52px] shrink-0 items-center gap-2 bg-[#09090b] px-2.5">
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           {() => props.sidebarToggle?.()}
           <View class="min-w-0 shrink" ref={hintRef({
@@ -233,7 +233,7 @@ export function ArtifactView(props: {
             </Button>
           )}
         </View>
-      </View>
+      </TitleBar>
       <View class="h-[34px] shrink-0 flex-row items-center gap-2 border-b border-[#212126] px-3">
         <View class="min-w-0 flex-1">
           {metadata() && (

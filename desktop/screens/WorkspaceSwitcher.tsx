@@ -3,7 +3,7 @@ import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, type IconName } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#ffffff13] hover:bg-[#ffffff13]";
@@ -39,8 +39,8 @@ export function WorkspaceSwitcher(props: {
         placement="bottom"
         align="start"
         offset={2}
-        popupClass="w-[276px] overflow-hidden rounded-[10px] border border-[#53535e] bg-[linear-gradient(to_bottom,#292932,#15151f)] p-[5px] shadow-xl"
-        popupStyle={{ backdropFilter: "blur(20px)", borderCurve: "continuous" }}
+        popupClass={`${glassPopupClass} w-[276px] p-[5px]`}
+        popupStyle={glassStyle}
         trigger={(
           <View
             role="button"

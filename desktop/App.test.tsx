@@ -9580,3 +9580,90 @@ test("dirty session indicator refreshes on workspace events and focus without 2.
   app.clock!.resume();
   await app.waitUntil(() => dirtyCalls === afterInit + 2 && !app.shows("uncommitted changes"));
 });
+
+test("TitleBar headers keep sidebar toggle and header controls interactive across Sessions, Tasks, Pull Requests, and Artifacts", async () => {
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  const taskSummary = state.tickets[0];
+  const artifactSummary: ArtifactSummaryDto = {
+    artifactId: "art-titlebar-1",
+    title: "TitleBar Verification Notes",
+    mimeType: "text/markdown",
+    latestRev: 1,
+    archived: false,
+    createdByConversationId: "",
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": {
+        ...baseMocks,
+        "TaskHost.get": async () => ({
+          summary: { ...taskSummary },
+          description: "Verify TitleBar header controls.",
+          subtasks: [],
+          comments: [],
+          sessions: [],
+          artifacts: [],
+          pullRequests: [],
+        }),
+        "ContentHost.listArtifacts": async () => [{ ...artifactSummary }],
+        "ContentHost.listArtifactRevisions": async () => [
+          {
+            rev: 1,
+            summary: "Initial revision",
+            authorKind: "user",
+            createdAtMs: Date.now(),
+          },
+        ],
+        "ContentHost.getArtifact": async (): Promise<ArtifactBodyDto> => ({
+          artifact: { ...artifactSummary },
+          rev: 1,
+          content: "# TitleBar Verification\n\nHeader controls stay accessible.",
+          assetPaths: [],
+        }),
+      },
+    },
+  });
+
+  // Sessions: toggle sidebar closed and open via TitleBar control
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Hide sidebar");
+  await app.press("label:Hide sidebar");
+  await app.waitFor("label:Show sidebar");
+  await app.waitFor("label:Workspace");
+  await app.press("label:Show sidebar");
+  await app.waitFor("label:Hide sidebar");
+
+  // Tasks: toggle task list sidebar closed and open via TitleBar control
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Hide task list");
+  await app.press("label:Hide task list");
+  await app.waitFor("label:Show task list");
+  await app.waitFor("label:New session from task");
+  await app.press("label:Show task list");
+  await app.waitFor("label:Hide task list");
+
+  // Pull Requests: toggle PR views sidebar closed and open via TitleBar control
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Hide pull request views");
+  await app.waitFor("Pull Requests");
+  await app.press("label:Hide pull request views");
+  await app.waitFor("label:Show pull request views");
+  await app.waitFor("label:Pull request actions");
+  await app.press("label:Show pull request views");
+  await app.waitFor("label:Hide pull request views");
+
+  // Artifacts: toggle artifacts sidebar closed and open via TitleBar control
+  await app.press("label:Workspace Artifacts");
+  await app.waitFor("label:Revision history");
+  await app.waitFor("label:Hide sidebar");
+  await app.press("label:Hide sidebar");
+  await app.waitFor("label:Show sidebar");
+  await app.waitFor("label:Revision history");
+  await app.press("label:Show sidebar");
+  await app.waitFor("label:Hide sidebar");
+});

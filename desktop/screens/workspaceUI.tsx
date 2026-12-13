@@ -5,6 +5,7 @@ import { Button } from "nsh/base";
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
 export const glassControlClass = `${toolbarButtonClass} border-[#ffffff20] bg-[#25252766]`;
+export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-[#ffffff20] bg-[#25252766] px-2.5";
 export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-[#ffffff20] bg-[#25252766] p-0.5";
 export const sidebarControlSurfaceClass = "rounded-[10px] border border-[#2a2a30] bg-[#1b1b20]";
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-0.5`;

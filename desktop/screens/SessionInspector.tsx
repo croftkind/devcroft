@@ -1,7 +1,6 @@
 import { Scroll, View, computed, effect, signal, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Collapsible, MenuButton } from "nsh/base";
-import { titleBar } from "nsh/desktop";
+import { Button, Collapsible, MenuButton, TitleBar } from "nsh/base";
 import {
   HostBridge,
   ContentHost,
@@ -611,29 +610,50 @@ export function SessionInspector(props: {
       onFocusIn={() => setActivePane("inspector")}
     >
       <PaneFocusRing pane="inspector" />
-      <View desktop={{ windowDrag: props.columnHeader && !props.overlay }}
-        class="h-[52px] shrink-0 flex-row items-center justify-center gap-1 px-2.5"
-        style={props.columnHeader && !props.overlay ? { minHeight: titleBar().height, paddingRight: titleBar().right + 10 } : undefined}>
-        <View role="toolbar" accessibilityLabel="Session inspector tabs"
-          class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
-          {tabs.map(({ id, label, icon, count }) => (
-            <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
-              onPress={() => {
-                tab.set(id);
-                setCursorByIndex(0);
-                scrollRef?.scrollTo({ y: 0 });
-                setActivePane("inspector");
-              }}>
-              <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
-              <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
-              {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (
-                <View class="absolute right-1 top-1 h-1 w-1 rounded-full bg-[#efbe4b]" />
-              )}
-            </Button>
-          ))}
+      {props.columnHeader && !props.overlay ? (
+        <TitleBar class="h-[52px] shrink-0 items-center justify-center gap-1 px-2.5">
+          <View role="toolbar" accessibilityLabel="Session inspector tabs"
+            class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
+            {tabs.map(({ id, label, icon, count }) => (
+              <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
+                onPress={() => {
+                  tab.set(id);
+                  setCursorByIndex(0);
+                  scrollRef?.scrollTo({ y: 0 });
+                  setActivePane("inspector");
+                }}>
+                <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
+                <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+                {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (
+                  <View class="absolute right-1 top-1 h-1 w-1 rounded-full bg-[#efbe4b]" />
+                )}
+              </Button>
+            ))}
+          </View>
+        </TitleBar>
+      ) : (
+        <View class="h-[52px] shrink-0 flex-row items-center justify-center gap-1 px-2.5">
+          <View role="toolbar" accessibilityLabel="Session inspector tabs"
+            class={`${sidebarTabsClass} min-w-0 flex-1 max-w-[220px]`}>
+            {tabs.map(({ id, label, icon, count }) => (
+              <Button accessibilityLabel={`${label} inspector tab`} selected={tab() === id} class={sidebarTabClass}
+                onPress={() => {
+                  tab.set(id);
+                  setCursorByIndex(0);
+                  scrollRef?.scrollTo({ y: 0 });
+                  setActivePane("inspector");
+                }}>
+                <Icon name={icon} size={13} color={tab() === id ? "#d9d9e0" : sidebarIconColor} />
+                <Text class={`text-[10px] ${tab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
+                {id === "threads" && tab() !== id && props.session.summary.pendingApprovalCount > 0 && (
+                  <View class="absolute right-1 top-1 h-1 w-1 rounded-full bg-[#efbe4b]" />
+                )}
+              </Button>
+            ))}
+          </View>
+          {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
         </View>
-        {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
-      </View>
+      )}
       <Scroll
         ref={(node) => { scrollRef = node; }}
         onScroll={({ offset }) => {

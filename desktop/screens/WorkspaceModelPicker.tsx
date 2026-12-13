@@ -2,7 +2,7 @@ import { Scroll, View, effect, signal, windowSize } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
-import { Icon, StatusDot } from "./workspaceUI";
+import { Icon, StatusDot, glassPopupClass, glassStyle } from "./workspaceUI";
 import {
   ensureModelsLoadedForInstance,
   findModelOption,
@@ -15,7 +15,6 @@ import {
 } from "./workspaceModels";
 
 const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-lg border border-transparent px-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]";
-const popupClass = "rounded-xl border border-[#303037] bg-[#141418] shadow-xl";
 const rowClass = "relative min-w-0 flex-row items-center gap-2 rounded-lg border border-transparent px-2 hover:bg-[#202026]";
 
 export function WorkspaceModelPicker(props: {
@@ -101,8 +100,8 @@ export function WorkspaceModelPicker(props: {
         placement="top"
         align="end"
         offset={6}
-        popupClass={popupClass}
-        popupStyle={{ width: Math.min(340, windowSize().width - 20) }}
+        popupClass={glassPopupClass}
+        popupStyle={{ ...glassStyle, width: Math.min(340, windowSize().width - 20) }}
         trigger={
           <Button
             accessibilityLabel="Model"
@@ -229,8 +228,8 @@ export function WorkspaceModelPicker(props: {
           placement="top"
           align="end"
           offset={6}
-          popupClass={popupClass}
-          popupStyle={{ width: Math.min(260, windowSize().width - 20) }}
+          popupClass={glassPopupClass}
+          popupStyle={{ ...glassStyle, width: Math.min(260, windowSize().width - 20) }}
           trigger={
             <View role="button" accessibilityLabel={`Reasoning effort: ${activeEffortLabel()}`} class={`${triggerClass} shrink-0`}>
               <Text class="text-[11px] text-[#b0b0bc]">{activeEffortLabel()}</Text>
@@ -344,8 +343,8 @@ export function CompactModelSelector(props: {
       placement="top"
       align={props.align ?? (isComposer() ? "end" : "start")}
       offset={8}
-      popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
-      popupStyle={{ width: Math.min(340, windowSize().width - 24) }}
+      popupClass={glassPopupClass}
+      popupStyle={{ ...glassStyle, width: Math.min(340, windowSize().width - 24) }}
       trigger={
         <Button
           accessibilityLabel={props.accessibilityLabel ?? (isComposer() ? "Model" : "Select model")}
