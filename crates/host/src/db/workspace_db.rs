@@ -48,6 +48,21 @@ pub struct SessionRepoRow {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug)]
+pub(super) struct PreSessionWorkspace(PathBuf);
+
+impl std::fmt::Display for PreSessionWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "workspace at {} predates the Session/Task schema and requires a fresh workspace database",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for PreSessionWorkspace {}
+
 pub struct WorkspaceDb {
     workspace_id: String,
     workspace_dir: PathBuf,
@@ -65,15 +80,20 @@ impl WorkspaceDb {
             2,
             include_str!("../../migrations/workspace_0002.sql"),
         )?;
-        let has_session_schema = migration.query_row(
-            "SELECT COUNT(*) = 2 FROM sqlite_schema
+        let session_tables = migration.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema
              WHERE type = 'table' AND name IN ('sessions', 'session_artifacts')",
             [],
-            |row| row.get::<_, bool>(0),
+            |row| row.get::<_, i64>(0),
         )?;
+        // Only a positively identified task-only schema is safe to exclude from
+        // runtime checks. Missing tables alone can indicate a damaged workspace.
+        if session_tables == 0 && migration.table_exists(None, "task_repos")? {
+            return Err(PreSessionWorkspace(db_path).into());
+        }
         ensure!(
-            has_session_schema,
-            "workspace at {} predates the Session/Task schema and requires a fresh workspace database",
+            session_tables == 2,
+            "workspace at {} has an incomplete Session/Task schema",
             db_path.display()
         );
         migration.commit()?;

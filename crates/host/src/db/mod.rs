@@ -286,6 +286,23 @@ pub struct WorkspaceScan {
     pub failed: Vec<(String, HostError)>,
 }
 
+impl WorkspaceScan {
+    fn into_opened(self) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
+        if !self.failed.is_empty() {
+            let detail = self
+                .failed
+                .iter()
+                .map(|(id, err)| format!("{id} ({err})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(HostError::FailedPrecondition(format!(
+                "unable to inspect all workspaces: {detail}"
+            )));
+        }
+        Ok(self.opened)
+    }
+}
+
 pub struct WorkspaceRegistry {
     data_root: PathBuf,
     host_db: Arc<HostDb>,
@@ -440,18 +457,21 @@ impl WorkspaceRegistry {
         committed_creation_ids: &HashSet<String>,
     ) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
         let scan = self.scan_workspaces_with_state(deleting_ids, committed_creation_ids)?;
-        if !scan.failed.is_empty() {
-            let detail = scan
-                .failed
-                .iter()
-                .map(|(id, err)| format!("{id} ({err})"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(HostError::FailedPrecondition(format!(
-                "unable to inspect all workspaces: {detail}"
-            )));
-        }
-        Ok(scan.opened)
+        scan.into_opened()
+    }
+
+    /// Task-only workspaces cannot run agents or receive Git config updates.
+    /// Destructive operations still require a complete, strict scan.
+    pub(crate) fn open_session_workspaces(
+        &self,
+        deleting_ids: &HashSet<String>,
+        committed_creation_ids: &HashSet<String>,
+    ) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
+        let mut scan = self.scan_workspaces_with_state(deleting_ids, committed_creation_ids)?;
+        scan.failed.retain(|(_, err)| {
+            !matches!(err, HostError::Internal(source) if source.is::<workspace_db::PreSessionWorkspace>())
+        });
+        scan.into_opened()
     }
 
     pub fn open(&self, workspace_id: &str) -> Result<Arc<WorkspaceDb>, HostError> {

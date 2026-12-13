@@ -225,7 +225,7 @@ impl ProfileManager {
             }
             for workspace in self
                 .workspaces
-                .open_all_strict_with_state(&deleting, &committed_creations)?
+                .open_session_workspaces(&deleting, &committed_creations)?
             {
                 let blocking_attempt = workspace.with_conn(|conn| {
                     conn.query_row(
@@ -615,7 +615,7 @@ impl ProfileManager {
         let mut failures: Vec<String> = Vec::new();
         for ws_db in self
             .workspaces
-            .open_all_strict_with_state(&deleting, &committed_creations)?
+            .open_session_workspaces(&deleting, &committed_creations)?
         {
             let ws_profile = match ws_db.profile_id() {
                 Ok(id) => id,
@@ -1765,6 +1765,56 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_save_and_login_skip_only_task_only_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let host_db = Arc::new(HostDb::open(dir.path()).unwrap());
+        let workspaces = Arc::new(WorkspaceRegistry::new(
+            dir.path().to_path_buf(),
+            host_db.clone(),
+        ));
+        let old_dir = workspaces.workspace_dir("old").unwrap();
+        let db = crate::db::open_sqlite(&old_dir.join(crate::db::WORKSPACE_DB_FILE)).unwrap();
+        crate::db::apply_migration(&db, 1, "CREATE TABLE task_repos(task_id TEXT)").unwrap();
+        crate::db::apply_migration(&db, 2, "").unwrap();
+
+        let manager = ProfileManager::new(host_db, workspaces, EventBus::new());
+        let profile = manager
+            .upsert(UpsertProfileRequest {
+                command_id: "save".into(),
+                name: "Personal".into(),
+                provider_instances: vec![ProviderInstanceInput {
+                    provider: ProviderKind::Codex as i32,
+                    display_name: "Codex".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let login = || {
+            manager.provider_login(
+                &profile.profile_id,
+                &profile.provider_instances[0].provider_instance_id,
+            )
+        };
+        drop(login().unwrap());
+        assert!(matches!(
+            manager.delete(DeleteProfileRequest {
+                command_id: "delete".into(),
+                profile_id: profile.profile_id.clone(),
+            }),
+            Err(HostError::FailedPrecondition(_))
+        ));
+
+        // A damaged database without the old schema must still block both checks.
+        db.execute_batch("DROP TABLE task_repos").unwrap();
+        assert!(matches!(login(), Err(HostError::FailedPrecondition(_))));
+        assert!(matches!(
+            manager.sync_profile_git_configs(&profile),
+            Err(HostError::FailedPrecondition(_))
+        ));
+    }
 
     #[test]
     fn validate_model_override_enforces_cached_catalog_and_allows_uncached() {
