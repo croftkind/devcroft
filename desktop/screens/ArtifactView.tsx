@@ -1,7 +1,6 @@
 import { Scroll, View, batch, cleanup, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
-import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { Text, TextView, scaleFont } from "./fontScale";
 import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
@@ -72,6 +71,15 @@ export function ArtifactView(props: {
       },
       bottom: () => {
         bodyScroll?.scrollToEnd({ animated: false });
+      },
+      itemShortcutLabels: { p: "Preview/Source" },
+      canItemAction: { p: () => Boolean(currentBody() && canPreview()) },
+      itemActions: {
+        p: () => {
+          if (currentBody() && canPreview()) {
+            changeMode(sourceVisible() ? "preview" : "source");
+          }
+        },
       },
     });
   });
@@ -171,10 +179,7 @@ export function ArtifactView(props: {
 
   const centerHeaderSlot: CenterHeaderSlot = {
     leading: () => (
-      <View class="min-w-0 shrink" ref={hintRef({
-        id: "artifact-viewer:header", label: "Artifact", paneId: "center", priority: 9,
-        getYankText: () => currentBody()?.content || artifactId() || undefined,
-      })}>
+      <View class="min-w-0 shrink">
         <MenuButton
           accessibilityLabel="Revision history"
           class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle}
@@ -203,7 +208,6 @@ export function ArtifactView(props: {
     center: () => () => (currentBody() && canPreview() ? (
       <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
         <Button
-          ref={hintRef({ id: "artifact-viewer:preview", label: "Preview artifact", paneId: "center", onActivate: () => changeMode("preview") })}
           class={`${toolbarButtonClass} h-6`}
           selected={!sourceVisible()}
           onPress={() => changeMode("preview")}
@@ -212,7 +216,6 @@ export function ArtifactView(props: {
           <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
         </Button>
         <Button
-          ref={hintRef({ id: "artifact-viewer:source", label: "Source artifact", paneId: "center", onActivate: () => changeMode("source") })}
           class={`${toolbarButtonClass} h-6`}
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
@@ -343,7 +346,6 @@ export function ArtifactView(props: {
           <Scroll
             ref={(node) => { bodyScroll = node; }}
             onScroll={({ offset }) => {
-              invalidateHintsOnScroll();
               bodyScrollY = offset.y;
             }}
             class="min-h-0 flex-1"

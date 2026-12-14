@@ -4,6 +4,7 @@ import { Button, Popover } from "nsh/base";
 import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
 import { formatRelativeTime } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
+import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
 import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
 
@@ -185,6 +186,41 @@ export function WorkspaceInbox(props: {
     node?.focus();
     node?.reveal({ vertical: "nearest", animated: false });
   };
+
+  type SelectedRow =
+    | { kind: "attention"; row: AttentionRow }
+    | { kind: "running"; row: RunningRow }
+    | { kind: "update"; item: InboxItemDto; completed: boolean };
+
+  const selectedRow = computed<SelectedRow | null>(() => {
+    const id = cursor();
+    if (!id) return null;
+    if (showAttention()) {
+      const row = allAttention().find((r) => attentionKey(r) === id);
+      if (row) return { kind: "attention", row };
+    }
+    if (showRunning()) {
+      const row = allRunning().find((r) => runningKey(r) === id);
+      if (row) return { kind: "running", row };
+    }
+    if (showCompleted()) {
+      const item = allCompleted().find((i) => itemKey(i) === id);
+      if (item) return { kind: "update", item, completed: true };
+    }
+    if (showUpdates()) {
+      const item = updates().find((i) => itemKey(i) === id);
+      if (item) return { kind: "update", item, completed: item.sourceKind === "attempt_completion" };
+    }
+    return null;
+  });
+
+  const canMarkAllRead = computed(() => tab() !== "running" && unreadCount() > 0);
+  const tabsOrder: readonly Tab[] = ["inbox", "running", "all"];
+  const stepTab = (delta: 1 | -1) => {
+    const idx = Math.max(0, tabsOrder.indexOf(tab()));
+    tab.set(tabsOrder[(idx + delta + tabsOrder.length) % tabsOrder.length]);
+  };
+
   effect(() => {
     if (!props.open) return;
     tab();
@@ -195,10 +231,67 @@ export function WorkspaceInbox(props: {
       const index = Math.max(0, ids.indexOf(cursor()));
       focusMessage(ids[Math.max(0, Math.min(ids.length - 1, index + delta))]);
     };
-    return keymap.bind({
-      j: () => move(1), down: () => move(1),
-      h: () => move(-1), k: () => move(-1), up: () => move(-1),
+    const openSelected = () => {
+      const sel = selectedRow();
+      if (!sel || busy()) return;
+      if (sel.kind === "attention") void openAgentTarget(sel.row.target);
+      else if (sel.kind === "running") void openAgentTarget(sel.row.session);
+      else void (sel.completed ? openAgentTarget(sel.item) : selectUpdate(sel.item));
+    };
+    const toggleSelectedRead = () => {
+      const sel = selectedRow();
+      if (!sel || sel.kind !== "update" || busy()) return;
+      const unread = !sel.item.readAtMs;
+      if (!unread && tab() !== "all") return;
+      void perform(() => (sel.completed ? props.agentStore : props.store).markRead(sel.item, unread));
+    };
+    const stopSelected = () => {
+      const sel = selectedRow();
+      if (!sel || sel.kind !== "running" || busy()) return;
+      if (sel.row.session.status !== "running" && sel.row.session.status !== "dispatching") return;
+      void perform(() => props.onStopAgent(sel.row.session));
+    };
+    const unbindKeys = keymap.bind({
+      j: () => move(1),
+      down: () => move(1),
+      k: () => move(-1),
+      up: () => move(-1),
+      tab: () => stepTab(1),
+      "shift+tab": () => stepTab(-1),
+      l: () => stepTab(1),
+      right: () => stepTab(1),
+      h: () => stepTab(-1),
+      left: () => stepTab(-1),
+      "1": () => tab.set("inbox"),
+      "2": () => tab.set("running"),
+      "3": () => tab.set("all"),
+      o: openSelected,
+      r: toggleSelectedRead,
+      "shift+r": () => { if (canMarkAllRead() && !busy()) void markVisibleRead(); },
+      x: stopSelected,
     }, { when: "notEditing", overFocused: true, repeat: true });
+    const unregScope = registerShortcutScope({
+      id: "inbox-popover",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [{ key: "tab", label: "Tab" }];
+        if (messageIds().length > 0) left.push({ key: "j/k", label: "Move" });
+        const sel = selectedRow();
+        if (sel) {
+          left.push({ key: "↵", label: "Open" });
+          if (sel.kind === "update" && (!sel.item.readAtMs || tab() === "all")) {
+            left.push({ key: "r", label: sel.item.readAtMs ? "Mark unread" : "Mark read" });
+          } else if (sel.kind === "running" && (sel.row.session.status === "running" || sel.row.session.status === "dispatching")) {
+            left.push({ key: "x", label: "Stop" });
+          }
+        }
+        if (canMarkAllRead()) left.push({ key: "R", label: "Mark all read" });
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    });
+    return () => {
+      unbindKeys();
+      unregScope();
+    };
   });
   effect(() => {
     if (!props.open || busy()) return;

@@ -1,9 +1,9 @@
 import { Clipboard } from "nsh";
 import type { DiffLineRange, DiffViewRef } from "nsh/base";
-import { showFlashToast } from "./hintRegistry";
 import {
   clearActiveDiffVisual,
   registerActiveDiffVisual,
+  showToast,
   type ActiveDiffVisual,
   type PaneId,
 } from "./navigationStore";
@@ -211,14 +211,14 @@ export function createDiffVisualController(options: DiffVisualOptions): DiffVisu
       void textPromise.then((text) => {
         const payload = text || fallbackLines.join("\n");
         if (!payload) {
-          showFlashToast("Nothing selected to yank", "info", 1200);
+          showToast("Nothing selected to yank", "info", 1200);
           return;
         }
         void Clipboard.writeText(payload).then((status) => {
           if (status === "failed") {
-            showFlashToast("Clipboard unavailable", "error", 1600);
+            showToast("Clipboard unavailable", "error", 1600);
           } else {
-            showFlashToast(
+            showToast(
               `Yanked ${lineCount} diff ${lineCount === 1 ? "line" : "lines"}`,
               "success",
               1500,

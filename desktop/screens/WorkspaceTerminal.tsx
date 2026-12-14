@@ -12,15 +12,29 @@ import {
 } from "devcroft-next/native";
 import { Icon, IconButton, StatusDot, toolbarButtonClass } from "./workspaceUI";
 import {
+  activePane,
   escapeTerminalToNormal,
   formatShortcutHint,
   isNeovimPreset,
+  navigationMode,
   registerFocusedTerminal,
+  registerShortcutScope,
+  sessionTerminalShortcut,
   setTerminalEscapePending,
   terminalEscapeKey,
   unregisterFocusedTerminal,
+  type StatusBarShortcut,
 } from "./navigation/navigationStore";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
+
+function bracketPairLabel(prevChord: string, nextChord: string): string {
+  const prev = keymap.label(prevChord);
+  const next = keymap.label(nextChord);
+  if (prev.endsWith("[") && next.endsWith("]") && prev.slice(0, -1) === next.slice(0, -1)) {
+    return `${prev.slice(0, -1)}[/]`;
+  }
+  return `${prev}/${next}`;
+}
 
 function TerminalPaneContainer(props: {
   accessibilityLabel: string;
@@ -144,6 +158,77 @@ export function WorkspaceTerminal(props: {
       if (current) loading.set(false);
     });
     return () => { current = false; };
+  });
+
+  const repoOptions = computed(() => ["", ...props.repoNames]);
+  const cycleRepo = (delta: 1 | -1) => {
+    const options = repoOptions();
+    if (options.length <= 1) return;
+    const idx = Math.max(0, options.indexOf(repoName()));
+    selectedRepo.set(options[(idx + delta + options.length) % options.length] ?? "");
+  };
+  const cycleTab = (delta: 1 | -1) => {
+    const list = terminals();
+    if (list.length <= 1) return;
+    const idx = Math.max(0, list.findIndex((t) => t.terminalId === activeId()));
+    const next = list[(idx + delta + list.length) % list.length];
+    if (next) activeId.set(next.terminalId);
+  };
+
+  effect(() => {
+    if (!props.open) return;
+    const unregScope = registerShortcutScope({
+      id: "workspace-terminal",
+      allowGlobalActions: ["workspace.terminal"],
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [];
+        if (repoOptions().length > 1) {
+          left.push({ key: bracketPairLabel("mod+shift+[", "mod+shift+]"), label: "Repo" });
+        }
+        left.push({ key: keymap.label("mod+t"), label: "New tab" });
+        if (terminals().length > 1) {
+          left.push({ key: bracketPairLabel("mod+alt+[", "mod+alt+]"), label: "Tab" });
+        }
+        if (activeTerminal()) {
+          left.push(
+            { key: keymap.label("mod+shift+w"), label: "Close tab" },
+            { key: keymap.label("mod+shift+k"), label: "Clear" },
+          );
+        }
+        const right: StatusBarShortcut[] = [];
+        if (navigationMode() === "terminal") {
+          right.push({ key: formatShortcutHint(terminalEscapeKey()), label: "Exit" });
+        } else {
+          right.push({ key: "esc", label: "Close" });
+        }
+        right.push({ key: keymap.label(terminalShortcut), label: "Close" });
+        return { left, right };
+      },
+    });
+    const unbindKeys = keymap.bind(
+      {
+        "mod+shift+[": () => cycleRepo(-1),
+        "mod+shift+]": () => cycleRepo(1),
+        "mod+t": () => { void openNewTab(); },
+        "mod+alt+[": () => cycleTab(-1),
+        "mod+alt+]": () => cycleTab(1),
+        "mod+shift+w": () => {
+          const current = activeTerminal();
+          if (current) void closeTab(current.terminalId);
+        },
+        "mod+shift+k": () => {
+          if (activeTerminal()) {
+            termRef?.reset();
+            termRef?.focus();
+          }
+        },
+      },
+      { when: "always", overFocused: true },
+    );
+    return () => {
+      unregScope();
+      unbindKeys();
+    };
   });
 
   return (
@@ -300,14 +385,16 @@ export function RepositoryTerminal(props: {
   const status = signal("connecting");
   const error = signal("");
   const retry = signal(0);
+  const terminalFocused = signal(false);
   const pending = new Map<string, Promise<TerminalInfoDto>>();
   let termRef: GhosttyTerminalRef | undefined;
   cleanup(() => {
     if (termRef) unregisterFocusedTerminal(termRef);
   });
   effect(() => {
-    if (!props.open && termRef) {
-      unregisterFocusedTerminal(termRef);
+    if (!props.open) {
+      terminalFocused.set(false);
+      if (termRef) unregisterFocusedTerminal(termRef);
     }
   });
   effect(() => {
@@ -328,6 +415,40 @@ export function RepositoryTerminal(props: {
     if (props.open && session?.workspaceId === props.workspaceId && session.repoName === props.repoName) {
       return session;
     }
+  });
+
+  const clearAction = {
+    chord: "mod+shift+k",
+    label: "Clear",
+    canRun: () => Boolean(activeSession()),
+    run: () => {
+      if (activeSession()) termRef?.reset();
+    },
+  };
+
+  effect(() => {
+    if (!props.open || !(terminalFocused() || (activePane() === "terminal" && navigationMode() === "terminal"))) return;
+    return keymap.bind(
+      {
+        [clearAction.chord]: clearAction.run,
+      },
+      { when: "always", overFocused: true },
+    );
+  });
+
+  effect(() => {
+    if (!props.open || activePane() !== "terminal" || navigationMode() !== "terminal") return;
+    return registerShortcutScope({
+      id: "repository-terminal",
+      blocksGlobal: false,
+      shortcuts: () => ({
+        left: clearAction.canRun() ? [{ key: keymap.label(clearAction.chord), label: clearAction.label }] : [],
+        right: [
+          { key: formatShortcutHint(terminalEscapeKey()), label: "Normal" },
+          { key: keymap.label(sessionTerminalShortcut), label: "Hide" },
+        ],
+      }),
+    });
   });
 
   const connect = (workspaceId: string, repoName: string) => {
@@ -391,8 +512,14 @@ export function RepositoryTerminal(props: {
           )}
           <View
             class="min-h-0 flex-1"
-            onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "editor-code"); }}
-            onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+            onFocusIn={() => {
+              terminalFocused.set(true);
+              if (termRef) registerFocusedTerminal(termRef, "editor-code");
+            }}
+            onFocusOut={() => {
+              terminalFocused.set(false);
+              if (termRef) unregisterFocusedTerminal(termRef);
+            }}
           >
             {() => {
               const session = activeSession();
@@ -415,6 +542,7 @@ export function RepositoryTerminal(props: {
                     }
                     status.set(next);
                     if (next === "attached" && termRef) {
+                      terminalFocused.set(true);
                       termRef.focus();
                       registerFocusedTerminal(termRef, "editor-code");
                     }
@@ -579,6 +707,72 @@ export function SessionTerminal(props: {
 
   const visible = computed(() => props.open && !!props.session);
 
+  const cycleRepo = (delta: 1 | -1) => {
+    const repos = readyRepos();
+    if (repos.length <= 1) return;
+    const currentName = selectedRepoName() || defaultRepo();
+    const idx = Math.max(0, repos.findIndex((r) => r.repoName === currentName));
+    const next = repos[(idx + delta + repos.length) % repos.length];
+    if (next) selectRepo(next.repoName);
+  };
+
+  const cycleTab = (delta: 1 | -1) => {
+    const list = tabs();
+    if (list.length <= 1) return;
+    const idx = Math.max(0, list.findIndex((t) => t.terminalId === activeTerminalId()));
+    const next = list[(idx + delta + list.length) % list.length];
+    if (next) activateTab(sessionKey(), next);
+  };
+
+  const terminalFocused = signal(false);
+
+  effect(() => {
+    if (!visible() || !(terminalFocused() || (activePane() === "terminal" && navigationMode() === "terminal"))) return;
+    const unbindKeys = keymap.bind(
+      {
+        "mod+shift+[": () => cycleRepo(-1),
+        "mod+shift+]": () => cycleRepo(1),
+        "mod+t": () => { void openSessionTab(selectedRepoName() || defaultRepo()); },
+        "mod+alt+[": () => cycleTab(-1),
+        "mod+alt+]": () => cycleTab(1),
+        "mod+shift+w": () => {
+          const id = activeTerminalId();
+          if (id) void closeSessionTab(id);
+        },
+      },
+      { when: "always", overFocused: true },
+    );
+    return unbindKeys;
+  });
+
+  effect(() => {
+    if (!visible() || activePane() !== "terminal" || navigationMode() !== "terminal") return;
+    return registerShortcutScope({
+      id: "session-terminal",
+      blocksGlobal: false,
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [];
+        if (readyRepos().length > 1) {
+          left.push({ key: bracketPairLabel("mod+shift+[", "mod+shift+]"), label: "Repo" });
+        }
+        left.push({ key: keymap.label("mod+t"), label: "New tab" });
+        if (tabs().length > 1) {
+          left.push({ key: bracketPairLabel("mod+alt+[", "mod+alt+]"), label: "Tab" });
+        }
+        if (activeTerminalId()) {
+          left.push({ key: keymap.label("mod+shift+w"), label: "Close tab" });
+        }
+        return {
+          left,
+          right: [
+            { key: formatShortcutHint(terminalEscapeKey()), label: "Normal" },
+            { key: keymap.label(sessionTerminalShortcut), label: "Hide" },
+          ],
+        };
+      },
+    });
+  });
+
   return (
     <>
       {visible() && (
@@ -685,8 +879,8 @@ export function SessionTerminal(props: {
 
           <View
             class="min-h-0 flex-1 bg-dev-field"
-            onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "center"); }}
-            onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+            onFocusIn={() => { terminalFocused.set(true); if (termRef) registerFocusedTerminal(termRef, "center"); }}
+            onFocusOut={() => { terminalFocused.set(false); if (termRef) unregisterFocusedTerminal(termRef); }}
           >
             {() => {
               const terminalId = activeTerminalId();

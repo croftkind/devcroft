@@ -1,5 +1,4 @@
 import { expect, open, test } from "nsh/test";
-import { allocateHintLabels } from "./screens/navigation/hintRegistry";
 import {
   createVimEditorController,
   findCharOnLine,
@@ -18,7 +17,6 @@ import {
   keyEventToKeystroke,
   navigationMode,
   setNavigationPreset,
-  validateLeaderKey,
   validateTerminalEscapeKey,
 } from "./screens/navigation/navigationStore";
 import type { DiffLineRange, DiffViewRef } from "nsh/base";
@@ -1740,7 +1738,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Inbox tab");
   await app.waitFor("label:Review: Approve workspace test run");
   await app.keyboard.press("j");
-  await app.keyboard.press("h");
+  await app.keyboard.press("k");
   await app.keyboard.press("enter");
   await app.waitFor("id:inbox-conversation-target >> text:Run cargo test in api");
   expect(committed.readAtMs).toBe(30);
@@ -2564,8 +2562,6 @@ test("Backspace edits the composer and palette while using Neovim navigation", a
 
   await app.waitFor("label:Message");
   await app.waitFor("label:Navigation mode: NORMAL");
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
   await app.type("label:Message", "Draftx");
   await app.waitFor("label:Navigation mode: INSERT");
   await app.keyboard.press("backspace");
@@ -3778,7 +3774,7 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
   expect(opened).toEqual(["3"]);
   await app.keyboard.press("j");
   await app.keyboard.press("j");
-  await app.keyboard.press("h");
+  await app.keyboard.press("k");
   expect(opened.length).toBe(1);
   await app.keyboard.press("enter");
   await app.waitUntil(() => opened.length === 2);
@@ -6689,7 +6685,7 @@ test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strip
   expect(spacedFiles[1].path).toBe("new.txt ");
 });
 
-test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + which-key, CommandPalette filters, and Global Jumplist", async () => {
+test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar, CommandPalette filters, and Global Jumplist", async () => {
   const state = createFixtureState();
   const storageMap = new Map<string, string>();
   const samplePr = {
@@ -6779,7 +6775,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   await app.keyboard.press("enter");
   await app.waitFor("Navigation Preset");
 
-  // 3. Settings -> Keybindings: switch to Neovim, customize leader & terminal escape, validate reserved chords.
+  // 3. Settings -> Keybindings: switch to Neovim, customize terminal escape, validate reserved chords.
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
   const statusBar = app.layout("id:navigation-status-bar")!;
@@ -6800,43 +6796,33 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   await app.waitFor("This shortcut is reserved by the operating system.");
   expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
 
-  await app.press("label:Leader key preset: Comma");
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
-  await app.press("label:Reset leader key");
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBe("space");
-
   // Pressing Esc blurs the active input and returns to NORMAL mode.
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("mod+shift+e");
   await app.keyboard.press("space");
   expect(app.shows("label:Global Settings dialog")).toBe(true);
   expect(app.shows("label:Session editor")).toBe(false);
-  expect(app.shows("label:Navigation mode: LEADER")).toBe(false);
   await app.press("label:Close settings");
-  await app.keyboard.press("space");
-  await app.keyboard.press("n");
-  await app.waitFor("label:Navigation mode: LEADER");
-  await app.press("label:Settings");
-  await app.waitFor("label:Navigation mode: NORMAL");
-  await app.keyboard.press("s");
-  await app.press("label:Close settings");
-  expect(app.shows("label:Attach Task")).toBe(false);
 
-  // 4. Neovim NORMAL mode: <Space> enters LEADER and shows delayed WhichKeyHud after 200ms.
+  // 4. Space and f do not enter LEADER/FLASH or show a which-key popup; bottom bar handles discovery.
   await app.keyboard.press("space");
-  await app.waitFor("label:Navigation mode: LEADER");
-  await app.waitFor("label:Which-key shortcuts");
-  await app.keyboard.press("g");
-  await app.waitFor("Sessions / Workspaces");
-  await app.keyboard.press("w");
-  await app.waitFor("Choose an entry or create a new one.");
+  expect(app.shows("label:Navigation mode: NORMAL")).toBe(true);
   expect(app.shows("label:Which-key shortcuts")).toBe(false);
+  await app.keyboard.press("f");
+  expect(app.shows("label:Navigation mode: NORMAL")).toBe(true);
 
-  // 5. Neovim <Space><Space> opens Command Palette; ':' opens Command Mode ('> ').
-  await app.keyboard.press("space");
-  await app.keyboard.press("space");
+  // Navigate to Wiki via Workspace Switcher ('w').
+  await app.keyboard.press("w");
+  await app.waitFor("label:Shortcut esc: Close");
+  await app.press("label:Knowledge Wiki");
+  await app.waitFor("Choose an entry or create a new one.");
+
+  // 5. Cmd+K opens Command Palette; ':' opens Command Mode ('> ').
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
+  await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 
@@ -6867,7 +6853,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim leader + wh
   await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
 });
 
-test("Navigation Phase 1 review regressions: empty restore, stale wiki query, custom leader collision, async jump ordering, and checkpoint diff history", async () => {
+test("Navigation Phase 1 review regressions: empty restore, stale wiki query, terminal escape validation, async jump ordering, and checkpoint diff history", async () => {
   const state = createFixtureState();
   const storageMap = new Map<string, string>();
 
@@ -6997,12 +6983,10 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   ).length;
   expect(checkpointCallsAfter).toBeGreaterThan(checkpointCallsBefore);
 
-  // Finding 1: Restore empty Artifacts gallery by clearing selection on Back.
+  // Finding 1: Navigating to Artifacts opens the first artifact and Back restores the prior page.
   await app.press("label:Chat");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Rollout Plan");
-  expect(app.shows("Unique artifact body marker")).toBe(false);
-  await app.press("label:Rollout Plan");
   await app.waitFor("Unique artifact body marker");
   await app.keyboard.press("mod+[");
   await app.waitUntil(() => !app.shows("Unique artifact body marker"));
@@ -7033,17 +7017,11 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, cu
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 
-  // Finding 4: Reject conflicting custom leaders (e.g. "g") that duplicate leader-tree keys.
+  // Switch to Neovim preset and verify Esc returns from INSERT to NORMAL cleanly inside Settings.
   await app.press("label:Settings");
   await app.waitFor("label:Keybindings");
   await app.press("label:Keybindings");
   await app.press("label:Keybinding preset: Neovim");
-  await app.clear("label:Custom leader key");
-  await app.type("label:Custom leader key", "g");
-  await app.press("label:Save custom leader key");
-  await app.waitFor('Key "g" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".');
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBeUndefined();
-  await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
   await app.press("label:Close settings");
 
@@ -7084,8 +7062,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("label:Shortcut n: New session");
   await app.keyboard.press("mod+alt+b");
   await app.waitUntil(() => !app.shows("label:Session inspector"));
-  await app.keyboard.press("space");
-  await app.keyboard.press("r");
+  await app.keyboard.press("mod+alt+b");
   await app.waitFor("label:Session inspector");
   await app.keyboard.press("mod+b");
   await app.keyboard.press("w");
@@ -7207,7 +7184,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("label:Shortcut R: Rename");
   const help = app.layout("label:Shortcut ?: Help")!;
   expect(help.x + help.width).toBeGreaterThan(1420);
-  expect(app.layout("label:Shortcut R: Rename")!.x).toBeLessThan(app.layout("label:Shortcut f: Flash")!.x);
+  expect(app.layout("label:Shortcut R: Rename")!.x).toBeLessThan(help.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("shift+r");
   await app.waitFor("Rename Session");
@@ -7240,15 +7217,14 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 5. Jump from an exploratory session to pending approval and approve with 'yy'.
+  // 5. Jump from an exploratory session to pending approval and approve with 'y'.
   await app.press("Architecture exploration");
   await app.waitFor("Where should rate limiting live?");
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("label:Allow request");
-  await app.waitFor("label:Shortcut yy: Allow once");
+  await app.waitFor("label:Shortcut y: Allow once");
 
-  await app.keyboard.press("y");
   await app.keyboard.press("y");
   await app.waitUntil(() =>
     state.calls.some((c) => c.name === "ThreadHost.answerRequest" && c.args[4] === "allow"),
@@ -7415,19 +7391,17 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("y");
   expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
 
-  // Finding 1 & 2: Repeated ]a visits BOTH approvals in the same conversation, and 'yy' answers the focused one (rr-perm-1).
+  // Finding 1 & 2: Repeated ]a visits BOTH approvals in the same conversation, and 'y' answers the focused one (rr-perm-1).
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.keyboard.press("]");
   await app.keyboard.press("a");
-  await app.keyboard.press("y");
   await app.keyboard.press("y");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.answerRequest"));
   const answeredCall = state.calls.find((c) => c.name === "ThreadHost.answerRequest")!;
   expect(answeredCall.args[3]).toBe(existingReq.runtimeRequestId);
 
   // Finding 3: In TERMINAL mode, Ctrl+\ followed by Left arrow cancels pending prefix so subsequent 'n' stays in TERMINAL.
-  await app.keyboard.press("space");
   await app.keyboard.press("t");
   await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
@@ -7439,21 +7413,19 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
   // Close docked session terminal before modal workspace terminal test.
-  await app.keyboard.press("space");
   await app.keyboard.press("t");
 
   // Finding 4: Escaping modal Workspace Terminal closes the dialog and restores usable NORMAL navigation immediately.
-  await app.keyboard.press("space");
-  await app.keyboard.press("shift+t");
+  await app.keyboard.press("mod+`");
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Navigation mode: TERMINAL");
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
-  // Verify NORMAL leader bindings immediately work without needing an extra Escape.
-  await app.keyboard.press("space");
-  await app.keyboard.press("g");
+  // Verify NORMAL bindings immediately work without needing an extra Escape.
   await app.keyboard.press("w");
+  await app.waitFor("label:Knowledge Wiki");
+  await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
   await app.keyboard.press("ctrl+o");
   await app.waitFor("Add rate limiting");
@@ -7596,16 +7568,14 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Finding 1 (P1): ]a selects child_blocker -> 'yy' must NOT approve the conversation's sole unrelated pending approval.
+  // Finding 1 (P1): ]a selects child_blocker -> 'y' must NOT approve the conversation's sole unrelated pending approval.
   await app.keyboard.press("]");
   await app.keyboard.press("a");
   await app.waitFor("Child thread blocked on schema decision");
   await app.keyboard.press("y");
-  await app.keyboard.press("y");
   expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
 
   // Finding 2 (P2): Ctrl+\ followed by Alt+x, Shift+Left, or Shift+; resolves pending prefix so later 'n' stays in TERMINAL.
-  await app.keyboard.press("space");
   await app.keyboard.press("t");
   await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
@@ -7630,8 +7600,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // Finding 3 (P2): Inside PR #99 review with Changed files sidebar open, Ctrl-h -> j -> Enter stays on PR #99 (does NOT invoke hidden dashboard pr-list).
-  await app.keyboard.press("space");
-  await app.keyboard.press("g");
+  await app.keyboard.press("ctrl+h");
   await app.keyboard.press("p");
   await app.waitFor("label:Open PR #99 Rate limiter PR");
   await app.press("label:Open PR #99 Rate limiter PR");
@@ -7672,8 +7641,7 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   const narrowStatusBar = narrowApp.layout("id:navigation-status-bar")!;
   expect(narrowStatusBar.width).toBe(720);
   expect(narrowStatusBar.y + narrowStatusBar.height).toBe(800);
-  await narrowApp.keyboard.press("space");
-  await narrowApp.keyboard.press("i");
+  await narrowApp.keyboard.press("m");
   await narrowApp.waitFor("label:Inbox tab");
   await narrowApp.keyboard.press("escape");
   await narrowApp.waitUntil(() => !narrowApp.shows("label:Inbox tab"));
@@ -7838,7 +7806,6 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // --- Finding 1 (P2): Native terminal Left / Ctrl+Q / Mod+Left resolve Ctrl+\ via base_terminal().on_data ---
-  await app.keyboard.press("space");
   await app.keyboard.press("t");
   await app.waitFor("label:Session terminal panel");
   await app.keyboard.press("ctrl+j");
@@ -7859,7 +7826,6 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("ctrl+n");
   await app.waitFor("label:Navigation mode: NORMAL");
   // Close session terminal panel.
-  await app.keyboard.press("space");
   await app.keyboard.press("t");
 
   // --- Finding 3 (P2): Offscreen Inspector rows scroll into view on G/k, render cursor highlight, and activate ---
@@ -7900,8 +7866,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("Body for overflow chat 35");
 
   // --- Finding 2 (P2): Artifacts sidebar format filter ("Markdown") matches rendered list, shows cursor, & opens on Enter ---
-  await app.keyboard.press("space");
-  await app.keyboard.press("g");
+  await app.keyboard.press("ctrl+h");
   await app.keyboard.press("a");
   await app.waitFor("Rollout notes");
   await app.keyboard.press("ctrl+h");
@@ -7918,237 +7883,55 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("Preview of Rollout notes");
 });
 
-test("Navigation Phase 3: Flash spatial hints (f activate, F secondary, yf yank + clipboard toast, prefix filtering, offscreen clipping, and Default preset isolation)", async () => {
-  // 1. Unit check: deterministic prefix-free home-row label allocation.
-  expect(allocateHintLabels(5)).toEqual(["a", "s", "d", "f", "j"]);
-  const labels26 = allocateHintLabels(26);
-  expect(labels26.length).toBe(26);
-  expect(new Set(labels26).size).toBe(26);
-  expect(labels26.every((t) => t.length === 1)).toBe(true);
-
-  const labels40 = allocateHintLabels(40);
-  expect(labels40.length).toBe(40);
-  expect(new Set(labels40).size).toBe(40);
-  expect(labels40.slice(0, 25).every((t) => t.length === 1)).toBe(true);
-  expect(labels40.slice(25).every((t) => t.length === 2)).toBe(true);
-  // Strictly prefix-free: no allocated tag is a prefix of another.
-  for (let i = 0; i < labels40.length; i++) {
-    for (let j = 0; j < labels40.length; j++) {
-      if (i !== j) expect(labels40[j].startsWith(labels40[i])).toBe(false);
-    }
-  }
-
-  // Helper to collect Flash hint badges from the overlay accessibility tree.
-  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
-    const out: Array<{ tag: string; label: string }> = [];
-    const walk = (node: ReturnType<typeof app.accessibility>) => {
-      if (!node) return;
-      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
-        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
-        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    walk(tree);
-    return out;
-  };
-
-  // 2. Live Neovim preset Flash hints test.
+test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TERMINAL, Inbox, Usage, Model Picker, and prefixes", async () => {
   const state = createFixtureState();
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
-  // Add 30 overflow sidebar chats to verify offscreen viewport clipping AND >26 hint prefix filtering.
-  const baseChat = state.conversations["conv-chat-1"].summary;
-  const baseChatSnap = state.conversations[baseChat.conversationId];
-  for (let i = 1; i <= 30; i++) {
-    const id = `flash-chat-${i}`;
-    const summary = {
-      ...baseChat,
-      conversationId: id,
-      title: `Flash overflow chat ${i}`,
-      updatedAtMs: baseChat.updatedAtMs - i * 1000,
-    };
-    const baseSession = state.sessions["session-explore"];
-    const sessionId = `session-${id}`;
-    summary.sessionId = sessionId;
-    const session = {
-      ...baseSession, mainConversationId: id,
-      summary: { ...baseSession.summary, sessionId: sessionId, title: summary.title, updatedAtMs: summary.updatedAtMs },
-    };
-    state.sessions[sessionId] = session;
-    state.workspaces[0].sessions.push(session.summary);
-    state.conversations[id] = {
-      ...baseChatSnap,
-      summary,
-      items: [{ ...baseChatSnap.items[0], itemId: `item-${id}`, conversationId: id, content: `Flash body ${i}` }],
-      workRequests: [],
-      attempts: [],
-      pendingRequests: [],
-    };
-  }
+  const baseMocks = buildNativeMocks(state);
 
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "nsh": {
-        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
-        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
-      },
-      "devcroft-next/native": buildNativeMocks(state),
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Navigation mode: NORMAL");
-
-  // Press 'f' -> enters FLASH mode, shows overlay badges, excludes offscreen clipped rows.
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-
-  const initialHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
-  expect(initialHints.length).toBeGreaterThan(5);
-  // Active-pane approval target should have a 1-letter home-row tag.
-  const allowHint = initialHints.find((h) => h.label.startsWith("Allow "));
-  expect(allowHint).toBeDefined();
-  expect(allowHint!.tag.length).toBe(1);
-  // Offscreen bottom sidebar chat must NOT receive a Flash hint.
-  expect(initialHints.some((h) => h.label === "Flash overflow chat 30")).toBe(false);
-
-  // If a 2-letter hint exists, verify live first-key prefix narrowing + Backspace restore.
-  const twoLetter = initialHints.find((h) => h.tag.length === 2);
-  if (twoLetter) {
-    await app.keyboard.press(twoLetter.tag[0]);
-    const narrowed = collectHintTags(app.accessibility("label:Flash hints overlay"));
-    expect(narrowed.length).toBeGreaterThan(0);
-    expect(narrowed.every((h) => h.tag.startsWith(twoLetter.tag[0]))).toBe(true);
-    await app.keyboard.press("backspace");
-    const restored = collectHintTags(app.accessibility("label:Flash hints overlay"));
-    expect(restored.length).toBe(initialHints.length);
-  }
-
-  // Escape cancels FLASH cleanly back to NORMAL.
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Navigation mode: NORMAL");
-  expect(app.shows("label:Flash hints overlay")).toBe(false);
-
-  // Use 'f' to jump to and activate "Architecture exploration" in the Workspace Chats tab.
-  await app.keyboard.press("f");
-  await app.waitFor("label:Flash hints overlay");
-  const archHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Architecture exploration");
-  expect(archHint).toBeDefined();
-  for (const ch of archHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("Where should rate limiting live?");
-  await app.waitFor("label:Navigation mode: NORMAL");
-
-  // Jump back to session-1 via jumplist (Ctrl-o), then test 'F' secondary action -> opens Task Diff.
-  await app.keyboard.press("ctrl+o");
-  await app.waitFor("Implement per-account rate limiting in api.");
-  await app.keyboard.press("shift+f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const taskSecondaryHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Add rate limiting");
-  expect(taskSecondaryHint).toBeDefined();
-  for (const ch of taskSecondaryHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Against base");
-  await app.waitFor("label:Navigation mode: NORMAL");
-
-  // Return to task conversation, focus Inspector (so 'y' enters prefix instead of approving), test 'yf' yank + clipboard + toast!
-  await app.press("label:Chat");
-  await app.waitFor("Implement per-account rate limiting in api.");
-  await app.keyboard.press("ctrl+l");
-  await app.keyboard.press("y");
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const repoYankHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label.startsWith("api ("));
-  expect(repoYankHint).toBeDefined();
-  for (const ch of repoYankHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Navigation mode: NORMAL");
-  await app.waitFor("label:Flash feedback toast");
-  expect(app.clipboard()).toBe("cccc3333");
-
-  // 3. Default preset isolation: 'f' and 'yf' must NEVER enter FLASH mode.
-  const defaultStorage = new Map<string, string>([["devcroft.nav.preset", "default"]]);
-  const defaultState = createFixtureState();
-  const defaultApp = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "nsh": {
-        "Storage.getItem": async (key: string) => defaultStorage.get(key) ?? null,
-        "Storage.setItem": async (key: string, value: string) => { defaultStorage.set(key, value); },
-      },
-      "devcroft-next/native": buildNativeMocks(defaultState),
-    },
-  });
-  await defaultApp.waitFor("Add rate limiting");
-  await defaultApp.keyboard.press("f");
-  await defaultApp.keyboard.press("y");
-  await defaultApp.keyboard.press("f");
-  expect(defaultApp.shows("label:Flash hints overlay")).toBe(false);
-  expect(defaultApp.shows("label:Navigation mode: FLASH")).toBe(false);
-});
-
-test("Navigation Phase 3 review regressions: yf approval disambiguation, stale snapshot invalidation on click/card removal, F ordinary focus targets, Wiki tree clipping, and RichMessage link/code hints", async () => {
-  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
-    const out: Array<{ tag: string; label: string }> = [];
-    const walk = (node: ReturnType<typeof app.accessibility>) => {
-      if (!node) return;
-      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
-        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
-        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    walk(tree);
-    return out;
+  const unreadOne: InboxItemDto = {
+    inboxItemId: "inbox-u-1",
+    workspaceId: "ws-1",
+    sessionId: "",
+    conversationId: "",
+    sourceKind: "pull_request_check",
+    sourceId: "src-1",
+    severity: "info",
+    title: "CI checks green on api",
+    body: "All checks passed",
+    createdAtMs: Date.now() - 10_000,
+    updatedAtMs: Date.now() - 10_000,
+    readAtMs: 0,
+    resolvedAtMs: 0,
   };
-
-  const state = createFixtureState();
-  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
-
-  // Seed an assistant message with both a clickable external link and a fenced Rust code block.
-  const taskConv = state.conversations["conv-session-1"];
-  taskConv.items = [
-    taskConv.items[0],
-    {
-      ...taskConv.items[1],
-      content: [
-        "See [Rate Limit Docs](https://example.test/rate-limit) for details.",
-        "",
-        "```rust",
-        "fn allow() -> bool { true }",
-        "```",
-      ].join("\n"),
-    },
-  ];
-
-  const wikiSummary: WikiSummaryDto = {
-    slug: "guides/install",
-    title: "Install Guide",
-    tags: ["setup"],
+  const unreadTwo: InboxItemDto = {
+    inboxItemId: "inbox-u-2",
+    workspaceId: "ws-1",
+    sessionId: "",
+    conversationId: "",
+    sourceKind: "pull_request_check",
+    sourceId: "src-2",
+    severity: "info",
+    title: "Review requested on web",
+    body: "Please review PR #42",
+    createdAtMs: Date.now() - 20_000,
+    updatedAtMs: Date.now() - 20_000,
+    readAtMs: 0,
+    resolvedAtMs: 0,
   };
-  const wikiPage: WikiEntryDto = {
-    summary: wikiSummary,
-    source: "---\ntitle: Install Guide\n---\n# Install Guide\nRun mise install.",
-    markdown: "# Install Guide\nRun mise install.",
-    contentSha256: "wiki-sha-1",
-    backlinks: [],
+  const inboxItems: InboxItemDto[] = [unreadOne, unreadTwo];
+  const runningAgent = {
+    attemptId: "att-run-1",
+    workspaceId: "ws-1",
+    sessionId: "session-1",
+    conversationId: "conv-session-1",
+    title: "Run cargo test",
+    status: "running",
+    providerInstanceId: "codex",
+    model: "gpt-5.4",
+    lockedRepos: ["api"],
+    createdAtMs: Date.now() - 5_000,
   };
+  let usageFetches = 0;
 
   const app = await open("./App.tsx", {
     width: 1440,
@@ -8161,240 +7944,138 @@ test("Navigation Phase 3 review regressions: yf approval disambiguation, stale s
         "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
       },
       "devcroft-next/native": {
-        ...buildNativeMocks(state),
-        "WikiHost.list": async () => [wikiSummary],
-        "WikiHost.get": async () => wikiPage,
-        "WikiHost.search": async () => [wikiSummary],
+        ...baseMocks,
+        "HostBridge.getUsageSummary": async () => {
+          usageFetches += 1;
+          return [];
+        },
+        "InboxHost.list": async (global: boolean) => global
+          ? {
+              items: inboxItems.map((i) => ({ ...i })),
+              unreadCount: inboxItems.filter((i) => !i.readAtMs).length,
+              highWaterSeq: 5,
+            }
+          : { items: [], unreadCount: 0, highWaterSeq: 5 },
+        "InboxHost.listAgentSessions": async () => ({
+          sessions: [runningAgent],
+          attention: [],
+        }),
+        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+          const found = inboxItems.find((i) => i.inboxItemId === id);
+          if (found) {
+            found.readAtMs = read ? Date.now() : 0;
+            found.updatedAtMs = Date.now();
+          }
+          return found ? { ...found } : unreadOne;
+        },
       },
     },
   });
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
-  await app.waitFor("label:Allow request");
 
-  // --- Finding 1 (P1): Typing 'yf' with center pane focused & 1 pending approval must NOT approve it ---
-  await app.keyboard.press("y");
+  // 1. No Flash ('f') and no Leader ('space') / Which-Key popup.
   await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
-
-  // --- Finding 5 (P2): Individual fenced code block and link have separate Flash yank targets ---
-  const yankHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
-  const codeYankHint = yankHints.find((h) => h.label === "code (rust)");
-  const linkYankHint = yankHints.find((h) => h.label === "Rate Limit Docs");
-  expect(codeYankHint).toBeDefined();
-  expect(linkYankHint).toBeDefined();
-  for (const ch of codeYankHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Navigation mode: NORMAL");
-  expect(app.clipboard()).toBe("fn allow() -> bool { true }");
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
-
-  // Verify link yank copies the exact URL.
-  await app.keyboard.press("y");
-  await app.keyboard.press("f");
-  await app.waitFor("label:Flash hints overlay");
-  const linkYank2 = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Rate Limit Docs");
-  expect(linkYank2).toBeDefined();
-  for (const ch of linkYank2!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Navigation mode: NORMAL");
-  expect(app.clipboard()).toBe("https://example.test/rate-limit");
-
-  // Verify 'f' activates the individual link directly (opens https://example.test/rate-limit).
-  await app.keyboard.press("f");
-  await app.waitFor("label:Flash hints overlay");
-  const linkActHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Rate Limit Docs");
-  expect(linkActHint).toBeDefined();
-  for (const ch of linkActHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Navigation mode: NORMAL");
-  expect(app.openedUrls()).toEqual(["https://example.test/rate-limit"]);
-
-  // 'F' includes the inspector toggle alongside dedicated secondary targets.
-  await app.keyboard.press("shift+f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const secondaryHints = collectHintTags(app.accessibility("label:Flash hints overlay"));
-  expect(secondaryHints.some((h) => h.label === "Add rate limiting")).toBe(true);
-  expect(secondaryHints.some((h) => h.label === "Toggle session inspector")).toBe(true);
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Navigation mode: NORMAL");
-
-  // --- Finding 2a (P1): Switching tabs while Flash is active invalidates the stale snapshot ---
-  await app.keyboard.press("f");
-  await app.waitFor("label:Flash hints overlay");
-  const staleAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label.startsWith("Allow "));
-  expect(staleAllowHint).toBeDefined();
-  await app.press("label:Workspace Artifacts");
-  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
-  for (const ch of staleAllowHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
-
-  // --- Finding 2b (P1): Disappearing approval card while Flash is active cancels the stale snapshot ---
-  await app.keyboard.press("ctrl+o");
-  await app.waitFor("label:Allow request");
-  await app.keyboard.press("f");
-  await app.waitFor("label:Flash hints overlay");
-  const disappearingAllowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label.startsWith("Allow "));
-  expect(disappearingAllowHint).toBeDefined();
-  state.conversations["conv-session-1"].pendingRequests = [];
-  await app.host.send("devcroft:event", {
-    seq: 99,
-    scope: "conversation:conv-session-1",
-    kind: "conversation_updated",
-    payloadJson: "{}",
-    resnapshotRequired: true,
-  });
-  await app.waitUntil(() => !app.shows("label:Allow request"));
-  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
-  for (const ch of disappearingAllowHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
-
-  // --- Finding 4 (P2): Visible Wiki tree rows below the heading are NOT clipped by wiki-tree focusTarget ---
+  expect(app.shows("label:Navigation mode: NORMAL")).toBe(true);
   await app.keyboard.press("space");
-  await app.keyboard.press("g");
-  await app.keyboard.press("w");
-  await app.waitFor("guides");
-  await app.press("guides");
-  await app.waitFor("Install Guide");
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const wikiRowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Install Guide");
-  expect(wikiRowHint).toBeDefined();
-  for (const ch of wikiRowHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  await app.waitFor("label:Wiki rich editor");
-  await app.waitFor("label:Navigation mode: NORMAL");
-});
+  expect(app.shows("label:Navigation mode: NORMAL")).toBe(true);
+  expect(app.shows("label:Which-key shortcuts")).toBe(false);
 
-test("Navigation Phase 3 follow-up regressions: slow yf does not approve, scrolling invalidates clipped approval hints, and F focuses underlying controls for Enter", async () => {
-  const collectHintTags = (tree: ReturnType<typeof app.accessibility>): Array<{ tag: string; label: string }> => {
-    const out: Array<{ tag: string; label: string }> = [];
-    const walk = (node: ReturnType<typeof app.accessibility>) => {
-      if (!node) return;
-      if (typeof node.label === "string" && node.label.startsWith("Flash hint ")) {
-        const match = /^Flash hint ([A-Z]+): (.*)$/.exec(node.label);
-        if (match) out.push({ tag: match[1].toLowerCase(), label: match[2] });
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    walk(tree);
-    return out;
-  };
+  // 2. Non-leader prefix (']') shows continuations right in the bottom bar and cancels on Esc.
+  await app.keyboard.press("]");
+  await app.waitFor("label:Shortcut m: Next turn");
+  await app.waitFor("label:Shortcut esc: Cancel");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Shortcut m: Next turn"));
 
-  const state = createFixtureState();
-  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
-
-  // Seed a long task transcript so scrolling to the top clips the pending approval card at the bottom.
-  const taskConv = state.conversations["conv-session-1"];
-  const baseUser = taskConv.items[0];
-  const baseAssistant = taskConv.items[1];
-  const longItems: TimelineItemDto[] = [];
-  for (let i = 1; i <= 28; i++) {
-    longItems.push({
-      ...baseUser,
-      itemId: `long-user-${i}`,
-      itemSeq: i * 2 - 1,
-      content: `Turn ${i}: inspect rate limiter burst behavior and verify retry headers.`,
-      createdAtMs: baseUser.createdAtMs + i * 2000,
-    });
-    longItems.push({
-      ...baseAssistant,
-      itemId: `long-assistant-${i}`,
-      itemSeq: i * 2,
-      content: `Completed pass ${i}: checked token bucket refill math, verified edge cases, and logged metrics.\n\nDetails line A for turn ${i}.\nDetails line B for turn ${i}.`,
-      createdAtMs: baseUser.createdAtMs + i * 2000 + 1000,
-    });
-  }
-  taskConv.items = longItems;
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 760,
-    platform: "macos",
-    host: {},
-    modules: {
-      "nsh": {
-        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
-        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
-      },
-      "devcroft-next/native": buildNativeMocks(state),
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Navigation mode: NORMAL");
-  await app.waitFor("label:Allow request");
-
-  // --- Finding 1 (P1): Slow 'y' ... 350ms ... 'f' with pending approval must NOT grant permission ---
-  await app.keyboard.press("y");
-  await new Promise((resolve) => setTimeout(resolve, 350));
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+  // 3. INSERT mode shows composer shortcuts and 'esc: Normal'.
+  await app.keyboard.press("i");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.waitFor("label:Shortcut ↵: Send");
+  await app.waitFor("label:Shortcut esc: Normal");
   await app.keyboard.press("escape");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 'F' focuses the inspector button so pressing Enter toggles the panel.
-  await app.waitFor("label:Session inspector");
-  await app.keyboard.press("shift+f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const inspectorFocusHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label === "Toggle session inspector");
-  expect(inspectorFocusHint).toBeDefined();
-  for (const ch of inspectorFocusHint!.tag) {
-    await app.keyboard.press(ch);
-  }
+  // 4. TERMINAL mode (docked SessionTerminal) shows repo switch + tab + escape shortcuts, and switches repo via mod+shift+].
+  await app.keyboard.press("t");
+  await app.waitFor("label:Session terminal panel");
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.waitFor("label:Shortcut ⇧⌘[/]: Repo");
+  await app.waitFor("label:Shortcut ⌘T: New tab");
+  await app.waitFor("label:Shortcut ⌘⎋: Normal");
+  await app.waitFor("label:Shortcut ⌘/: Hide");
+  const openTermCallsBefore = state.calls.filter((c) => c.name === "TerminalHost.open").length;
+  await app.keyboard.press("mod+shift+]");
+  await app.waitUntil(() =>
+    state.calls.filter((c) => c.name === "TerminalHost.open").length > openTermCallsBefore,
+  );
+  await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
-  await app.keyboard.press("enter");
-  await app.waitUntil(() => !app.shows("label:Session inspector"));
-  await app.press("label:Toggle session inspector");
-  await app.waitFor("label:Session inspector");
+  await app.keyboard.press("t");
+  await app.waitUntil(() => !app.shows("label:Session terminal panel"));
 
-  // Refocus center pane and verify Allow is visible at bottom before scroll test.
-  await app.keyboard.press("ctrl+l");
-  await app.keyboard.press("ctrl+h");
-  await app.keyboard.press("shift+g");
-  await app.waitUntil(() => app.layout("label:Allow request")?.clipped === false);
+  // 5. Inbox dialog ('m'): shows tab, move, mark read, mark all read, close; dispatches r, R, tab, esc.
+  await app.keyboard.press("m");
+  await app.waitFor("label:Inbox tab");
+  await app.waitFor("CI checks green on api");
+  await app.waitFor("label:Shortcut tab: Tab");
+  await app.waitFor("label:Shortcut j/k: Move");
+  await app.waitFor("label:Shortcut r: Mark read");
+  await app.waitFor("label:Shortcut R: Mark all read");
+  await app.waitFor("label:Shortcut esc: Close");
 
-  // --- Finding 2 (P1): Scrolling Allow out of view while Flash is open invalidates the stale hint ---
-  await app.keyboard.press("f");
-  await app.waitFor("label:Navigation mode: FLASH");
-  await app.waitFor("label:Flash hints overlay");
-  const allowHint = collectHintTags(app.accessibility("label:Flash hints overlay"))
-    .find((h) => h.label.startsWith("Allow "));
-  expect(allowHint).toBeDefined();
+  // Press 'r' to mark the currently focused unread message as read.
+  await app.keyboard.press("r");
+  await app.waitUntil(() => unreadOne.readAtMs > 0);
+  expect(unreadTwo.readAtMs).toBe(0);
+  await app.host.send("devcroft:inbox_event", {
+    seq: 6,
+    scope: "global-inbox",
+    kind: "inbox_item_updated",
+    payloadJson: JSON.stringify({ item: { ...unreadOne }, unreadCount: 1 }),
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => !app.shows("CI checks green on api"));
 
-  // Scroll conversation messages to the top so Allow request is clipped offscreen.
-  await app.scroll("label:Conversation messages", -4000);
-  await app.waitUntil(() => app.layout("label:Allow request")?.clipped === true);
-  await app.waitUntil(() => !app.shows("label:Flash hints overlay"));
+  // Press 'R' (Shift+r) to mark all remaining unread messages as read.
+  await app.keyboard.press("shift+r");
+  await app.waitUntil(() => unreadTwo.readAtMs > 0);
+  await app.host.send("devcroft:inbox_event", {
+    seq: 7,
+    scope: "global-inbox",
+    kind: "inbox_item_updated",
+    payloadJson: JSON.stringify({ item: { ...unreadTwo }, unreadCount: 0 }),
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => !app.shows("label:Shortcut R: Mark all read"));
 
-  // Typing the original Allow tag after scrolling must NOT answer the approval.
-  for (const ch of allowHint!.tag) {
-    await app.keyboard.press(ch);
-  }
-  expect(state.calls.some((c) => c.name === "ThreadHost.answerRequest")).toBe(false);
+  // Press 'tab' to switch to Running tab and see 'x: Stop' for the selected running agent.
+  await app.keyboard.press("tab");
+  await app.waitFor("Run cargo test");
+  await app.waitFor("label:Shortcut x: Stop");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Inbox tab"));
+
+  // 6. Usage dialog ('u'): shows refresh, fold, profiles, close; pressing 'r' refreshes usage.
+  await app.keyboard.press("u");
+  await app.waitFor("id:usage-limits-popover");
+  await app.waitFor("label:Shortcut r: Refresh");
+  await app.waitFor("label:Shortcut p: Profiles");
+  await app.waitFor("label:Shortcut esc: Close");
+  const fetchesBefore = usageFetches;
+  await app.keyboard.press("r");
+  await app.waitUntil(() => usageFetches > fetchesBefore);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
+
+  // 7. Model picker ('M'): shows model/effort/close shortcuts on the bottom bar.
+  await app.keyboard.press("shift+m");
+  await app.waitFor("PROVIDER");
+  await app.waitFor("label:Shortcut esc: Close");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("PROVIDER"));
 });
 
 test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live <Editor> Vim engine", async () => {
@@ -8492,8 +8173,7 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Open Session Editor via <Space>e, open src/limiter.rs, and focus the editor pane via Ctrl-l.
-  await app.keyboard.press("space");
+  // Open Session Editor via 'e', open src/limiter.rs, and focus the editor pane via Ctrl-l.
   await app.keyboard.press("e");
   await app.waitFor("label:Editor explorer");
   await app.press("label:Folder src");
@@ -8560,13 +8240,12 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // Re-focus editor via Ctrl-l -> E-NORMAL, then <Space> opens Leader HUD seamlessly.
+  // Re-focus editor via Ctrl-l -> E-NORMAL, and verify E-NORMAL shows editor shortcuts on the bottom bar.
   await app.keyboard.press("ctrl+l");
   await app.waitFor("label:Navigation mode: E-NORMAL");
+  await app.waitFor("label:Shortcut i/a/o: Insert");
   await app.keyboard.press("space");
-  await app.waitFor("label:Navigation mode: LEADER");
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Navigation mode: E-NORMAL");
+  expect(app.shows("label:Navigation mode: E-NORMAL")).toBe(true);
 });
 
 test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE yank/attach) and <RichEditor> Wiki Vim layer", async () => {
@@ -8632,7 +8311,6 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // --- Part 1: SessionDiff <DiffView> Vim navigation ---
-  await app.keyboard.press("space");
   await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
 
@@ -8663,20 +8341,22 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
   await app.waitFor("Lines 2–3 selected");
   await app.keyboard.press("y");
   await app.waitFor("label:Navigation mode: NORMAL");
-  await app.waitFor("label:Flash feedback toast");
+  await app.waitFor("label:Status feedback toast");
   expect((app.clipboard() ?? "").length).toBeGreaterThan(0);
 
   // Visual line selection (v -> c) attaches selected diff lines to chat composer.
   await app.keyboard.press("v");
   await app.waitFor("label:Navigation mode: V-LINE");
+  await app.waitFor("label:Shortcut c: Attach");
+  await app.waitFor("label:Shortcut esc: Normal");
   await app.keyboard.press("c");
   await app.waitFor("label:Navigation mode: NORMAL");
   await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs:L"));
 
   // --- Part 2: Wiki <RichEditor> Vim layer + [[wiki-link]] suggestion coexistence ---
-  await app.keyboard.press("space");
-  await app.keyboard.press("g");
   await app.keyboard.press("w");
+  await app.waitFor("label:Knowledge Wiki");
+  await app.press("label:Knowledge Wiki");
   await app.waitFor("guides");
   await app.press("guides");
   await app.waitFor("Install Guide");
@@ -8945,7 +8625,6 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // Open Session Editor -> src/limiter.rs ("one\ntwo\nthree\nfour")
-  await app.keyboard.press("space");
   await app.keyboard.press("e");
   await app.waitFor("label:Editor explorer");
   await app.press("label:Folder src");
@@ -9039,8 +8718,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // --- Findings 5, 7, 9: SessionDiff file line mapping, gg in diff visual, and V-LINE pane ownership ---
-  await app.keyboard.press("space");
-  await app.keyboard.press("d");
+  await app.keyboard.press("mod+shift+d");
   await app.waitFor("label:Diff viewer: limiter.rs");
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("ctrl+l");
@@ -9070,8 +8748,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   expect(navigationMode()).toBe("normal");
 
   // Finding 6 (P2): PR hunk jump (]c) reveals offscreen later hunks inside the outer PR diff Scroll!
-  await app.keyboard.press("space");
-  await app.keyboard.press("g");
+  await app.keyboard.press("ctrl+h");
   await app.keyboard.press("p");
   await app.waitFor("label:Open PR #77 Multi-hunk PR scroll check");
   await app.press("label:Open PR #77 Multi-hunk PR scroll check");
@@ -9089,8 +8766,8 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   });
 });
 
-test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset/leader rendering, and Settings shortcut recorder rejecting OS-reserved chords", async () => {
-  // 1. Unit checks: keyEventToKeystroke & shortcut validators (OS-reserved + conflict checks).
+test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset rendering, and Settings shortcut recorder rejecting OS-reserved chords", async () => {
+  // 1. Unit checks: keyEventToKeystroke & shortcut validators (OS-reserved + modifier checks).
   const noMods = { control: false, alt: false, shift: false, platform: false, altGraph: false };
   expect(keyEventToKeystroke({ key: "Shift", modifiers: { ...noMods, shift: true } })).toBeNull();
   expect(keyEventToKeystroke({ key: "Meta", modifiers: { ...noMods, platform: true } })).toBeNull();
@@ -9102,19 +8779,11 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
 
   for (const reserved of ["mod+q", "mod+h", "mod+m", "ctrl+mod+f", "ctrl+q", "alt+f4", "f11"]) {
     expect(validateTerminalEscapeKey(reserved).valid).toBe(false);
-    expect(validateLeaderKey(reserved).valid).toBe(false);
   }
   expect(validateTerminalEscapeKey("escape").valid).toBe(false);
   expect(validateTerminalEscapeKey("a").valid).toBe(false);
   expect(validateTerminalEscapeKey("ctrl+escape").valid).toBe(true);
   expect(validateTerminalEscapeKey("alt+escape").valid).toBe(true);
-  expect(validateLeaderKey("j").valid).toBe(false);
-  expect(validateLeaderKey("v").valid).toBe(false);
-  for (const appChord of ["mod+/", "cmd+/", "mod+shift+/", "mod+k", "mod+shift+p", "ctrl+o", "ctrl+h"]) {
-    expect(validateLeaderKey(appChord).valid).toBe(false);
-  }
-  expect(validateLeaderKey(",").valid).toBe(true);
-  expect(validateLeaderKey("ctrl+space").valid).toBe(true);
 
   // 2. Live integration test starting in Default preset.
   const state = createFixtureState();
@@ -9159,41 +8828,12 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("label:Keybinding preset: Neovim");
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
-
-  // Record a custom Leader key (',') via the live Shortcut Recorder widget.
-  await app.press("label:Record leader key");
-  await app.waitFor("label:Recording leader key");
-  await app.keyboard.press(",");
-  await app.waitFor("Active leader: , (,)");
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
-
-  // Recording a conflicting leader key ('j') must show an alert and keep ','.
-  await app.press("label:Record leader key");
-  await app.waitFor("label:Recording leader key");
-  await app.keyboard.press("j");
-  await app.waitFor(
-    'Key "j" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".',
-  );
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
-
-  // Recording an active application shortcut ('mod+/') as Leader must be rejected and preserve ','.
-  await app.press("label:Record leader key");
-  await app.waitFor("label:Recording leader key");
-  await app.keyboard.press("mod+/");
-  await app.waitFor(
-    'Key "mod+/" conflicts with an active application shortcut. Try "space", ",", ";", "\\", or a chord like "ctrl+space".',
-  );
-  expect(storageMap.get("devcroft.nav.leaderKey")).toBe(",");
-
-  // Recording cancelled with Escape keeps previous state cleanly.
-  await app.press("label:Record leader key");
-  await app.waitFor("label:Recording leader key");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Recording leader key"));
+  expect(app.shows("label:Record leader key")).toBe(false);
 
   // Record a custom Terminal Escape shortcut ('ctrl+escape') via the live Shortcut Recorder widget.
   await app.press("label:Record terminal escape shortcut");
   await app.waitFor("label:Recording terminal escape shortcut");
+  await app.waitFor("label:Shortcut esc: Cancel");
   await app.keyboard.press("ctrl+escape");
   await app.waitUntil(() => storageMap.get("devcroft.nav.terminalEscape") === "ctrl+escape");
 
@@ -9213,65 +8853,32 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   );
   expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
 
+  // Recording cancelled with Escape keeps previous state cleanly.
+  await app.press("label:Record terminal escape shortcut");
+  await app.waitFor("label:Recording terminal escape shortcut");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Recording terminal escape shortcut"));
+
   await app.press("label:Close settings");
-  // Use the newly recorded ',' leader to navigate to Threads (',gt') and open the cheat sheet via '?'.
-  await app.keyboard.press(",");
-  await app.keyboard.press("g");
-  await app.keyboard.press("t");
   await app.waitFor("Add rate limiting");
 
+  // Open cheat sheet via '?' and verify bottom bar shortcuts + dynamic terminal escape '⌃⎋' (no Flash section).
   await app.keyboard.press("shift+/");
   await app.waitFor("label:Keyboard Shortcuts Help");
+  await app.waitFor("label:Shortcut /: Filter");
+  await app.waitFor("label:Shortcut esc: Close");
   await app.waitFor("Neovim Preset");
   await app.waitFor("NEOVIM PANE & LIST MOTIONS");
-  await app.waitFor("FLASH SPATIAL HINTS");
+  await app.waitFor("DIALOGS & POPOVERS");
+  expect(app.shows("FLASH SPATIAL HINTS")).toBe(false);
   await app.waitFor("EDITOR, DIFF & WIKI VIM");
-  // Dynamic leader ',' and dynamic terminal escape '⌃⎋' are reflected live in the cheat sheet,
-  // and case-sensitive Vim shortcuts ('f' vs 'F') remain distinct.
-  await app.waitFor(",,");
   await app.waitFor("⌃⎋");
-  await app.waitFor("f");
-  await app.waitFor("F");
   await app.waitFor("Word & line motions (<Editor>)");
   await app.waitFor("Wiki <RichEditor> Vim");
   await app.waitFor("h / j / k / l · w / b · 0 / ^ / $ · gg / G · ⌃D / ⌃U");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Keyboard Shortcuts Help"));
   await app.waitFor("label:Navigation mode: NORMAL");
-
-  await app.keyboard.press("mod+shift+/");
-  await app.waitFor("label:Keyboard Shortcuts Help");
-  await app.press("label:Open Keybindings Settings");
-  await app.waitFor("label:Record leader key");
-
-  // Record a modifier Leader ('ctrl+space') and verify it opens LEADER inside Session Editor E-NORMAL!
-  await app.press("label:Record leader key");
-  await app.waitFor("label:Recording leader key");
-  await app.keyboard.press("ctrl+space");
-  await app.waitUntil(() => storageMap.get("devcroft.nav.leaderKey") === "ctrl+space");
-  await app.press("label:Close settings");
-
-  await app.keyboard.press("ctrl+space");
-  await app.keyboard.press("g");
-  await app.keyboard.press("t");
-  await app.waitFor("Add rate limiting");
-
-  await app.keyboard.press("ctrl+space");
-  await app.keyboard.press("e");
-  await app.waitFor("label:Editor explorer");
-  await app.press("label:Folder src");
-  await app.waitFor("label:Open file limiter.rs");
-  await app.press("label:Open file limiter.rs");
-  await app.waitFor("label:Code editor: limiter.rs");
-  await app.keyboard.press("ctrl+l");
-  await app.waitFor("label:Navigation mode: E-NORMAL");
-
-  await app.keyboard.press("ctrl+space");
-  await app.waitFor("label:Navigation mode: LEADER");
-  await app.keyboard.press("ctrl+space");
-  await app.waitFor("label:Search Command Palette");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 });
 
 test("shows DEV badge, stale host update banner, and one-click host restart recovery", async () => {
@@ -10397,4 +10004,154 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   await app.press("label:Diff: api");
   await app.waitFor("label:Session diff");
   expect(app.shows("main → feat/part-2")).toBe(true);
+});
+
+test("Expert review regressions: blocking dialog shortcut isolation, nested scope restoration, repository terminal hide, and full model picker keyboard navigation", async () => {
+  const state = createFixtureState();
+  const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => storageMap.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storageMap.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // 1. P1: Blocking dialog (Create Task) must block global chords (Cmd+K, Cmd+Shift+P, Cmd+Shift+/, Cmd+`, Cmd+[/], Cmd+Alt+Left/Right).
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Shortcut n: New task");
+  await app.keyboard.press("n");
+  await app.waitFor("label:Create task dialog");
+  await app.waitFor("label:Shortcut ⌘↩: Create task");
+  await app.waitFor("label:Shortcut esc: Cancel");
+
+  await app.keyboard.press("mod+k");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+  await app.keyboard.press("mod+shift+p");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+  await app.keyboard.press("mod+shift+/");
+  expect(app.shows("label:Keyboard shortcuts")).toBe(false);
+  await app.keyboard.press("mod+`");
+  expect(app.shows("label:Workspace Terminal")).toBe(false);
+  await app.keyboard.press("mod+[");
+  expect(app.shows("label:Create task dialog")).toBe(true);
+  await app.keyboard.press("mod+]");
+  expect(app.shows("label:Create task dialog")).toBe(true);
+  await app.keyboard.press("mod+alt+left");
+  expect(app.shows("label:Create task dialog")).toBe(true);
+
+  // Closing Create Task restores normal Tasks shortcuts.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Create task dialog"));
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Explicit self-toggle exceptions still work for Command Palette, Keybindings Help, and Workspace Terminal.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  await app.keyboard.press("mod+shift+/");
+  await app.waitFor("label:Filter keyboard shortcuts");
+  await app.keyboard.press("mod+shift+/");
+  await app.waitUntil(() => !app.shows("label:Filter keyboard shortcuts"));
+
+  await app.keyboard.press("mod+`");
+  await app.waitFor("label:Workspace Terminal");
+  await app.keyboard.press("mod+`");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
+
+  // 2. P2 + Nested scope restoration: Full WorkspaceModelPicker inside New Child Thread supports search + Up/Down + Enter and restores parent dialog scope.
+  await app.press("label:Sessions");
+  await app.waitFor("label:New Child Thread");
+  await app.press("label:New Child Thread");
+  await app.waitFor("label:New Child Thread >> label:Child thread title");
+  await app.waitFor("label:Shortcut ⌘↩: Create thread");
+  await app.waitFor("label:Shortcut esc: Cancel");
+
+  // Open full model picker inside child thread dialog; verify nested scope replaces status bar and blocks Cmd+K.
+  await app.press("label:New Child Thread >> label:Model");
+  await app.waitFor("label:Search models");
+  await app.waitFor("label:Shortcut ↑/↓: Move");
+  await app.waitFor("label:Shortcut ↵: Select");
+  await app.waitFor("label:Shortcut esc: Close");
+  await app.keyboard.press("mod+k");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+
+  // Esc closes only the model picker popover and restores the parent dialog's shortcut scope.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search models"));
+  expect(app.shows("label:New Child Thread >> label:Child thread title")).toBe(true);
+  await app.waitFor("label:Shortcut ⌘↩: Create thread");
+
+  // Re-open full model picker, search, move with ArrowDown, select with Enter, and verify the chosen model updates.
+  await app.press("label:New Child Thread >> label:Model");
+  await app.waitFor("label:Search models");
+  await app.type("label:Search models", "gpt-6.2");
+  await app.waitFor("label:GPT-6.2-Sol");
+  await app.waitFor("label:GPT-6.2-Astra");
+  expect(app.accessibility("label:GPT-6.2-Sol")?.selected).toBe(true);
+  await app.keyboard.press("down");
+  expect(app.accessibility("label:GPT-6.2-Astra")?.selected).toBe(true);
+  await app.keyboard.press("up");
+  expect(app.accessibility("label:GPT-6.2-Sol")?.selected).toBe(true);
+  await app.keyboard.press("down");
+  expect(app.accessibility("label:GPT-6.2-Astra")?.selected).toBe(true);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("label:Search models"));
+  expect(app.shows("label:New Child Thread >> label:Child thread title")).toBe(true);
+  expect(app.shows("label:New Child Thread >> GPT-6.2-Astra")).toBe(true);
+  await app.waitFor("label:Shortcut ⌘↩: Create thread");
+
+  // Close New Child Thread dialog with Escape.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:New Child Thread >> label:Child thread title"));
+
+  // 3. P2: Repository terminal advertised Cmd+/ Hide shortcut actually opens and hides the repository terminal,
+  //    and switching panes updates available shortcuts (sidebar 't' -> Tasks vs editor-code 't' -> Terminal).
+  await app.press("label:Workspace Repositories");
+  await app.press("label:Open repository api");
+  await app.waitFor("label:Repository editor");
+  const repoPanel = "label:Repository terminal panel";
+
+  // In repositories sidebar, 't' switches to Tasks; moving right to editor-code switches 't' to Terminal.
+  await app.waitFor("label:Shortcut t: Tasks");
+  await app.keyboard.press("ctrl+l");
+  await app.waitFor("label:Shortcut t: Terminal");
+
+  // Toggle open via Cmd+/, focus terminal with Ctrl+J, and verify TERMINAL mode + Hide hint.
+  await app.keyboard.press("mod+/");
+  await app.waitFor(repoPanel);
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.waitFor("label:Shortcut ⌘/: Hide");
+
+  // Pressing Cmd+/ while focused inside RepositoryTerminal hides it and restores NORMAL mode.
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows(repoPanel));
+  await app.waitFor("label:Navigation mode: NORMAL");
+
+  // Re-open via 't' from editor-code, focus terminal, escape to NORMAL via Cmd+Esc, then hide via Cmd+/ from NORMAL mode as well.
+  await app.keyboard.press("t");
+  await app.waitFor(repoPanel);
+  await app.keyboard.press("ctrl+j");
+  await app.waitFor("label:Navigation mode: TERMINAL");
+  await app.keyboard.press("mod+escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows(repoPanel));
+
+  // 4. P3: Keybindings settings subtitle no longer references legacy leader keys.
+  await app.keyboard.press("mod+,");
+  await app.press("Keybindings");
+  await app.waitFor("Default & Neovim presets, terminal escape & shortcuts");
+  expect(app.shows("Default & Neovim presets, leader & escape keys")).toBe(false);
 });

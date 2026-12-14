@@ -1,13 +1,13 @@
-import { Scroll, View, computed, signal, windowSize } from "nsh";
+import { Scroll, View, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { Input, Text } from "../fontScale";
 import { Icon } from "../workspaceUI";
 import type { ActionCategory, ActionRegistry } from "./actionRegistry";
 import {
-  formatLeaderBadge,
   formatShortcutHint,
-  leaderKey,
+  navigationMode,
   navigationPreset,
+  registerShortcutScope,
   terminalEscapeKey,
   type KeybindingPreset,
 } from "./navigationStore";
@@ -36,10 +36,9 @@ const CATEGORY_ORDER: ActionCategory[] = [
   "App",
 ];
 
-function buildModalModeSections(preset: KeybindingPreset, leader: string, termEscape: string): ShortcutSection[] {
+function buildModalModeSections(preset: KeybindingPreset, termEscape: string): ShortcutSection[] {
   if (preset !== "neovim") return [];
-  const leaderBadge = formatLeaderBadge(leader);
-  const escapeBadge = formatShortcutHint(termEscape, leader);
+  const escapeBadge = formatShortcutHint(termEscape);
 
   const makeRows = (items: Array<[string, string, string?]>): ShortcutRow[] =>
     items.map(([title, binding, subtitle]) => ({
@@ -56,8 +55,7 @@ function buildModalModeSections(preset: KeybindingPreset, leader: string, termEs
         ["Move cursor / scroll down & up", "j / k", "Supports numeric counts (e.g. 3j, 5k)"],
         ["Half-page down / up", "⌃D / ⌃U"],
         ["Jump to top / bottom", "gg / G"],
-        ["Workspace switcher", "w"],
-        ["Toggle right sidebar", `${leaderBadge}r`],
+        ["Workspace switcher / Inbox / Usage", "w / m / u"],
         ["Spatial pane focus", "⌃H / ⌃J / ⌃K / ⌃L"],
         ["Collapse / expand or move pane", "h / l"],
         ["Activate item / open", "Enter / o"],
@@ -65,27 +63,32 @@ function buildModalModeSections(preset: KeybindingPreset, leader: string, termEs
         ["Return to NORMAL from INSERT", "Esc"],
         ["Filter active pane", "/"],
         ["Sidebar · Chat / Tasks / PRs / Artifacts / Repositories / Search", "c / t / p / a / r / s"],
-        ["Sidebar · Rename session", "Shift+R"],
-        ["Session · Chat / Diff / Editor / Model / New session", "c / d / e / m / n"],
+        ["Sidebar · Diff / Rename / Archive session", "d / Shift+R / x"],
+        ["Session · Chat / Diff / Editor / Model / New session", "c / d / e / Shift+M / n"],
         ["Tasks · New task / New subtask", "n / s"],
-        ["Inspector · Chat / PRs / Artifacts", "c / p / a"],
-        ["Approve once / Allow session / Deny", "yy / a / Shift+N", "When an approval card is visible or focused"],
-        ["Open Leader which-key HUD", leaderBadge, "Hold 200ms for shortcut hints"],
+        ["Inspector · Threads / PRs / Artifacts", "c / p / a"],
+        ["Approve once / Allow session / Deny", "y / a / Shift+N", "When an approval card is visible or focused"],
+      ]),
+    },
+    {
+      title: "Dialogs & Popovers",
+      rows: makeRows([
+        ["Inbox · Switch tab / Move / Open", "Tab or h/l · j/k · Enter"],
+        ["Inbox · Mark read / Mark all read / Stop agent", "r · Shift+R · x"],
+        ["Usage · Refresh / Move / Fold / Manage profiles", "r · j/k · o · p"],
+        ["Model Picker · Model / Effort / Provider / Refresh", "j/k · h/l · p · r"],
+        ["Workspace Switcher · New workspace / Settings", "Shift+W · ,"],
+        ["Close dialog or popover", "Esc"],
       ]),
     },
     {
       title: "Terminal Mode (Ghostty PTY)",
       rows: makeRows([
+        ["Switch repository", `${keymap.label("mod+shift+[")} / ${keymap.label("mod+shift+]")}`],
+        ["New tab / Switch tab / Close tab", `${keymap.label("mod+t")} · ${keymap.label("mod+alt+[")}/${keymap.label("mod+alt+]")} · ${keymap.label("mod+shift+w")}`],
+        ["Clear terminal screen", keymap.label("mod+shift+k")],
         ["Authentic Neovim terminal escape", "⌃\\ ⌃n", "Also accepts ⌃\\ n; other keys forward \\x1c raw"],
         ["Fast single-chord terminal escape", escapeBadge, "Customizable in Settings → Keybindings"],
-      ]),
-    },
-    {
-      title: "Flash Spatial Hints",
-      rows: makeRows([
-        ["Flash jump & activate", "f", "1–2 home-row keystrokes for any visible control"],
-        ["Flash focus / secondary action", "F", "Focuses control for Enter or triggers secondary action"],
-        ["Flash yank payload", "yf", "Copies commit SHA, path, URL, code block, or slug"],
       ]),
     },
     {
@@ -117,10 +120,47 @@ export function KeybindingsHelpModal(props: {
   onClose: () => void;
 }) {
   const query = signal("");
+  let filterRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
+  let scrollY = 0;
+
+  cleanup(
+    keymap.bind(
+      {
+        j: () => {
+          scrollY = Math.max(0, scrollY + 72);
+          scrollRef?.scrollTo({ y: scrollY, animated: false });
+        },
+        k: () => {
+          scrollY = Math.max(0, scrollY - 72);
+          scrollRef?.scrollTo({ y: scrollY, animated: false });
+        },
+        "/": () => filterRef?.focus(),
+        s: () => props.onOpenSettings(),
+      },
+      { when: "notEditing", overFocused: true, repeat: true },
+    ),
+  );
+
+  cleanup(
+    registerShortcutScope({
+      id: "keybindings-help",
+      allowGlobalActions: ["help.keybindings"],
+      shortcuts: () => navigationMode() === "insert"
+        ? { left: [], right: [{ key: "esc", label: "Close" }] }
+        : {
+            left: [
+              { key: "/", label: "Filter" },
+              { key: "j/k", label: "Scroll" },
+              { key: "s", label: "Customize" },
+            ],
+            right: [{ key: "esc", label: "Close" }],
+          },
+    }),
+  );
 
   const sections = computed<ShortcutSection[]>(() => {
     const preset = navigationPreset();
-    const leader = leaderKey();
     const termEscape = terminalEscapeKey();
     const actions = props.registry.list({ includeUnavailable: true });
 
@@ -146,7 +186,7 @@ export function KeybindingsHelpModal(props: {
         out.push({ title: category, rows });
       }
     }
-    out.push(...buildModalModeSections(preset, leader, termEscape));
+    out.push(...buildModalModeSections(preset, termEscape));
 
     const q = query().trim().toLowerCase();
     if (!q) return out;
@@ -210,6 +250,7 @@ export function KeybindingsHelpModal(props: {
         <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-[#222228] bg-[#111114] px-3.5">
           <Icon name="search" size={12} color="#7c7c8a" />
           <Input
+            ref={(node) => { filterRef = node; }}
             accessibilityLabel="Filter keyboard shortcuts"
             autoCorrect={false}
             value={query()}
@@ -229,6 +270,8 @@ export function KeybindingsHelpModal(props: {
         </View>
 
         <Scroll
+          ref={(node) => { scrollRef = node; }}
+          onScroll={({ offset }) => { scrollY = offset.y; }}
           accessibilityLabel="Keyboard shortcuts list"
           class="min-h-0 flex-1"
           contentClass="gap-4 p-4"

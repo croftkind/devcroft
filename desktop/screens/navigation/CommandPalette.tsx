@@ -4,7 +4,7 @@ import { Button, Dialog } from "nsh/base";
 import { ContentHost, WikiHost, type PullRequestDto } from "devcroft-next/native";
 import { Icon, type IconName } from "../workspaceUI";
 import type { ActionRegistry, AppAction } from "./actionRegistry";
-import { formatLeaderBadge, leaderKey, type KeybindingPreset } from "./navigationStore";
+import { registerShortcutScope, type KeybindingPreset } from "./navigationStore";
 
 export const commandPaletteShortcut = "mod+k";
 
@@ -275,11 +275,25 @@ export function CommandPalette(props: {
     ),
   );
 
+  cleanup(
+    registerShortcutScope({
+      id: "command-palette",
+      allowGlobalActions: ["palette.open", "palette.commands"],
+      shortcuts: () => ({
+        left: [
+          { key: "↑/↓", label: "Move" },
+          { key: "↵", label: "Open" },
+          { key: "@ # / >", label: "Filter" },
+        ],
+        right: [{ key: "esc", label: "Close" }],
+      }),
+    }),
+  );
+
   const footerShortcut = () => {
     const modK = keymap.label(commandPaletteShortcut);
     if (props.preset === "neovim") {
-      const badge = formatLeaderBadge(leaderKey());
-      return `${badge}${badge} · ${modK}`;
+      return `: · ${modK}`;
     }
     return modK;
   };

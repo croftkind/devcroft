@@ -4,6 +4,7 @@ import { Button, Checkbox, Dialog } from "nsh/base";
 import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton } from "./workspaceUI";
+import { registerShortcutScope } from "./navigation/navigationStore";
 
 export type CleanupTarget = { mode: "archive" | "delete"; id: string; title: string };
 
@@ -87,7 +88,19 @@ export function ConversationCleanupDialog(props: {
   const localCommitCount = () => preview()?.warnings.reduce((sum, repo) => sum + repo.localOnlyCommitCount, 0) ?? 0;
   const artifacts = () => preview()?.artifacts ?? [];
   const confirmLabel = archive ? "Confirm Archive Session" : "Delete Permanently";
-  cleanup(keymap.bind("escape", () => { void cancelAndClose(); }, { when: "always", overFocused: true }));
+  cleanup(keymap.bind({
+    "mod+enter": () => { void confirmCleanup(); },
+    escape: () => { void cancelAndClose(); },
+  }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "conversation-cleanup-dialog",
+    shortcuts: () => ({
+      left: preview() && !confirming() && !loading()
+        ? [{ key: keymap.label("mod+enter"), label: archive ? "Archive" : "Delete" }]
+        : [],
+      right: [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
 
   return (
     <Dialog

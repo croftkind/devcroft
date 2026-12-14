@@ -31,7 +31,6 @@ import {
 } from "./navigation/paneRegistry";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { setActivePane } from "./navigation/navigationStore";
-import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 export type SessionInspectorSection = "repositories" | "threads" | "artifacts" | "prs" | "tasks";
 export type SessionTool = "diff" | "editor" | "terminal";
@@ -51,18 +50,7 @@ function ArtifactInspectorRow(props: {
 }) {
   return (
     <Button
-      ref={hintRef(
-        {
-          id: `inspector-artifact:${props.artifact.artifactId ?? props.artifact.title}`,
-          label: props.artifact.title,
-          paneId: "inspector",
-          priority: 8,
-          clipRef: props.clipRef,
-          onActivate: props.onOpen,
-          getYankText: () => props.artifact.artifactId || props.artifact.title,
-        },
-        props.rowRef,
-      )}
+      ref={props.rowRef}
       accessibilityLabel={props.artifact.title}
       accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
       class={`min-w-0 rounded-lg border gap-0.5 px-2 py-1.5 focus-visible:border-dev-focus ${
@@ -204,19 +192,7 @@ function RepoCard(props: {
 
   return (
     <View
-      ref={hintRef(
-        {
-          id: `inspector-repo:${props.repo.workspaceRepoId}`,
-          label: `${props.repo.repoName} (${baseLabel()} → ${currentBranch()})`,
-          paneId: "inspector",
-          priority: 9,
-          clipRef: props.clipRef,
-          onActivate: () => props.onOpenDiff(props.repo),
-          onSecondary: () => props.onOpenEditor(props.repo),
-          getYankText: () => props.repo.latestCheckpointOid || props.repo.branchName || props.repo.canonicalRelPath,
-        },
-        props.rowRef,
-      )}
+      ref={props.rowRef}
       accessibilityLabel={`Repository card: ${props.repo.repoName}`}
       class={`gap-1.5 rounded-lg border px-2.5 py-2 ${
         props.cursor
@@ -330,13 +306,6 @@ function RepoCard(props: {
 
       <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
         <Button
-          ref={hintRef({
-            id: `inspector-repo-diff:${props.repo.workspaceRepoId}`,
-            label: `Diff ${props.repo.repoName}`,
-            paneId: "inspector",
-            clipRef: props.clipRef,
-            onActivate: () => props.onOpenDiff(props.repo),
-          })}
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           onPress={() => props.onOpenDiff(props.repo)}
           class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
@@ -344,13 +313,6 @@ function RepoCard(props: {
           <Text class="text-[10.5px] text-[#9595a6]">Diff</Text>
         </Button>
         <Button
-          ref={hintRef({
-            id: `inspector-repo-editor:${props.repo.workspaceRepoId}`,
-            label: `Editor ${props.repo.repoName}`,
-            paneId: "inspector",
-            clipRef: props.clipRef,
-            onActivate: () => props.onOpenEditor(props.repo),
-          })}
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           onPress={() => props.onOpenEditor(props.repo)}
           class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
@@ -358,13 +320,6 @@ function RepoCard(props: {
           <Text class="text-[10.5px] text-[#9595a6]">Editor</Text>
         </Button>
         <Button
-          ref={hintRef({
-            id: `inspector-repo-review:${props.repo.workspaceRepoId}`,
-            label: `Review ${props.repo.repoName}`,
-            paneId: "inspector",
-            clipRef: props.clipRef,
-            onActivate: () => props.onStartReview(props.repo),
-          })}
           accessibilityLabel={`Review: ${props.repo.repoName}`}
           onPress={() => props.onStartReview(props.repo)}
           class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
@@ -399,18 +354,7 @@ function ThreadRow(props: {
 
   return (
     <Button
-      ref={hintRef(
-        {
-          id: `inspector-thread:${props.id}`,
-          label: props.title,
-          paneId: "inspector",
-          priority: 8,
-          clipRef: props.clipRef,
-          onActivate: props.onPress,
-          getYankText: () => props.title,
-        },
-        props.rowRef,
-      )}
+      ref={props.rowRef}
       accessibilityLabel={props.accessibilityLabel}
       selected={props.selected}
       onPress={props.onPress}
@@ -767,7 +711,6 @@ export function SessionInspector(props: {
       itemActions: { c: () => jumpTo("threads"), p: () => jumpTo("prs"), a: () => jumpTo("artifacts") },
       id: "inspector",
       focusTarget: () => inspectorContainerRef,
-      clipTarget: () => inspectorContainerRef,
       move: (delta) => setCursorByIndex(currentItemIndex() + delta),
       top: () => {
         setCursorByIndex(0);
@@ -822,7 +765,6 @@ export function SessionInspector(props: {
       <Scroll
         ref={(node) => { scrollRef = node; }}
         onScroll={({ offset }) => {
-          invalidateHintsOnScroll();
           scrollY = offset.y;
         }}
         class={`min-h-0 flex-1 overflow-hidden ${props.columnHeader ? "" : "border-l border-[#303032]"}`}

@@ -2,7 +2,6 @@ import { compactConversation, toggleCompactConversation } from "./conversationAp
 import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
-import { invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import {
   FONT_SCALE_PRESETS,
   Input,
@@ -71,7 +70,7 @@ export const globalSettingsSectionMeta = [
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
   { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
   { id: "Appearance", subtitle: "Font size & conversation spacing", icon: "sliders" },
-  { id: "Keybindings", subtitle: "Default & Neovim presets, leader & escape keys", icon: "command" },
+  { id: "Keybindings", subtitle: "Default & Neovim presets, terminal escape & shortcuts", icon: "command" },
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
 ] as const;
 
@@ -858,7 +857,6 @@ export function SettingsView(props: {
       <Scroll
         ref={(node) => { settingsScroll = node; }}
         onScroll={({ offset }) => {
-          invalidateHintsOnScroll();
           settingsScrollY = offset.y;
         }}
         class="min-h-0 flex-1"

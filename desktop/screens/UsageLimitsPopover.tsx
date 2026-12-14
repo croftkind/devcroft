@@ -1,8 +1,9 @@
-import { Scroll, View, computed, effect, signal, windowSize, type ViewRef } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
 import { Text } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
+import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import {
   formatWindowCountdown,
   formatWindowResetClock,
@@ -33,6 +34,82 @@ export function UsageLimitsPopover(props: {
   const nowMs = signal(Date.now());
   const summaries = signal<Record<string, ProfileUsage>>({});
   const collapsedProfiles = signal<Record<string, boolean>>({});
+  const selectedProfileId = signal("");
+  const profileRowRefs = new Map<string, ViewRef>();
+
+  const effectiveProfileId = computed(() => {
+    const cur = selectedProfileId();
+    if (cur && props.profiles.some((p) => p.profileId === cur)) return cur;
+    return props.activeProfileId && props.profiles.some((p) => p.profileId === props.activeProfileId)
+      ? props.activeProfileId
+      : (props.profiles[0]?.profileId ?? "");
+  });
+
+  const refreshUsage = () => {
+    if (!loading()) refreshSeq.update((v) => v + 1);
+  };
+
+  const toggleProfile = (profileId: string) => {
+    collapsedProfiles.update((prev) => ({ ...prev, [profileId]: !prev[profileId] }));
+  };
+
+  effect(() => {
+    if (!open()) return;
+    const moveProfile = (delta: number) => {
+      const list = props.profiles;
+      if (!list.length) return;
+      const idx = Math.max(0, list.findIndex((p) => p.profileId === effectiveProfileId()));
+      const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
+      if (next) {
+        selectedProfileId.set(next.profileId);
+        const node = profileRowRefs.get(next.profileId);
+        node?.focus();
+        node?.reveal({ vertical: "nearest", animated: false });
+      }
+    };
+    const toggleSelected = () => {
+      const id = effectiveProfileId();
+      if (id) toggleProfile(id);
+    };
+    const unbindKeys = keymap.bind(
+      {
+        r: refreshUsage,
+        j: () => moveProfile(1),
+        down: () => moveProfile(1),
+        k: () => moveProfile(-1),
+        up: () => moveProfile(-1),
+        o: toggleSelected,
+        h: () => {
+          const id = effectiveProfileId();
+          if (id && !collapsedProfiles()[id]) toggleProfile(id);
+        },
+        l: () => {
+          const id = effectiveProfileId();
+          if (id && collapsedProfiles()[id]) toggleProfile(id);
+        },
+        p: () => {
+          props.onOpenChange(false);
+          props.onManageProfiles();
+        },
+      },
+      { when: "notEditing", overFocused: true, repeat: true },
+    );
+    const unregScope = registerShortcutScope({
+      id: "usage-popover",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [];
+        if (!loading()) left.push({ key: "r", label: "Refresh" });
+        if (props.profiles.length > 1) left.push({ key: "j/k", label: "Move" });
+        if (props.profiles.length > 0) left.push({ key: "o", label: "Fold" });
+        left.push({ key: "p", label: "Profiles" });
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    });
+    return () => {
+      unbindKeys();
+      unregScope();
+    };
+  });
 
   effect(() => {
     refreshSeq();
@@ -103,10 +180,6 @@ export function UsageLimitsPopover(props: {
     return formatRelativeTime(ts) || "Just now";
   });
 
-  const toggleProfile = (profileId: string) => {
-    collapsedProfiles.update((prev) => ({ ...prev, [profileId]: !prev[profileId] }));
-  };
-
   return (
     <Popover
       open={open()}
@@ -144,7 +217,7 @@ export function UsageLimitsPopover(props: {
             <Button
               accessibilityLabel="Refresh usage and limits"
               disabled={loading()}
-              onPress={() => refreshSeq.update((v) => v + 1)}
+              onPress={refreshUsage}
               class="h-6 w-6 items-center justify-center rounded-md hover:bg-dev-hover disabled:opacity-45"
             >
               <Icon name="refresh" size={12} color="#8a8a98" />
@@ -177,9 +250,16 @@ export function UsageLimitsPopover(props: {
               return (
                 <View class="overflow-hidden rounded-[10px] border border-[#202025] bg-[#0c0c10]">
                   <Button
+                    ref={(node) => {
+                      if (node) profileRowRefs.set(profile.profileId, node);
+                      else profileRowRefs.delete(profile.profileId);
+                    }}
                     accessibilityLabel={`Toggle ${profile.name} profile usage`}
-                    onPress={() => toggleProfile(profile.profileId)}
-                    class="flex-row items-center justify-between h-8 px-2.5 hover:bg-[#18181e]"
+                    onPress={() => {
+                      selectedProfileId.set(profile.profileId);
+                      toggleProfile(profile.profileId);
+                    }}
+                    class="flex-row items-center justify-between h-8 px-2.5 hover:bg-[#18181e] focus:bg-[#ffffff14]"
                   >
                     <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                       <Icon name={collapsed ? "right" : "chevron"} size={10} color="#696978" />

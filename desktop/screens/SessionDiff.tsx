@@ -12,7 +12,6 @@ import {
 import { extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { Icon, type SidebarSlot } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
-import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { createDiffVisualController } from "./navigation/vimDiff";
@@ -112,14 +111,6 @@ function FolderBranch(props: {
             const selected = () => props.activeId === file.id;
             return (
               <Button
-                ref={hintRef({
-                  id: `session-diff-file:${file.id}`,
-                  label: file.path,
-                  paneId: "diff-files",
-                  priority: 10,
-                  onActivate: () => props.onSelect(file),
-                  getYankText: () => file.path,
-                })}
                 accessibilityLabel={`Diff file ${file.name}`}
                 selected={selected()}
                 onPress={() => props.onSelect(file)}
@@ -592,12 +583,6 @@ export function SessionDiff(props: {
               <View class="mx-1.5 shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#19191f] p-0.5">
                 {diffModes.map((option) => (
                   <Button
-                    ref={hintRef({
-                      id: `session-diff-mode:${option.id}`,
-                      label: option.label,
-                      paneId: "diff-files",
-                      onActivate: () => batch(() => { mode.set(option.id); selectedLines.set(null); }),
-                    })}
                     accessibilityLabel={option.label}
                     selected={mode() === option.id}
                     onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
@@ -670,7 +655,7 @@ export function SessionDiff(props: {
                   </Button>
                 </View>
               )}
-              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3" onScroll={invalidateHintsOnScroll}>
+              <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-1.5 pb-3">
                 {() => repoEntries().map(({ repoDiff, tree, additions, deletions }) => {
                   const repoKey = `repo:${repoDiff.workspaceRepoId}`;
                   const open = () => !collapsedNodes().has(repoKey);
@@ -759,16 +744,7 @@ export function SessionDiff(props: {
             ) : activeFile() ? (
               <>
                 <View class="min-h-[36px] shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#24242a] bg-[#0e0e12] px-3">
-                  <View
-                    ref={hintRef({
-                      id: `session-diff-active-file:${activeFile()!.id}`,
-                      label: activeFile()!.path,
-                      paneId: "diff-body",
-                      priority: 9,
-                      getYankText: () => activeFile()!.headOid || activeFile()!.baseOid || activeFile()!.path,
-                    })}
-                    class="min-w-[100px] flex-1 flex-row items-center gap-1.5"
-                  >
+                  <View class="min-w-[100px] flex-1 flex-row items-center gap-1.5">
                     <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{activeFile()!.repo}</Text>
                     <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
                     <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-[#e2e2ea]">
@@ -858,7 +834,6 @@ export function SessionDiff(props: {
                     fontSize={scaleFont(11.5)}
                     lineHeight={23}
                     onScroll={({ offset }) => {
-                      invalidateHintsOnScroll();
                       diffScrollY = offset.y;
                     }}
                     renderSeparator={() => <View class="h-0" />}

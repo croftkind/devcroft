@@ -9,6 +9,7 @@ import {
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton, Spinner, workspaceSurfaceClass } from "./workspaceUI";
+import { registerShortcutScope } from "./navigation/navigationStore";
 
 export function AddPullRequestDialog(props: {
   workspace: WorkspaceDto;
@@ -123,6 +124,13 @@ export function AddPullRequestDialog(props: {
     "mod+enter": () => void submitManual(),
     escape: dismiss,
   }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "add-pr-dialog",
+    shortcuts: () => ({
+      left: [{ key: keymap.label("mod+enter"), label: "Add PR" }],
+      right: [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
 
   const firstRepoName = computed(() => activeRepos()[0]?.repoName ?? "repo");
   const secondRepoName = computed(() => activeRepos()[1]?.repoName ?? firstRepoName());

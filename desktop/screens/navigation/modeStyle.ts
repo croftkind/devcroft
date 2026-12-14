@@ -7,8 +7,6 @@ const MODE_STYLE: Record<NavigationMode, { label: string; bg: string; border: st
   editor_normal: { label: "E-NORMAL", bg: "#152036", border: "#324c7d", text: "#8cb4ff" },
   editor_visual: { label: "VISUAL", bg: "#2c1926", border: "#6e3459", text: "#f28cb8" },
   editor_visual_line: { label: "V-LINE", bg: "#2c1926", border: "#6e3459", text: "#f28cb8" },
-  hint: { label: "FLASH", bg: "#122933", border: "#2c677d", text: "#7cd8f5" },
-  leader: { label: "LEADER", bg: "#231a35", border: "#553b82", text: "#c7a4ff" },
 };
 
 export const navigationModeStyle = () => MODE_STYLE[navigationMode()];

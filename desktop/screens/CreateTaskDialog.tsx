@@ -1,6 +1,7 @@
-import { View, signal } from "nsh";
+import { View, cleanup, keymap, signal } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { Input, Text } from "./fontScale";
+import { registerShortcutScope } from "./navigation/navigationStore";
 import { toolbarButtonClass } from "./workspaceUI";
 
 const labelClass = "text-[12px] font-medium text-[#d6d6e2]";
@@ -21,6 +22,17 @@ export function CreateTaskDialog(props: {
   };
   const cancel = () => { if (!props.busy) props.onCancel(); };
   const heading = props.subtask ? "Create subtask" : "Create task";
+  cleanup(keymap.bind({
+    "mod+enter": submit,
+    escape: cancel,
+  }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "create-task-dialog",
+    shortcuts: () => ({
+      left: [{ key: keymap.label("mod+enter"), label: heading }],
+      right: [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
   return (
     <Dialog accessibilityLabel={heading + " dialog"} animation="fade" backdropClass="bg-[#000000ba]"
       class="absolute inset-0 items-center justify-center" onOpenChange={({ open }) => { if (!open) cancel(); }}>

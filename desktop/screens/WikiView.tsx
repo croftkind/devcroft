@@ -1,7 +1,7 @@
 import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
-import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
+import { registerShortcutScope } from "./navigation/navigationStore";
 import { Text, Input, scaleFont } from "./fontScale";
 import {
   Dialog,
@@ -146,7 +146,6 @@ export function WikiView(props: {
       id: "wiki-tree",
       isVisible: isVis,
       focusTarget: () => treeContainerRef,
-      clipTarget: () => treeClipRef,
       move: (delta) => {
         const list = visibleList();
         if (!list.length) return;
@@ -177,12 +176,14 @@ export function WikiView(props: {
         searchInputRef?.focus();
         return true;
       },
+      itemShortcutLabels: { n: "New page" },
+      canItemAction: { n: () => !locked() },
+      itemActions: { n: () => { if (!locked()) void load(""); } },
     });
     const unregBody = registerPane({
       id: "wiki-body",
       isVisible: isVis,
       focusTarget: () => bodyContainerRef,
-      clipTarget: () => bodyContainerRef,
       focus: () => {
         if (mode() === "rich" && focusWikiRichEditor) {
           focusWikiRichEditor();
@@ -203,11 +204,26 @@ export function WikiView(props: {
         }
         return false;
       },
+      itemShortcutLabels: { e: "Toggle mode" },
+      canItemAction: { e: () => Boolean(hasDraft() && editing()) },
+      itemActions: { e: () => { if (hasDraft() && editing()) void toggleMode(); } },
     });
     return () => {
       unregTree();
       unregBody();
     };
+  });
+
+  effect(() => {
+    const dialogKind = conflict() ? "conflict" : confirming() ? "confirm" : versions() ? "history" : "";
+    if (!dialogKind) return;
+    return registerShortcutScope({
+      id: `wiki-${dialogKind}-dialog`,
+      shortcuts: () => ({
+        left: [],
+        right: [{ key: "esc", label: "Close" }],
+      }),
+    });
   });
   let historyRequest = 0;
   let active = true;
@@ -508,62 +524,32 @@ export function WikiView(props: {
           placeholder="Search Wiki…" value={query()} onChange={({ value }) => query.set(value)} />
         <View ref={(node) => { treeClipRef = node; }} class="min-h-0 flex-1">
         {query().trim() ? (
-          <Scroll class="min-h-0 flex-1" contentClass="gap-1" onScroll={invalidateHintsOnScroll}>
-            {matches().map((result) => {
-              let matchButtonRef: ViewRef | undefined;
-              return (
-                <View
-                  ref={hintRef({
-                    id: `wiki-match:${result.slug}`,
-                    label: result.title || result.slug,
-                    paneId: "wiki-tree",
-                    priority: 10,
-                    getFocusRef: () => matchButtonRef,
-                    onActivate: () => { if (!locked()) void load(result.slug); },
-                    getYankText: () => `[[${result.slug}]]`,
-                  })}
-                  class="items-start gap-0.5"
-                >
-                  <WikiButton
-                    buttonRef={(node) => { matchButtonRef = node; }}
-                    label={result.title}
-                    onPress={() => { void load(result.slug); }}
-                    disabled={locked()}
-                  />
-                  <Text class="px-1 font-mono text-[10px] text-[#9393a2]">{result.slug}</Text>
-                </View>
-              );
-            })}
+          <Scroll class="min-h-0 flex-1" contentClass="gap-1">
+            {matches().map((result) => (
+              <View class="items-start gap-0.5">
+                <WikiButton
+                  label={result.title}
+                  onPress={() => { void load(result.slug); }}
+                  disabled={locked()}
+                />
+                <Text class="px-1 font-mono text-[10px] text-[#9393a2]">{result.slug}</Text>
+              </View>
+            ))}
             {!matches().length && <Text class="p-1 text-[11px] text-[#9696a5]">No matches</Text>}
           </Scroll>
         ) : (
           <Tree accessibilityLabel="Wiki folders and tags" class="min-h-0 flex-1" items={wikiTree(entries())}
             selected={selected() || null} expanded={expanded()} onExpandedChange={({ expanded: value }) => expanded.set(value)}
             itemClass="min-h-7 rounded-md text-[#d9d9e2] hover:bg-[#202027] selected:bg-[#272838]"
-            renderItem={(row) => {
-              const slug = entryFromTreeId(row.id);
-              return (
-                <View
-                  ref={slug ? hintRef({
-                    id: `wiki-tree:${row.id}`,
-                    label: row.label,
-                    paneId: "wiki-tree",
-                    priority: 9,
-                    onFocus: () => {
-                      selected.set(row.id);
-                      treeContainerRef?.focus();
-                    },
-                    onActivate: () => { if (!loading()) void load(slug); },
-                    getYankText: () => `[[${slug}]]`,
-                  }) : undefined}
-                  class="min-w-0 flex-1 flex-row items-center gap-1.5"
-                  style={{ paddingLeft: row.depth * 13 + 4 }}
-                >
-                  <Icon name={row.folder ? "folder" : "file"} color="#a0a5b8" size={12} />
-                  <Text class="line-clamp-1 text-[12px] text-[#d9d9e2]">{row.label}</Text>
-                </View>
-              );
-            }}
+            renderItem={(row) => (
+              <View
+                class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                style={{ paddingLeft: row.depth * 13 + 4 }}
+              >
+                <Icon name={row.folder ? "folder" : "file"} color="#a0a5b8" size={12} />
+                <Text class="line-clamp-1 text-[12px] text-[#d9d9e2]">{row.label}</Text>
+              </View>
+            )}
             onSelectedChange={({ selected: id }) => {
               const slug = entryFromTreeId(id);
               if (slug && draft()?.slug !== slug) void load(slug);
@@ -594,33 +580,21 @@ export function WikiView(props: {
         {hasDraft() && (
           <>
             <View class="shrink-0 flex-row flex-wrap items-center gap-1.5">
-              <View
-                ref={hintRef({
-                  id: "wiki-body:slug",
-                  label: "Wiki slug",
-                  paneId: "wiki-body",
-                  priority: 8,
-                  getYankText: () => draft()?.slug ? `[[${draft()!.slug}]]` : undefined,
-                })}
-                class="min-w-20 flex-1"
-              >
+              <View class="min-w-20 flex-1">
                 <Text class="line-clamp-1 font-mono text-[11px] text-[#a1a1b1]">{draft()!.slug || "New entry"}</Text>
               </View>
               <WikiButton
-                buttonRef={hintRef({ id: "wiki-body:mode", label: "Toggle Wiki editor mode", paneId: "wiki-body", onActivate: () => { if (editing()) void toggleMode(); } })}
                 label={draft()!.mode === "rich" ? "Raw Markdown" : "Rich Editor"}
                 onPress={() => { void toggleMode(); }}
                 disabled={!editing()}
               />
               <WikiButton
-                buttonRef={hintRef({ id: "wiki-body:history", label: "Wiki History", paneId: "wiki-body", onActivate: () => { if (editing() && !draft()!.fresh) void openHistory(draft()!.slug); } })}
                 label="History"
                 onPress={() => { void openHistory(draft()!.slug); }}
                 disabled={!editing() || draft()!.fresh}
               />
               {draft()!.base && <WikiButton label="Delete" onPress={() => confirming.set({ kind: "delete", slug: draft()!.slug })} disabled={!editing()} />}
               <WikiButton
-                buttonRef={hintRef({ id: "wiki-body:save", label: "Save Wiki", paneId: "wiki-body", onActivate: () => { if (editing() && (dirty() || !draft()!.base)) save(); } })}
                 label={locked() ? "Working…" : "Save"}
                 onPress={save}
                 selected={dirty()}

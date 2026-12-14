@@ -10,6 +10,7 @@ import {
   type RepoClonePhase,
 } from "./hostUtils";
 import { defaultSelectionForInstances, providerMeta } from "./workspaceModels";
+import { registerShortcutScope } from "./navigation/navigationStore";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 
 const accentColors = ["#059669", "#2563eb", "#6d28d9", "#b45309", "#be185d", "#0e7490"];
@@ -151,6 +152,13 @@ export function CreateWorkspaceDialog(props: {
     "mod+enter": () => void create(),
     escape: () => { if (!submitting()) props.onClose(); },
   }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "create-workspace-dialog",
+    shortcuts: () => ({
+      left: canCreate() ? [{ key: keymap.label("mod+enter"), label: "Create workspace" }] : [],
+      right: submitting() ? [] : [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
 
   return (
     <Dialog

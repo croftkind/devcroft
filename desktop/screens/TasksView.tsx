@@ -1,5 +1,5 @@
 import { registerPane } from "./navigation/paneRegistry";
-import { setActivePane } from "./navigation/navigationStore";
+import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
@@ -415,7 +415,39 @@ export function TasksView(props: {
   };
   const commentFocused = signal(false);
   effect(() => {
-    if (commentFocused()) return keymap.bind("mod+enter", submitComment, { when: "always", overFocused: true });
+    if (!commentFocused()) return;
+    const unbind = keymap.bind("mod+enter", submitComment, { when: "always", overFocused: true });
+    const unregScope = registerShortcutScope({
+      id: "task-comment-input",
+      blocksGlobal: false,
+      shortcuts: () => ({
+        left: [{ key: keymap.label("mod+enter"), label: "Comment" }],
+        right: [{ key: "esc", label: "Normal" }],
+      }),
+    });
+    return () => {
+      unbind();
+      unregScope();
+    };
+  });
+
+  effect(() => {
+    if (!confirmDelete() || !current()) return;
+    const unbind = keymap.bind({
+      "mod+enter": deleteTask,
+      escape: () => { if (!busy()) confirmDelete.set(false); },
+    }, { when: "always", overFocused: true });
+    const unregScope = registerShortcutScope({
+      id: "delete-task-dialog",
+      shortcuts: () => ({
+        left: !busy() ? [{ key: keymap.label("mod+enter"), label: "Delete" }] : [],
+        right: !busy() ? [{ key: "esc", label: "Cancel" }] : [],
+      }),
+    });
+    return () => {
+      unbind();
+      unregScope();
+    };
   });
 
   const Description = (item: { taskId: string; body: string }) => (

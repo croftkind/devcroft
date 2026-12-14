@@ -14,7 +14,6 @@ import {
 } from "nsh";
 import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
-import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
@@ -2123,7 +2122,7 @@ export function PullRequestView(props: {
           <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-dev-error">{listError()}</Text>
         )}
 
-        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1" onScroll={invalidateHintsOnScroll}>
+        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1">
           <View class="w-full">
             {visiblePrs().length === 0 ? (
               <View class="items-center gap-2 rounded-xl border border-[#22222a] bg-[#111115] px-6 py-10">
@@ -2163,28 +2162,15 @@ export function PullRequestView(props: {
                           const checks = parseChecks(pr.checksJson);
                           const rollup = checksRollup(checks);
                           const isCursor = () => isPaneFocused("pr-list") && effectivePrCursorId() === pr.pullRequestId;
-                          let openPrButtonRef: ViewRef | undefined;
                           return (
                             <View
-                              ref={hintRef(
-                                {
-                                  id: `pr-list:${pr.pullRequestId}`,
-                                  label: `PR #${pr.prNumber} ${pr.title}`,
-                                  paneId: "pr-list",
-                                  priority: 10,
-                                  getFocusRef: () => openPrButtonRef,
-                                  onActivate: () => void loadPrDetail(pr.pullRequestId),
-                                  getYankText: () => pr.url || `#${pr.prNumber}`,
-                                },
-                                (node) => {
-                                  if (node) prRowRefs.set(pr.pullRequestId, node);
-                                  else prRowRefs.delete(pr.pullRequestId);
-                                },
-                              )}
+                              ref={(node) => {
+                                if (node) prRowRefs.set(pr.pullRequestId, node);
+                                else prRowRefs.delete(pr.pullRequestId);
+                              }}
                               class={`min-h-[60px] min-w-0 flex-row flex-wrap items-center gap-3 border-b px-4 py-2 hover:bg-[#121217] ${isCursor() ? "border-dev-cursor bg-dev-cursor-fill" : "border-[#19191e] bg-dev-canvas"}`}
                             >
                               <Button
-                                ref={(node) => { openPrButtonRef = node; }}
                                 accessibilityLabel={`Open PR #${pr.prNumber} ${pr.title}`}
                                 selected={isCursor()}
                                 onPress={() => void loadPrDetail(pr.pullRequestId)}
@@ -2355,7 +2341,7 @@ export function PullRequestView(props: {
         </View>
       </View>
 
-      <Scroll class="min-h-0 flex-1" onScroll={invalidateHintsOnScroll}>
+      <Scroll class="min-h-0 flex-1">
         {fileTab() === "files" ? (
           <View class="gap-1 p-2">
             <View class="flex-row items-center gap-1.5 px-1 py-1">
@@ -2374,14 +2360,6 @@ export function PullRequestView(props: {
                 const isCursor = () => isPaneFocused("diff-files") && effectiveFileCursorPath() === file.path;
                 return (
                   <Button
-                    ref={hintRef({
-                      id: `pr-diff-file:${file.path}`,
-                      label: file.path,
-                      paneId: "diff-files",
-                      priority: 10,
-                      onActivate: () => jumpToFile(file.path),
-                      getYankText: () => file.path,
-                    })}
                     accessibilityLabel={`View diff file ${file.path}`}
                     selected={activeFile()?.path === file.path || isCursor()}
                     onPress={() => jumpToFile(file.path)}
@@ -2846,7 +2824,6 @@ export function PullRequestView(props: {
       accessibilityLabel="Pull request diff"
       class="min-h-0 min-w-0 flex-1 bg-dev-canvas"
       onScroll={({ offset }) => {
-        invalidateHintsOnScroll();
         diffOffset = offset.y;
       }}
     >

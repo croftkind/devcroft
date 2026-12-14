@@ -7,13 +7,13 @@ import {
   type RichEditorSession,
   type RichNodeJSON,
 } from "nsh/base";
-import { showFlashToast } from "./hintRegistry";
 import {
   isNeovimPreset,
   navigationMode,
   registerFocusedVimEditor,
   setNavigationMode,
   setPendingKeys,
+  showToast,
   unregisterFocusedVimEditor,
   type ActiveVimEditor,
   type PaneId,
@@ -158,7 +158,7 @@ export function createRichVimController(options: {
   const enterInsert = (pos?: number) => {
     if (!session) return;
     if (!options.isEditable()) {
-      showFlashToast("Wiki entry is read-only", "info", 1200);
+      showToast("Wiki entry is read-only", "info", 1200);
       resetPending();
       return;
     }
@@ -410,7 +410,7 @@ export function createRichVimController(options: {
         return;
       case "o": {
         if (!options.isEditable()) {
-          showFlashToast("Wiki entry is read-only", "info", 1200);
+          showToast("Wiki entry is read-only", "info", 1200);
           return;
         }
         session.run(setTextSelection(cur.block.end));
@@ -420,7 +420,7 @@ export function createRichVimController(options: {
       }
       case "O": {
         if (!options.isEditable()) {
-          showFlashToast("Wiki entry is read-only", "info", 1200);
+          showToast("Wiki entry is read-only", "info", 1200);
           return;
         }
         session.run(setTextSelection(cur.block.start));

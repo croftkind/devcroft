@@ -2,17 +2,12 @@ import { View, cleanup, effect, keymap, signal, type KeyEvent, type ViewRef } fr
 import { Button } from "nsh/base";
 import { Input, Text } from "../fontScale";
 import {
-  DEFAULT_LEADER_KEY,
   DEFAULT_TERMINAL_ESCAPE_KEY,
-  LEADER_KEY_PRESETS,
   TERMINAL_ESCAPE_PRESETS,
-  formatLeaderBadge,
   formatShortcutHint,
   keyEventToKeystroke,
   keybindingsHelpShortcut,
-  leaderKey,
   navigationPreset,
-  setLeaderKey,
   setNavigationPreset,
   setRecordingShortcut,
   setTerminalEscapeKey,
@@ -41,26 +36,25 @@ const PRESET_CARDS: {
   {
     id: "neovim",
     title: "Neovim",
-    tagline: "Modal NORMAL / LEADER navigation",
+    tagline: "Simplified modal navigation",
     description:
-      "NORMAL mode outside inputs, <Space> leader with delayed which-key HUD, : command mode, Ctrl-o/Ctrl-i/Ctrl-6 jumplist, Flash hints, and Vim editor motions.",
+      "NORMAL, INSERT, TERMINAL, and Editor Vim modes with a live bottom bar showing every available shortcut for the active pane, dialog, or mode.",
   },
 ];
 
-function previewRows(preset: KeybindingPreset, leader: string, termEscape: string): { action: string; binding: string }[] {
-  const leaderBadge = formatLeaderBadge(leader);
-  const escapeBadge = formatShortcutHint(termEscape, leader);
+function previewRows(preset: KeybindingPreset, termEscape: string): { action: string; binding: string }[] {
+  const escapeBadge = formatShortcutHint(termEscape);
   if (preset === "neovim") {
     return [
-      { action: "Command Palette", binding: `${leaderBadge}${leaderBadge} · ${keymap.label("mod+k")}` },
-      { action: "Command Mode (>)", binding: `: · ${leaderBadge}:` },
+      { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+k")} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
-      { action: "Quick Open / Search", binding: `${leaderBadge}ff · ${leaderBadge}/` },
+      { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
-      { action: "Go to Surface", binding: `${leaderBadge}g → t/k/r/a/p/w/g/o/,` },
-      { action: "Session Diff / Editor / Terminal", binding: `${leaderBadge}d · ${leaderBadge}e · ${leaderBadge}t or ${keymap.label(sessionTerminalShortcut)}` },
-      { action: "Sidebar / Inspector / Zen", binding: `${leaderBadge}wb · ${leaderBadge}r · ${leaderBadge}wz` },
-      { action: "Flash Jump / Focus / Yank", binding: "f · F · yf" },
+      { action: "Spatial Pane Focus", binding: "⌃H · ⌃J · ⌃K · ⌃L" },
+      { action: "Workspace / Inbox / Usage", binding: "w · m · u" },
+      { action: "Session Diff / Editor / Terminal", binding: `d · e · t or ${keymap.label(sessionTerminalShortcut)}` },
+      { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
+      { action: "Terminal Repo / Tab Switch", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+t")}` },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];
   }
@@ -226,40 +220,23 @@ function ShortcutRecorder(props: {
 }
 
 export function KeybindingsSettings() {
-  const leaderDraft = signal(leaderKey());
-  const leaderError = signal("");
   const escapeDraft = signal(terminalEscapeKey());
   const escapeError = signal("");
-  const recordingTarget = signal<"leader" | "escape" | null>(null);
+  const recordingEscape = signal(false);
 
   effect(() => {
-    setRecordingShortcut(recordingTarget() !== null);
+    setRecordingShortcut(recordingEscape());
   });
 
   cleanup(() => {
-    recordingTarget.set(null);
+    recordingEscape.set(false);
     setRecordingShortcut(false);
-  });
-
-  effect(() => {
-    leaderDraft.set(leaderKey());
-    leaderError.set("");
   });
 
   effect(() => {
     escapeDraft.set(terminalEscapeKey());
     escapeError.set("");
   });
-
-  const applyLeader = (raw: string) => {
-    const res = setLeaderKey(raw);
-    if (!res.ok) {
-      leaderError.set(res.error);
-      return;
-    }
-    leaderError.set("");
-    leaderDraft.set(res.key);
-  };
 
   const applyTerminalEscape = (raw: string) => {
     const res = setTerminalEscapeKey(raw);
@@ -277,7 +254,7 @@ export function KeybindingsSettings() {
         <View class="gap-1">
           <Text class="text-[13px] font-semibold text-[#ededf2]">Navigation Preset</Text>
           <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-            Choose between familiar non-modal desktop shortcuts and modal Neovim navigation. Changes take effect immediately and persist locally.
+            Choose between familiar non-modal desktop shortcuts and simplified modal Neovim navigation. Changes take effect immediately and persist locally.
           </Text>
         </View>
 
@@ -313,92 +290,6 @@ export function KeybindingsSettings() {
       <View class={cardClass}>
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-[#ededf2]">Neovim Leader Key</Text>
-            <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
-              Prefix key used in Neovim NORMAL mode to trigger multi-key chords and the delayed which-key HUD.
-              {navigationPreset() === "default" ? " Switch to the Neovim preset above to activate." : ""}
-            </Text>
-          </View>
-          <View class="flex-row items-center gap-1.5">
-            <ShortcutRecorder
-              label="Record leader key"
-              captureLabel="Recording leader key"
-              recording={() => recordingTarget() === "leader"}
-              onStart={() => {
-                leaderError.set("");
-                recordingTarget.set("leader");
-              }}
-              onStop={() => {
-                if (recordingTarget() === "leader") recordingTarget.set(null);
-              }}
-              onRecord={applyLeader}
-            />
-            <Button
-              accessibilityLabel="Reset leader key"
-              disabled={leaderKey() === DEFAULT_LEADER_KEY}
-              onPress={() => applyLeader(DEFAULT_LEADER_KEY)}
-              class={secondaryBtnClass}
-            >
-              <Text class="text-[11.5px] font-medium text-[#d4d4de]">Reset</Text>
-            </Button>
-          </View>
-        </View>
-
-        <View class="flex-row flex-wrap gap-2">
-          {LEADER_KEY_PRESETS.map((opt) => {
-            const active = () => leaderKey() === opt.key;
-            return (
-              <Button
-                accessibilityLabel={`Leader key preset: ${opt.label}`}
-                selected={active()}
-                onPress={() => applyLeader(opt.key)}
-                class="min-w-[100px] flex-1 items-center gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
-              >
-                <Text class={`font-mono text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
-                  {opt.badge}
-                </Text>
-                <Text class={`text-[10.5px] ${active() ? "text-[#8cb4ff]" : "text-[#7c7c8a]"}`}>
-                  {opt.label}
-                </Text>
-              </Button>
-            );
-          })}
-        </View>
-
-        <View class="flex-row items-center gap-2">
-          <Input
-            accessibilityLabel="Custom leader key"
-            value={leaderDraft()}
-            onChange={({ value }) => {
-              leaderDraft.set(value);
-              leaderError.set("");
-            }}
-            onSubmit={() => applyLeader(leaderDraft())}
-            placeholder="e.g. space, ,, ;, \\"
-            autoCorrect={false}
-            autoCapitalize="none"
-            class={`${monoInputClass} min-w-0 flex-1`}
-          />
-          <Button
-            accessibilityLabel="Save custom leader key"
-            onPress={() => applyLeader(leaderDraft())}
-            class={secondaryBtnClass}
-          >
-            <Text class="text-[11.5px] font-medium text-[#e4e4ee]">Apply</Text>
-          </Button>
-        </View>
-        {leaderError() ? (
-          <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{leaderError()}</Text>
-        ) : (
-          <Text class="font-mono text-[11px] text-[#7c7c8a]">
-            Active leader: {formatLeaderBadge(leaderKey())} ({leaderKey()})
-          </Text>
-        )}
-      </View>
-
-      <View class={cardClass}>
-        <View class="flex-row items-start justify-between gap-3">
-          <View class="min-w-0 flex-1 gap-1">
             <Text class="text-[13px] font-semibold text-[#ededf2]">Terminal Escape Shortcut</Text>
             <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
               Fast single-chord escape out of TERMINAL mode back to NORMAL mode. Authentic Neovim Ctrl+\ Ctrl+n always stays enabled alongside this shortcut.
@@ -408,13 +299,13 @@ export function KeybindingsSettings() {
             <ShortcutRecorder
               label="Record terminal escape shortcut"
               captureLabel="Recording terminal escape shortcut"
-              recording={() => recordingTarget() === "escape"}
+              recording={() => recordingEscape()}
               onStart={() => {
                 escapeError.set("");
-                recordingTarget.set("escape");
+                recordingEscape.set(true);
               }}
               onStop={() => {
-                if (recordingTarget() === "escape") recordingTarget.set(null);
+                recordingEscape.set(false);
               }}
               onRecord={applyTerminalEscape}
             />
@@ -492,7 +383,7 @@ export function KeybindingsSettings() {
         </View>
 
         <View class="gap-1.5 rounded-lg border border-[#22222a] bg-[#0b0b0e] p-3">
-          {previewRows(navigationPreset(), leaderKey(), terminalEscapeKey()).map((row) => (
+          {previewRows(navigationPreset(), terminalEscapeKey()).map((row) => (
             <View class="flex-row items-center justify-between gap-3 py-0.5">
               <Text class="text-[12px] text-[#c4c4d0]">{row.action}</Text>
               <View class="rounded border border-[#2a2a34] bg-[#14141a] px-2 py-0.5">

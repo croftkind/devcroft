@@ -1,7 +1,6 @@
 import { Scroll, View, signal, type ScrollEvent, type ViewRef } from "nsh";
 import { Button, type TextViewDocument } from "nsh/base";
 import { Text, TextView } from "./fontScale";
-import { invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 type Heading = { title: string; level: number };
 type Section = { document: TextViewDocument; heading?: Heading };
@@ -71,10 +70,7 @@ function MarkdownDocument(props: { sections: Section[] }) {
     <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
       onLayout={({ bounds }) => wide.set(bounds.size.width >= outlineWidth + minimumReadingWidth)}>
       <Scroll accessibilityLabel="Markdown preview" class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5"
-        onScroll={(event) => {
-          invalidateHintsOnScroll();
-          trackScroll(event);
-        }}>
+        onScroll={trackScroll}>
         <View selectable class="w-full max-w-[740px] gap-5 pb-8 pt-6">
           {sections.map(({ document, heading }, index) => (
             <View

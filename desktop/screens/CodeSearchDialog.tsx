@@ -2,6 +2,7 @@ import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowS
 import { Text, Input } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { ContentHost, type FileSearchMatchDto } from "devcroft-next/native";
+import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon } from "./workspaceUI";
 
 export const quickOpenShortcut = "mod+p";
@@ -155,9 +156,31 @@ export function CodeSearchDialog(props: {
 
   cleanup(
     keymap.bind(
-      { down: () => move(1), up: () => move(-1) },
+      {
+        down: () => move(1),
+        up: () => move(-1),
+        "ctrl+j": () => move(1),
+        "ctrl+k": () => move(-1),
+        ...(props.mode === "search" ? { "alt+c": () => caseSensitive.update((v) => !v) } : {}),
+      },
       { when: "always", overFocused: true, repeat: true },
     ),
+  );
+
+  cleanup(
+    registerShortcutScope({
+      id: "code-search-dialog",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [
+          { key: "↑/↓", label: "Move" },
+          { key: "↵", label: "Open" },
+        ];
+        if (props.mode === "search") {
+          left.push({ key: keymap.label("alt+c"), label: caseSensitive() ? "Case: on" : "Case: off" });
+        }
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    }),
   );
 
   const top = () => Math.min(130, Math.round(windowSize().height * 0.1));

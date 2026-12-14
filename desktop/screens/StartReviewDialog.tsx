@@ -18,6 +18,7 @@ import {
   type ThreadModelSelection,
 } from "./workspaceModels";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import { activeBlockingShortcutScope, registerShortcutScope } from "./navigation/navigationStore";
 
 const DEFAULT_REVIEW_FOCUS =
   "Review the current session changes for correctness, edge cases, regressions, and test coverage.";
@@ -119,9 +120,22 @@ export function StartReviewDialog(props: {
   };
 
   cleanup(keymap.bind({
-    "mod+enter": () => void launch(),
-    escape: () => { if (!submitting()) props.onClose(); },
+    "mod+enter": () => {
+      if (activeBlockingShortcutScope()?.id !== "start-review-dialog") return;
+      void launch();
+    },
+    escape: () => {
+      if (activeBlockingShortcutScope()?.id !== "start-review-dialog") return;
+      if (!submitting()) props.onClose();
+    },
   }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "start-review-dialog",
+    shortcuts: () => ({
+      left: valid() ? [{ key: keymap.label("mod+enter"), label: "Start review" }] : [],
+      right: submitting() ? [] : [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
 
   return (
     <Dialog

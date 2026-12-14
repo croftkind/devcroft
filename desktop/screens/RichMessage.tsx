@@ -12,7 +12,7 @@ import {
   type TextViewInline,
 } from "nsh/base";
 import { ContentHost, DiagramRenderer } from "devcroft-next/native";
-import { hintRef, showFlashToast } from "./navigation/hintRegistry";
+import { showToast } from "./navigation/navigationStore";
 
 let nextRichMessageId = 0;
 
@@ -307,14 +307,6 @@ export function RichMessage(props: {
       const label = node.text || url;
       return (
         <View
-          ref={hintRef({
-            id,
-            label,
-            paneId: "center",
-            priority: 12,
-            onActivate: () => activateLink(url),
-            getYankText: () => url,
-          })}
           role="link"
           accessibilityLabel={label}
           onPress={() => activateLink(url)}
@@ -330,25 +322,16 @@ export function RichMessage(props: {
   };
 
   const renderCodeBlock = (block: TextViewCodeBlock) => {
-    const blockId = block.id || `${richId}:code:${block.language ?? "plain"}`;
     const label = block.language ? `code (${block.language})` : "code block";
     const copyCode = () => {
       void Clipboard.writeText(block.code).then((status) => {
         if (status !== "failed") {
-          showFlashToast(`Copied ${label}`, "success", 1600);
+          showToast(`Copied ${label}`, "success", 1600);
         }
       }).catch(() => {});
     };
     return (
       <View
-        ref={hintRef({
-          id: blockId,
-          label,
-          paneId: "center",
-          priority: 11,
-          onActivate: copyCode,
-          getYankText: () => block.code,
-        })}
         class="my-1 overflow-hidden rounded-lg border border-[#2a2a34] bg-[#121218]"
       >
         <View class="flex-row items-center justify-between border-b border-[#22222c] bg-[#16161e] px-2.5 py-1">

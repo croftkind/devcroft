@@ -12,9 +12,7 @@ export type NavigationMode =
   | "terminal"
   | "editor_normal"
   | "editor_visual"
-  | "editor_visual_line"
-  | "hint"
-  | "leader";
+  | "editor_visual_line";
 
 export type PaneId =
   | "sidebar"
@@ -33,12 +31,31 @@ export type PaneId =
   | "settings-nav"
   | "settings-body";
 
-export type WhichKeyItem = {
+export type StatusBarShortcut = {
   key: string;
-  keyLabel: string;
   label: string;
-  isGroup?: boolean;
-  disabled?: boolean;
+};
+
+export type StatusBarShortcuts = {
+  left: StatusBarShortcut[];
+  right: StatusBarShortcut[];
+};
+
+export type ShortcutScope = {
+  id: string;
+  shortcuts: () => StatusBarShortcuts;
+  /** Blocks global shortcuts while active (default true). */
+  blocksGlobal?: boolean;
+  /**
+   * Global action IDs explicitly allowed while this scope is the topmost
+   * blocking scope (for example, a dialog's own toggle shortcut).
+   */
+  allowGlobalActions?: readonly string[];
+};
+
+export type FeedbackToast = {
+  message: string;
+  tone: "info" | "success" | "error";
 };
 
 export type JumplistLocation = {
@@ -66,15 +83,7 @@ export type JumplistState = {
 };
 
 export const DEFAULT_PRESET: KeybindingPreset = "default";
-export const DEFAULT_LEADER_KEY = "space";
 export const DEFAULT_TERMINAL_ESCAPE_KEY = "mod+escape";
-
-export const LEADER_KEY_PRESETS = [
-  { key: "space", label: "Space", badge: "<Space>" },
-  { key: ",", label: "Comma", badge: "," },
-  { key: ";", label: "Semicolon", badge: ";" },
-  { key: "\\", label: "Backslash", badge: "\\" },
-] as const;
 
 export const TERMINAL_ESCAPE_PRESETS = [
   { key: "mod+escape", label: "⌘Esc" },
@@ -84,10 +93,8 @@ export const TERMINAL_ESCAPE_PRESETS = [
 ] as const;
 
 const PRESET_STORAGE_KEY = "devcroft.nav.preset";
-const LEADER_STORAGE_KEY = "devcroft.nav.leaderKey";
 const TERMINAL_ESCAPE_STORAGE_KEY = "devcroft.nav.terminalEscape";
 const MAX_JUMPLIST_ENTRIES = 100;
-export const WHICH_KEY_DELAY_MS = 200;
 
 const RESERVED_OS_CHORDS = new Set([
   "mod+q",
@@ -136,62 +143,6 @@ function canonicalChordKey(normalized: string): string {
   const sorted = [...mods].sort((a, b) => MODIFIER_ORDER[a] - MODIFIER_ORDER[b]);
   return `${sorted.join("+")}+${base}`;
 }
-
-const CONFLICTING_LEADER_KEYS = new Set([
-  "a", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "n", "o", "r", "t", "v", "w", "x", "y", "z",
-  "shift+f", "shift+g", "shift+t", "shift+v", "shift+/",
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-  "/", "shift+;", "[", "]", "escape", "backspace", "enter",
-]);
-
-// Canonical global application & Neovim chords that must not be shadowed by a custom Leader key.
-const ACTIVE_APP_SHORTCUTS = new Set([
-  "mod+k",
-  "mod+shift+p",
-  sessionTerminalShortcut,
-  keybindingsHelpShortcut,
-  "mod+p",
-  "mod+shift+f",
-  "mod+f",
-  "mod+`",
-  "mod+[",
-  "mod+]",
-  "mod+shift+a",
-  "alt+mod+left",
-  "alt+mod+right",
-  "mod+b",
-  "alt+mod+b",
-  "mod+,",
-  "mod+n",
-  "mod+shift+n",
-  "mod+shift+d",
-  "mod+shift+e",
-  "mod+1",
-  "mod+2",
-  "mod+3",
-  "mod+4",
-  "mod+5",
-  "mod+6",
-  "mod+7",
-  "mod+8",
-  "mod+9",
-  "mod+=",
-  "mod+-",
-  "mod+0",
-  "ctrl+o",
-  "ctrl+i",
-  "ctrl+6",
-  "ctrl+h",
-  "ctrl+j",
-  "ctrl+k",
-  "ctrl+l",
-  "ctrl+d",
-  "ctrl+u",
-  "ctrl+f",
-  "ctrl+b",
-  "ctrl+r",
-  "ctrl+\\",
-]);
 
 const MODIFIER_ONLY_KEYS = new Set([
   "Shift",
@@ -301,7 +252,7 @@ export function validateKeystroke(raw: string): { valid: true; normalized: strin
     const label = keymap.label(normalized);
     return { valid: true, normalized, label };
   } catch {
-    return { valid: false, error: `Invalid keystroke "${raw}". Try formats like "space", ",", "mod+escape", or "ctrl+escape".` };
+    return { valid: false, error: `Invalid keystroke "${raw}". Try formats like "mod+escape", "ctrl+escape", or "alt+escape".` };
   }
 }
 
@@ -319,42 +270,10 @@ export function validateTerminalEscapeKey(raw: string): { valid: true; normalize
   return base;
 }
 
-export function validateLeaderKey(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
-  const base = validateKeystroke(raw);
-  if (!base.valid) return base;
-  const canonical = canonicalChordKey(base.normalized);
-  if (CONFLICTING_LEADER_KEYS.has(canonical)) {
-    return {
-      valid: false,
-      error: `Key "${raw}" conflicts with built-in leader or NORMAL-mode bindings. Try "space", ",", ";", "\\", or a chord like "ctrl+space".`,
-    };
-  }
-  if (ACTIVE_APP_SHORTCUTS.has(canonical)) {
-    return {
-      valid: false,
-      error: `Key "${raw}" conflicts with an active application shortcut. Try "space", ",", ";", "\\", or a chord like "ctrl+space".`,
-    };
-  }
-  return base;
-}
-
-export function formatLeaderBadge(key: string): string {
-  if (key === "space") return "<Space>";
-  try {
-    return keymap.label(key);
-  } catch {
-    return key;
-  }
-}
-
 const NAMED_KEY_RE = /^(?:space|enter|escape|tab|backspace|delete|insert|up|down|left|right|home|end|pageup|pagedown|plus|minus|equal|f(?:[1-9]|1\d|2[0-4]))$/i;
 
-export function formatShortcutHint(shortcut: string | undefined, leader = DEFAULT_LEADER_KEY): string {
+export function formatShortcutHint(shortcut: string | undefined): string {
   if (!shortcut) return "";
-  if (shortcut.includes("<Space>")) {
-    const badge = formatLeaderBadge(leader);
-    return shortcut.replaceAll("<Space>", badge);
-  }
   if (!shortcut.includes("+") && !NAMED_KEY_RE.test(shortcut)) {
     return shortcut;
   }
@@ -367,7 +286,6 @@ export function formatShortcutHint(shortcut: string | undefined, leader = DEFAUL
 
 // --- Persisted preference signals ---
 const _preset = signal<KeybindingPreset>(DEFAULT_PRESET);
-const _leaderKey = signal<string>(DEFAULT_LEADER_KEY);
 const _terminalEscapeKey = signal<string>(DEFAULT_TERMINAL_ESCAPE_KEY);
 
 // --- Live navigation state machine signals ---
@@ -375,12 +293,60 @@ const _mode = signal<NavigationMode>("normal");
 const _activePane = signal<PaneId>("center");
 const _pendingKeys = signal<string>("");
 const _count = signal<string>("");
-const _whichKeyVisible = signal<boolean>(false);
-const _whichKeyPrefix = signal<string>("");
-const _whichKeyItems = signal<WhichKeyItem[]>([]);
 const _jumplist = signal<JumplistState>({ entries: [], index: -1, lastLocation: null });
 const _terminalEscapePending = signal<boolean>(false);
 const _recordingShortcut = signal<boolean>(false);
+const _shortcutScopes = signal<ShortcutScope[]>([]);
+const _focusedVimEditorKind = signal<"code" | "rich" | null>(null);
+const _feedbackToast = signal<FeedbackToast | null>(null);
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function showToast(message: string, tone: FeedbackToast["tone"] = "info", durationMs = 1600): void {
+  if (toastTimer !== undefined) {
+    clearTimeout(toastTimer);
+    toastTimer = undefined;
+  }
+  _feedbackToast.set({ message, tone });
+  toastTimer = setTimeout(() => {
+    toastTimer = undefined;
+    _feedbackToast.set(null);
+  }, durationMs);
+}
+
+export const feedbackToast = () => _feedbackToast();
+
+export function registerShortcutScope(scope: ShortcutScope): () => void {
+  _shortcutScopes.update((prev) => [...prev.filter((s) => s !== scope), scope]);
+  return () => {
+    _shortcutScopes.update((prev) => prev.filter((s) => s !== scope));
+  };
+}
+
+export const activeShortcutScope = computed<ShortcutScope | undefined>(() => {
+  const scopes = _shortcutScopes();
+  return scopes.length ? scopes[scopes.length - 1] : undefined;
+});
+
+export const blockingShortcutScopes = computed<ShortcutScope[]>(() =>
+  _shortcutScopes().filter((scope) => scope.blocksGlobal !== false),
+);
+
+export const activeBlockingShortcutScope = computed<ShortcutScope | undefined>(() => {
+  const scopes = blockingShortcutScopes();
+  return scopes.length ? scopes[scopes.length - 1] : undefined;
+});
+
+export const isGlobalShortcutBlockedByScope = computed<boolean>(() =>
+  Boolean(activeBlockingShortcutScope()),
+);
+
+export function isGlobalActionAllowedByScope(actionId?: string): boolean {
+  const topBlocking = activeBlockingShortcutScope();
+  if (!topBlocking) return true;
+  if (!actionId) return false;
+  return Boolean(topBlocking.allowGlobalActions?.includes(actionId));
+}
 
 export const isRecordingShortcut = () => _recordingShortcut();
 export function setRecordingShortcut(recording: boolean): void {
@@ -403,7 +369,6 @@ export type ActiveDiffVisual = {
 
 const _activeDiffVisual = signal<ActiveDiffVisual | null>(null);
 
-let whichKeyTimer: ReturnType<typeof setTimeout> | undefined;
 let restoringJumpDepth = 0;
 let focusedInputRef: InputRef | null = null;
 let focusedVimEditor: ActiveVimEditor | null = null;
@@ -440,15 +405,11 @@ export function registerFocusedTerminal(
   }
   _terminalEscapePending.set(false);
   if (_preset() === "neovim") {
-    clearWhichKeyTimer();
     batch(() => {
       _activePane.set("terminal");
       _mode.set("terminal");
       _pendingKeys.set("");
       _count.set("");
-      _whichKeyVisible.set(false);
-      _whichKeyPrefix.set("");
-      _whichKeyItems.set([]);
     });
   }
 }
@@ -524,15 +485,11 @@ export function registerActiveDiffVisual(visual: ActiveDiffVisual): void {
   }
   _activeDiffVisual.set(visual);
   if (_preset() === "neovim") {
-    clearWhichKeyTimer();
     batch(() => {
       _activePane.set(visual.paneId);
       _mode.set("editor_visual_line");
       _pendingKeys.set("");
       _count.set("");
-      _whichKeyVisible.set(false);
-      _whichKeyPrefix.set("");
-      _whichKeyItems.set([]);
     });
   }
 }
@@ -564,16 +521,13 @@ export function registerFocusedVimEditor(editor: ActiveVimEditor): void {
   clearActiveDiffVisual();
   focusedVimEditor = editor;
   focusedInputRef = null;
+  _focusedVimEditorKind.set(editor.kind);
   if (_preset() === "neovim") {
-    clearWhichKeyTimer();
     batch(() => {
       _activePane.set(editor.paneId);
       _mode.set("editor_normal");
       _pendingKeys.set("");
       _count.set("");
-      _whichKeyVisible.set(false);
-      _whichKeyPrefix.set("");
-      _whichKeyItems.set([]);
     });
   }
 }
@@ -581,6 +535,7 @@ export function registerFocusedVimEditor(editor: ActiveVimEditor): void {
 export function unregisterFocusedVimEditor(editor: ActiveVimEditor): void {
   if (focusedVimEditor !== editor) return;
   focusedVimEditor = null;
+  _focusedVimEditorKind.set(null);
   const cur = _mode();
   if (cur === "editor_normal" || cur === "editor_visual" || cur === "editor_visual_line" || cur === "insert") {
     batch(() => {
@@ -595,9 +550,12 @@ export function getFocusedVimEditor(): ActiveVimEditor | null {
   return focusedVimEditor;
 }
 
+export const focusedVimEditorKind = () => _focusedVimEditorKind();
+
 export function blurFocusedVimEditor(): boolean {
   const target = focusedVimEditor;
   focusedVimEditor = null;
+  _focusedVimEditorKind.set(null);
   if (target) {
     try {
       target.blur();
@@ -625,6 +583,7 @@ export function registerFocusedInput(ref: InputRef): void {
   clearActiveDiffVisual();
   focusedInputRef = ref;
   focusedVimEditor = null;
+  _focusedVimEditorKind.set(null);
   if (_preset() === "neovim") setNavigationMode("insert");
 }
 
@@ -653,26 +612,14 @@ export function blurFocusedInput(): boolean {
   return Boolean(target);
 }
 
-function clearWhichKeyTimer() {
-  if (whichKeyTimer !== undefined) {
-    clearTimeout(whichKeyTimer);
-    whichKeyTimer = undefined;
-  }
-}
-
 export function hydrateNavigationPreferences(): Promise<void> {
   return Promise.all([
     Storage.getItem(PRESET_STORAGE_KEY).catch(() => null),
-    Storage.getItem(LEADER_STORAGE_KEY).catch(() => null),
     Storage.getItem(TERMINAL_ESCAPE_STORAGE_KEY).catch(() => null),
-  ]).then(([rawPreset, rawLeader, rawEscape]) => {
+  ]).then(([rawPreset, rawEscape]) => {
     batch(() => {
       if (rawPreset === "default" || rawPreset === "neovim") {
         _preset.set(rawPreset);
-      }
-      if (rawLeader) {
-        const res = validateLeaderKey(rawLeader);
-        if (res.valid) _leaderKey.set(res.normalized);
       }
       if (rawEscape) {
         const res = validateTerminalEscapeKey(rawEscape);
@@ -691,11 +638,7 @@ export const navigationMode = () => _mode();
 export const activePane = () => _activePane();
 export const pendingKeys = () => _pendingKeys();
 export const numericCount = () => _count();
-export const leaderKey = () => _leaderKey();
 export const terminalEscapeKey = () => _terminalEscapeKey();
-export const whichKeyVisible = () => _whichKeyVisible();
-export const whichKeyPrefix = () => _whichKeyPrefix();
-export const whichKeyItems = () => _whichKeyItems();
 export const jumplistState = () => _jumplist();
 export const canJumpBack = computed(() => _jumplist().index > 0);
 export const canJumpForward = computed(() => {
@@ -706,26 +649,13 @@ export const canJumpForward = computed(() => {
 // --- Preference setters ---
 export function setNavigationPreset(next: KeybindingPreset): void {
   clearActiveDiffVisual();
-  clearWhichKeyTimer();
   batch(() => {
     _preset.set(next);
     _mode.set("normal");
     _pendingKeys.set("");
     _count.set("");
-    _whichKeyVisible.set(false);
-    _whichKeyPrefix.set("");
-    _whichKeyItems.set([]);
   });
   void Storage.setItem(PRESET_STORAGE_KEY, next).catch(() => {});
-}
-
-export function setLeaderKey(raw: string): { ok: true; key: string } | { ok: false; error: string } {
-  const res = validateLeaderKey(raw);
-  if (!res.valid) return { ok: false, error: res.error };
-  exitLeaderMode();
-  _leaderKey.set(res.normalized);
-  void Storage.setItem(LEADER_STORAGE_KEY, res.normalized).catch(() => {});
-  return { ok: true, key: res.normalized };
 }
 
 export function setTerminalEscapeKey(raw: string): { ok: true; key: string } | { ok: false; error: string } {
@@ -738,16 +668,8 @@ export function setTerminalEscapeKey(raw: string): { ok: true; key: string } | {
 
 // --- Mode & pending key transitions ---
 export function setNavigationMode(next: NavigationMode): void {
-  if (next !== "leader") {
-    clearWhichKeyTimer();
-  }
   batch(() => {
     _mode.set(next);
-    if (next !== "leader") {
-      _whichKeyVisible.set(false);
-      _whichKeyPrefix.set("");
-      _whichKeyItems.set([]);
-    }
     if (next === "insert" || next === "terminal") {
       _pendingKeys.set("");
       _count.set("");
@@ -784,82 +706,7 @@ export function consumeNumericCount(): number {
 }
 
 export function clearPendingKeys(): void {
-  clearWhichKeyTimer();
   batch(() => {
-    _pendingKeys.set("");
-    _count.set("");
-    if (_mode() === "leader") {
-      _mode.set("normal");
-    }
-    _whichKeyVisible.set(false);
-    _whichKeyPrefix.set("");
-    _whichKeyItems.set([]);
-  });
-}
-
-export function enterLeaderMode(prefix: string, items: WhichKeyItem[], delayMs = WHICH_KEY_DELAY_MS): void {
-  clearWhichKeyTimer();
-  batch(() => {
-    _mode.set("leader");
-    _pendingKeys.set(prefix);
-    _whichKeyPrefix.set(prefix);
-    _whichKeyItems.set(items);
-    _whichKeyVisible.set(delayMs <= 0);
-  });
-  if (delayMs > 0) {
-    whichKeyTimer = setTimeout(() => {
-      whichKeyTimer = undefined;
-      if (_mode() === "leader") {
-        _whichKeyVisible.set(true);
-      }
-    }, delayMs);
-  }
-}
-
-export function updateLeaderMode(prefix: string, items: WhichKeyItem[]): void {
-  batch(() => {
-    _pendingKeys.set(prefix);
-    _whichKeyPrefix.set(prefix);
-    _whichKeyItems.set(items);
-  });
-}
-
-export function exitLeaderMode(): void {
-  clearWhichKeyTimer();
-  batch(() => {
-    if (_mode() === "leader") {
-      _mode.set(focusedVimEditor ? "editor_normal" : "normal");
-    }
-    _pendingKeys.set("");
-    _count.set("");
-    _whichKeyVisible.set(false);
-    _whichKeyPrefix.set("");
-    _whichKeyItems.set([]);
-  });
-}
-
-export function enterHintMode(pendingLabel: string): void {
-  clearWhichKeyTimer();
-  batch(() => {
-    _mode.set("hint");
-    _pendingKeys.set(pendingLabel);
-    _count.set("");
-    _whichKeyVisible.set(false);
-    _whichKeyPrefix.set("");
-    _whichKeyItems.set([]);
-  });
-}
-
-export function updateHintPending(pendingLabel: string): void {
-  if (_mode() !== "hint") return;
-  _pendingKeys.set(pendingLabel);
-}
-
-export function exitHintMode(): void {
-  batch(() => {
-    if (_mode() === "hint") {
-      _mode.set("normal");
-    }
     _pendingKeys.set("");
     _count.set("");
   });

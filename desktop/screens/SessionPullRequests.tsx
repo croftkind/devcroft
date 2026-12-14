@@ -4,7 +4,6 @@ import { Button, Collapsible, MenuButton, Select } from "nsh/base";
 import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon } from "./workspaceUI";
-import { hintRef } from "./navigation/hintRegistry";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
 const actionText = "text-[11px] text-[#7c7c8c]";
@@ -54,30 +53,14 @@ function PullRequestCard(props: {
     void openUrl(props.pr.url).catch(() => props.onError("Could not open the pull request in your browser."));
   };
 
-  let primaryButtonRef: ViewRef | undefined;
-
   return (
     <View
-      ref={hintRef(
-        {
-          id: `inspector-pr:${props.pr.pullRequestId}`,
-          label: `PR #${props.pr.prNumber} ${props.pr.title}`,
-          paneId: "inspector",
-          priority: 8,
-          clipRef: props.clipRef,
-          getFocusRef: () => primaryButtonRef,
-          onActivate: props.onOpenReview,
-          onSecondary: props.pr.url ? openOnGitHub : undefined,
-          getYankText: () => props.pr.url || `#${props.pr.prNumber}`,
-        },
-        props.rowRef,
-      )}
+      ref={props.rowRef}
       class={`gap-1 rounded-lg border px-2 py-1.5 hover:bg-[#16161d] ${
         props.cursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
       }`}
     >
       <Button
-        ref={(node) => { primaryButtonRef = node; }}
         accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
         class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-dev-focus"
         onPress={props.onOpenReview ?? openOnGitHub}

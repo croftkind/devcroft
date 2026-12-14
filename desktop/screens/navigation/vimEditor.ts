@@ -1,12 +1,12 @@
 import { Clipboard } from "nsh";
 import type { EditorPosition, EditorRange, EditorRef } from "nsh/base";
-import { showFlashToast } from "./hintRegistry";
 import {
   isNeovimPreset,
   navigationMode,
   registerFocusedVimEditor,
   setNavigationMode,
   setPendingKeys,
+  showToast,
   unregisterFocusedVimEditor,
   type ActiveVimEditor,
   type PaneId,
@@ -439,7 +439,7 @@ export function createVimEditorController(options: VimEditorControllerOptions): 
 
   const guardWritable = (): boolean => {
     if (options.isReadOnly()) {
-      showFlashToast("Buffer is read-only", "info", 1200);
+      showToast("Buffer is read-only", "info", 1200);
       resetPending();
       return false;
     }
@@ -548,7 +548,7 @@ export function createVimEditorController(options: VimEditorControllerOptions): 
 
     if (op === "y") {
       enterNormalMode(ref, { line: sLine, column: 0 });
-      showFlashToast("Yanked", "success", 1100);
+      showToast("Yanked", "success", 1100);
       return;
     }
     if (!guardWritable()) return;
@@ -587,7 +587,7 @@ export function createVimEditorController(options: VimEditorControllerOptions): 
 
     if (op === "y") {
       enterNormalMode(ref, clampPosition(lines, start));
-      showFlashToast("Yanked", "success", 1100);
+      showToast("Yanked", "success", 1100);
       return;
     }
     if (!guardWritable()) return;
@@ -1309,16 +1309,16 @@ export function createVimEditorController(options: VimEditorControllerOptions): 
       }
       if (cmd === "w" || cmd === "write") {
         if (options.isReadOnly()) {
-          showFlashToast("Buffer is read-only", "error", 1600);
+          showToast("Buffer is read-only", "error", 1600);
           options.getRef()?.focus();
           return;
         }
         const saved = options.onSave ? await Promise.resolve(options.onSave()).catch(() => false) : false;
         if (disposed) return;
         if (saved) {
-          showFlashToast("Saved buffer", "success", 1200);
+          showToast("Saved buffer", "success", 1200);
         } else {
-          showFlashToast("Save failed", "error", 1800);
+          showToast("Save failed", "error", 1800);
         }
         options.getRef()?.focus();
         return;
@@ -1330,23 +1330,23 @@ export function createVimEditorController(options: VimEditorControllerOptions): 
       }
       if (cmd === "wq" || cmd === "wq!" || cmd === "x") {
         if (options.isReadOnly()) {
-          showFlashToast("Buffer is read-only", "error", 1600);
+          showToast("Buffer is read-only", "error", 1600);
           options.getRef()?.focus();
           return;
         }
         const saved = options.onSave ? await Promise.resolve(options.onSave()).catch(() => false) : false;
         if (disposed) return;
         if (!saved) {
-          showFlashToast("Save failed", "error", 1800);
+          showToast("Save failed", "error", 1800);
           options.getRef()?.focus();
           return;
         }
-        showFlashToast("Saved buffer", "success", 1200);
+        showToast("Saved buffer", "success", 1200);
         unregisterFocusedVimEditor(activeHandle);
         options.onClose?.();
         return;
       }
-      showFlashToast(`Unknown command :${cmd}`, "error", 1600);
+      showToast(`Unknown command :${cmd}`, "error", 1600);
       options.getRef()?.focus();
     },
     executeSearch: (query: string, direction: "forward" | "backward") => {

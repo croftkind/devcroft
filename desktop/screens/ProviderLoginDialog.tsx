@@ -2,6 +2,7 @@ import { View, effect, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft-next/native";
+import { registerShortcutScope } from "./navigation/navigationStore";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";
 
 export type ProviderLoginTarget = {
@@ -58,6 +59,17 @@ export function ProviderLoginDialog(props: {
     const target = props.target;
     return target && "github" in target ? "GitHub" : target?.instance.displayName;
   };
+
+  effect(() => {
+    if (!props.target) return;
+    return registerShortcutScope({
+      id: "provider-login-dialog",
+      shortcuts: () => ({
+        left: [],
+        right: [{ key: "esc", label: "Close" }],
+      }),
+    });
+  });
 
   return (
     <Dialog

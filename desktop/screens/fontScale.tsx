@@ -7,8 +7,7 @@ import {
   type TextViewProps,
   type TextViewStyles,
 } from "nsh/base";
-import { navigationMode, registerFocusedInput, unregisterFocusedInput } from "./navigation/navigationStore";
-import { cancelHintSession } from "./navigation/hintRegistry";
+import { registerFocusedInput, unregisterFocusedInput } from "./navigation/navigationStore";
 
 const STORAGE_KEY = "devcroft.ui.fontScale";
 export const DEFAULT_BASE_FONT_SIZE = 14;
@@ -241,7 +240,6 @@ export function Input(props: InputProps) {
         if (typeof local.ref === "function") local.ref(el);
       }}
       onFocus={() => {
-        if (navigationMode() === "hint") cancelHintSession();
         if (node) registerFocusedInput(node);
         local.onFocus?.();
       }}

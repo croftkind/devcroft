@@ -91,18 +91,16 @@ import {
 } from "./workspaceModels";
 import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./navigation/CommandPalette";
-import { HintOverlay } from "./navigation/HintOverlay";
 import { KeybindingsHelpModal } from "./navigation/KeybindingsHelpModal";
-import { cancelHintSession, hintRef, invalidateHintsOnScroll, startHintSession } from "./navigation/hintRegistry";
 import { NavigationStatusBar } from "./navigation/NavigationStatusBar";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
-import { WhichKeyHud } from "./navigation/WhichKeyHud";
 import { createActionRegistry } from "./navigation/actionRegistry";
 import { mountKeymapEngine, type PaneShortcut } from "./navigation/keymapEngine";
 import {
   activePane,
   beginJumpRestore,
   clearActiveDiffVisual,
+  isGlobalShortcutBlockedByScope,
   jumpAlternate,
   jumpBack,
   jumpForward,
@@ -111,6 +109,7 @@ import {
   navigationPreset,
   pushJumpLocation,
   registerNormalFocusSink,
+  registerShortcutScope,
   setActivePane,
   sessionTerminalShortcut,
   type JumplistLocation,
@@ -270,22 +269,6 @@ function SidebarConversationRow(props: {
 }) {
   const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
 
-  let primaryButtonRef: ViewRef | undefined;
-  const bindHintRowRef = () => hintRef(
-    {
-      id: `sidebar:${props.entry.id}`,
-      label: props.entry.title,
-      paneId: "sidebar",
-      priority: 10,
-      clipRef: props.clipRef,
-      getFocusRef: () => primaryButtonRef,
-      onActivate: props.onPress,
-      onSecondary: props.onSecondary,
-      getYankText: () => props.entry.title,
-    },
-    props.rowRef,
-  );
-
   const t = props.entry.session;
   const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
     if (t.uncertainCount > 0) return { text: "uncertain", tone: "warn" };
@@ -305,7 +288,7 @@ function SidebarConversationRow(props: {
 
   return (
     <View
-      ref={bindHintRowRef()}
+      ref={props.rowRef}
       class={`group min-w-0 gap-0.5 rounded-[10px] border px-2 py-1.5 ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
@@ -316,7 +299,6 @@ function SidebarConversationRow(props: {
     >
       <View class="relative h-5 flex-row items-center gap-1.5">
         <Button
-          ref={(node) => { primaryButtonRef = node; }}
           accessibilityLabel={props.entry.title}
           accessibilityHint={props.hasUncommittedChanges
             ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
@@ -1686,6 +1668,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       }
       headerDialog.set(undefined);
       inboxFocus.set("inboxItemId" in item ? { item } : undefined);
+      paneBeforeHeaderDialog = "center";
       void loadConversationSnapshot(workspaceId, conversationId, snapshot);
     });
   };
@@ -2382,6 +2365,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const closeHeaderDialog = (dialog: HeaderDialog) => {
     if (headerDialog() === dialog) headerDialog.set(undefined);
   };
+  let paneBeforeHeaderDialog: PaneId | null = null;
+  let lastHeaderDialog: HeaderDialog | undefined;
+  effect(() => {
+    const cur = headerDialog();
+    const prev = lastHeaderDialog;
+    lastHeaderDialog = cur;
+    if (!prev && (cur === "inbox" || cur === "usage")) {
+      paneBeforeHeaderDialog = untracked(activePane);
+    } else if ((prev === "inbox" || prev === "usage") && !cur && paneBeforeHeaderDialog) {
+      const dest = paneBeforeHeaderDialog;
+      paneBeforeHeaderDialog = null;
+      queueMicrotask(() => {
+        if (!headerDialog() && !modalOpen() && !settingsPage() && !isGlobalShortcutBlockedByScope()) {
+          focusPane(dest);
+        }
+      });
+    }
+  });
   const collapsibleSearch = computed(() => page() === "sessions" || page() === "artifacts" || page() === "repositories");
   const focusSearch = () => {
     if (settingsPage() || !usesSidebar() || page() === "pull-requests") return;
@@ -2614,8 +2615,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     map.get(key)?.reveal({ vertical: "nearest", animated: false });
   };
 
-  // Cancel any active Flash hint snapshot whenever the user navigates (e.g. by pointer click)
-  // so stale badges from a previous session/conversation/surface can never fire.
+  // Clear any active diff visual-line selection whenever the user navigates (e.g. by pointer click)
+  // so stale visual state from a previous session/conversation/surface does not persist.
   let lastNavContextKey = "";
   effect(() => {
     const key = [
@@ -2635,9 +2636,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (lastNavContextKey && lastNavContextKey !== key) {
       untracked(() => {
         clearActiveDiffVisual();
-        if (navigationMode() === "hint") {
-          cancelHintSession();
-        }
       });
     }
     lastNavContextKey = key;
@@ -2650,7 +2648,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       id: "settings-nav",
       isVisible: () => !!settingsPage(),
       focusTarget: () => settingsNavigationRef,
-      clipTarget: () => settingsNavigationRef,
       move: (delta) => {
         const sections = settingsNavigationSections();
         const index = Math.max(0, sections.findIndex(({ id }) => id === settingsSection()));
@@ -2682,7 +2679,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         id: "sidebar",
         isVisible: () => sidebarOpen() && !prSurface() && (page() === "sessions" || page() === "artifacts" || page() === "repositories"),
         focusTarget: () => sidebarContainerRef,
-        clipTarget: () => sidebarScrollClipRef,
         move: (delta) => {
           if (page() === "artifacts") {
             const list = filteredSidebarArtifacts();
@@ -3013,7 +3009,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "command",
         keywords: ["switcher", "finder", "jump"],
         defaultShortcut: commandPaletteShortcut,
-        neovimShortcut: "<Space><Space>",
         run: () => toggleHeaderDialog("switcher"),
       },
       {
@@ -3033,7 +3028,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Filter sessions and threads (@)",
         category: "Navigation",
         icon: "bubble",
-        neovimShortcut: "<Space>fb",
         run: () => openCommandPalette("@ "),
       },
       {
@@ -3042,7 +3036,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Filter workspace pull requests (#)",
         category: "Navigation",
         icon: "branch",
-        neovimShortcut: "<Space>fp",
         when: () => Boolean(activeWorkspace()),
         run: () => openCommandPalette("# "),
       },
@@ -3052,7 +3045,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Search Wiki FTS5 index (/)",
         category: "Search",
         icon: "book",
-        neovimShortcut: "<Space>fw",
         run: () => openCommandPalette("/ "),
       },
       {
@@ -3062,7 +3054,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Search",
         icon: "file",
         defaultShortcut: quickOpenShortcut,
-        neovimShortcut: "<Space>ff",
         when: () => Boolean(activeWorkspace()),
         run: () => codeSearchMode.set("quick-open"),
       },
@@ -3073,7 +3064,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Search",
         icon: "search",
         defaultShortcut: codeSearchShortcut,
-        neovimShortcut: "<Space>/",
         when: () => Boolean(activeWorkspace()),
         run: () => codeSearchMode.set("search"),
       },
@@ -3146,7 +3136,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Enter INSERT mode in the conversation composer",
         category: "Navigation",
         icon: "edit",
-        neovimShortcut: "<Space>c",
+        neovimShortcut: "i",
         run: () => {
           const ctrl = getActivePaneController();
           if (ctrl?.primaryInput?.() !== true) {
@@ -3185,39 +3175,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "chevron",
         neovimShortcut: "zc",
         run: () => { getActivePaneController()?.collapse?.(); },
-      },
-      {
-        id: "flash.jump",
-        title: "Flash Jump",
-        subtitle: "Jump to and activate any visible control",
-        category: "Navigation",
-        icon: "spark",
-        keywords: ["flash", "hint", "jump", "click"],
-        neovimShortcut: "f",
-        when: () => navigationPreset() === "neovim",
-        run: () => { void startHintSession("activate"); },
-      },
-      {
-        id: "flash.secondary",
-        title: "Flash Secondary / Focus",
-        subtitle: "Focus or run secondary action on a visible target",
-        category: "Navigation",
-        icon: "spark",
-        keywords: ["flash", "hint", "focus", "secondary"],
-        neovimShortcut: "F",
-        when: () => navigationPreset() === "neovim",
-        run: () => { void startHintSession("secondary"); },
-      },
-      {
-        id: "flash.yank",
-        title: "Flash Yank",
-        subtitle: "Copy a visible SHA, file path, URL, title, or code block",
-        category: "Navigation",
-        icon: "copy",
-        keywords: ["flash", "hint", "yank", "copy", "clipboard"],
-        neovimShortcut: "yf",
-        when: () => navigationPreset() === "neovim",
-        run: () => { void startHintSession("yank"); },
       },
       {
         id: "pane.expand",
@@ -3277,7 +3234,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Sessions",
         category: "Surface",
         icon: "checkCircle",
-        neovimShortcut: "<Space>gt",
         run: () => navigate("sessions"),
       },
       {
@@ -3285,7 +3241,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Tasks",
         category: "Surface",
         icon: "checkCircle",
-        neovimShortcut: "<Space>gk",
         when: () => Boolean(activeWorkspace()),
         run: () => navigate("tasks"),
       },
@@ -3294,7 +3249,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Workspace Repositories",
         category: "Surface",
         icon: "folder",
-        neovimShortcut: "<Space>gr",
         when: () => Boolean(activeWorkspace()),
         run: () => navigate("repositories"),
       },
@@ -3303,7 +3257,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Workspace Artifacts",
         category: "Surface",
         icon: "layers",
-        neovimShortcut: "<Space>ga",
         when: () => Boolean(activeWorkspace()),
         run: () => navigate("artifacts"),
       },
@@ -3312,7 +3265,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Pull Requests",
         category: "Surface",
         icon: "branch",
-        neovimShortcut: "<Space>gp",
         when: () => Boolean(activeWorkspace()),
         run: () => navigate("pull-requests"),
       },
@@ -3321,7 +3273,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Wiki",
         category: "Surface",
         icon: "book",
-        neovimShortcut: "<Space>gw",
         run: () => navigate("wiki"),
       },
       {
@@ -3329,7 +3280,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to General Chats",
         category: "Surface",
         icon: "chat",
-        neovimShortcut: "<Space>gg",
         run: () => navigate("general-chats"),
       },
       {
@@ -3337,7 +3287,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Go to Tools",
         category: "Surface",
         icon: "tool",
-        neovimShortcut: "<Space>go",
         run: () => navigate("tools"),
       },
       {
@@ -3346,7 +3295,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "App",
         icon: "settings",
         defaultShortcut: "mod+,",
-        neovimShortcut: "<Space>g,",
         run: () => navigate("settings"),
       },
       {
@@ -3355,7 +3303,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Switch between Default and Neovim presets",
         category: "App",
         icon: "command",
-        keywords: ["neovim", "vim", "preset", "leader", "shortcuts"],
+        keywords: ["neovim", "vim", "preset", "shortcuts"],
         run: () => batch(() => {
           settingsSection.set("Keybindings");
           navigate("settings");
@@ -3377,7 +3325,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Open Workspace Settings",
         category: "Workspace",
         icon: "settings",
-        neovimShortcut: "<Space>gW",
         when: () => Boolean(activeWorkspace()),
         run: () => navigate("workspace-settings"),
       },
@@ -3404,7 +3351,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Toggle Inbox",
         category: "Navigation",
         icon: "inbox",
-        neovimShortcut: "<Space>i",
         when: () => Boolean(connection()),
         run: () => toggleHeaderDialog("inbox"),
       },
@@ -3415,7 +3361,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Session",
         icon: "code",
         defaultShortcut: "mod+shift+d",
-        neovimShortcut: "<Space>d",
         when: () => isSessionSelected() && Boolean(activeSession()),
         run: () => selectTool("diff"),
       },
@@ -3426,7 +3371,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Session",
         icon: "file",
         defaultShortcut: "mod+shift+e",
-        neovimShortcut: "<Space>e",
         when: () => isSessionSelected() && Boolean(activeSession()),
         run: () => selectTool("editor"),
       },
@@ -3442,13 +3386,23 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         run: () => sessionTerminalOpen.update((v) => !v),
       },
       {
+        id: "repo.terminal",
+        title: "Toggle Repository Terminal",
+        subtitle: "Scoped to selected repository",
+        category: "Workspace",
+        icon: "terminal",
+        defaultShortcut: sessionTerminalShortcut,
+        neovimShortcut: "t",
+        when: () => page() === "repositories" && selectedRepoId() !== null && Boolean(activeWorkspace()),
+        run: () => repoTerminalOpen.update((v) => !v),
+      },
+      {
         id: "workspace.terminal",
         title: "Toggle Workspace Terminal",
         subtitle: "Persistent PTY at workspace/repos",
         category: "Workspace",
         icon: "terminal",
         defaultShortcut: terminalShortcut,
-        neovimShortcut: "<Space>T",
         when: () => Boolean(activeWorkspace()),
         run: () => toggleHeaderDialog("terminal"),
       },
@@ -3476,7 +3430,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Thread" as const,
         icon: "bubble" as const,
         defaultShortcut: `mod+${idx}`,
-        neovimShortcut: `<Space>${idx}`,
         when: () => orderedSessionThreadIds().length >= idx,
         run: () => selectSessionThreadByIndex(idx),
       })),
@@ -3486,7 +3439,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Create",
         icon: "plus",
         defaultShortcut: "mod+n",
-        neovimShortcut: "<Space>ns",
         when: () => Boolean(activeWorkspace()),
         run: () => openSessionDraft(),
       },
@@ -3496,7 +3448,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Spawn interactive scoped child thread",
         category: "Create",
         icon: "chip",
-        neovimShortcut: "<Space>nh",
         when: () => isSessionSelected() && Boolean(activeSession()),
         run: () => createChildDialog.set({}),
       },
@@ -3506,7 +3457,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Fresh-context disposable snapshot review",
         category: "Create",
         icon: "shield",
-        neovimShortcut: "<Space>nr",
         when: () => isSessionSelected() && Boolean(activeSession()),
         run: () => startReviewDialog.set({}),
       },
@@ -3515,7 +3465,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Add Pull Request",
         category: "Create",
         icon: "branch",
-        neovimShortcut: "<Space>np",
         when: () => Boolean(activeWorkspace()),
         run: () => addPrOpen.set(true),
       },
@@ -3524,7 +3473,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "New Workspace",
         category: "Create",
         icon: "grid",
-        neovimShortcut: "<Space>nW",
         run: () => createWorkspaceOpen.set(true),
       },
       {
@@ -3533,7 +3481,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "panelLeft",
         defaultShortcut: "mod+b",
-        neovimShortcut: "<Space>wb",
         when: () => usesSidebar(),
         run: () => sidebarOverride.set(!sidebarOpen()),
       },
@@ -3543,7 +3490,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "panelRight",
         defaultShortcut: "mod+alt+b",
-        neovimShortcut: "<Space>r",
         when: () => !!rightSidebarToggle(),
         run: () => { rightSidebarToggle()?.(); },
       },
@@ -3553,7 +3499,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Hide or restore sidebar and inspector",
         category: "View",
         icon: "sliders",
-        neovimShortcut: "<Space>wz",
         run: () => toggleZenMode(),
       },
       {
@@ -3631,7 +3576,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   effect(() => {
     if (!renameDialog()) return;
-    return keymap.bind("escape", () => { if (!renameBusy()) renameDialog.set(null); }, { when: "always", overFocused: true });
+    const unbind = keymap.bind("escape", () => { if (!renameBusy()) renameDialog.set(null); }, { when: "always", overFocused: true });
+    const unregScope = registerShortcutScope({
+      id: "rename-session-dialog",
+      shortcuts: () => ({
+        left: !renameBusy() ? [{ key: "↵", label: "Rename" }] : [],
+        right: !renameBusy() ? [{ key: "esc", label: "Cancel" }] : [],
+      }),
+    });
+    return () => {
+      unbind();
+      unregScope();
+    };
   });
 
   const openWikiEntry = (slug: string) => batch(() => {
@@ -4180,9 +4136,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const SectionButtons = () => (
     <View role="toolbar" accessibilityLabel="Workspace sections" class={`${sidebarTabsClass} min-w-0 flex-1`}>
       {workspaceSections.filter(({ id }) => hasWorkspace() || id === "sessions" || id === "repositories")
-        .map(({ id, hint, label, icon }) => (
+        .map(({ id, label, icon }) => (
           <Button
-            ref={hintRef({ id: `footer:${hint}`, label, onActivate: () => navigate(id) })}
             accessibilityLabel={label}
             class={sidebarTabClass}
             selected={page() === id}
@@ -4277,7 +4232,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       )}
       <View class={utility.docked ? "shrink-0 flex-row items-center" : "shrink-0 items-center gap-1.5"}>
         <IconButton
-          buttonRef={hintRef({ id: "header:terminal", label: "Workspace Terminal", onActivate: () => toggleHeaderDialog("terminal") })}
           label="Open terminal"
           icon="terminal"
           size={utility.docked ? 13 : 15}
@@ -4319,7 +4273,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         const activate = () => id === "chat" ? returnToSessionChat() : tool() !== id && selectTool(id);
         return (
           <Button
-            ref={hintRef({ id: `session-toolbar:${id}`, label: title, paneId: "center", onActivate: activate })}
             accessibilityLabel={title}
             selected={selected()}
             onPress={activate}
@@ -4490,7 +4443,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               </Text>
               {settingsPage() === "settings" && (
                 <Text class="rounded border border-[#2b2b32] bg-[#19191f] px-1 py-0.5 font-mono text-[10px] text-[#858593]">
-                  {navigationPreset() === "neovim" ? "Leader g," : keymap.label("mod+,")}
+                  {keymap.label("mod+,")}
                 </Text>
               )}
             </View>
@@ -4505,11 +4458,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <Icon name="chevron" size={11} />
               </MenuButton>
             )}
-            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2" onScroll={invalidateHintsOnScroll}>
+            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
               {settingsNavigationSections().map(({ id, icon }) => (
                 <Button
-                  ref={hintRef({ id: `settings-nav:${id}`, label: id, paneId: "settings-nav", priority: 10,
-                    clipRef: () => settingsNavigationRef, onActivate: () => settingsSection.set(id) }, bindMapRef(settingsNavRowRefs, id))}
+                  ref={bindMapRef(settingsNavRowRefs, id)}
                   accessibilityLabel={id}
                   selected={settingsSection() === id}
                   class="h-[34px] flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-[#1a1a20] selected:bg-[#26262d]"
@@ -4549,7 +4501,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const SidebarToggle = (toggle?: { labels?: { hide: string; show: string } }) => (
     <Button
-      ref={hintRef({ id: "header:sidebar-toggle", label: "Toggle sidebar", onActivate: () => sidebarOverride.set(!sidebarOpen()) })}
       accessibilityLabel={sidebarOpen() ? (toggle?.labels?.hide ?? "Hide sidebar") : (toggle?.labels?.show ?? "Show sidebar")}
       selected={sidebarOpen()}
       onPress={() => sidebarOverride.set(!sidebarOpen())}
@@ -4571,7 +4522,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {isSessionSelected() && (
         <>
           <Button
-            ref={hintRef({ id: "session-toolbar:terminal", label: "Terminal", paneId: "center", onActivate: () => selectTool("terminal") })}
             accessibilityLabel="Terminal"
             selected={sessionTerminalOpen()}
             onPress={() => selectTool("terminal")}
@@ -4582,7 +4532,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </Button>
           <SessionActions />
           <Button
-            ref={hintRef({ id: "session-toolbar:inspector", label: "Toggle session inspector", onActivate: () => inspectorOverride.set(!inspectorOpen()) })}
             accessibilityLabel="Toggle session inspector"
             selected={inspectorOpen()}
             onPress={() => inspectorOverride.set(!inspectorOpen())}
@@ -5083,7 +5032,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderArtifactsSidebar = (docked: boolean) => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
+      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
         {() => {
           const list = workspaceArtifacts();
           const entries = filteredSidebarArtifacts();
@@ -5106,18 +5055,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
                 return (
                   <Button
-                    ref={hintRef(
-                      {
-                        id: `sidebar-artifact:${artifact.artifactId}`,
-                        label: artifact.title,
-                        paneId: "sidebar",
-                        priority: 10,
-                        clipRef: () => sidebarScrollClipRef,
-                        onActivate: () => selectArtifact(artifact),
-                        getYankText: () => artifact.artifactId,
-                      },
-                      bindMapRef(artifactRowRefs, artifact.artifactId),
-                    )}
+                    ref={bindMapRef(artifactRowRefs, artifact.artifactId)}
                     accessibilityLabel={artifact.title}
                     class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
                     selected={selected()}
@@ -5146,7 +5084,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderSessionsSidebar = () => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2" onScroll={invalidateHintsOnScroll}>
+      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
         {() => renderThreadsSidebarList()}
       </Scroll>
     </View>
@@ -5666,7 +5604,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         paneShortcuts={paneShortcuts}
         registry={actionRegistry}
         settingsOpen={!!settingsPage()}
-        shortcutsBlocked={modalOpen() || !!headerDialog()}
         onPress={() => batch(() => {
           settingsSection.set("Keybindings");
           navigate("settings");
@@ -5709,8 +5646,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           onClose={() => closeHeaderDialog("keybindingsHelp")}
         />
       )}
-      <WhichKeyHud />
-      <HintOverlay />
 
       {() => {
         const mode = codeSearchMode();

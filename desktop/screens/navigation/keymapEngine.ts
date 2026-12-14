@@ -3,21 +3,22 @@ import type { ActionRegistry } from "./actionRegistry";
 import {
   activeDiffVisual,
   activePane,
+  activeShortcutScope,
   appendCountDigit,
   blurFocusedInput,
   blurFocusedVimEditor,
   clearActiveDiffVisual,
   clearPendingKeys,
   consumeNumericCount,
-  enterLeaderMode,
   escapeTerminalToNormal,
-  exitLeaderMode,
-  formatLeaderBadge,
+  focusedVimEditorKind,
+  formatShortcutHint,
+  activeBlockingShortcutScope,
   getFocusedTerminalRef,
   getFocusedVimEditor,
+  isGlobalActionAllowedByScope,
   isRecordingShortcut,
   keybindingsHelpShortcut,
-  leaderKey,
   navigationMode,
   navigationPreset,
   numericCount,
@@ -27,16 +28,9 @@ import {
   sessionTerminalShortcut,
   terminalEscapeKey,
   terminalEscapePending,
-  updateLeaderMode,
-  type WhichKeyItem,
+  type StatusBarShortcut,
+  type StatusBarShortcuts,
 } from "./navigationStore";
-import {
-  HINT_ALPHABET,
-  cancelHintSession,
-  handleHintKey,
-  popHintKey,
-  startHintSession,
-} from "./hintRegistry";
 import {
   cyclePaneFocus,
   getActivePaneController,
@@ -44,28 +38,16 @@ import {
   movePaneFocus,
 } from "./paneRegistry";
 
-export type KeyTreeLeaf = {
-  kind: "action";
+type NormalPrefix = "" | "g" | "z" | "[" | "]";
+
+type PrefixBinding = {
   key: string;
   keyLabel: string;
   label: string;
   actionId: string;
 };
 
-export type KeyTreeGroup = {
-  kind: "group";
-  key: string;
-  keyLabel: string;
-  label: string;
-  children: KeyTreeNode[];
-};
-
-export type KeyTreeNode = KeyTreeLeaf | KeyTreeGroup;
-
-type PrefixStackEntry = {
-  prefixLabel: string;
-  nodes: KeyTreeNode[];
-};
+const _pendingPrefix = signal<NormalPrefix>("");
 
 const CONSUMABLE_KEYS = [
   "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
@@ -78,120 +60,30 @@ const CONSUMABLE_KEYS = [
   "space", "enter", "tab", "/", ",", ".", ";", "shift+;", "[", "]", "-", "=", "`", "'", "\\",
 ];
 
-export function buildLeaderTree(leader: string): KeyTreeNode[] {
-  const leaderBadge = formatLeaderBadge(leader);
-  return [
-    { kind: "action", key: leader, keyLabel: leaderBadge, label: "Command Palette", actionId: "palette.open" },
-    { kind: "action", key: "shift+;", keyLabel: ":", label: "Command Mode (>)", actionId: "palette.commands" },
-    { kind: "action", key: "/", keyLabel: "/", label: "Search in Files", actionId: "search.code" },
-    { kind: "action", key: "d", keyLabel: "d", label: "Session Diff", actionId: "session.diff" },
-    { kind: "action", key: "e", keyLabel: "e", label: "Session Editor", actionId: "session.editor" },
-    { kind: "action", key: "c", keyLabel: "c", label: "Focus Composer", actionId: "composer.focus" },
-    { kind: "action", key: "t", keyLabel: "t", label: "Session Terminal", actionId: "session.terminal" },
-    { kind: "action", key: "shift+t", keyLabel: "T", label: "Workspace Terminal", actionId: "workspace.terminal" },
-    { kind: "action", key: "r", keyLabel: "r", label: "Toggle Right Sidebar", actionId: "view.toggleInspector" },
-    { kind: "action", key: "i", keyLabel: "i", label: "Inbox", actionId: "nav.inbox" },
-    {
-      kind: "group",
-      key: "f",
-      keyLabel: "f",
-      label: "+Find",
-      children: [
-        { kind: "action", key: "f", keyLabel: "f", label: "Find Files", actionId: "search.quickOpen" },
-        { kind: "action", key: "b", keyLabel: "b", label: "Sessions (@)", actionId: "palette.threads" },
-        { kind: "action", key: "w", keyLabel: "w", label: "Search Wiki (/)", actionId: "palette.wiki" },
-        { kind: "action", key: "p", keyLabel: "p", label: "Pull Requests (#)", actionId: "palette.prs" },
-        { kind: "action", key: "/", keyLabel: "/", label: "Search in Files", actionId: "search.code" },
-      ],
-    },
-    {
-      kind: "group",
-      key: "g",
-      keyLabel: "g",
-      label: "+Go to",
-      children: [
-        { kind: "action", key: "t", keyLabel: "t", label: "Sessions / Workspaces", actionId: "nav.sessions" },
-        { kind: "action", key: "k", keyLabel: "k", label: "Tasks", actionId: "nav.tasks" },
-        { kind: "action", key: "r", keyLabel: "r", label: "Repositories", actionId: "nav.repositories" },
-        { kind: "action", key: "a", keyLabel: "a", label: "Artifacts", actionId: "nav.artifacts" },
-        { kind: "action", key: "p", keyLabel: "p", label: "Pull Requests", actionId: "nav.pullRequests" },
-        { kind: "action", key: "w", keyLabel: "w", label: "Wiki", actionId: "nav.wiki" },
-        { kind: "action", key: "g", keyLabel: "g", label: "General Chats", actionId: "nav.generalChats" },
-        { kind: "action", key: "o", keyLabel: "o", label: "Tools", actionId: "nav.tools" },
-        { kind: "action", key: ",", keyLabel: ",", label: "Settings", actionId: "nav.settings" },
-        { kind: "action", key: "shift+w", keyLabel: "W", label: "Workspace Settings", actionId: "nav.workspaceSettings" },
-      ],
-    },
-    {
-      kind: "group",
-      key: "w",
-      keyLabel: "w",
-      label: "+Window",
-      children: [
-        { kind: "action", key: "b", keyLabel: "b", label: "Toggle Sidebar", actionId: "view.toggleSidebar" },
-        { kind: "action", key: "i", keyLabel: "i", label: "Toggle Inspector", actionId: "view.toggleInspector" },
-        { kind: "action", key: "z", keyLabel: "z", label: "Toggle Zen Mode", actionId: "view.toggleZen" },
-      ],
-    },
-    {
-      kind: "group",
-      key: "n",
-      keyLabel: "n",
-      label: "+New",
-      children: [
-        { kind: "action", key: "s", keyLabel: "s", label: "New Session", actionId: "create.session" },
-        { kind: "action", key: "h", keyLabel: "h", label: "New Child Thread", actionId: "create.childThread" },
-        { kind: "action", key: "r", keyLabel: "r", label: "Start Review", actionId: "create.review" },
-        { kind: "action", key: "p", keyLabel: "p", label: "Add Pull Request", actionId: "create.pr" },
-        { kind: "action", key: "shift+w", keyLabel: "W", label: "New Workspace", actionId: "create.workspace" },
-      ],
-    },
-    { kind: "action", key: "1", keyLabel: "1", label: "Thread 1 (Main)", actionId: "session.thread.1" },
-    { kind: "action", key: "2", keyLabel: "2", label: "Thread 2", actionId: "session.thread.2" },
-    { kind: "action", key: "3", keyLabel: "3", label: "Thread 3", actionId: "session.thread.3" },
-    { kind: "action", key: "4", keyLabel: "4", label: "Thread 4", actionId: "session.thread.4" },
-    { kind: "action", key: "5", keyLabel: "5", label: "Thread 5", actionId: "session.thread.5" },
-    { kind: "action", key: "6", keyLabel: "6", label: "Thread 6", actionId: "session.thread.6" },
-    { kind: "action", key: "7", keyLabel: "7", label: "Thread 7", actionId: "session.thread.7" },
-    { kind: "action", key: "8", keyLabel: "8", label: "Thread 8", actionId: "session.thread.8" },
-    { kind: "action", key: "9", keyLabel: "9", label: "Thread 9", actionId: "session.thread.9" },
-  ];
-}
-
-const NEXT_BRACKET_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "a", keyLabel: "a", label: "Next Attention Item", actionId: "attention.next" },
-  { kind: "action", key: "c", keyLabel: "c", label: "Next Hunk / Change", actionId: "pane.nextChange" },
-  { kind: "action", key: "f", keyLabel: "f", label: "Next Changed File", actionId: "pane.nextFile" },
-  { kind: "action", key: "m", keyLabel: "m", label: "Next Message Turn", actionId: "pane.nextSemantic" },
-  { kind: "action", key: "t", keyLabel: "t", label: "Next Session Thread", actionId: "session.thread.next" },
-];
-
-const PREV_BRACKET_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "a", keyLabel: "a", label: "Previous Attention Item", actionId: "attention.prev" },
-  { kind: "action", key: "c", keyLabel: "c", label: "Previous Hunk / Change", actionId: "pane.prevChange" },
-  { kind: "action", key: "f", keyLabel: "f", label: "Previous Changed File", actionId: "pane.prevFile" },
-  { kind: "action", key: "m", keyLabel: "m", label: "Previous Message Turn", actionId: "pane.prevSemantic" },
-  { kind: "action", key: "t", keyLabel: "t", label: "Previous Session Thread", actionId: "session.thread.prev" },
-];
-
-const G_PREFIX_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "g", keyLabel: "g", label: "Jump to Top", actionId: "pane.top" },
-];
-
-const Z_PREFIX_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "a", keyLabel: "a", label: "Toggle Fold / File", actionId: "pane.toggleFold" },
-  { kind: "action", key: "c", keyLabel: "c", label: "Collapse Section", actionId: "pane.collapse" },
-  { kind: "action", key: "o", keyLabel: "o", label: "Expand Section", actionId: "pane.expand" },
-];
-
-const Y_PREFIX_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "f", keyLabel: "f", label: "Flash Yank", actionId: "flash.yank" },
-];
-
-const Y_APPROVAL_PREFIX_NODES: KeyTreeNode[] = [
-  { kind: "action", key: "f", keyLabel: "f", label: "Flash Yank", actionId: "flash.yank" },
-  { kind: "action", key: "y", keyLabel: "y", label: "Allow once", actionId: "approval.allowOnce" },
-];
+const PREFIX_BINDINGS: Record<Exclude<NormalPrefix, "">, PrefixBinding[]> = {
+  g: [
+    { key: "g", keyLabel: "g", label: "Top", actionId: "pane.top" },
+  ],
+  z: [
+    { key: "a", keyLabel: "a", label: "Toggle fold", actionId: "pane.toggleFold" },
+    { key: "c", keyLabel: "c", label: "Collapse", actionId: "pane.collapse" },
+    { key: "o", keyLabel: "o", label: "Expand", actionId: "pane.expand" },
+  ],
+  "]": [
+    { key: "a", keyLabel: "a", label: "Next attention", actionId: "attention.next" },
+    { key: "c", keyLabel: "c", label: "Next hunk", actionId: "pane.nextChange" },
+    { key: "f", keyLabel: "f", label: "Next file", actionId: "pane.nextFile" },
+    { key: "m", keyLabel: "m", label: "Next turn", actionId: "pane.nextSemantic" },
+    { key: "t", keyLabel: "t", label: "Next thread", actionId: "session.thread.next" },
+  ],
+  "[": [
+    { key: "a", keyLabel: "a", label: "Prev attention", actionId: "attention.prev" },
+    { key: "c", keyLabel: "c", label: "Prev hunk", actionId: "pane.prevChange" },
+    { key: "f", keyLabel: "f", label: "Prev file", actionId: "pane.prevFile" },
+    { key: "m", keyLabel: "m", label: "Prev turn", actionId: "pane.prevSemantic" },
+    { key: "t", keyLabel: "t", label: "Prev thread", actionId: "session.thread.prev" },
+  ],
+};
 
 // Non-overFocused fallback chords bound ONLY while GhosttyTerminal has a pending Ctrl+\ prefix.
 // Because overFocused is false, nsh_base::Terminal's own view bindings (arrows, Ctrl+A..Z including
@@ -249,31 +141,6 @@ const TERMINAL_FALLBACK_KEYS: string[] = (() => {
   return out;
 })();
 
-function nodesToWhichKeyItems(nodes: KeyTreeNode[], registry: ActionRegistry): WhichKeyItem[] {
-  const items: WhichKeyItem[] = [];
-  for (const node of nodes) {
-    if (node.kind === "group") {
-      items.push({
-        key: node.key,
-        keyLabel: node.keyLabel,
-        label: node.label,
-        isGroup: true,
-      });
-    } else {
-      const available = registry.canRun(node.actionId);
-      if (available) {
-        items.push({
-          key: node.key,
-          keyLabel: node.keyLabel,
-          label: node.label,
-          disabled: false,
-        });
-      }
-    }
-  }
-  return items;
-}
-
 export type PaneShortcut = { key: string; label: string; run: () => void };
 
 export type KeymapEngineOptions = {
@@ -285,45 +152,192 @@ export type KeymapEngineOptions = {
   onCloseHeaderDialog: (dialog: string) => void;
 };
 
-type Shortcut = { key: string; label: string };
-
 const workspaceShortcuts = [
   { key: "w", label: "Workspace", actionId: "nav.workspaces" },
   { key: "m", label: "Inbox", actionId: "nav.inbox" },
   { key: "u", label: "Usage", actionId: "nav.usage" },
 ] as const;
 
-export function normalModeShortcuts(
+const HEADER_DIALOG_SCOPE_IDS: Record<string, string> = {
+  switcher: "command-palette",
+  terminal: "workspace-terminal",
+  keybindingsHelp: "keybindings-help",
+  inbox: "inbox-popover",
+  usage: "usage-popover",
+};
+
+function resolvePanelTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | null {
+  if (registry.canRun("session.terminal")) return "session.terminal";
+  if (registry.canRun("repo.terminal")) return "repo.terminal";
+  return null;
+}
+
+function resolveNormalTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | "workspace.terminal" | null {
+  return resolvePanelTerminalActionId(registry) ?? (registry.canRun("workspace.terminal") ? "workspace.terminal" : null);
+}
+
+function availablePrefixBindings(prefix: Exclude<NormalPrefix, "">, registry: ActionRegistry): PrefixBinding[] {
+  const pane = getActivePaneController();
+  return PREFIX_BINDINGS[prefix].filter((item) => {
+    if (item.actionId === "pane.top") return Boolean(pane?.top);
+    if (item.actionId === "pane.collapse") return Boolean(pane?.collapse);
+    if (item.actionId === "pane.expand") return Boolean(pane?.expand);
+    if (item.actionId === "pane.toggleFold") return Boolean(pane?.toggleFold);
+    if (item.actionId === "pane.nextSemantic") return Boolean(pane?.nextSemantic);
+    if (item.actionId === "pane.prevSemantic") return Boolean(pane?.prevSemantic);
+    return registry.canRun(item.actionId);
+  });
+}
+
+export function resolveStatusBarShortcuts(
   registry: ActionRegistry,
   settingsOpen: boolean,
   actions: PaneShortcut[],
-): { pane: Shortcut[]; global: Shortcut[] } {
+): StatusBarShortcuts {
+  if (isRecordingShortcut()) {
+    return {
+      left: [{ key: "key", label: "Press shortcut" }],
+      right: [{ key: "esc", label: "Cancel" }],
+    };
+  }
+
+  const scope = activeShortcutScope();
+  if (scope) {
+    return scope.shortcuts();
+  }
+
+  const mode = navigationMode();
+
+  if (mode === "terminal") {
+    return {
+      left: [],
+      right: [{ key: formatShortcutHint(terminalEscapeKey()), label: "Normal" }],
+    };
+  }
+
+  if (mode === "insert") {
+    const left: StatusBarShortcut[] = [];
+    if (focusedVimEditorKind()) {
+      left.push({ key: keymap.label("mod+s"), label: "Save" });
+    }
+    return {
+      left,
+      right: [{ key: "esc", label: "Normal" }],
+    };
+  }
+
+  if (mode === "editor_normal") {
+    const kind = focusedVimEditorKind();
+    const left: StatusBarShortcut[] = kind === "rich"
+      ? [
+          { key: "i/a/o", label: "Insert" },
+          { key: "h/j/k/l", label: "Move" },
+          { key: "w/b", label: "Word" },
+          { key: "dd", label: "Delete" },
+          { key: "u/⌃r", label: "Undo/Redo" },
+          { key: keymap.label("mod+s"), label: "Save" },
+        ]
+      : [
+          { key: "i/a/o", label: "Insert" },
+          { key: "h/j/k/l", label: "Move" },
+          { key: "w/b", label: "Word" },
+          { key: "v/V", label: "Visual" },
+          { key: "d/c/y", label: "Edit" },
+          { key: "u/⌃r", label: "Undo/Redo" },
+          { key: "/", label: "Search" },
+          { key: ":", label: "Cmd" },
+          { key: keymap.label("mod+s"), label: "Save" },
+        ];
+    return {
+      left,
+      right: [
+        { key: "⌃h/j/k/l", label: "Pane" },
+        { key: "esc", label: "Clear" },
+      ],
+    };
+  }
+
+  if (mode === "editor_visual") {
+    return {
+      left: [
+        { key: "h/j/k/l", label: "Extend" },
+        { key: "d", label: "Delete" },
+        { key: "c", label: "Change" },
+        { key: "y", label: "Yank" },
+      ],
+      right: [{ key: "esc", label: "E-Normal" }],
+    };
+  }
+
+  if (mode === "editor_visual_line") {
+    if (activeDiffVisual()) {
+      return {
+        left: [
+          { key: "j/k", label: "Extend" },
+          { key: "gg/G", label: "Top/Bottom" },
+          { key: "c", label: "Attach" },
+          { key: "y", label: "Yank" },
+        ],
+        right: [{ key: "esc", label: "Normal" }],
+      };
+    }
+    return {
+      left: [
+        { key: "j/k", label: "Extend" },
+        { key: "d", label: "Delete" },
+        { key: "c", label: "Change" },
+        { key: "y", label: "Yank" },
+      ],
+      right: [{ key: "esc", label: "E-Normal" }],
+    };
+  }
+
+  // NORMAL mode
+  const prefix = _pendingPrefix();
+  if (prefix) {
+    const items = availablePrefixBindings(prefix, registry);
+    return {
+      left: items.map((item) => ({ key: item.keyLabel, label: item.label })),
+      right: [{ key: "esc", label: "Cancel" }],
+    };
+  }
+
   const pane = getPaneController(activePane());
-  const shortcuts: Shortcut[] = [...actions];
-  const global: Shortcut[] = [];
-  if (pane?.move) shortcuts.push({ key: "j/k", label: "Move" });
-  if (pane?.collapse || pane?.expand) shortcuts.push({ key: "h/l", label: "Fold" });
-  if (pane?.activate) shortcuts.push({ key: "o", label: "Open" });
-  if (pane?.focusFilter && !actions.some(action => action.key === "s")) shortcuts.push({ key: "/", label: "Filter" });
-  if (pane?.primaryInput) shortcuts.push({ key: "i", label: "Insert" });
+  const left: StatusBarShortcut[] = [...actions];
+  const right: StatusBarShortcut[] = [];
+
+  if (pane?.move) left.push({ key: "j/k", label: "Move" });
+  if (pane?.collapse || pane?.expand) left.push({ key: "h/l", label: "Fold" });
+  if (pane?.activate) left.push({ key: "o", label: "Open" });
+  if (pane?.focusFilter && !actions.some((action) => action.key === "s")) left.push({ key: "/", label: "Filter" });
+  if (pane?.primaryInput) left.push({ key: "i", label: "Insert" });
   for (const [key, label] of Object.entries(pane?.itemShortcutLabels ?? {})) {
-    if (!actions.some(action => action.key === key) && pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
-      shortcuts.push({ key, label });
+    if (!actions.some((action) => action.key === key) && pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
+      left.push({ key, label });
     }
   }
-  if (!settingsOpen) {
-    if (pane?.canItemAction?.y?.()) {
-      shortcuts.push({ key: "yy", label: "Allow once" }, { key: "a", label: "Allow session" }, { key: "N", label: "Deny" });
-    }
-    if (pane?.top) shortcuts.push({ key: "gg", label: "Top" });
+  if (pane?.nextChange) left.push({ key: "]c/[c", label: "Hunk" });
+  if (pane?.nextFile) left.push({ key: "]f/[f", label: "File" });
+  if (pane?.toggleFold) left.push({ key: "za", label: "Fold" });
+  if (pane?.top) left.push({ key: "gg", label: "Top" });
+  if (pane?.bottom) left.push({ key: "G", label: "Bottom" });
+
+  if (settingsOpen) {
+    right.push({ key: "⌃h/l", label: "Pane" }, { key: "esc", label: "Close" });
+  } else {
     for (const shortcut of workspaceShortcuts) {
-      if (registry.canRun(shortcut.actionId)) global.push(shortcut);
+      if (registry.canRun(shortcut.actionId)) right.push(shortcut);
     }
-    if (!actions.some(action => action.key === "t") && registry.canRun("session.terminal")) global.push({ key: "t", label: "Terminal" });
-    global.push({ key: "f", label: "Flash" }, { key: "?", label: "Help" });
+    if (
+      !actions.some((action) => action.key === "t")
+      && resolveNormalTerminalActionId(registry) !== null
+    ) {
+      right.push({ key: "t", label: "Terminal" });
+    }
+    right.push({ key: "?", label: "Help" });
   }
-  if (pane?.bottom) shortcuts.push({ key: "G", label: "Bottom" });
-  return { pane: shortcuts, global };
+
+  return { left, right };
 }
 
 /**
@@ -332,18 +346,56 @@ export function normalModeShortcuts(
  */
 export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   const { registry, isModalOpen, isSettingsOpen, activeHeaderDialog, onCloseHeaderDialog } = options;
-  const prefixStack = signal<PrefixStackEntry[]>([]);
 
-  const isWorkspaceBlocked = () => isModalOpen() || isSettingsOpen();
-  const isGlobalBlocked = () => isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+  type GlobalShortcutEligibility = {
+    actionId?: string;
+    allowInSettings?: boolean;
+    toggleHeaderDialog?: string;
+  };
 
-  const runIfUnblocked = (actionId: string) => {
-    if (isGlobalBlocked()) return;
+  const canRunGlobalShortcut = (opts?: GlobalShortcutEligibility): boolean => {
+    if (isRecordingShortcut() || isModalOpen()) return false;
+    if (!opts?.allowInSettings && isSettingsOpen()) return false;
+    const dialog = activeHeaderDialog();
+    if (dialog && dialog !== opts?.toggleHeaderDialog) return false;
+    return isGlobalActionAllowedByScope(opts?.actionId);
+  };
+
+  const isGlobalBlocked = () => !canRunGlobalShortcut();
+
+  const runGlobalShortcut = (actionId: string, opts?: Omit<GlobalShortcutEligibility, "actionId">) => {
+    if (!canRunGlobalShortcut({ ...opts, actionId })) return;
+    if (opts?.toggleHeaderDialog && activeHeaderDialog() === opts.toggleHeaderDialog && actionId !== "palette.commands") {
+      onCloseHeaderDialog(opts.toggleHeaderDialog);
+      return;
+    }
     registry.run(actionId);
   };
 
+  const runIfUnblocked = (actionId: string) => runGlobalShortcut(actionId);
+
+  const clearPrefix = () => {
+    if (_pendingPrefix()) {
+      _pendingPrefix.set("");
+    }
+    clearPendingKeys();
+  };
+
+  // Clear pending prefix if we leave NORMAL mode or become blocked.
+  effect(() => {
+    const blocked = !canRunGlobalShortcut({ allowInSettings: true });
+    if (navigationMode() !== "normal" || blocked) {
+      if (_pendingPrefix()) {
+        _pendingPrefix.set("");
+        clearPendingKeys();
+      }
+    }
+  });
+
+  // 0. Quick workspace utility shortcuts (both presets, when not editing and unblocked)
   effect(() => {
     if (isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
+    if (_pendingPrefix()) return;
     const bindings: Record<string, () => void> = {};
     for (const { key, actionId } of workspaceShortcuts) {
       bindings[key] = () => runIfUnblocked(actionId);
@@ -356,66 +408,41 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     if (isRecordingShortcut()) return;
     return keymap.bind(
       {
-        "mod+k": () => {
-          if (isWorkspaceBlocked()) return;
-          const dialog = activeHeaderDialog();
-          if (dialog === "switcher") {
-            onCloseHeaderDialog("switcher");
-            return;
-          }
-          if (dialog) return;
-          registry.run("palette.open");
+        "mod+k": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
+        "mod+shift+p": () => runGlobalShortcut("palette.commands", { toggleHeaderDialog: "switcher" }),
+        [sessionTerminalShortcut]: () => {
+          const actionId = resolvePanelTerminalActionId(registry);
+          if (actionId) runGlobalShortcut(actionId);
         },
-        "mod+shift+p": () => {
-          if (isWorkspaceBlocked()) return;
-          const dialog = activeHeaderDialog();
-          if (dialog && dialog !== "switcher") return;
-          registry.run("palette.commands");
+        [keybindingsHelpShortcut]: () => runGlobalShortcut("help.keybindings", { toggleHeaderDialog: "keybindingsHelp" }),
+        "mod+p": () => runGlobalShortcut("search.quickOpen"),
+        "mod+shift+f": () => runGlobalShortcut("search.code"),
+        "mod+f": () => runGlobalShortcut("search.filterPane"),
+        "mod+`": () => runGlobalShortcut("workspace.terminal", { toggleHeaderDialog: "terminal" }),
+        "mod+[": () => runGlobalShortcut("nav.back", { allowInSettings: true }),
+        "mod+]": () => runGlobalShortcut("nav.forward", { allowInSettings: true }),
+        "mod+shift+a": () => runGlobalShortcut("attention.next"),
+        "mod+alt+left": () => {
+          if (canRunGlobalShortcut({ allowInSettings: true })) cyclePaneFocus(-1);
         },
-        [sessionTerminalShortcut]: () => runIfUnblocked("session.terminal"),
-        [keybindingsHelpShortcut]: () => {
-          if (isWorkspaceBlocked()) return;
-          const dialog = activeHeaderDialog();
-          if (dialog === "keybindingsHelp") {
-            onCloseHeaderDialog("keybindingsHelp");
-            return;
-          }
-          if (dialog) return;
-          registry.run("help.keybindings");
+        "mod+alt+right": () => {
+          if (canRunGlobalShortcut({ allowInSettings: true })) cyclePaneFocus(1);
         },
-        "mod+p": () => runIfUnblocked("search.quickOpen"),
-        "mod+shift+f": () => runIfUnblocked("search.code"),
-        "mod+f": () => runIfUnblocked("search.filterPane"),
-        "mod+`": () => {
-          if (isWorkspaceBlocked()) return;
-          const dialog = activeHeaderDialog();
-          if (dialog === "terminal") {
-            onCloseHeaderDialog("terminal");
-            return;
-          }
-          if (dialog) return;
-          registry.run("workspace.terminal");
-        },
-        "mod+[": () => { if (!isModalOpen() && !activeHeaderDialog()) registry.run("nav.back"); },
-        "mod+]": () => { if (!isModalOpen() && !activeHeaderDialog()) registry.run("nav.forward"); },
-        "mod+shift+a": () => runIfUnblocked("attention.next"),
-        "mod+alt+left": () => { if (!isModalOpen() && !activeHeaderDialog()) cyclePaneFocus(-1); },
-        "mod+alt+right": () => { if (!isModalOpen() && !activeHeaderDialog()) cyclePaneFocus(1); },
-        "mod+b": () => runIfUnblocked("view.toggleSidebar"),
-        "mod+alt+b": () => runIfUnblocked("view.toggleInspector"),
-        "mod+,": () => runIfUnblocked("nav.settings"),
-        "mod+n": () => runIfUnblocked("create.session"),
-        "mod+shift+d": () => runIfUnblocked("session.diff"),
-        "mod+shift+e": () => runIfUnblocked("session.editor"),
-        "mod+1": () => runIfUnblocked("session.thread.1"),
-        "mod+2": () => runIfUnblocked("session.thread.2"),
-        "mod+3": () => runIfUnblocked("session.thread.3"),
-        "mod+4": () => runIfUnblocked("session.thread.4"),
-        "mod+5": () => runIfUnblocked("session.thread.5"),
-        "mod+6": () => runIfUnblocked("session.thread.6"),
-        "mod+7": () => runIfUnblocked("session.thread.7"),
-        "mod+8": () => runIfUnblocked("session.thread.8"),
-        "mod+9": () => runIfUnblocked("session.thread.9"),
+        "mod+b": () => runGlobalShortcut("view.toggleSidebar"),
+        "mod+alt+b": () => runGlobalShortcut("view.toggleInspector"),
+        "mod+,": () => runGlobalShortcut("nav.settings"),
+        "mod+n": () => runGlobalShortcut("create.session"),
+        "mod+shift+d": () => runGlobalShortcut("session.diff"),
+        "mod+shift+e": () => runGlobalShortcut("session.editor"),
+        "mod+1": () => runGlobalShortcut("session.thread.1"),
+        "mod+2": () => runGlobalShortcut("session.thread.2"),
+        "mod+3": () => runGlobalShortcut("session.thread.3"),
+        "mod+4": () => runGlobalShortcut("session.thread.4"),
+        "mod+5": () => runGlobalShortcut("session.thread.5"),
+        "mod+6": () => runGlobalShortcut("session.thread.6"),
+        "mod+7": () => runGlobalShortcut("session.thread.7"),
+        "mod+8": () => runGlobalShortcut("session.thread.8"),
+        "mod+9": () => runGlobalShortcut("session.thread.9"),
         "mod+=": () => registry.run("view.fontZoomIn"),
         "mod+-": () => registry.run("view.fontZoomOut"),
         "mod+0": () => registry.run("view.fontZoomReset"),
@@ -424,20 +451,20 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     );
   });
 
-  // 2. Escape closes active header dialog (switcher / terminal / inbox / keybindingsHelp),
-  //    except while TERMINAL mode is active inside WorkspaceTerminal so Esc passes raw to PTY.
+  // 2. Escape closes active header dialog (switcher / terminal / inbox / usage / keybindingsHelp),
+  //    except while TERMINAL mode is active inside WorkspaceTerminal so Esc passes raw to PTY,
+  //    or when a nested blocking scope is active on top of the header dialog.
   effect(() => {
     if (isRecordingShortcut()) return;
     const dialog = activeHeaderDialog();
     if (!dialog) return;
     if (dialog === "terminal" && navigationMode() === "terminal") return;
-    if (navigationMode() === "leader") {
-      prefixStack.set([]);
-      exitLeaderMode();
-    } else if (navigationMode() === "hint") {
-      cancelHintSession();
-    }
-    return keymap.bind("escape", () => onCloseHeaderDialog(dialog), {
+    const expectedScopeId = HEADER_DIALOG_SCOPE_IDS[dialog];
+    return keymap.bind("escape", () => {
+      const topBlocking = activeBlockingShortcutScope();
+      if (topBlocking && expectedScopeId && topBlocking.id !== expectedScopeId) return;
+      onCloseHeaderDialog(dialog);
+    }, {
       when: "always",
       overFocused: true,
     });
@@ -447,20 +474,39 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
-    const leader = leaderKey();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+    const prefix = _pendingPrefix();
+    const blocked = !canRunGlobalShortcut({ allowInSettings: true });
     if (preset !== "neovim" || mode !== "normal" || blocked) return;
 
-    const openPrefix = (prefixLabel: string, nodes: KeyTreeNode[]) => {
-      if (isSettingsOpen()) return;
-      const items = nodesToWhichKeyItems(nodes, registry);
-      prefixStack.set([{ prefixLabel, nodes }]);
-      enterLeaderMode(prefixLabel, items);
+    // 3a. Active 2-key motion prefix (g / z / [ / ])
+    if (prefix) {
+      const items = availablePrefixBindings(prefix, registry);
+      const bindings: Record<string, () => void> = {
+        escape: clearPrefix,
+        backspace: clearPrefix,
+      };
+      for (const k of CONSUMABLE_KEYS) {
+        bindings[k] = clearPrefix;
+      }
+      for (const item of items) {
+        bindings[item.key] = () => {
+          clearPrefix();
+          registry.run(item.actionId);
+        };
+      }
+      return keymap.bind(bindings, { when: "notEditing", overFocused: true });
+    }
+
+    const startPrefix = (next: Exclude<NormalPrefix, "">) => {
+      if (isSettingsOpen() && next !== "g") return;
+      clearPendingKeys();
+      _pendingPrefix.set(next);
+      setPendingKeys(next);
     };
 
     const runPaneAction = (key: string) => {
-      clearPendingKeys();
-      const action = options.paneShortcuts().find(action => action.key === key);
+      clearPrefix();
+      const action = options.paneShortcuts().find((a) => a.key === key);
       if (action) action.run();
       else getActivePaneController()?.itemActions?.[key]?.();
     };
@@ -478,46 +524,46 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
     const bindings: Record<string, () => void> = {
       "shift+;": () => {
-        clearPendingKeys();
+        clearPrefix();
         runIfUnblocked("palette.commands");
       },
       "shift+/": () => {
-        clearPendingKeys();
+        clearPrefix();
         runIfUnblocked("help.keybindings");
       },
       "/": () => {
-        clearPendingKeys();
+        clearPrefix();
         const ctrl = getActivePaneController();
         if (ctrl?.focusFilter?.() !== true) {
           registry.run("search.filterPane");
         }
       },
       "ctrl+o": () => {
-        clearPendingKeys();
+        clearPrefix();
         registry.run("nav.back");
       },
       "ctrl+i": () => {
-        clearPendingKeys();
+        clearPrefix();
         registry.run("nav.forward");
       },
       "ctrl+6": () => {
-        clearPendingKeys();
+        clearPrefix();
         registry.run("nav.alternate");
       },
       "ctrl+h": () => {
-        clearPendingKeys();
+        clearPrefix();
         movePaneFocus("left");
       },
       "ctrl+j": () => {
-        clearPendingKeys();
+        clearPrefix();
         movePaneFocus("down");
       },
       "ctrl+k": () => {
-        clearPendingKeys();
+        clearPrefix();
         movePaneFocus("up");
       },
       "ctrl+l": () => {
-        clearPendingKeys();
+        clearPrefix();
         movePaneFocus("right");
       },
       j: () => {
@@ -531,54 +577,49 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         getActivePaneController()?.move?.(-count);
       },
       h: () => {
-        clearPendingKeys();
+        clearPrefix();
         const ctrl = getActivePaneController();
         if (ctrl?.collapse?.() !== true) {
           movePaneFocus("left");
         }
       },
       l: () => {
-        clearPendingKeys();
+        clearPrefix();
         const ctrl = getActivePaneController();
         if (ctrl?.expand?.() !== true) {
           movePaneFocus("right");
         }
       },
       "ctrl+d": () => {
-        clearPendingKeys();
+        clearPrefix();
         getActivePaneController()?.halfPage?.(1);
       },
       "ctrl+u": () => {
-        clearPendingKeys();
+        clearPrefix();
         getActivePaneController()?.halfPage?.(-1);
       },
       "shift+g": () => {
-        clearPendingKeys();
+        clearPrefix();
         focusActivePaneContainer();
         getActivePaneController()?.bottom?.();
       },
-      g: () => openPrefix("g", G_PREFIX_NODES),
-      z: () => openPrefix("z", Z_PREFIX_NODES),
-      f: () => {
-        clearPendingKeys();
-        if (!isSettingsOpen()) void startHintSession("activate");
-      },
-      "shift+f": () => {
-        clearPendingKeys();
-        if (!isSettingsOpen()) void startHintSession("secondary");
-      },
+      g: () => startPrefix("g"),
+      z: () => startPrefix("z"),
       o: () => {
-        clearPendingKeys();
+        clearPrefix();
         getActivePaneController()?.activate?.();
       },
       t: () => {
-        clearPendingKeys();
-        const task = options.paneShortcuts().find(action => action.key === "t");
+        clearPrefix();
+        const task = options.paneShortcuts().find((action) => action.key === "t");
         if (task) task.run();
-        else runIfUnblocked("session.terminal");
+        else {
+          const actionId = resolveNormalTerminalActionId(registry);
+          if (actionId) runIfUnblocked(actionId);
+        }
       },
       i: () => {
-        clearPendingKeys();
+        clearPrefix();
         const ctrl = getActivePaneController();
         if (ctrl?.primaryInput?.() !== true && !isSettingsOpen()) {
           getPaneController("center")?.primaryInput?.();
@@ -595,18 +636,14 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       v: () => runPaneAction("v"),
       "shift+v": () => runPaneAction("V"),
       x: () => runPaneAction("x"),
-      y: () => {
-        clearPendingKeys();
-        const canApprove = getActivePaneController()?.canItemAction?.["y"]?.() === true;
-        openPrefix("y", canApprove ? Y_APPROVAL_PREFIX_NODES : Y_PREFIX_NODES);
-      },
+      y: () => runPaneAction("y"),
       a: () => runPaneAction("a"),
       "shift+m": () => runPaneAction("M"),
       n: () => runPaneAction("n"),
       "shift+n": () => runPaneAction("N"),
-      "]": () => openPrefix("]", NEXT_BRACKET_NODES),
-      "[": () => openPrefix("[", PREV_BRACKET_NODES),
-      escape: () => clearPendingKeys(),
+      "]": () => startPrefix("]"),
+      "[": () => startPrefix("["),
+      escape: () => clearPrefix(),
     };
 
     for (const digit of ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) {
@@ -618,25 +655,12 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
     const unbindNormal = keymap.bind(bindings, { when: "notEditing", repeat: true, overFocused: true });
 
-    // Bind leader with forFocus + overFocused so Space enters leader mode even when a button
-    // has focus, while respecting when: "notEditing" so text inputs are never intercepted.
-    let unbindLeader = () => {};
-    try {
-      unbindLeader = keymap.bind(
-        leader,
-        () => openPrefix(formatLeaderBadge(leader), buildLeaderTree(leader)),
-        { when: "notEditing", forFocus: true, overFocused: true },
-      );
-    } catch {
-      // Fallback safely if stored leader keystroke is invalid on this platform
-    }
-
     // Bind Return without forFocus so natively focused buttons/controls always keep
     // standard Return activation, while unfocused pane containers activate their cursor item.
     const unbindEnter = keymap.bind(
       "enter",
       () => {
-        clearPendingKeys();
+        clearPrefix();
         getActivePaneController()?.activate?.();
       },
       { when: "notEditing", overFocused: true },
@@ -644,7 +668,6 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
     return () => {
       unbindNormal();
-      unbindLeader();
       unbindEnter();
     };
   });
@@ -653,7 +676,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
-    const blocked = isModalOpen() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+    const blocked = !canRunGlobalShortcut({ allowInSettings: true });
     if (preset !== "neovim" || mode !== "insert" || blocked) return;
 
     return keymap.bind(
@@ -670,23 +693,16 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     );
   });
 
-  // 3d. Neovim EDITOR-NORMAL / EDITOR-VISUAL / EDITOR-VISUAL-LINE modes
+  // 3c. Neovim EDITOR-NORMAL / EDITOR-VISUAL / EDITOR-VISUAL-LINE modes
   effect(() => {
     const preset = navigationPreset();
     const mode = navigationMode();
-    const leader = leaderKey();
-    const blocked = isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut();
+    const blocked = isGlobalBlocked();
     const isEditorMode =
       mode === "editor_normal" || mode === "editor_visual" || mode === "editor_visual_line";
     if (preset !== "neovim" || !isEditorMode || blocked) return;
 
     const vimEditor = getFocusedVimEditor();
-    const openLeader = () => {
-      const nodes = buildLeaderTree(leader);
-      const items = nodesToWhichKeyItems(nodes, registry);
-      prefixStack.set([{ prefixLabel: formatLeaderBadge(leader), nodes }]);
-      enterLeaderMode(formatLeaderBadge(leader), items);
-    };
 
     // Case 1: DiffView V-LINE selection (no focused text editor) — strictly scoped to owning pane
     if (!vimEditor) {
@@ -825,22 +841,10 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       };
     }
 
-    // Bind the configured Leader chord independently of `editorKeys` so modifier leaders
-    // (e.g. `ctrl+space`) open LEADER mode cleanly from E-NORMAL in both <Editor> and <RichEditor>.
-    if (mode === "editor_normal" && leader) {
-      bindings[leader] = () => {
-        if (vimEditor.isAwaitingChar?.()) {
-          vimEditor.handleKey?.(leader);
-        } else {
-          openLeader();
-        }
-      };
-    }
-
     return keymap.bind(bindings, { when: "always", repeat: true, overFocused: true });
   });
 
-  // 3c. Neovim TERMINAL mode: 100% raw PTY passthrough.
+  // 3d. Neovim TERMINAL mode: 100% raw PTY passthrough.
   //     Ctrl+\ -> Ctrl+n / n is intercepted natively on GhosttyTerminal's byte stream so
   //     nsh_base::Terminal's own bindings (arrows, Ctrl+Q, Cmd+Left, etc.) always run untouched.
   //     Only the customizable fast single-chord escape (default mod+escape) is bound overFocused.
@@ -896,133 +900,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     };
   });
 
-  // 4. Neovim LEADER / Prefix mode bindings, including while a Vim editor owns focus.
-  effect(() => {
-    const preset = navigationPreset();
-    const mode = navigationMode();
-    const stack = prefixStack();
-    if (preset !== "neovim" || mode !== "leader" || !stack.length || isRecordingShortcut()) return;
-    if (isSettingsOpen()) {
-      prefixStack.set([]);
-      exitLeaderMode();
-      return;
-    }
-
-    const top = stack[stack.length - 1];
-    const nodeByKey = new Map<string, KeyTreeNode>();
-    for (const node of top.nodes) {
-      if (!nodeByKey.has(node.key)) {
-        nodeByKey.set(node.key, node);
-      }
-    }
-
-    const cancel = () => {
-      prefixStack.set([]);
-      exitLeaderMode();
-    };
-
-    const pop = () => {
-      if (stack.length <= 1) {
-        cancel();
-        return;
-      }
-      const nextStack = stack.slice(0, -1);
-      const prev = nextStack[nextStack.length - 1];
-      prefixStack.set(nextStack);
-      updateLeaderMode(prev.prefixLabel, nodesToWhichKeyItems(prev.nodes, registry));
-    };
-
-    const focusActivePaneContainer = () => {
-      const target = getActivePaneController()?.focusTarget?.();
-      if (target) {
-        try {
-          target.focus();
-        } catch {
-          // Ignore if unmounted
-        }
-      }
-    };
-
-    const bindings: Record<string, () => void> = {
-      escape: cancel,
-      backspace: pop,
-    };
-
-    // Consume all common printable keys so unbound keys cancel cleanly without leaking
-    for (const k of CONSUMABLE_KEYS) {
-      bindings[k] = cancel;
-    }
-
-    // From the 'y' prefix (yf / approval disambiguation), immediately hand off to common NORMAL
-    // prefixes (<Leader>, ], [) instead of eating the user's next chord, and allow Enter to
-    // immediately confirm pending approval when available.
-    if (stack.length === 1 && top.prefixLabel === "y") {
-      const switchPrefix = (prefixLabel: string, nodes: KeyTreeNode[]) => {
-        const items = nodesToWhichKeyItems(nodes, registry);
-        prefixStack.set([{ prefixLabel, nodes }]);
-        enterLeaderMode(prefixLabel, items);
-      };
-      const leader = leaderKey();
-      bindings[leader] = () => switchPrefix(formatLeaderBadge(leader), buildLeaderTree(leader));
-      bindings["]"] = () => switchPrefix("]", NEXT_BRACKET_NODES);
-      bindings["["] = () => switchPrefix("[", PREV_BRACKET_NODES);
-      if (nodeByKey.has("y")) {
-        bindings.enter = () => {
-          cancel();
-          getActivePaneController()?.itemActions?.["y"]?.();
-        };
-      }
-    }
-
-    for (const [key, node] of nodeByKey.entries()) {
-      bindings[key] = () => {
-        if (node.kind === "group") {
-          const nextPrefix = `${top.prefixLabel} ${node.keyLabel}`;
-          const nextStack = [...stack, { prefixLabel: nextPrefix, nodes: node.children }];
-          prefixStack.set(nextStack);
-          updateLeaderMode(nextPrefix, nodesToWhichKeyItems(node.children, registry));
-        } else {
-          cancel();
-          if (node.actionId === "approval.allowOnce") {
-            getActivePaneController()?.itemActions?.["y"]?.();
-          } else {
-            registry.run(node.actionId);
-          }
-        }
-      };
-    }
-
-    return keymap.bind(bindings, { when: getFocusedVimEditor() ? "always" : "notEditing", overFocused: true });
-  });
-
-  // 5. Neovim FLASH spatial hints mode outside text editing.
-  effect(() => {
-    const preset = navigationPreset();
-    const mode = navigationMode();
-    if (preset !== "neovim" || mode !== "hint") return;
-    if (isWorkspaceBlocked() || Boolean(activeHeaderDialog()) || isRecordingShortcut()) {
-      cancelHintSession();
-      return;
-    }
-
-    const bindings: Record<string, () => void> = {
-      escape: () => cancelHintSession(),
-      backspace: () => popHintKey(),
-    };
-    for (const k of CONSUMABLE_KEYS) {
-      bindings[k] = () => cancelHintSession();
-    }
-    for (const ch of HINT_ALPHABET) {
-      bindings[ch] = () => { handleHintKey(ch); };
-      bindings[`shift+${ch}`] = () => { handleHintKey(ch); };
-    }
-
-    return keymap.bind(bindings, { when: "notEditing", overFocused: true });
-  });
-
   return () => {
-    prefixStack.set([]);
-    exitLeaderMode();
-    cancelHintSession();
+    clearPrefix();
   };
 }

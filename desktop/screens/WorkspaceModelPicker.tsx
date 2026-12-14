@@ -1,7 +1,8 @@
-import { Scroll, View, effect, signal, windowSize } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
+import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, StatusDot, glassPopupClass, glassStyle } from "./workspaceUI";
 import {
   ensureModelsLoadedForInstance,
@@ -26,6 +27,9 @@ export function WorkspaceModelPicker(props: {
 }) {
   const open = signal(false);
   const search = signal("");
+  const highlightedIndex = signal(0);
+  let searchInputRef: InputRef | undefined;
+  const rowRefs = new Map<string, ViewRef>();
 
   const isLockedProvider = () => !!props.fixedProviderInstanceId;
   const effectiveValue = () =>
@@ -55,7 +59,7 @@ export function WorkspaceModelPicker(props: {
   const activeEffortLabel = () => effectiveValue().effort;
   const query = () => search().trim().toLowerCase();
 
-  const visibleInstances = () => {
+  const visibleInstances = computed(() => {
     const fixed = props.fixedProviderInstanceId;
     const base = fixed
       ? props.instances.filter((inst) => inst.providerInstanceId === fixed)
@@ -81,7 +85,90 @@ export function WorkspaceModelPicker(props: {
         : customDefault;
       return { inst, meta, cacheEntry, models: filtered };
     }).filter((group) => group.models.length > 0 || group.cacheEntry?.status === "loading" || !!group.cacheEntry?.note);
+  });
+
+  const flatEntries = computed(() => {
+    const entries: Array<{
+      key: string;
+      inst: ProviderInstanceDto;
+      candidate: ReturnType<typeof modelsForInstance>[number];
+    }> = [];
+    for (const { inst, models } of visibleInstances()) {
+      for (const candidate of models) {
+        entries.push({ key: `${inst.providerInstanceId}::${candidate.slug}`, inst, candidate });
+      }
+    }
+    return entries;
+  });
+
+  const effectiveHighlightedIndex = computed(() => {
+    const list = flatEntries();
+    if (!list.length) return -1;
+    return Math.min(Math.max(0, highlightedIndex()), list.length - 1);
+  });
+
+  const highlightedEntry = computed(() => {
+    const idx = effectiveHighlightedIndex();
+    return idx >= 0 ? flatEntries()[idx] : undefined;
+  });
+
+  const selectEntry = (entry: ReturnType<typeof highlightedEntry>) => {
+    if (!entry) return;
+    open.set(false);
+    props.onChange({
+      providerInstanceId: entry.inst.providerInstanceId,
+      model: entry.candidate.slug,
+      effort: normalizeEffort(
+        effectiveValue().effort || entry.candidate.defaultEffort || "",
+        entry.candidate.efforts,
+      ),
+    });
   };
+
+  const moveHighlight = (delta: 1 | -1) => {
+    const list = flatEntries();
+    if (!list.length) return;
+    const cur = effectiveHighlightedIndex();
+    const next = (cur + delta + list.length) % list.length;
+    highlightedIndex.set(next);
+    rowRefs.get(list[next].key)?.reveal({ vertical: "nearest", animated: false });
+    searchInputRef?.focus();
+  };
+
+  effect(() => {
+    if (!open()) return;
+    const unbindNav = keymap.bind(
+      {
+        down: () => moveHighlight(1),
+        up: () => moveHighlight(-1),
+        "ctrl+n": () => moveHighlight(1),
+        "ctrl+p": () => moveHighlight(-1),
+        "ctrl+j": () => moveHighlight(1),
+        "ctrl+k": () => moveHighlight(-1),
+      },
+      { when: "always", overFocused: true, repeat: true },
+    );
+    const unbindEnter = keymap.bind(
+      "enter",
+      () => selectEntry(highlightedEntry()),
+      { when: "notEditing", overFocused: true },
+    );
+    const unregScope = registerShortcutScope({
+      id: "workspace-model-picker",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [];
+        const count = flatEntries().length;
+        if (count > 1) left.push({ key: "↑/↓", label: "Move" });
+        if (count > 0) left.push({ key: "↵", label: "Select" });
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    });
+    return () => {
+      unbindNav();
+      unbindEnter();
+      unregScope();
+    };
+  });
 
   if (props.instances.length === 0) {
     return (
@@ -96,7 +183,17 @@ export function WorkspaceModelPicker(props: {
     <>
       <Popover
         open={open()}
-        onOpenChange={({ open: next }) => { if (next) search.set(""); open.set(next); }}
+        onOpenChange={({ open: next }) => {
+          if (next) {
+            search.set("");
+            const activeKey = `${activeInstance()?.providerInstanceId ?? ""}::${activeModel().slug}`;
+            const idx = flatEntries().findIndex((entry) => entry.key === activeKey);
+            highlightedIndex.set(idx >= 0 ? idx : 0);
+          } else {
+            rowRefs.clear();
+          }
+          open.set(next);
+        }}
         placement="top"
         align="end"
         offset={6}
@@ -128,12 +225,18 @@ export function WorkspaceModelPicker(props: {
             <View class="h-7 flex-row items-center gap-1.5 rounded-[9px] border border-[#38383e] bg-[#101013] px-2">
               <Icon name="search" size={12} />
               <Input
+                ref={(node) => { searchInputRef = node; }}
                 accessibilityLabel="Search models"
                 autoFocus
+                submitBehavior="submit"
                 class="min-w-0 flex-1 text-[12px] text-[#ededf1] placeholder:text-[#858591]"
                 placeholder={isLockedProvider() ? `Search ${activeProvider().name} models...` : "Search providers or models..."}
                 value={search()}
-                onChange={({ value }) => search.set(value)}
+                onChange={({ value }) => {
+                  search.set(value);
+                  highlightedIndex.set(0);
+                }}
+                onSubmit={() => selectEntry(highlightedEntry())}
               />
             </View>
           </View>
@@ -177,35 +280,31 @@ export function WorkspaceModelPicker(props: {
                 {models.map((candidate) => {
                   const efforts = candidate.efforts;
                   const range = efforts.length <= 1 ? (efforts[0]?.label.toLowerCase() ?? "fixed") : `${efforts[0].label}–${efforts[efforts.length - 1].label}`;
-                  const selected = () =>
+                  const entryKey = `${inst.providerInstanceId}::${candidate.slug}`;
+                  const isCurrent = () =>
                     inst.providerInstanceId === activeInstance()?.providerInstanceId
                     && candidate.slug === activeModel().slug;
+                  const isHighlighted = () => highlightedEntry()?.key === entryKey;
                   return (
                     <Button
+                      ref={(node) => {
+                        if (node) rowRefs.set(entryKey, node);
+                        else rowRefs.delete(entryKey);
+                      }}
                       accessibilityLabel={candidate.label}
                       accessibilityHint={`Reasoning effort ${range}`}
-                      selected={selected()}
+                      selected={isHighlighted()}
                       class={`${rowClass} h-8 selected:border-[#39393f] selected:bg-[#242428] focus-visible:border-dev-focus`}
-                      onPress={() => {
-                        open.set(false);
-                        props.onChange({
-                          providerInstanceId: inst.providerInstanceId,
-                          model: candidate.slug,
-                          effort: normalizeEffort(
-                            effectiveValue().effort || candidate.defaultEffort || "",
-                            candidate.efforts,
-                          ),
-                        });
-                      }}
+                      onPress={() => selectEntry({ key: entryKey, inst, candidate })}
                     >
-                      <Text class={`flex-1 line-clamp-1 text-[12px] ${selected() ? "text-[#ededf1]" : "text-[#b0b0bc]"}`}>
+                      <Text class={`flex-1 line-clamp-1 text-[12px] ${isCurrent() || isHighlighted() ? "text-[#ededf1]" : "text-[#b0b0bc]"}`}>
                         {candidate.label}
                       </Text>
                       {candidate.isDefault && candidate.slug ? (
                         <Text class="rounded bg-[#1a2b22] px-1 py-0.5 font-mono text-[9px] text-[#6cd09d]">default</Text>
                       ) : null}
                       <Text class="font-mono text-[10px] text-[#858591]">{range}</Text>
-                      {selected() && <Icon name="check" size={11} color="#60c497" />}
+                      {isCurrent() && <Icon name="check" size={11} color="#60c497" />}
                     </Button>
                   );
                 })}
@@ -319,6 +418,98 @@ export function CompactModelSelector(props: {
   const activeEffortOption = () =>
     activeModel().efforts.find((e) => e.label === activeEffortLabel()) ?? activeModel().efforts[0];
   const isComposer = () => props.variant === "composer";
+
+  const canRefreshModels = () => {
+    const inst = activeInstance();
+    if (!inst) return false;
+    const supported = inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
+    return supported && getCachedModelsForInstance(inst)?.status !== "loading";
+  };
+
+  effect(() => {
+    if (!open()) return;
+    const stepModel = (delta: 1 | -1) => {
+      const inst = activeInstance();
+      const models = activeModels();
+      if (!inst || models.length <= 1) return;
+      const idx = Math.max(0, models.findIndex((m) => m.slug === activeModel().slug));
+      const next = models[(idx + delta + models.length) % models.length];
+      if (!next) return;
+      props.onChange({
+        providerInstanceId: inst.providerInstanceId,
+        model: next.slug,
+        effort: normalizeEffort(effectiveValue().effort || next.defaultEffort || "", next.efforts),
+      });
+    };
+    const stepEffort = (delta: 1 | -1) => {
+      const inst = activeInstance();
+      const efforts = activeModel().efforts;
+      if (!inst || efforts.length <= 1) return;
+      const idx = Math.max(0, efforts.findIndex((e) => e.label === activeEffortLabel()));
+      const next = efforts[(idx + delta + efforts.length) % efforts.length];
+      if (!next) return;
+      props.onChange({
+        providerInstanceId: inst.providerInstanceId,
+        model: activeModel().slug,
+        effort: next.label,
+      });
+    };
+    const cycleProvider = () => {
+      if (isLockedProvider() || props.instances.length <= 1) return;
+      const curIdx = Math.max(0, props.instances.findIndex((i) => i.providerInstanceId === activeInstance()?.providerInstanceId));
+      const nextInst = props.instances[(curIdx + 1) % props.instances.length];
+      if (!nextInst) return;
+      const instModels = modelsForInstance(nextInst);
+      const preferred =
+        instModels.find((m) => m.slug === nextInst.defaultModel)
+        ?? instModels.find((m) => m.isDefault)
+        ?? instModels[0];
+      if (preferred) {
+        props.onChange({
+          providerInstanceId: nextInst.providerInstanceId,
+          model: preferred.slug,
+          effort: normalizeEffort(
+            nextInst.defaultEffort || preferred.defaultEffort || effectiveValue().effort,
+            preferred.efforts,
+          ),
+        });
+      }
+    };
+    const unbindKeys = keymap.bind(
+      {
+        j: () => stepModel(1),
+        down: () => stepModel(1),
+        k: () => stepModel(-1),
+        up: () => stepModel(-1),
+        l: () => stepEffort(1),
+        right: () => stepEffort(1),
+        h: () => stepEffort(-1),
+        left: () => stepEffort(-1),
+        p: cycleProvider,
+        r: () => {
+          const inst = activeInstance();
+          if (inst && canRefreshModels()) void ensureModelsLoadedForInstance(inst, true);
+        },
+        enter: () => open.set(false),
+      },
+      { when: "notEditing", overFocused: true, repeat: true },
+    );
+    const unregScope = registerShortcutScope({
+      id: "compact-model-selector",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [];
+        if (activeModels().length > 1) left.push({ key: "j/k", label: "Model" });
+        if (activeModel().efforts.length > 1) left.push({ key: "h/l", label: "Effort" });
+        if (!isLockedProvider() && props.instances.length > 1) left.push({ key: "p", label: "Provider" });
+        if (canRefreshModels()) left.push({ key: "r", label: "Refresh" });
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    });
+    return () => {
+      unbindKeys();
+      unregScope();
+    };
+  });
 
   if (props.instances.length === 0) {
     return (

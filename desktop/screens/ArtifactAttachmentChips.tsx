@@ -1,11 +1,19 @@
-import { Image, View, signal } from "nsh";
+import { Image, View, cleanup, signal } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
+import { registerShortcutScope } from "./navigation/navigationStore";
 import { Icon, IconButton } from "./workspaceUI";
 
 function ImagePreview(props: { attachment: FileAttachmentAnchor; onClose: () => void }) {
   const failed = signal(false);
+  cleanup(registerShortcutScope({
+    id: "image-preview-dialog",
+    shortcuts: () => ({
+      left: [],
+      right: [{ key: "esc", label: "Close" }],
+    }),
+  }));
   return (
     <Dialog accessibilityLabel={`Image preview ${props.attachment.name}`} animation="fade"
       backdropClass="bg-[#000000ba]" class="absolute inset-0 items-center justify-center"

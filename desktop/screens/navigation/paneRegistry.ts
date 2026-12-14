@@ -23,8 +23,6 @@ export type PaneController = {
   isVisible?: () => boolean;
   /** Optional focusable container ViewRef to receive native focus on spatial navigation */
   focusTarget?: () => ViewRef | undefined;
-  /** Optional viewport clipping ViewRef for Flash hint visibility checks (separate from focusTarget) */
-  clipTarget?: () => ViewRef | undefined;
   focus?: () => void;
   move?: (delta: number) => void;
   top?: () => void;
@@ -50,7 +48,7 @@ export type PaneController = {
 
 const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>> = {
   sidebar: {
-    right: ["center", "diff-files", "editor-tree", "pr-list", "wiki-tree", "settings-nav", "settings-body", "inspector"],
+    right: ["center", "diff-files", "editor-tree", "editor-code", "pr-list", "wiki-tree", "settings-nav", "settings-body", "inspector"],
     down: ["terminal"],
   },
   center: {

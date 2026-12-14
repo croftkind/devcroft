@@ -3,6 +3,7 @@ import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
+import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, type IconName } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
@@ -26,7 +27,31 @@ export function WorkspaceSwitcher(props: {
     props.onNew();
   };
   effect(() => {
-    if (open()) return keymap.bind(newWorkspaceShortcut, createWorkspace);
+    if (!open()) return;
+    const unbindKeys = keymap.bind({
+      [newWorkspaceShortcut]: createWorkspace,
+      ",": () => {
+        if (!props.workspace) return;
+        open.set(false);
+        props.onSettings();
+      },
+    }, { when: "notEditing", overFocused: true });
+    const unregScope = registerShortcutScope({
+      id: "workspace-switcher",
+      shortcuts: () => {
+        const left: StatusBarShortcut[] = [
+          { key: "↑/↓", label: "Move" },
+          { key: "↵", label: "Select" },
+          { key: "W", label: "New workspace" },
+        ];
+        if (props.workspace) left.push({ key: ",", label: "Settings" });
+        return { left, right: [{ key: "esc", label: "Close" }] };
+      },
+    });
+    return () => {
+      unbindKeys();
+      unregScope();
+    };
   });
 
   const profileLabel = (profileId: string) =>

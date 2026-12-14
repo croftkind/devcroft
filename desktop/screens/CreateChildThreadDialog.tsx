@@ -19,6 +19,7 @@ import {
   type ThreadModelSelection,
 } from "./workspaceModels";
 import { Icon, IconButton, StatusDot } from "./workspaceUI";
+import { activeBlockingShortcutScope, registerShortcutScope } from "./navigation/navigationStore";
 
 export function CreateChildThreadDialog(props: {
   workspaceId: string;
@@ -143,9 +144,22 @@ export function CreateChildThreadDialog(props: {
   };
 
   cleanup(keymap.bind({
-    "mod+enter": () => void launch(),
-    escape: dismiss,
+    "mod+enter": () => {
+      if (activeBlockingShortcutScope()?.id !== "create-child-dialog") return;
+      void launch();
+    },
+    escape: () => {
+      if (activeBlockingShortcutScope()?.id !== "create-child-dialog") return;
+      dismiss();
+    },
   }, { when: "always", overFocused: true }));
+  cleanup(registerShortcutScope({
+    id: "create-child-dialog",
+    shortcuts: () => ({
+      left: [{ key: keymap.label("mod+enter"), label: "Create thread" }],
+      right: [{ key: "esc", label: "Cancel" }],
+    }),
+  }));
 
   return (
     <Dialog

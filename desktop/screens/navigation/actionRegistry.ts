@@ -2,7 +2,6 @@ import { signal } from "nsh";
 import type { IconName } from "../workspaceUI";
 import {
   formatShortcutHint,
-  leaderKey,
   type KeybindingPreset,
 } from "./navigationStore";
 
@@ -106,7 +105,7 @@ export function createActionRegistry(): ActionRegistry {
     const raw = preset === "neovim"
       ? (action.neovimShortcut ?? action.defaultShortcut)
       : action.defaultShortcut;
-    return formatShortcutHint(raw, leaderKey());
+    return formatShortcutHint(raw);
   };
 
   return { register, registerMany, get, canRun, run, list, shortcutLabel };
