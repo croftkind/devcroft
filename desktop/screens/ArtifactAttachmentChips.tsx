@@ -1,14 +1,37 @@
-import { View } from "nsh";
+import { Image, View, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
-import { formatPrDiffRange, type MessageAnchor } from "./artifactAnchors";
+import { Button, Dialog } from "nsh/base";
+import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
 import { Icon, IconButton } from "./workspaceUI";
+
+function ImagePreview(props: { attachment: FileAttachmentAnchor; onClose: () => void }) {
+  const failed = signal(false);
+  return (
+    <Dialog accessibilityLabel={`Image preview ${props.attachment.name}`} animation="fade"
+      backdropClass="bg-[#000000ba]" class="absolute inset-0 items-center justify-center"
+      onOpenChange={({ open }) => { if (!open) props.onClose(); }}>
+      <View class="h-[85%] w-[90%] gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
+        <View class="flex-row items-center gap-2">
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[14px] font-semibold text-[#f0f0f6]">{props.attachment.name}</Text>
+          <IconButton label="Close image preview" icon="close" size={16} onPress={props.onClose} />
+        </View>
+        {failed() ? (
+          <Text role="alert" class="text-[13px] text-[#f09a9e]">Unable to load this image. Check that the file is still available.</Text>
+        ) : (
+          <Image src={props.attachment.path} accessibilityLabel={props.attachment.name}
+            class="min-h-0 w-full flex-1 object-contain" onError={() => failed.set(true)} />
+        )}
+      </View>
+    </Dialog>
+  );
+}
 
 export function ArtifactAttachmentChips(props: {
   anchors: MessageAnchor[];
   onOpen: (anchor: MessageAnchor) => void;
   onRemove?: (anchor: MessageAnchor) => void;
 }) {
+  const preview = signal<FileAttachmentAnchor>();
   return (
     <View class="flex-row flex-wrap gap-1.5">
       {props.anchors.map((anchor) => {
@@ -43,7 +66,7 @@ export function ArtifactAttachmentChips(props: {
               <Button
                 accessibilityLabel={`Attached ${isImage ? "image" : "file"} ${anchor.name}`}
                 class="min-w-0 max-w-[260px] shrink flex-row items-center gap-1.5 px-2 py-0.5 hover:bg-[#1c2e27]"
-                onPress={() => props.onOpen(anchor)}
+                onPress={() => isImage ? preview.set(anchor) : props.onOpen(anchor)}
               >
                 <Icon name={isImage ? "eye" : "file"} size={11} color="#7ed4ad" />
                 <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-[#c7eedc]">{anchor.name}</Text>
@@ -71,6 +94,7 @@ export function ArtifactAttachmentChips(props: {
           </View>
         );
       })}
+      {preview() && <ImagePreview attachment={preview()!} onClose={() => preview.set(undefined)} />}
     </View>
   );
 }

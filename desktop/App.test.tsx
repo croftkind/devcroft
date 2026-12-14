@@ -6372,6 +6372,12 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
 
   await app.paste("label:Message", { files: ["fixtures/paste.png"] });
   await app.waitFor("label:Attached image direct-paste.png");
+  await app.press("label:Attached image mock-screenshot.png");
+  await app.waitFor("label:Image preview mock-screenshot.png");
+  await app.press("label:Close image preview");
+  await app.press("label:Attached image direct-paste.png");
+  await app.waitFor("label:Image preview direct-paste.png");
+  await app.press("label:Close image preview");
   const pasted = state.calls.find(c => c.name === "HostBridge.savePastedImage")!;
   expect(pasted.args[0]).toBe("image/png");
   expect(String(pasted.args[1]).startsWith("iVBORw0KGgo")).toBe(true);
