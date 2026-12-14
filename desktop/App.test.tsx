@@ -1974,6 +1974,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("Checks passed");
+  expect(app.spanStyle("text:Result").color).toBe("#c4c4d0ff");
   const body = app.spanStyle("Normal paragraph");
   expect(body.fontSize).toBe(14);
   expect(body.fontWeight).toBe(400);

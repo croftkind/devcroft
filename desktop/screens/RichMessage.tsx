@@ -26,7 +26,15 @@ const codeType = "font-mono text-[13px]";
 
 const inlineCode = `rounded border-0 bg-dev-inline-code px-1 py-0.5 ${codeType}`;
 
+const markdownTableClasses = {
+  tableGrid: "overflow-hidden rounded-[8px] border-[#29292e]",
+  tableHead: "bg-[#191a1e]",
+  tableCell: "border-[#29292e] px-[12px] py-[10px]",
+  tableHeaderCell: "text-dev-secondary",
+};
+
 export const messageMarkdownClasses = {
+  ...markdownTableClasses,
   root: `gap-2 ${bodyType}`,
   paragraph: `${paragraphType} text-[#d8d8e0]`,
   orderedList: "gap-1.5",
@@ -44,6 +52,7 @@ const chatMessageMarkdownClasses = {
 };
 
 const userMessageMarkdownClasses = {
+  ...markdownTableClasses,
   root: `gap-1.5 ${bodyType}`,
   paragraph: `${paragraphType} text-dev-message-text`,
   orderedList: "gap-1",
