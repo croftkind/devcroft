@@ -2138,6 +2138,13 @@ test("opens a local session draft and creates the session with its first message
   expect(app.value("label:Message")).toBe("a");
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
   await app.type("label:Message", "udit quotas");
+  await app.press("label:Hide sidebar");
+  await app.waitFor("label:Show sidebar");
+  const picker = app.layout("label:Workspace")!;
+  const toggle = app.layout("label:Show sidebar")!;
+  expect(picker.x >= 70).toBe(true);
+  expect(toggle.x - picker.x - picker.width).toBe(12);
+  expect(app.layout("label:Attach Task")!.x > toggle.x + toggle.width).toBe(true);
   await app.press("label:Attach Task");
   await app.chooseMenuItem("#7 Limit account requests");
   await app.press("label:Turn approval policy");
@@ -2314,7 +2321,13 @@ test("creates a linked task with a description from the session inspector", asyn
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Create linked task");
+  await app.waitFor("label:Inspector actions");
+  expect(app.shows("label:Repositories")).toBe(true);
+  expect(app.shows("label:Session pull requests")).toBe(false);
+  expect(app.shows("label:Artifacts")).toBe(false);
+  expect(app.shows("label:Tasks")).toBe(false);
+  await app.press("label:Inspector actions");
+  await app.chooseMenuItem("Create linked task");
   await app.type("label:New task title", "Check limits");
   await app.type("label:New task description", "Verify account limits");
   await app.press("label:Create task");
@@ -2347,7 +2360,9 @@ test("passes task links selected in the session pull request form", async () => 
   await app.waitFor("Add rate limiting");
   await app.waitUntil(() => state.calls.some(({ name, args }) =>
     name === "ContentHost.syncPullRequests" && args[2] === "session-1"));
-  await app.press("Create PR");
+  expect(app.shows("label:Tasks")).toBe(true);
+  await app.press("label:Inspector actions");
+  await app.chooseMenuItem("Create PR");
   await app.waitFor("label:Remove PR task #7");
   await app.press("label:Link task on PR creation");
   await app.chooseMenuItem("#8 Document rollout");
@@ -2365,6 +2380,8 @@ test("supports exploratory sessions before and after their first checkout", asyn
   });
 
   await app.press("Architecture exploration");
+  await app.waitFor("label:Threads & Reviews");
+  await app.waitUntil(() => !app.shows("label:Repositories"));
   await app.press("label:Diff");
   await app.waitFor("No repositories checked out.");
   await app.press("label:Chat");
@@ -7741,7 +7758,8 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
 
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
-  await app.keyboard.press("p"); // Pull Requests header
+  await app.keyboard.press("a"); // Artifacts header
+  await app.keyboard.press("p"); // Empty Pull Requests must not move the cursor.
   await app.keyboard.press("k"); // api
   // Only api changed. The clean web checkout must not consume a cursor stop.
   await app.keyboard.press("k"); // Repositories header

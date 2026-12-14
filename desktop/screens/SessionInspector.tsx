@@ -422,6 +422,38 @@ export function SessionInspector(props: {
   const expandTasks = () => {
     if (!tasksOpen()) props.onToggleSection("tasks");
   };
+  const openTaskLinker = () => {
+    expandTasks();
+    void loadTaskChoices();
+  };
+  const openTaskCreator = () => {
+    expandTasks();
+    taskError.set("");
+    createOpen.set(true);
+  };
+  const hasRepos = () => changedRepos().length > 0;
+  const hasPrs = () => props.session.pullRequests.length > 0;
+  const hasArtifacts = () => artifacts().length > 0;
+  const hasTasks = () => props.session.linkedTasks.length > 0;
+  const prActions = signal<{ create: () => void; refresh: () => void }>();
+  const inspectorActions = computed(() => {
+    const items = [];
+    const pr = prActions();
+    if (!hasPrs() && pr) {
+      items.push({ id: "create-pr", label: "Create PR", run: pr.create },
+        { id: "refresh", label: "Refresh pull requests", run: pr.refresh });
+    }
+    if (editable() && !hasTasks() && !taskBusy()) {
+      items.push({ id: "link", label: "Link task", run: openTaskLinker },
+        { id: "new", label: "Create linked task", run: openTaskCreator });
+    }
+    if (editable() && !hasRepos() && !checkoutBusy()) {
+      for (const repo of availableRepos()) {
+        items.push({ id: `checkout:${repo.workspaceRepoId}`, label: `Check out ${repo.repoName}`, run: () => void checkout(repo.workspaceRepoId) });
+      }
+    }
+    return items;
+  });
   const totalThreads = () => 1 + props.session.childConversations.length + props.session.reviewConversations.length;
 
   type InspectorNavItem = {
@@ -465,7 +497,7 @@ export function SessionInspector(props: {
         });
       }
     }
-    list.push({
+    if (hasRepos()) list.push({
       id: "section:repositories",
       section: "repositories",
       isHeader: true,
@@ -482,7 +514,7 @@ export function SessionInspector(props: {
         });
       }
     }
-    list.push({
+    if (hasPrs()) list.push({
       id: "section:prs",
       section: "prs",
       isHeader: true,
@@ -499,7 +531,7 @@ export function SessionInspector(props: {
         });
       }
     }
-    list.push({
+    if (hasArtifacts()) list.push({
       id: "section:artifacts",
       section: "artifacts",
       isHeader: true,
@@ -516,7 +548,7 @@ export function SessionInspector(props: {
         });
       }
     }
-    list.push({
+    if (hasTasks()) list.push({
       id: "section:tasks",
       section: "tasks",
       isHeader: true,
@@ -565,7 +597,8 @@ export function SessionInspector(props: {
   };
 
   const jumpTo = (section: SessionInspectorSection) => {
-    setCursorByIndex(navItems().findIndex((item) => item.id === `section:${section}`));
+    const index = navItems().findIndex((item) => item.id === `section:${section}`);
+    if (index >= 0) setCursorByIndex(index);
   };
 
   effect(() => {
@@ -723,66 +756,71 @@ export function SessionInspector(props: {
                 <Text class="text-[10.5px] font-medium text-[#8a8a9a]">Child</Text>
               </Button>
             )}
-          </View>
-        </Collapsible>
-        <Collapsible
-          open={reposOpen()}
-          class="border-b border-[#1e1e24] px-2 py-2"
-          content={
-            <View class="gap-0.5 pt-1">
-              {changedRepos().map((repo) => (
-                <RepoRow
-                  workspaceId={props.workspaceId}
-                  repo={repo}
-                  cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
-                  rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
-                  clipRef={() => inspectorContainerRef}
-                  onOpenDiff={props.onOpenRepoDiff}
-                  onOpenEditor={props.onOpenRepoEditor}
-                  onStartReview={props.onStartRepoReview}
-                />
-              ))}
-              {changedRepos().length === 0 && (
-                <Text class="px-1.5 py-1.5 text-[11px] text-[#8a8a9a]">
-                  No repository changes.
-                </Text>
-              )}
-              {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
-            </View>
-          }
-        >
-          <View class="h-6 flex-row items-center gap-1">
-            <View
-              ref={bindRowRef("section:repositories")}
-              role="button"
-              accessibilityLabel="Repositories"
-              accessibilityState={{ expanded: reposOpen() }}
-              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-              onPress={() => props.onToggleSection("repositories")}
-            >
-              <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
-              <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
-                Repositories
-              </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-                {changedRepos().length}
-              </Text>
-            </View>
-            {editable() && availableRepos().length > 0 && (
-              <MenuButton
-                accessibilityLabel="Check out repo"
-                disabled={checkoutBusy()}
-                class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
-                items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
-                onSelect={({ id }) => void checkout(id)}
-              >
-                <Icon name="plus" size={10} />
-                <Text class="text-[11px] text-[#9494a0]">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
+            {inspectorActions().length > 0 && (
+              <MenuButton accessibilityLabel="Inspector actions" class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22]"
+                items={inspectorActions().map(({ id, label }) => ({ id, label }))}
+                onSelect={({ id }) => inspectorActions().find((item) => item.id === id)?.run()}>
+                <Icon name="more" size={13} />
               </MenuButton>
             )}
           </View>
         </Collapsible>
+        {hasRepos() && (
+          <Collapsible
+            open={reposOpen()}
+            class="border-b border-[#1e1e24] px-2 py-2"
+            content={
+              <View class="gap-0.5 pt-1">
+                {changedRepos().map((repo) => (
+                  <RepoRow
+                    workspaceId={props.workspaceId}
+                    repo={repo}
+                    cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
+                    rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
+                    clipRef={() => inspectorContainerRef}
+                    onOpenDiff={props.onOpenRepoDiff}
+                    onOpenEditor={props.onOpenRepoEditor}
+                    onStartReview={props.onStartRepoReview}
+                  />
+                ))}
+              </View>
+            }
+          >
+            <View class="h-6 flex-row items-center gap-1">
+              <View
+                ref={bindRowRef("section:repositories")}
+                role="button"
+                accessibilityLabel="Repositories"
+                accessibilityState={{ expanded: reposOpen() }}
+                class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+                onPress={() => props.onToggleSection("repositories")}
+              >
+                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
+                  Repositories
+                </Text>
+                <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
+                  {changedRepos().length}
+                </Text>
+              </View>
+              {editable() && availableRepos().length > 0 && (
+                <MenuButton
+                  accessibilityLabel="Check out repo"
+                  disabled={checkoutBusy()}
+                  class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1a1a22]"
+                  items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+                  onSelect={({ id }) => void checkout(id)}
+                >
+                  <Icon name="plus" size={10} />
+                  <Text class="text-[11px] text-[#9494a0]">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
+                </MenuButton>
+              )}
+            </View>
+          </Collapsible>
+        )}
+        {!!checkoutError() && <Text role="alert" class="px-2 text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
         <SessionPullRequests
+          onActions={prActions.set}
           workspaceId={props.workspaceId}
           session={props.session}
           activeRepos={props.activeRepos}
@@ -796,116 +834,120 @@ export function SessionInspector(props: {
           onOpenReview={props.onOpenPullRequest}
           onProjectionChanged={props.onProjectionChanged}
         />
-        <Collapsible
-          open={artifactsOpen()}
-          class="border-b border-[#1e1e24] px-2 py-2"
-          content={
-            <View class="gap-0.5 pt-1">
-              {!artifacts().length && !artifactError() && <Text class="px-1.5 text-[11px] text-[#a3a3ad]">No artifacts in this session.</Text>}
-              {artifactError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{artifactError()}</Text>}
-              {artifacts().map((art) => (
-                <ArtifactInspectorRow
-                  artifact={art}
-                  detail={artifactFormat(art.mimeType)}
-                  cursor={isRowCursor(`artifact:${art.artifactId}`)}
-                  rowRef={bindRowRef(`artifact:${art.artifactId}`)}
-                  clipRef={() => inspectorContainerRef}
-                  onOpen={() => props.onOpenArtifact(art)}
-                />
-              ))}
-            </View>
-          }
-        >
-          <View
-            ref={bindRowRef("section:artifacts")}
-            role="button"
-            accessibilityLabel="Artifacts"
-            accessibilityState={{ expanded: artifactsOpen() }}
-            class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-            onPress={() => props.onToggleSection("artifacts")}
+        {!!artifactError() && <Text role="alert" class="px-2 text-[11px] text-[#f09a9e]">{artifactError()}</Text>}
+        {hasArtifacts() && (
+          <Collapsible
+            open={artifactsOpen()}
+            class="border-b border-[#1e1e24] px-2 py-2"
+            content={
+              <View class="gap-0.5 pt-1">
+                {artifacts().map((art) => (
+                  <ArtifactInspectorRow
+                    artifact={art}
+                    detail={artifactFormat(art.mimeType)}
+                    cursor={isRowCursor(`artifact:${art.artifactId}`)}
+                    rowRef={bindRowRef(`artifact:${art.artifactId}`)}
+                    clipRef={() => inspectorContainerRef}
+                    onOpen={() => props.onOpenArtifact(art)}
+                  />
+                ))}
+              </View>
+            }
           >
-            <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="#686876" />
-            <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
-              Artifacts
-            </Text>
-            <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{artifacts().length}</Text>
-          </View>
-        </Collapsible>
-        <Collapsible
-          open={tasksOpen()}
-          class="px-2 py-2"
-          content={
-            <View class="gap-1 pt-1">
-              {linkChoices() !== null && (
-                <View class="gap-1 rounded-md border border-[#282833] p-1">
-                  {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
-                    <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
-                      <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
-                    </Button>
-                  ))}
-                  {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
-                    <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
-                  )}
-                  <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
-                    <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
-                  </Button>
-                </View>
-              )}
-              {createOpen() && <CreateTaskDialog busy={taskBusy()} error={taskError()}
-                onCancel={() => createOpen.set(false)} onCreate={createTask} />}
-              {taskError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskError()}</Text>}
-              {props.session.linkedTasks.map((task) => {
-                const status = taskStateToLabel(task.status);
-                return (
-                  <View ref={bindRowRef(`task:${task.taskId}`)}
-                    class={`min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}>
-                    <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
-                      accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
-                      <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
-                      <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>{task.title}</Text>
-                    </Button>
-                    {editable() && <IconButton
-                      label={`Unlink task #${task.taskNumber}`}
-                      icon="close"
-                      size={10}
-                      disabled={taskBusy()}
-                      onPress={() => void updateTasks((workspaceId, sessionId) =>
-                        TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
-                    />}
-                  </View>
-                );
-              })}
-              {!props.session.linkedTasks.length && <Text class="text-[11px] text-[#7a7a89]">No linked tasks.</Text>}
-            </View>
-          }
-        >
-          <View class="h-6 flex-row items-center gap-1">
             <View
-              ref={bindRowRef("section:tasks")}
+              ref={bindRowRef("section:artifacts")}
               role="button"
-              accessibilityLabel="Tasks"
-              accessibilityState={{ expanded: tasksOpen() }}
-              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
-              onPress={() => props.onToggleSection("tasks")}
+              accessibilityLabel="Artifacts"
+              accessibilityState={{ expanded: artifactsOpen() }}
+              class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+              onPress={() => props.onToggleSection("artifacts")}
             >
-              <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="#686876" />
               <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
-                Tasks
+                Artifacts
               </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{props.session.linkedTasks.length}</Text>
+              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{artifacts().length}</Text>
             </View>
-            {editable() && (
-              <>
-                <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={() => { expandTasks(); void loadTaskChoices(); }} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                  <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-[#9393a0]">Link</Text></View>
-                </Button>
-                <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={() => { expandTasks(); taskError.set(""); createOpen.set(true); }} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
-                  <Text class="text-[10.5px] text-[#9393a0]">+ New</Text>
-                </Button>
-              </>
+          </Collapsible>
+        )}
+        {(hasTasks() || createOpen() || linkChoices() !== null || !!taskError()) && (
+          <Collapsible
+            open={tasksOpen()}
+            class="px-2 py-2"
+            content={
+              <View class="gap-1 pt-1">
+                {linkChoices() !== null && (
+                  <View class="gap-1 rounded-md border border-[#282833] p-1">
+                    {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
+                      <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                        <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
+                      </Button>
+                    ))}
+                    {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
+                      <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
+                    )}
+                    <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-[#1a1a22]">
+                      <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
+                    </Button>
+                  </View>
+                )}
+                {createOpen() && <CreateTaskDialog busy={taskBusy()} error={taskError()}
+                  onCancel={() => createOpen.set(false)} onCreate={createTask} />}
+                {taskError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskError()}</Text>}
+                {props.session.linkedTasks.map((task) => {
+                  const status = taskStateToLabel(task.status);
+                  return (
+                    <View ref={bindRowRef(`task:${task.taskId}`)}
+                      class={`min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}>
+                      <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
+                        accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
+                        <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
+                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>{task.title}</Text>
+                      </Button>
+                      {editable() && <IconButton
+                        label={`Unlink task #${task.taskNumber}`}
+                        icon="close"
+                        size={10}
+                        disabled={taskBusy()}
+                        onPress={() => void updateTasks((workspaceId, sessionId) =>
+                          TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
+                      />}
+                    </View>
+                  );
+                })}
+              </View>
+            }
+          >
+            {hasTasks() && (
+              <View class="h-6 flex-row items-center gap-1">
+                <View
+                  ref={bindRowRef("section:tasks")}
+                  role="button"
+                  accessibilityLabel="Tasks"
+                  accessibilityState={{ expanded: tasksOpen() }}
+                  class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"}`}
+                  onPress={() => props.onToggleSection("tasks")}
+                >
+                  <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                  <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
+                    Tasks
+                  </Text>
+                  <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{props.session.linkedTasks.length}</Text>
+                </View>
+                {editable() && (
+                  <>
+                    <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={openTaskLinker} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                      <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-[#9393a0]">Link</Text></View>
+                    </Button>
+                    <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={openTaskCreator} class="rounded px-1.5 py-1 hover:bg-[#1a1a22]">
+                      <Text class="text-[10.5px] text-[#9393a0]">+ New</Text>
+                    </Button>
+                  </>
+                )}
+              </View>
             )}
-          </View>
-        </Collapsible>
+          </Collapsible>
+        )}
       </Scroll>
     </View>
   );

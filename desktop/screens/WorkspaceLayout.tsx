@@ -1,5 +1,5 @@
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import {
@@ -2123,8 +2123,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       () => artifactChatDraft()?.commandId === draft.commandId && page() === "artifacts");
   };
 
+  const compactDraftPicker = computed(() =>
+    columnTitleBar() && !sidebarOpen() && sessionDraft()?.tasks.length === 0 && !taskChoiceError(),
+  );
   const DraftTaskPicker = () => (
-    <View class="flex-row flex-wrap items-center gap-1.5 border-b border-[#24242c] px-4 py-2">
+    <View class={compactDraftPicker() ? "flex-row items-center" : "flex-row flex-wrap items-center gap-1.5 border-b border-[#24242c] px-4 py-2"}>
       {(sessionDraft()?.tasks ?? []).map((task) => (
         <Button
           accessibilityLabel={`Remove task #${task.taskNumber}`}
@@ -4785,7 +4788,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
     if (page() === "sessions") {
       return {
-        leading: () => (
+        leading: () => () => sidebarOpen() && (
           <>
             <DevBadge />
             <View class="min-w-0 flex-1">
@@ -4795,7 +4798,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           </>
         ),
-        trailing: () => <WindowActions />,
+        trailing: () => (
+          <>
+            {compactDraftPicker() && <DraftTaskPicker />}
+            <WindowActions />
+          </>
+        ),
       };
     }
     return {};
@@ -4815,8 +4823,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           if (isSessionSelected()) setActivePane("center");
         }}
       >
-        <TitleBar class={`${wrap() ? "min-h-[52px] flex-wrap py-2" : "h-[52px]"} shrink-0 items-center gap-2 px-2.5`}>
-          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+        <TitleBar class={`${wrap() ? "min-h-[52px] flex-wrap py-2" : "h-[52px]"} shrink-0 items-center gap-2 pr-2.5`}
+          style={{ paddingLeft: sidebarOpen() ? 10 : Math.max(platform.os === "macos" ? 72 : 10, titleBar().left) }}
+        >
+          <View class={`min-w-0 flex-1 flex-row items-center ${sidebarOpen() ? "gap-1.5" : "gap-3"}`}>
             {!sidebarOpen() && <WorkspacePicker inToolbar />}
             <SidebarToggle labels={header().sidebarToggleLabel?.()} />
             {() => header().leading?.()}
@@ -5543,7 +5553,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         if (sessionDraft()) {
                           return (
                             <View class="min-h-0 min-w-0 flex-1">
-                              <DraftTaskPicker />
+                              {!compactDraftPicker() && <DraftTaskPicker />}
                               <ConversationSurface workspaceId={workspaceId} session={null} />
                             </View>
                           );

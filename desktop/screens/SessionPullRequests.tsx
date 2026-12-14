@@ -131,6 +131,7 @@ export function SessionPullRequests(props: {
   activePrCursorId?: string;
   bindPrRowRef?: (prId: string) => (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
+  onActions: (actions: { create: () => void; refresh: () => void } | undefined) => void;
   onToggle: () => void;
   onOpenReview?: (pullRequestId: string) => void;
   onProjectionChanged: (sessionId: string) => Promise<void>;
@@ -261,7 +262,17 @@ export function SessionPullRequests(props: {
     });
   }
 
-  return (
+  effect(() => {
+    props.onActions(canCreate() && !creating() && !busy() ? {
+      create: () => {
+        if (!props.open) props.onToggle();
+        openCreateForm();
+      },
+      refresh,
+    } : undefined);
+  });
+
+  return () => (hasLinks() || creating() || !!error()) && (
     <Collapsible
       open={props.open}
       class="border-b border-[#1e1e24] px-2 py-2"
@@ -352,7 +363,6 @@ export function SessionPullRequests(props: {
             </View>
           )}
           {!!error() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{error()}</Text>}
-          {!hasLinks() && <Text class={detailText}>No pull requests for this session.</Text>}
           <Each of={props.session.pullRequests} key={(pr) => pr.pullRequestId}>
             {(pr) => (
               <PullRequestCard
@@ -368,33 +378,34 @@ export function SessionPullRequests(props: {
         </View>
       }
     >
-      <View class="h-6 flex-row items-center gap-1">
-        <View
-          ref={props.headerRef}
-          role="button"
-          accessibilityLabel="Session pull requests"
-          accessibilityState={{ expanded: props.open }}
-          class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
-            props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
-          }`}
-          onPress={props.onToggle}
-        >
-          <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
-          <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
+      {hasLinks() && (
+        <View class="h-6 flex-row items-center gap-1">
+          <View
+            ref={props.headerRef}
+            role="button"
+            accessibilityLabel="Session pull requests"
+            accessibilityState={{ expanded: props.open }}
+            class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
+              props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+            }`}
+            onPress={props.onToggle}
+          >
+            <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
+            <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
+            <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
+          </View>
+          {props.open && canCreate() && !creating() && (
+            <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
+              <Icon name="plus" size={11} color="#9292a0" />
+            </Button>
+          )}
+          {props.open && (hasLinks() || canCreate()) && (
+            <Button class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22] disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+              <Icon name="refresh" size={11} color="#9292a0" />
+            </Button>
+          )}
         </View>
-        {props.open && canCreate() && !creating() && (
-          <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
-            <Icon name="plus" size={11} color="#9292a0" />
-            {!hasLinks() && <Text class={actionText}>Create PR</Text>}
-          </Button>
-        )}
-        {props.open && (hasLinks() || canCreate()) && (
-          <Button class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22] disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
-            <Icon name="refresh" size={11} color="#9292a0" />
-          </Button>
-        )}
-      </View>
+      )}
     </Collapsible>
   );
 }
