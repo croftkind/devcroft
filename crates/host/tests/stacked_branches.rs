@@ -1,0 +1,507 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
+
+use devcroft_next_host::{
+    checkouts::{CheckoutIoLocks, repo_head_oid},
+    content::ContentManager,
+    db::{EventBus, HostDb, WorkspaceRegistry},
+    error::HostError,
+    inbox::InboxManager,
+    mcp::McpServer,
+    orchestrator::Orchestrator,
+    profiles::ProfileManager,
+    pull_requests::PullRequestManager,
+    terminal::TerminalManager,
+    wiki::WikiManager,
+    workspaces::WorkspaceManager,
+};
+use devcroft_next_protocol::v1::{
+    CheckoutRepoSpec, CheckoutSessionReposRequest, CreatePullRequestRequest, CreateSessionRequest,
+    CreateWorkspaceRequest, GetSessionDiffRequest, GetSessionRequest, ProviderInstanceInput,
+    ProviderKind, SessionDiffMode, StartReviewRequest, UpdateSessionRepoBaseRequest,
+    UpsertProfileRequest,
+};
+use serde_json::Value;
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} in {} failed: {}",
+        args,
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+struct StackedHostHarness {
+    _temp: tempfile::TempDir,
+    bare_origin: PathBuf,
+    registry: Arc<WorkspaceRegistry>,
+    workspaces: Arc<WorkspaceManager>,
+    pull_requests: Arc<PullRequestManager>,
+    orchestrator: Arc<Orchestrator>,
+    events: Arc<EventBus>,
+    ws_id: String,
+    repo_id: String,
+    pi_id: String,
+}
+
+impl StackedHostHarness {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().join("data");
+        fs::create_dir_all(&data_root).unwrap();
+
+        let bare_origin = temp.path().join("api.git");
+        fs::create_dir_all(&bare_origin).unwrap();
+        run_git(&bare_origin, &["init", "--bare", "--initial-branch=main"]);
+
+        let seed = temp.path().join("seed-api");
+        fs::create_dir_all(&seed).unwrap();
+        run_git(&seed, &["init", "--initial-branch=main"]);
+        run_git(&seed, &["config", "commit.gpgsign", "false"]);
+        fs::write(seed.join("base.txt"), "main base\n").unwrap();
+        run_git(&seed, &["add", "."]);
+        run_git(&seed, &["commit", "-m", "main base"]);
+        run_git(
+            &seed,
+            &["remote", "add", "origin", &bare_origin.to_string_lossy()],
+        );
+        run_git(&seed, &["push", "-u", "origin", "main"]);
+
+        let host_db = Arc::new(HostDb::open(&data_root).unwrap());
+        let events = EventBus::new();
+        let registry = Arc::new(WorkspaceRegistry::new(
+            data_root.clone(),
+            Arc::clone(&host_db),
+        ));
+        let profiles = Arc::new(ProfileManager::new(
+            Arc::clone(&host_db),
+            Arc::clone(&registry),
+            Arc::clone(&events),
+        ));
+        let inbox = InboxManager::new(
+            Arc::clone(&host_db),
+            Arc::clone(&registry),
+            Arc::clone(&events),
+        );
+        let terminals = TerminalManager::new(data_root.clone(), Arc::clone(&registry));
+        let checkout_io_locks = CheckoutIoLocks::new();
+        let workspaces = Arc::new(WorkspaceManager::new(
+            Arc::clone(&host_db),
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&terminals),
+            Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
+        ));
+        let content = ContentManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&workspaces),
+            Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
+        );
+        let pull_requests = Arc::new(PullRequestManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&inbox),
+            Arc::clone(&events),
+        ));
+        let mcp = McpServer::new(
+            Arc::clone(&workspaces),
+            Arc::clone(&content),
+            WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+            Arc::clone(&pull_requests),
+            Arc::new(devcroft_next_host::tasks::TaskManager::new(
+                Arc::clone(&registry),
+                Arc::clone(&events),
+            )),
+        );
+        let orchestrator = Orchestrator::new(
+            Arc::clone(&host_db),
+            Arc::clone(&registry),
+            Arc::clone(&profiles),
+            Arc::clone(&workspaces),
+            Arc::clone(&inbox),
+            Arc::clone(&events),
+            Arc::clone(&checkout_io_locks),
+            Arc::clone(&mcp),
+        );
+
+        let profile = profiles
+            .upsert(UpsertProfileRequest {
+                command_id: "cmd-stacked-prof".to_owned(),
+                name: "Stacked".to_owned(),
+                provider_instances: vec![ProviderInstanceInput {
+                    provider_instance_id: String::new(),
+                    provider: ProviderKind::Scripted as i32,
+                    display_name: "Scripted".to_owned(),
+                    default_model: "scripted-1".to_owned(),
+                    default_effort: String::new(),
+                    config_json: "{}".to_owned(),
+                    role_bindings: Vec::new(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+
+        let ws = workspaces
+            .create(CreateWorkspaceRequest {
+                command_id: "cmd-stacked-ws".to_owned(),
+                profile_id: profile.profile_id.clone(),
+                name: "StackedWS".to_owned(),
+                clone_urls: vec![bare_origin.to_string_lossy().into_owned()],
+                routing_rules_json: String::new(),
+            })
+            .unwrap();
+        let ws_id = ws.summary.unwrap().workspace_id;
+        let repo_id = ws.repos[0].workspace_repo_id.clone();
+
+        Self {
+            _temp: temp,
+            bare_origin,
+            registry,
+            workspaces,
+            pull_requests,
+            orchestrator,
+            events,
+            ws_id,
+            repo_id,
+            pi_id,
+        }
+    }
+
+    async fn create_checked_out_session(&self, cmd_suffix: &str) -> (String, PathBuf, PathBuf) {
+        let session = self
+            .orchestrator
+            .create_session(CreateSessionRequest {
+                command_id: format!("cmd-sess-{cmd_suffix}"),
+                workspace_id: self.ws_id.clone(),
+                title: format!("Stacked Session {cmd_suffix}"),
+                provider_instance_id: self.pi_id.clone(),
+                initial_prompt: "Start stacked session".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let session_id = session.summary.unwrap().session_id;
+
+        let checked = self
+            .workspaces
+            .checkout_session_repos(CheckoutSessionReposRequest {
+                command_id: format!("cmd-co-{cmd_suffix}"),
+                workspace_id: self.ws_id.clone(),
+                session_id: session_id.clone(),
+                repos: vec![CheckoutRepoSpec {
+                    workspace_repo_id: self.repo_id.clone(),
+                    base_ref: String::new(),
+                    branch_name: "feat/part-1".to_owned(),
+                }],
+            })
+            .unwrap();
+
+        let ws_dir = self.registry.workspace_dir(&self.ws_id).unwrap();
+        let repo_path = ws_dir.join(&checked.repos[0].canonical_rel_path);
+        let discovery_path = ws_dir.join("repos/api");
+        (session_id, repo_path, discovery_path)
+    }
+}
+
+#[tokio::test]
+async fn update_session_repo_base_persists_emits_event_fetches_discovery_only_and_validates() {
+    let h = StackedHostHarness::new();
+    let (session_id, repo_path, discovery_path) = h.create_checked_out_session("base-rpc").await;
+
+    // Commit part 1 on feat/part-1, then stack feat/part-2 on top of feat/part-1.
+    run_git(&repo_path, &["config", "commit.gpgsign", "false"]);
+    fs::write(repo_path.join("part1.txt"), "part 1\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "part 1"]);
+    let part1_oid = repo_head_oid(&repo_path).unwrap();
+
+    run_git(&repo_path, &["checkout", "-b", "feat/part-2"]);
+    fs::write(repo_path.join("part2.txt"), "part 2\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "part 2"]);
+
+    // Reject revision expressions, HEAD, and selecting current branch as its own base.
+    for bad in ["main~1", "HEAD", "feat/part-2", "refs/heads/feat/part-2"] {
+        let err = h
+            .workspaces
+            .update_session_repo_base(&UpdateSessionRepoBaseRequest {
+                workspace_id: h.ws_id.clone(),
+                session_id: session_id.clone(),
+                workspace_repo_id: h.repo_id.clone(),
+                base_ref: bad.to_owned(),
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, HostError::InvalidArgument(_)),
+            "expected InvalidArgument for '{bad}', got {err:?}"
+        );
+    }
+
+    // Subscribe to workspace events before updating base to feat/part-1.
+    let mut rx = h.events.subscribe_workspace(&h.ws_id);
+    let updated = h
+        .workspaces
+        .update_session_repo_base(&UpdateSessionRepoBaseRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            workspace_repo_id: h.repo_id.clone(),
+            base_ref: "feat/part-1".to_owned(),
+        })
+        .unwrap();
+
+    assert_eq!(updated.repos[0].base_ref, "feat/part-1");
+    assert_eq!(updated.repos[0].base_oid, part1_oid);
+    assert_eq!(updated.repos[0].branch_name, "feat/part-2");
+
+    // Verify `session_updated` event was published with persisted base info.
+    let ev = rx.try_recv().expect("expected session_updated event");
+    assert_eq!(ev.kind, "session_updated");
+    let payload: Value = serde_json::from_str(&ev.payload_json).unwrap();
+    assert_eq!(payload["session_id"], session_id);
+    assert_eq!(payload["base_ref"], "feat/part-1");
+    assert_eq!(payload["base_oid"], part1_oid);
+
+    // Verify DB persistence and diff against feat/part-1 (only part2.txt, not part1.txt).
+    let diff = h
+        .workspaces
+        .get_session_diff(&GetSessionDiffRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
+            workspace_repo_id: h.repo_id.clone(),
+            attempt_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(diff.repos.len(), 1);
+    assert_eq!(diff.repos[0].base_ref, "feat/part-1");
+    assert_eq!(diff.repos[0].branch_name, "feat/part-2");
+    assert!(diff.repos[0].unified_patch.contains("part2.txt"));
+    assert!(!diff.repos[0].unified_patch.contains("part1.txt"));
+
+    // Create a discovery-only branch whose commits do not exist in the session clone yet.
+    run_git(&discovery_path, &["config", "commit.gpgsign", "false"]);
+    run_git(&discovery_path, &["checkout", "-b", "feat/discovery-base"]);
+    fs::write(discovery_path.join("disc.txt"), "discovery only\n").unwrap();
+    run_git(&discovery_path, &["add", "."]);
+    run_git(&discovery_path, &["commit", "-m", "discovery commit"]);
+
+    // Updating base to discovery-only branch must fetch it into the session checkout so diffs work.
+    let updated_disc = h
+        .workspaces
+        .update_session_repo_base(&UpdateSessionRepoBaseRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            workspace_repo_id: h.repo_id.clone(),
+            base_ref: "feat/discovery-base".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(updated_disc.repos[0].base_ref, "feat/discovery-base");
+
+    // Subsequent get_session_diff must succeed without bad-object failure.
+    let disc_diff = h
+        .workspaces
+        .get_session_diff(&GetSessionDiffRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
+            workspace_repo_id: h.repo_id.clone(),
+            attempt_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(disc_diff.repos.len(), 1);
+    assert_eq!(disc_diff.repos[0].base_ref, "feat/discovery-base");
+}
+
+#[tokio::test]
+async fn get_session_syncs_branch_identity_independently_of_diff_stats_and_handles_detached_head() {
+    let h = StackedHostHarness::new();
+    let (session_id, repo_path, _) = h.create_checked_out_session("branch-sync").await;
+
+    // Corrupt stored base_oid and set base_ref to a nonexistent ref so diff stats fail.
+    let ws_db = h.registry.open(&h.ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE session_repos SET base_ref = 'missing-ref', base_oid = '0000000000000000000000000000000000000000'
+                 WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                rusqlite::params![&session_id, &h.repo_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Switch to a new branch; get_session must still sync branch_name and local_branches even
+    // though diff statistics cannot be computed against the invalid base OID.
+    run_git(&repo_path, &["checkout", "-b", "feat/unstat-branch"]);
+    let fetched = h
+        .workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(fetched.repos[0].branch_name, "feat/unstat-branch");
+    assert!(
+        fetched.repos[0]
+            .local_branches
+            .contains(&"feat/unstat-branch".to_owned())
+    );
+
+    // Detach HEAD: get_session must clear stale branch_name rather than keeping the old branch.
+    run_git(&repo_path, &["checkout", "--detach", "HEAD"]);
+    let detached = h
+        .workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(detached.repos[0].branch_name, "");
+}
+
+#[tokio::test]
+async fn create_pull_request_rejects_detached_head_without_pushing_to_stored_branch() {
+    let h = StackedHostHarness::new();
+    let (session_id, repo_path, _) = h.create_checked_out_session("detached-pr").await;
+
+    // Commit on feat/part-1 and push nothing to bare_origin yet; then detach HEAD on a new commit.
+    run_git(&repo_path, &["config", "commit.gpgsign", "false"]);
+    fs::write(repo_path.join("detached.txt"), "detached work\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "detached commit"]);
+    run_git(&repo_path, &["checkout", "--detach", "HEAD"]);
+
+    // Point workspace_repos.clone_url to GitHub format while keeping git remote pointing to local bare_origin.
+    let ws_db = h.registry.open(&h.ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE workspace_repos SET clone_url = 'https://github.com/example/api.git' WHERE workspace_repo_id = ?1",
+                [&h.repo_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let err = h
+        .pull_requests
+        .create_pull_request(CreatePullRequestRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            workspace_repo_id: h.repo_id.clone(),
+            title: "Should fail on detached HEAD".to_owned(),
+            body: String::new(),
+            base_ref: "main".to_owned(),
+            draft: false,
+            task_ids: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, HostError::FailedPrecondition(ref msg) if msg.contains("detached HEAD")),
+        "expected detached HEAD rejection, got {err:?}"
+    );
+
+    // Confirm nothing was pushed to bare_origin's refs/heads/feat/part-1!
+    let remote_refs = run_git(&h.bare_origin, &["for-each-ref", "--format=%(refname)"]);
+    assert!(
+        !remote_refs.contains("refs/heads/feat/part-1"),
+        "detached HEAD must never push to stored branch on remote: {remote_refs}"
+    );
+}
+
+#[tokio::test]
+async fn start_review_pins_effective_merge_base_consistent_with_session_diff() {
+    let h = StackedHostHarness::new();
+    let (session_id, repo_path, _) = h.create_checked_out_session("review-base").await;
+
+    // Parent branch feat/part-1 has P1; child feat/part-2 branches from P1.
+    run_git(&repo_path, &["config", "commit.gpgsign", "false"]);
+    fs::write(repo_path.join("part1.txt"), "p1\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "p1"]);
+
+    run_git(&repo_path, &["checkout", "-b", "feat/part-2"]);
+    fs::write(repo_path.join("part2.txt"), "p2\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "p2"]);
+
+    // Persist base_ref = feat/part-1 (persisted base_oid = P1).
+    h.workspaces
+        .update_session_repo_base(&UpdateSessionRepoBaseRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            workspace_repo_id: h.repo_id.clone(),
+            base_ref: "feat/part-1".to_owned(),
+        })
+        .unwrap();
+
+    // Parent branch feat/part-1 advances with P1b, and child merges feat/part-1.
+    run_git(&repo_path, &["checkout", "feat/part-1"]);
+    fs::write(repo_path.join("part1b.txt"), "p1b\n").unwrap();
+    run_git(&repo_path, &["add", "."]);
+    run_git(&repo_path, &["commit", "-m", "p1b"]);
+    let p1b_oid = repo_head_oid(&repo_path).unwrap();
+
+    run_git(&repo_path, &["checkout", "feat/part-2"]);
+    run_git(
+        &repo_path,
+        &["merge", "--no-ff", "feat/part-1", "-m", "merge parent"],
+    );
+
+    // Sidebar diff resolves effective base to P1b (excluding P1b from child's diff).
+    let diff = h
+        .workspaces
+        .get_session_diff(&GetSessionDiffRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            mode: SessionDiffMode::AgainstBase as i32,
+            workspace_repo_id: h.repo_id.clone(),
+            attempt_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(diff.repos[0].base_oid, p1b_oid);
+
+    // Independent review must pin the same effective base OID (P1b), NOT stale persisted P1!
+    let review = h
+        .orchestrator
+        .start_review(StartReviewRequest {
+            command_id: "cmd-stacked-review".to_owned(),
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            prompt: "Review part 2".to_owned(),
+            provider_instance_id: h.pi_id.clone(),
+            model: "scripted-1".to_owned(),
+            effort: String::new(),
+            target_repos: vec![h.repo_id.clone()],
+        })
+        .await
+        .unwrap();
+
+    let conv = review.conversation.unwrap();
+    let pinned: Value = serde_json::from_str(&conv.summary.unwrap().pinned_refs_json).unwrap();
+    assert_eq!(
+        pinned[&h.repo_id]["base_oid"].as_str(),
+        Some(p1b_oid.as_str()),
+        "review pinned base_oid must match effective merge-base used by sidebar diff"
+    );
+}

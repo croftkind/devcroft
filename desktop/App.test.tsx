@@ -214,6 +214,7 @@ function createFixtureState(): MockState {
         linesAdded: 12,
         linesDeleted: 2,
         updatedAtMs: now,
+        localBranches: ["main", "devcroft-next/session-1"],
       },
       {
         workspaceRepoId: "repo-web",
@@ -231,6 +232,7 @@ function createFixtureState(): MockState {
         linesAdded: 0,
         linesDeleted: 0,
         updatedAtMs: now,
+        localBranches: ["main", "devcroft-next/session-1"],
       },
     ],
     pullRequests: [],
@@ -437,6 +439,8 @@ function createFixtureState(): MockState {
             linesAdded: 2,
             linesDeleted: 1,
             dirty: false,
+            baseRef: "main",
+            branchName: "devcroft-next/session-1",
           },
         ],
       },
@@ -458,6 +462,8 @@ function createFixtureState(): MockState {
             linesAdded: 2,
             linesDeleted: 1,
             dirty: false,
+            baseRef: "main",
+            branchName: "devcroft-next/session-1",
           },
         ],
       },
@@ -909,6 +915,19 @@ function buildNativeMocks(state: MockState) {
         const repo = state.sessions["session-1"].repos.find((entry) => entry.workspaceRepoId === workspaceRepoId);
         return repo ? [{ ...repo, canonicalRelPath: `sessions/${sessionId}/repos/${repo.repoName}`, modified: false, writeLockAttemptId: "" }] : [];
       });
+      return clone(session);
+    },
+    "WorkspaceHost.updateSessionRepoBase": async (workspaceId: string, sessionId: string, workspaceRepoId: string, baseRef: string) => {
+      record("WorkspaceHost.updateSessionRepoBase", [workspaceId, sessionId, workspaceRepoId, baseRef]);
+      const session = state.sessions[sessionId];
+      session.repos = session.repos.map((entry) =>
+        entry.workspaceRepoId === workspaceRepoId ? { ...entry, baseRef } : entry,
+      );
+      for (const diff of Object.values(state.diffs)) {
+        diff.repos = diff.repos.map((entry) =>
+          entry.workspaceRepoId === workspaceRepoId ? { ...entry, baseRef } : entry,
+        );
+      }
       return clone(session);
     },
     "TaskHost.list": async () => clone(state.tickets),
@@ -3198,6 +3217,8 @@ test("parses Git unified diffs with mnemonic prefixes and quoted non-ASCII filen
     linesAdded: 2,
     linesDeleted: 1,
     dirty: true,
+    baseRef: "main",
+    branchName: "devcroft-next/session-1",
   });
 
   expect(files.map((f) => f.path)).toEqual(["src/notes.txt", "docs/café.txt"]);
@@ -4408,13 +4429,15 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("+142")).toBe(true);
   expect(app.shows("-18")).toBe(true);
 
-  // 4. Right Inspector shows Repositories (with Review + IDE actions) and Threads & Reviews.
+  // 4. Right Inspector shows Repositories (separate repo cards with base -> current branch, without external IDE action) and Threads & Reviews.
   expect(app.shows("label:Repositories")).toBe(true);
   expect(app.shows("label:Threads & Reviews")).toBe(true);
+  expect(app.shows("label:Repository card: api")).toBe(true);
+  expect(app.shows("label:Repository card: web")).toBe(true);
   expect(app.shows("label:Review: api")).toBe(true);
-  expect(app.shows("label:Diff: web")).toBe(false);
-  expect(app.shows("label:Review: web")).toBe(false);
-  expect(app.shows("label:Open in external IDE: api")).toBe(true);
+  expect(app.shows("label:Diff: web")).toBe(true);
+  expect(app.shows("label:Review: web")).toBe(true);
+  expect(app.shows("label:Open in external IDE: api")).toBe(false);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
 
@@ -6558,6 +6581,8 @@ test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strip
     linesAdded: 0,
     linesDeleted: 0,
     dirty: true,
+    baseRef: "main",
+    branchName: "devcroft-next/session-1",
     unifiedPatch: [
       "diff --git a/old.txt b/new.txt",
       "similarity index 100%",
@@ -6597,6 +6622,8 @@ test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strip
     linesAdded: 1,
     linesDeleted: 0,
     dirty: true,
+    baseRef: "main",
+    branchName: "devcroft-next/session-1",
     unifiedPatch: [
       "diff --git a/notes.txt  b/notes.txt ",
       "--- a/notes.txt \t",
@@ -7799,8 +7826,8 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("shift+g");
   await app.keyboard.press("a"); // Artifacts header
   await app.keyboard.press("p"); // Empty Pull Requests must not move the cursor.
+  await app.keyboard.press("k"); // web
   await app.keyboard.press("k"); // api
-  // Only api changed. The clean web checkout must not consume a cursor stop.
   await app.keyboard.press("k"); // Repositories header
   await app.keyboard.press("k"); // Last child thread
   const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
@@ -10229,4 +10256,99 @@ test("all workspace and session tabs share one persistent sidebar with identical
     await app.waitFor("label:Conversation messages");
     expectSharedSidebar();
   }
+});
+
+test("stacked PR repo cards show base and current branch, allow updating base branch, and omit IDE action", async () => {
+  const state = createFixtureState();
+  state.sessions["session-1"].repos[0].baseRef = "origin/main";
+  state.sessions["session-1"].repos[0].branchName = "feat/part-2";
+  state.sessions["session-1"].repos[0].localBranches = [
+    "main",
+    "feat/part-1",
+    "feat/part-2",
+    "feat/branch-03",
+    "feat/branch-04",
+    "feat/branch-05",
+    "feat/branch-06",
+    "feat/branch-07",
+    "feat/branch-08",
+    "feat/branch-09",
+    "feat/branch-10",
+  ];
+  state.diffs["against_base:"].repos[0].baseRef = "origin/main";
+  state.diffs["against_base:"].repos[0].branchName = "feat/part-2";
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Repository card: api");
+  expect(app.shows("label:Repository card: web")).toBe(true);
+  expect(app.shows("label:Open in external IDE: api")).toBe(false);
+  expect(app.shows("feat/part-2")).toBe(true);
+
+  // Opening base editor on remote ref `origin/main` preserves `origin/main` (shortened only for display)
+  // and bounds branch suggestions.
+  await app.press("label:Base branch: api");
+  await app.waitFor("label:Base branch input: api");
+  expect(app.shows("+3 more — type to filter")).toBe(true);
+  await app.press("label:Save base branch: api");
+  await app.waitUntil(() =>
+    state.calls.some((call) => call.name === "WorkspaceHost.updateSessionRepoBase"),
+  );
+  expect(
+    state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase")[0]?.args,
+  ).toEqual(["ws-1", "session-1", "repo-api", "origin/main"]);
+
+  // Escape cancels inline editing.
+  await app.press("label:Base branch: api");
+  await app.waitFor("label:Base branch input: api");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Base branch input: api"));
+
+  // Reject selecting the current branch as its own base via manual input.
+  await app.press("label:Base branch: api");
+  await app.waitFor("label:Base branch input: api");
+  await app.clear("label:Base branch input: api");
+  await app.type("label:Base branch input: api", "feat/part-2");
+  await app.keyboard.press("enter");
+  await app.waitFor("Cannot use current branch 'feat/part-2' as its own base.");
+  expect(
+    state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase").length,
+  ).toBe(1);
+
+  // Typing filters suggestions, and pressing Enter submits the edited base branch.
+  await app.clear("label:Base branch input: api");
+  await app.type("label:Base branch input: api", "feat/branch-10");
+  await app.waitFor("label:Use base branch feat/branch-10 for api");
+  await app.clear("label:Base branch input: api");
+  await app.type("label:Base branch input: api", "feat/part-1");
+  await app.keyboard.press("enter");
+  await app.waitUntil(
+    () =>
+      state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase").length === 2,
+  );
+  expect(
+    state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase")[1]?.args,
+  ).toEqual(["ws-1", "session-1", "repo-api", "feat/part-1"]);
+
+  // Switch to `main` via quick chip and verify diff displays the updated `main → feat/part-2` context.
+  await app.press("label:Base branch: api");
+  await app.waitFor("label:Use base branch main for api");
+  await app.press("label:Use base branch main for api");
+  await app.waitUntil(
+    () =>
+      state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase").length === 3,
+  );
+  expect(
+    state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase")[2]?.args,
+  ).toEqual(["ws-1", "session-1", "repo-api", "main"]);
+
+  await app.press("label:Diff: api");
+  await app.waitFor("label:Session diff");
+  expect(app.shows("main → feat/part-2")).toBe(true);
 });

@@ -79,6 +79,7 @@ message SessionRepo {
   int32 lines_added = 13;
   int32 lines_deleted = 14;
   int64 updated_at_ms = 15;
+  repeated string local_branches = 16;
 }
 
 message Session {
@@ -114,6 +115,8 @@ message RepoDiff {
   int32 lines_added = 6;
   int32 lines_deleted = 7;
   bool dirty = 8;
+  string base_ref = 9;
+  string branch_name = 10;
 }
 
 message ListWorkspacesRequest {
@@ -259,6 +262,13 @@ message DiscardSessionChangesResponse {
   bool reverted = 1;
 }
 
+message UpdateSessionRepoBaseRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string workspace_repo_id = 3;
+  string base_ref = 4;
+}
+
 service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
@@ -273,6 +283,7 @@ service WorkspaceService {
   rpc GetSession(GetSessionRequest) returns (Session);
   rpc RenameSession(RenameSessionRequest) returns (Session);
   rpc CheckoutSessionRepos(CheckoutSessionReposRequest) returns (Session);
+  rpc UpdateSessionRepoBase(UpdateSessionRepoBaseRequest) returns (Session);
   rpc RetrySessionCheckouts(GetSessionRequest) returns (Session);
   rpc ArchiveSession(CleanupSessionRequest) returns (CleanupSessionResponse);
   rpc DeleteSession(CleanupSessionRequest) returns (CleanupSessionResponse);

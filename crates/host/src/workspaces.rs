@@ -13,8 +13,8 @@ use devcroft_next_protocol::v1::{
     DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardSessionChangesRequest,
     DiscardSessionChangesResponse, EventEnvelope, GetSessionDiffRequest, GetSessionDiffResponse,
     GetSessionRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameSessionRequest,
-    RepoDiff, Session, SessionDiffMode, SessionRepo, SessionSummary, UpdateWorkspaceRequest,
-    Workspace, WorkspaceRepo, WorkspaceSummary,
+    RepoDiff, Session, SessionDiffMode, SessionRepo, SessionSummary, UpdateSessionRepoBaseRequest,
+    UpdateWorkspaceRequest, Workspace, WorkspaceRepo, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -23,13 +23,15 @@ use uuid::Uuid;
 
 use crate::{
     checkouts::{
-        CheckoutIoLocks, CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoIndexEntry,
-        RepoSelection, compute_repo_diff_against_base, compute_repo_diff_commits,
+        CheckoutIoLocks, CheckoutManager, DEFAULT_CHECKOUT_STRATEGY_ID, RepoBranchState,
+        RepoIndexEntry, RepoSelection, compute_repo_diff_against_base, compute_repo_diff_commits,
         compute_repo_diff_uncommitted, compute_repo_diff_worktree_against_oid,
         compute_repo_stat_against_base, discard_file_changes, discard_hunk_changes,
-        fetch_discovery_repo, inspect_repo_cleanup_warnings, inspect_repo_head,
-        inspect_repo_index_entry, repo_has_uncommitted_changes, repo_head_oid,
-        resolve_explicit_base_ref, strategy_by_id,
+        fetch_branch_ref_from_local_repo, fetch_discovery_repo, inspect_repo_cleanup_warnings,
+        inspect_repo_current_branch, inspect_repo_head, inspect_repo_index_entry,
+        list_local_branches, repo_has_commit_object, repo_has_uncommitted_changes, repo_head_oid,
+        resolve_base_branch_ref, resolve_effective_base_oid, resolve_explicit_base_ref,
+        strategy_by_id,
     },
     content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
@@ -1984,31 +1986,250 @@ impl WorkspaceManager {
             .map(|s| s.cleanup_phase.as_str())
             .unwrap_or("active");
         if matches!(cleanup_phase, "active" | "confirming") {
+            let mut branch_updates: Vec<(String, String)> = Vec::new();
             for repo in &mut session.repos {
-                if repo.checkout_phase != "ready" || repo.base_oid.is_empty() {
+                if repo.checkout_phase != "ready" {
                     continue;
                 }
                 let repo_id = repo.workspace_repo_id.clone();
                 let repo_path = ws_db.workspace_dir().join(&repo.canonical_rel_path);
-                let base_oid = repo.base_oid.clone();
-                if let Some(stat) = self.checkout_io_locks.with_repo_io_locks(
-                    workspace_id,
-                    session_id,
-                    std::slice::from_ref(&repo_id),
-                    || {
-                        if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
-                            return None;
+                let base_ref = repo.base_ref.clone();
+                let fallback_base_oid = repo.base_oid.clone();
+                if let Some((branch_state, local_branches, stat_result)) =
+                    self.checkout_io_locks.with_repo_io_locks(
+                        workspace_id,
+                        session_id,
+                        std::slice::from_ref(&repo_id),
+                        || {
+                            if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                                return None;
+                            }
+                            let branch_state = inspect_repo_current_branch(&repo_path).ok();
+                            let local_branches = list_local_branches(&repo_path);
+                            let stat_result = if !fallback_base_oid.is_empty()
+                                || !base_ref.trim().is_empty()
+                            {
+                                let effective_base_oid = resolve_effective_base_oid(
+                                    &repo_path,
+                                    &base_ref,
+                                    &fallback_base_oid,
+                                );
+                                if effective_base_oid.is_empty() {
+                                    None
+                                } else {
+                                    compute_repo_stat_against_base(&repo_path, &effective_base_oid)
+                                        .ok()
+                                        .map(|stat| (effective_base_oid, stat))
+                                }
+                            } else {
+                                None
+                            };
+                            Some((branch_state, local_branches, stat_result))
+                        },
+                    )
+                {
+                    match branch_state {
+                        Some(RepoBranchState::Branch(live)) => {
+                            if live != repo.branch_name {
+                                repo.branch_name = live.clone();
+                                branch_updates.push((repo_id, live));
+                            }
                         }
-                        compute_repo_stat_against_base(&repo_path, &base_oid).ok()
-                    },
-                ) {
-                    repo.lines_added = stat.lines_added;
-                    repo.lines_deleted = stat.lines_deleted;
-                    repo.modified = stat.has_diff || stat.dirty || stat.head_oid != base_oid;
+                        Some(RepoBranchState::Detached) => {
+                            if !repo.branch_name.is_empty() {
+                                repo.branch_name.clear();
+                                branch_updates.push((repo_id, String::new()));
+                            }
+                        }
+                        None => {}
+                    }
+                    repo.local_branches = local_branches;
+                    if let Some((effective_base_oid, stat)) = stat_result {
+                        repo.base_oid = effective_base_oid.clone();
+                        repo.lines_added = stat.lines_added;
+                        repo.lines_deleted = stat.lines_deleted;
+                        repo.modified =
+                            stat.has_diff || stat.dirty || stat.head_oid != effective_base_oid;
+                    }
                 }
+            }
+            if !branch_updates.is_empty() {
+                let now = now_ms();
+                let _ = ws_db.with_conn(|conn| {
+                    for (repo_id, live_branch) in &branch_updates {
+                        conn.execute(
+                            "UPDATE session_repos SET branch_name = ?1, updated_at_ms = ?2
+                             WHERE session_id = ?3 AND workspace_repo_id = ?4",
+                            params![live_branch, now, session_id, repo_id],
+                        )?;
+                    }
+                    Ok::<_, HostError>(())
+                });
             }
         }
         Ok(session)
+    }
+
+    pub fn update_session_repo_base(
+        &self,
+        req: &UpdateSessionRepoBaseRequest,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let repo_id = require_text(&req.workspace_repo_id, "workspace_repo_id is required")?;
+        let requested_base_ref = require_text(&req.base_ref, "base_ref is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let lock_repo_ids = [repo_id.to_owned()];
+
+        let envelope = self.checkout_io_locks.with_repo_io_locks(
+            workspace_id,
+            session_id,
+            &lock_repo_ids,
+            || -> Result<EventEnvelope, HostError> {
+                let (cleanup_phase, canonical_rel, checkout_phase, discovery_rel) =
+                    ws_db.with_conn(|conn| {
+                        let phase: Option<String> = conn
+                            .query_row(
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                params![session_id],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        let Some(phase) = phase else {
+                            return Err(HostError::NotFound(format!(
+                                "session '{session_id}' was not found"
+                            )));
+                        };
+                        let repo_row: Option<(String, String, String)> = conn
+                            .query_row(
+                                "SELECT tr.canonical_rel_path, tr.checkout_phase, wr.discovery_rel_path
+                                 FROM session_repos tr
+                                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                                 WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
+                                params![session_id, repo_id],
+                                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                            )
+                            .optional()?;
+                        let Some((canonical_rel, checkout_phase, discovery_rel)) = repo_row else {
+                            return Err(HostError::NotFound(format!(
+                                "repository '{repo_id}' was not found in session '{session_id}'"
+                            )));
+                        };
+                        Ok((phase, canonical_rel, checkout_phase, discovery_rel))
+                    })?;
+
+                if cleanup_phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot update base branch while session '{session_id}' cleanup_phase is '{cleanup_phase}'"
+                    )));
+                }
+                if checkout_phase != "ready" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository '{repo_id}' checkout is not ready"
+                    )));
+                }
+
+                let repo_path = ws_db.workspace_dir().join(&canonical_rel);
+                let discovery_path = ws_db.workspace_dir().join(&discovery_rel);
+                if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository checkout directory does not exist: {}",
+                        repo_path.display()
+                    )));
+                }
+
+                let resolved = match resolve_base_branch_ref(&repo_path, requested_base_ref) {
+                    Ok(found) => found,
+                    Err(local_err) => {
+                        if fs::symlink_metadata(&discovery_path).is_ok_and(|m| m.is_dir())
+                            && let Ok(discovery_resolved) =
+                                resolve_base_branch_ref(&discovery_path, requested_base_ref)
+                        {
+                            fetch_branch_ref_from_local_repo(
+                                &repo_path,
+                                &discovery_path,
+                                &discovery_resolved.full_ref,
+                            )?;
+                            resolve_base_branch_ref(&repo_path, &discovery_resolved.full_ref)?
+                        } else {
+                            return Err(local_err);
+                        }
+                    }
+                };
+
+                if let Ok(RepoBranchState::Branch(current_branch)) =
+                    inspect_repo_current_branch(&repo_path)
+                    && resolved.full_ref == format!("refs/heads/{current_branch}")
+                {
+                    return Err(HostError::InvalidArgument(format!(
+                        "base_ref cannot be the currently checked-out branch '{current_branch}'"
+                    )));
+                }
+
+                let effective_oid =
+                    resolve_effective_base_oid(&repo_path, &resolved.base_ref, &resolved.oid);
+                if !repo_has_commit_object(&repo_path, &effective_oid) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "resolved base commit '{effective_oid}' for '{}' does not exist in session checkout",
+                        resolved.base_ref
+                    )));
+                }
+
+                let now = now_ms();
+                ws_db.with_tx(|tx| {
+                    let tx_phase: Option<String> = tx
+                        .query_row(
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![session_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if tx_phase.as_deref() != Some("active") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot update base branch while session '{session_id}' cleanup_phase is '{}'",
+                            tx_phase.as_deref().unwrap_or("missing")
+                        )));
+                    }
+                    let tx_checkout_phase: Option<String> = tx
+                        .query_row(
+                            "SELECT checkout_phase FROM session_repos
+                             WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                            params![session_id, repo_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if tx_checkout_phase.as_deref() != Some("ready") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "repository '{repo_id}' checkout is not ready"
+                        )));
+                    }
+                    tx.execute(
+                        "UPDATE session_repos
+                         SET base_ref = ?1, base_oid = ?2, updated_at_ms = ?3
+                         WHERE session_id = ?4 AND workspace_repo_id = ?5",
+                        params![resolved.base_ref, effective_oid, now, session_id, repo_id],
+                    )?;
+                    let env = append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "session_updated",
+                        &json!({
+                            "session_id": session_id,
+                            "workspace_repo_id": repo_id,
+                            "base_ref": resolved.base_ref,
+                            "base_oid": effective_oid,
+                        }),
+                    )?;
+                    Ok(env)
+                })
+            },
+        )?;
+
+        self.events.publish_workspace(workspace_id, envelope);
+        self.get_session(&GetSessionRequest {
+            workspace_id: workspace_id.to_owned(),
+            session_id: session_id.to_owned(),
+        })
     }
 
     pub fn get_session_diff(
@@ -2042,13 +2263,13 @@ impl WorkspaceManager {
             };
             let mut stmt = conn.prepare(
                 "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path,
-                        tr.base_oid, tr.checkout_phase
+                        tr.base_ref, tr.base_oid, tr.branch_name, tr.checkout_phase
                  FROM session_repos tr
                  JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                  WHERE tr.session_id = ?1
                  ORDER BY wr.repo_name ASC",
             )?;
-            let repos: Vec<(String, String, String, String, String)> = stmt
+            let repos: Vec<(String, String, String, String, String, String, String)> = stmt
                 .query_map(params![session_id], |row| {
                     Ok((
                         row.get(0)?,
@@ -2056,6 +2277,8 @@ impl WorkspaceManager {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2079,7 +2302,15 @@ impl WorkspaceManager {
         let mut diffs = Vec::new();
         match effective_mode {
             SessionDiffMode::AgainstBase => {
-                for (repo_id, repo_name, canonical_rel, base_oid, checkout_phase) in &session_repos
+                for (
+                    repo_id,
+                    repo_name,
+                    canonical_rel,
+                    base_ref,
+                    base_oid,
+                    stored_branch,
+                    checkout_phase,
+                ) in &session_repos
                 {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
@@ -2096,7 +2327,15 @@ impl WorkspaceManager {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
                                 return Ok(None);
                             }
-                            let diff = compute_repo_diff_against_base(&repo_path, base_oid)?;
+                            let effective_base_oid =
+                                resolve_effective_base_oid(&repo_path, base_ref, base_oid);
+                            let live_branch = match inspect_repo_current_branch(&repo_path) {
+                                Ok(RepoBranchState::Branch(branch)) => branch,
+                                Ok(RepoBranchState::Detached) => String::new(),
+                                Err(_) => stored_branch.clone(),
+                            };
+                            let diff =
+                                compute_repo_diff_against_base(&repo_path, &effective_base_oid)?;
                             if diff.unified_patch.is_empty()
                                 && !diff.dirty
                                 && diff.head_oid == diff.base_oid
@@ -2112,6 +2351,8 @@ impl WorkspaceManager {
                                 lines_added: diff.lines_added,
                                 lines_deleted: diff.lines_deleted,
                                 dirty: diff.dirty,
+                                base_ref: base_ref.clone(),
+                                branch_name: live_branch,
                             }))
                         },
                     )?;
@@ -2121,7 +2362,16 @@ impl WorkspaceManager {
                 }
             }
             SessionDiffMode::Uncommitted => {
-                for (repo_id, repo_name, canonical_rel, _, checkout_phase) in &session_repos {
+                for (
+                    repo_id,
+                    repo_name,
+                    canonical_rel,
+                    base_ref,
+                    _,
+                    stored_branch,
+                    checkout_phase,
+                ) in &session_repos
+                {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
                     }
@@ -2137,6 +2387,11 @@ impl WorkspaceManager {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
                                 return Ok(None);
                             }
+                            let live_branch = match inspect_repo_current_branch(&repo_path) {
+                                Ok(RepoBranchState::Branch(branch)) => branch,
+                                Ok(RepoBranchState::Detached) => String::new(),
+                                Err(_) => stored_branch.clone(),
+                            };
                             let diff = compute_repo_diff_uncommitted(&repo_path)?;
                             if diff.unified_patch.is_empty() && !diff.dirty {
                                 return Ok(None);
@@ -2150,6 +2405,8 @@ impl WorkspaceManager {
                                 lines_added: diff.lines_added,
                                 lines_deleted: diff.lines_deleted,
                                 dirty: diff.dirty,
+                                base_ref: base_ref.clone(),
+                                branch_name: live_branch,
                             }))
                         },
                     )?;
@@ -2291,6 +2548,8 @@ impl WorkspaceManager {
                                 lines_added: diff.lines_added,
                                 lines_deleted: diff.lines_deleted,
                                 dirty: diff.dirty,
+                                base_ref: String::new(),
+                                branch_name: String::new(),
                             }))
                         },
                     )?;
@@ -3352,6 +3611,7 @@ fn load_session(
             lines_added: 0,
             lines_deleted: 0,
             updated_at_ms: row.get(10)?,
+            local_branches: Vec::new(),
         });
     }
 

@@ -9,8 +9,8 @@ use devcroft_next_protocol::v1::{
     RenameSessionRequest, RepoDiff, Session, SessionDiffMode, SessionLinkedTask, SessionRepo,
     SessionSummary, TaskArtifactLink, TaskComment, TaskDetail, TaskProgress, TaskPullRequestLink,
     TaskSessionLink, TaskSummary, UnlinkSessionTaskRequest, UnlinkTaskArtifactRequest,
-    UnlinkTaskPullRequestRequest, UpdateTaskRequest, UpdateWorkspaceRequest, Workspace,
-    WorkspaceRepo, WorkspaceSummary,
+    UnlinkTaskPullRequestRequest, UpdateSessionRepoBaseRequest, UpdateTaskRequest,
+    UpdateWorkspaceRequest, Workspace, WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
 
@@ -105,6 +105,7 @@ pub struct SessionRepoDto {
     pub lines_added: i32,
     pub lines_deleted: i32,
     pub updated_at_ms: i64,
+    pub local_branches: Vec<String>,
 }
 
 #[derive(JsObject)]
@@ -186,6 +187,8 @@ pub struct RepoDiffDto {
     pub lines_added: i32,
     pub lines_deleted: i32,
     pub dirty: bool,
+    pub base_ref: String,
+    pub branch_name: String,
 }
 
 #[derive(JsObject)]
@@ -434,6 +437,30 @@ impl WorkspaceHost {
                     workspace_id,
                     session_id,
                     repos,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Updates the tracked base branch/ref for a checked-out session repository.
+    pub async fn update_session_repo_base(
+        workspace_id: String,
+        session_id: String,
+        workspace_repo_id: String,
+        base_ref: String,
+    ) -> Result<SessionDto, String> {
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_session_repo_base(UpdateSessionRepoBaseRequest {
+                    workspace_id,
+                    session_id,
+                    workspace_repo_id,
+                    base_ref,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -737,6 +764,7 @@ fn session_repo_dto(repo: SessionRepo) -> SessionRepoDto {
         lines_added: repo.lines_added,
         lines_deleted: repo.lines_deleted,
         updated_at_ms: repo.updated_at_ms,
+        local_branches: repo.local_branches,
     }
 }
 
@@ -819,6 +847,8 @@ fn session_diff_dto(resp: GetSessionDiffResponse) -> SessionDiffResultDto {
                 lines_added: r.lines_added,
                 lines_deleted: r.lines_deleted,
                 dirty: r.dirty,
+                base_ref: r.base_ref,
+                branch_name: r.branch_name,
             })
             .collect(),
     }

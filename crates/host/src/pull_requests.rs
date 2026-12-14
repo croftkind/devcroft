@@ -1003,11 +1003,11 @@ impl PullRequestManager {
         let body = req.body.trim().to_owned();
         let db = self.registry.open(&req.workspace_id)?;
 
-        let (origin, repo_name, canonical_rel, branch_name, session_base_ref, default_branch) = db
-            .with_conn(|conn| {
+        let (origin, repo_name, canonical_rel, session_base_ref, default_branch) =
+            db.with_conn(|conn| {
                 conn.query_row(
-                    "SELECT wr.clone_url, wr.repo_name, tr.canonical_rel_path, tr.branch_name,
-                            tr.base_ref, tr.default_branch
+                    "SELECT wr.clone_url, wr.repo_name, tr.canonical_rel_path,
+                            tr.base_ref, wr.default_branch
                      FROM session_repos tr
                      JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                      WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
@@ -1019,7 +1019,6 @@ impl PullRequestManager {
                             row.get::<_, String>(2)?,
                             row.get::<_, String>(3)?,
                             row.get::<_, String>(4)?,
-                            row.get::<_, String>(5)?,
                         ))
                     },
                 )
@@ -1031,12 +1030,21 @@ impl PullRequestManager {
                 })
             })?;
 
-        let head = branch_name.trim().to_owned();
-        if head.is_empty() {
-            return Err(HostError::FailedPrecondition(
-                "Session repository has no branch name to push".into(),
-            ));
-        }
+        let ws_dir = self.registry.workspace_dir(&req.workspace_id)?;
+        let repo_path = ws_dir.join(&canonical_rel);
+        let head = match crate::checkouts::inspect_repo_current_branch(&repo_path) {
+            Ok(crate::checkouts::RepoBranchState::Branch(branch)) => branch,
+            Ok(crate::checkouts::RepoBranchState::Detached) => {
+                return Err(HostError::FailedPrecondition(
+                    "Cannot create pull request while repository is in detached HEAD state; check out a branch first".into(),
+                ));
+            }
+            Err(err) => {
+                return Err(HostError::FailedPrecondition(format!(
+                    "Unable to determine current branch for repository checkout: {err}"
+                )));
+            }
+        };
         let raw_base = [
             req.base_ref.trim(),
             session_base_ref.trim(),
@@ -1055,8 +1063,6 @@ impl PullRequestManager {
         let gh = self.gh_for_workspace(&db)?;
         let repo = GitHubRepo::from_origin(&origin, gh.host())?;
         let git_identity = ProfileGitIdentity::from_profile(&self.workspace_profile(&db)?);
-        let ws_dir = self.registry.workspace_dir(&req.workspace_id)?;
-        let repo_path = ws_dir.join(&canonical_rel);
 
         // Push current HEAD to the remote branch before creating the PR.
         let push_head = head.clone();

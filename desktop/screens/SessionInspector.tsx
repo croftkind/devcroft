@@ -1,9 +1,8 @@
-import { Scroll, View, computed, effect, signal, type ScrollRef, type ViewRef } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
-import { Text } from "./fontScale";
+import { Input, Text } from "./fontScale";
 import { Button, Collapsible, MenuButton } from "nsh/base";
 import {
-  HostBridge,
   ContentHost,
   TaskHost,
   type TaskSummaryDto,
@@ -15,7 +14,6 @@ import {
   type WorkspaceRepoDto,
 } from "devcroft-next/native";
 import { artifactFormat } from "./ArtifactView";
-import { preferredExternalEditor } from "./editorPreference";
 import { nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {
   buildReviewRepoPills,
@@ -86,27 +84,121 @@ function ArtifactInspectorRow(props: {
   );
 }
 
-function RepoRow(props: {
-  workspaceId: string;
+const MAX_BASE_SUGGESTIONS = 8;
+
+function formatBranchRef(ref: string): string {
+  return ref
+    .trim()
+    .replace(/^refs\/remotes\/origin\//, "")
+    .replace(/^origin\//, "")
+    .replace(/^refs\/heads\//, "");
+}
+
+function isSameLocalBranch(candidateRef: string, currentBranch: string): boolean {
+  if (!currentBranch) return false;
+  const trimmed = candidateRef.trim();
+  if (trimmed.startsWith("origin/") || trimmed.startsWith("refs/remotes/")) return false;
+  const normalizedLocal = trimmed.startsWith("refs/heads/")
+    ? trimmed.slice("refs/heads/".length)
+    : trimmed;
+  return normalizedLocal === currentBranch;
+}
+
+function RepoCard(props: {
   repo: SessionRepoDto;
+  editable: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
   clipRef?: () => ViewRef | undefined;
   onOpenDiff: (repo: SessionRepoDto) => void;
   onOpenEditor: (repo: SessionRepoDto) => void;
   onStartReview: (repo: SessionRepoDto) => void;
+  onUpdateBase?: (repo: SessionRepoDto, baseRef: string) => Promise<void>;
 }) {
-  const externalStatus = signal("");
   const locked = () => !!props.repo.writeLockAttemptId;
   const failed = () => props.repo.checkoutPhase === "failed";
+  const rawBaseRef = () => props.repo.baseRef.trim();
+  const baseLabel = () => formatBranchRef(props.repo.baseRef) || "main";
+  const currentBranch = () => props.repo.branchName || "detached";
+  const editingBase = signal(false);
+  const baseDraft = signal("");
+  const draftEdited = signal(false);
+  const baseBusy = signal(false);
+  const baseError = signal("");
 
-  const openExternal = async () => {
-    externalStatus.set("Opening…");
+  const allCandidateBases = computed(() => {
+    const current = props.repo.branchName;
+    const seen = new Set<string>();
+    const prioritized: string[] = [];
+    const others: string[] = [];
+    const existingRaw = rawBaseRef();
+    if (existingRaw && !isSameLocalBranch(existingRaw, current)) {
+      seen.add(existingRaw);
+      prioritized.push(existingRaw);
+    }
+    const defaultNames = new Set(["main", "master", "develop"]);
+    for (const branch of props.repo.localBranches ?? []) {
+      const trimmed = branch.trim();
+      if (!trimmed || isSameLocalBranch(trimmed, current) || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      if (defaultNames.has(trimmed)) prioritized.push(trimmed);
+      else others.push(trimmed);
+    }
+    return [...prioritized, ...others];
+  });
+
+  const filteredCandidateBases = computed(() => {
+    const all = allCandidateBases();
+    const query = draftEdited() ? baseDraft().trim().toLowerCase() : "";
+    const matching = query
+      ? all.filter((branch) => branch.toLowerCase().includes(query))
+      : all;
+    return {
+      items: matching.slice(0, MAX_BASE_SUGGESTIONS),
+      hiddenCount: Math.max(0, matching.length - MAX_BASE_SUGGESTIONS),
+    };
+  });
+
+  const closeBaseEditor = () => {
+    if (baseBusy()) return;
+    editingBase.set(false);
+    draftEdited.set(false);
+    baseError.set("");
+  };
+
+  effect(() => {
+    if (!editingBase()) return;
+    return keymap.bind("escape", closeBaseEditor, {
+      when: "always",
+      overFocused: true,
+    });
+  });
+
+  const openBaseEditor = () => {
+    if (!props.editable || failed() || !props.onUpdateBase) return;
+    baseDraft.set(rawBaseRef() || "main");
+    draftEdited.set(false);
+    baseError.set("");
+    editingBase.set(true);
+  };
+
+  const applyBase = async (nextBase: string) => {
+    const trimmed = nextBase.trim();
+    if (!trimmed || baseBusy() || !props.onUpdateBase) return;
+    if (isSameLocalBranch(trimmed, props.repo.branchName)) {
+      baseError.set(`Cannot use current branch '${props.repo.branchName}' as its own base.`);
+      return;
+    }
+    baseBusy.set(true);
+    baseError.set("");
     try {
-      await HostBridge.openExternalEditor(preferredExternalEditor().target, props.workspaceId, props.repo.canonicalRelPath);
-      externalStatus.set("");
+      await props.onUpdateBase(props.repo, trimmed);
+      editingBase.set(false);
+      draftEdited.set(false);
     } catch (err) {
-      externalStatus.set(err instanceof Error ? err.message : String(err));
+      baseError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      baseBusy.set(false);
     }
   };
 
@@ -115,7 +207,7 @@ function RepoRow(props: {
       ref={hintRef(
         {
           id: `inspector-repo:${props.repo.workspaceRepoId}`,
-          label: `${props.repo.repoName} (${props.repo.branchName || props.repo.canonicalRelPath})`,
+          label: `${props.repo.repoName} (${baseLabel()} → ${currentBranch()})`,
           paneId: "inspector",
           priority: 9,
           clipRef: props.clipRef,
@@ -125,8 +217,11 @@ function RepoRow(props: {
         },
         props.rowRef,
       )}
-      class={`gap-1 rounded-lg border px-1.5 py-1.5 ${
-        props.cursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
+      accessibilityLabel={`Repository card: ${props.repo.repoName}`}
+      class={`gap-1.5 rounded-lg border px-2.5 py-2 ${
+        props.cursor
+          ? "border-dev-cursor bg-[#172136]"
+          : "border-[#24242d] bg-[#14141a]"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-1.5">
@@ -142,21 +237,98 @@ function RepoRow(props: {
         </View>
       </View>
 
+      <View class="min-w-0 flex-row flex-wrap items-center gap-1">
+        <Icon name="branch" size={10} color="#6f6f7f" />
+        <Button
+          accessibilityLabel={`Base branch: ${props.repo.repoName}`}
+          accessibilityHint={props.editable && !failed() ? `Base branch ${baseLabel()}. Press to change base branch.` : `Base branch ${baseLabel()}`}
+          disabled={!props.editable || failed() || !props.onUpdateBase}
+          onPress={openBaseEditor}
+          class="max-w-[115px] flex-row items-center gap-0.5 rounded border border-[#2a2a35] bg-[#1a1a22] px-1.5 py-0.5 hover:border-[#3c3c4c] hover:bg-[#22222c] disabled:opacity-75"
+        >
+          <Text class="line-clamp-1 font-mono text-[10px] text-[#9b9bac]">{baseLabel()}</Text>
+        </Button>
+        <Text class="font-mono text-[10px] text-[#5e5e6d]">→</Text>
+        <View class="min-w-0 flex-1 rounded bg-[#1b1f2b] px-1.5 py-0.5">
+          <Text class="line-clamp-1 font-mono text-[10px] font-medium text-[#d7ddf0]">{currentBranch()}</Text>
+        </View>
+      </View>
+
+      {editingBase() && (
+        <View class="gap-1.5 rounded-md border border-[#303546] bg-[#11131b] p-1.5">
+          <Text class="text-[10px] text-[#848496]">Diff & PR base branch</Text>
+          {filteredCandidateBases().items.length > 0 && (
+            <View class="flex-row flex-wrap items-center gap-1">
+              {filteredCandidateBases().items.map((branch) => (
+                <Button
+                  accessibilityLabel={`Use base branch ${branch} for ${props.repo.repoName}`}
+                  disabled={baseBusy()}
+                  onPress={() => void applyBase(branch)}
+                  class={`rounded border px-1.5 py-0.5 ${
+                    branch === rawBaseRef()
+                      ? "border-[#4b67a0] bg-[#1c2740]"
+                      : "border-[#2a2a35] bg-[#191921] hover:bg-[#23232e]"
+                  }`}
+                >
+                  <Text class="font-mono text-[10px] text-[#c8cde0]">{branch}</Text>
+                </Button>
+              ))}
+              {filteredCandidateBases().hiddenCount > 0 && (
+                <Text class="font-mono text-[9.5px] text-[#747486]">
+                  +{filteredCandidateBases().hiddenCount} more — type to filter
+                </Text>
+              )}
+            </View>
+          )}
+          <View class="flex-row items-center gap-1">
+            <Input
+              autoFocus
+              accessibilityLabel={`Base branch input: ${props.repo.repoName}`}
+              value={baseDraft()}
+              onChange={({ value }) => { baseDraft.set(value); draftEdited.set(true); baseError.set(""); }}
+              submitBehavior="submit"
+              onSubmit={() => void applyBase(baseDraft())}
+              placeholder="e.g. feat/part-1 or origin/main"
+              autoCorrect={false}
+              autoCapitalize="none"
+              readonly={baseBusy()}
+              class="h-6 min-w-0 flex-1 rounded border border-[#30303b] bg-[#0e0e13] px-1.5 font-mono text-[10.5px] text-[#ececf0] placeholder:text-[#6e6e7d]"
+            />
+            <Button
+              accessibilityLabel={`Save base branch: ${props.repo.repoName}`}
+              disabled={baseBusy() || !baseDraft().trim()}
+              onPress={() => void applyBase(baseDraft())}
+              class="h-6 items-center justify-center rounded bg-[#2a3b62] px-2 hover:bg-[#354b7a] disabled:opacity-45"
+            >
+              <Text class="text-[10.5px] font-medium text-[#eef2ff]">{baseBusy() ? "…" : "Set"}</Text>
+            </Button>
+            <Button
+              accessibilityLabel={`Cancel base branch: ${props.repo.repoName}`}
+              disabled={baseBusy()}
+              onPress={closeBaseEditor}
+              class="h-6 items-center justify-center rounded px-1.5 hover:bg-[#22222b]"
+            >
+              <Text class="text-[10.5px] text-[#8f8fa0]">Cancel</Text>
+            </Button>
+          </View>
+          {baseError() ? (
+            <Text role="alert" class={`line-clamp-2 ${mono} text-dev-error`}>{baseError()}</Text>
+          ) : null}
+        </View>
+      )}
+
       {locked() && (
-        <Text class="ml-[18px] line-clamp-1 text-[11px] text-[#d9a441]">
+        <Text class="line-clamp-1 text-[11px] text-[#d9a441]">
           Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
         </Text>
       )}
       {failed() && (
-        <Text class={`ml-[18px] line-clamp-2 ${mono} text-dev-error`}>
+        <Text class={`line-clamp-2 ${mono} text-dev-error`}>
           {props.repo.checkoutError || "Checkout failed"}
         </Text>
       )}
-      {externalStatus() ? (
-        <Text class={`ml-[18px] line-clamp-1 ${mono} text-dev-error`}>{externalStatus()}</Text>
-      ) : null}
 
-      <View class="ml-[12px] flex-row flex-wrap items-center gap-0.5">
+      <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
         <Button
           ref={hintRef({
             id: `inspector-repo-diff:${props.repo.workspaceRepoId}`,
@@ -167,9 +339,9 @@ function RepoRow(props: {
           })}
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           onPress={() => props.onOpenDiff(props.repo)}
-          class="h-5 justify-center rounded px-1 hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
         >
-          <Text class="text-[10.5px] text-[#81818f]">Diff</Text>
+          <Text class="text-[10.5px] text-[#9595a6]">Diff</Text>
         </Button>
         <Button
           ref={hintRef({
@@ -181,9 +353,9 @@ function RepoRow(props: {
           })}
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           onPress={() => props.onOpenEditor(props.repo)}
-          class="h-5 justify-center rounded px-1 hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
         >
-          <Text class="text-[10.5px] text-[#81818f]">Editor</Text>
+          <Text class="text-[10.5px] text-[#9595a6]">Editor</Text>
         </Button>
         <Button
           ref={hintRef({
@@ -195,25 +367,9 @@ function RepoRow(props: {
           })}
           accessibilityLabel={`Review: ${props.repo.repoName}`}
           onPress={() => props.onStartReview(props.repo)}
-          class="h-5 justify-center rounded px-1 hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 justify-center rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
         >
-          <Text class="text-[10.5px] text-[#81818f]">Review</Text>
-        </Button>
-        <Button
-          ref={hintRef({
-            id: `inspector-repo-ide:${props.repo.workspaceRepoId}`,
-            label: `IDE ${props.repo.repoName}`,
-            paneId: "inspector",
-            clipRef: props.clipRef,
-            onActivate: () => void openExternal(),
-            getYankText: () => props.repo.canonicalRelPath,
-          })}
-          accessibilityLabel={`Open in external IDE: ${props.repo.repoName}`}
-          onPress={() => void openExternal()}
-          class="h-5 flex-row items-center gap-0.5 rounded px-1 hover:bg-dev-card focus-visible:border-dev-focus"
-        >
-          <Icon name="externalLink" size={9} color="#666674" />
-          <Text class="text-[10.5px] text-[#6f6f7e]">IDE</Text>
+          <Text class="text-[10.5px] text-[#9595a6]">Review</Text>
         </Button>
       </View>
     </View>
@@ -333,9 +489,12 @@ export function SessionInspector(props: {
   onOpenRepoDiff: (repo: SessionRepoDto) => void;
   onOpenRepoEditor: (repo: SessionRepoDto) => void;
   onStartRepoReview: (repo: SessionRepoDto) => void;
+  onUpdateRepoBase?: (repo: SessionRepoDto, baseRef: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const changedRepos = computed(() => props.session.repos.filter((repo) => repo.checkoutPhase === "ready" && repo.modified));
+  const checkedOutRepos = computed(() =>
+    props.session.repos.filter((repo) => repo.checkoutPhase === "ready" || repo.checkoutPhase === "failed"),
+  );
   const availableRepos = () => props.activeRepos.filter((repo) =>
     !props.session.repos.some((entry) => entry.workspaceRepoId === repo.workspaceRepoId && entry.checkoutPhase !== "failed"));
   const editable = () => props.session.summary.cleanupPhase === "active";
@@ -431,7 +590,7 @@ export function SessionInspector(props: {
     taskError.set("");
     createOpen.set(true);
   };
-  const hasRepos = () => changedRepos().length > 0;
+  const hasRepos = () => checkedOutRepos().length > 0;
   const hasPrs = () => props.session.pullRequests.length > 0;
   const hasArtifacts = () => artifacts().length > 0;
   const hasTasks = () => props.session.linkedTasks.length > 0;
@@ -505,7 +664,7 @@ export function SessionInspector(props: {
       activate: () => props.onToggleSection("repositories"),
     });
     if (reposOpen()) {
-      for (const repo of changedRepos()) {
+      for (const repo of checkedOutRepos()) {
         list.push({
           id: `repo:${repo.workspaceRepoId}`,
           section: "repositories",
@@ -770,17 +929,18 @@ export function SessionInspector(props: {
             open={reposOpen()}
             class="border-b border-[#1e1e24] px-2 py-2"
             content={
-              <View class="gap-0.5 pt-1">
-                {changedRepos().map((repo) => (
-                  <RepoRow
-                    workspaceId={props.workspaceId}
+              <View class="gap-1.5 pt-1.5">
+                {checkedOutRepos().map((repo) => (
+                  <RepoCard
                     repo={repo}
+                    editable={editable()}
                     cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
                     rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
                     clipRef={() => inspectorContainerRef}
                     onOpenDiff={props.onOpenRepoDiff}
                     onOpenEditor={props.onOpenRepoEditor}
                     onStartReview={props.onStartRepoReview}
+                    onUpdateBase={props.onUpdateRepoBase}
                   />
                 ))}
               </View>
@@ -800,7 +960,7 @@ export function SessionInspector(props: {
                   Repositories
                 </Text>
                 <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
-                  {changedRepos().length}
+                  {checkedOutRepos().length}
                 </Text>
               </View>
               {editable() && availableRepos().length > 0 && (

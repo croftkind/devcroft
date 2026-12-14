@@ -2310,6 +2310,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     void refreshWorkspace(workspaceId);
   };
 
+  const updateSessionRepoBase = async (repoId: string, baseRef: string) => {
+    const workspaceId = activeWorkspaceIdRef;
+    const sessionId = activeSession()?.summary.sessionId;
+    if (!workspaceId || !sessionId) return;
+    const updated = await WorkspaceHost.updateSessionRepoBase(
+      workspaceId, sessionId, repoId, baseRef,
+    );
+    if (isSessionOpen(workspaceId, sessionId) && activeSession()?.summary.sessionId === sessionId) {
+      activeSession.set(updated);
+      diffRefreshToken.update((value) => value + 1);
+    }
+    bumpDirtyCheck();
+  };
+
   const retrySessionCheckouts = async () => {
     const ws = activeWorkspace();
     const t = activeSession();
@@ -4384,12 +4398,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Text class="text-[11px] text-[#dedee7]">#{task.taskNumber} {task.title}</Text>
           </Button>
         ))}
-        {!!props.session.repos.find((repo) => repo.checkoutPhase === "ready" && repo.branchName)?.branchName && (
-          <View class="flex-row items-center gap-1">
-            <Icon name="branch" size={12} />
-            <Text class="text-[11px] text-[#a3a3ad]">{props.session.repos.find((repo) => repo.checkoutPhase === "ready" && repo.branchName)?.branchName}</Text>
-          </View>
-        )}
       </View>
       {sessionColumns() && !sessionSurfaceOpen() && <View class="mt-1.5 h-px bg-[#232326]" />}
     </View>
@@ -4753,6 +4761,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
         onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
         onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}
+        onUpdateRepoBase={(repo, baseRef) => updateSessionRepoBase(repo.workspaceRepoId, baseRef)}
         onClose={() => inspectorOverride.set(false)}
       />
     );

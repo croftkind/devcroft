@@ -39,7 +39,8 @@ use crate::{
         capture_baseline_checkpoint, compute_repo_diff_commits, delete_checkpoint_ref,
         delete_review_ref, finalize_checkpoint_on_disk, materialize_review_snapshot,
         pin_idle_repo_for_review, reconcile_orphaned_review_snapshots_in_workspace,
-        remove_review_snapshot_dir,
+        remove_review_snapshot_dir, resolve_effective_base_oid,
+        resolve_effective_base_oid_for_target,
     },
     content::{
         MessageAnchor, SessionArtifactRelation, extract_prompt_attachments,
@@ -7136,20 +7137,30 @@ impl Orchestrator {
                                 // Locked repo: NEVER inspect live working tree! Pin strictly to
                                 // the latest completed canonical `attempt_checkpoints.after_oid`
                                 // (or `base_oid` if no attempt has completed yet).
-                                let (pinned_oid, pin_source) = if baseline_checkpoint_oid.is_empty()
-                                {
-                                    (repo.base_oid.clone(), "base")
-                                } else {
-                                    (baseline_checkpoint_oid.clone(), "checkpoint")
-                                };
-                                let modified =
-                                    !repo.base_oid.is_empty() && pinned_oid != repo.base_oid;
+                                let (pinned_oid, effective_base_oid, pin_source) =
+                                    if baseline_checkpoint_oid.is_empty() {
+                                        (repo.base_oid.clone(), repo.base_oid.clone(), "base")
+                                    } else {
+                                        let effective_base = resolve_effective_base_oid_for_target(
+                                            &repo_path,
+                                            &repo.base_ref,
+                                            &baseline_checkpoint_oid,
+                                            &repo.base_oid,
+                                        );
+                                        (
+                                            baseline_checkpoint_oid.clone(),
+                                            effective_base,
+                                            "checkpoint",
+                                        )
+                                    };
+                                let modified = !effective_base_oid.is_empty()
+                                    && pinned_oid != effective_base_oid;
                                 manifest.insert(
                                     repo.workspace_repo_id.clone(),
                                     PinnedReviewRepo {
                                         repo_name: repo.repo_name.clone(),
                                         canonical_rel_path: repo.canonical_rel_path.clone(),
-                                        base_oid: repo.base_oid.clone(),
+                                        base_oid: effective_base_oid,
                                         pinned_oid,
                                         baseline_checkpoint_oid,
                                         modified,
@@ -7164,11 +7175,16 @@ impl Orchestrator {
                                 // Idle repo: pin dirty working tree via synthetic commit under
                                 // `refs/devcroft/reviews/<conv_id>/<repo>`, or clean `HEAD` (+
                                 // protective review ref if not already retained by a checkpoint).
+                                let effective_base_oid = resolve_effective_base_oid(
+                                    &repo_path,
+                                    &repo.base_ref,
+                                    &repo.base_oid,
+                                );
                                 let pin_res = pin_idle_repo_for_review(
                                     &repo_path,
                                     &review_conv_id,
                                     &repo.repo_name,
-                                    &repo.base_oid,
+                                    &effective_base_oid,
                                     |head_oid| {
                                         ws_db.with_conn(|conn| {
                                             is_oid_retained_by_session_checkpoint(
@@ -7191,7 +7207,7 @@ impl Orchestrator {
                                             PinnedReviewRepo {
                                                 repo_name: repo.repo_name.clone(),
                                                 canonical_rel_path: repo.canonical_rel_path.clone(),
-                                                base_oid: repo.base_oid.clone(),
+                                                base_oid: effective_base_oid,
                                                 pinned_oid: pin.pinned_oid,
                                                 baseline_checkpoint_oid,
                                                 modified: pin.modified,

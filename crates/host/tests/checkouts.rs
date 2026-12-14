@@ -8,10 +8,14 @@ use std::{
 use devcroft_next_host::{
     checkouts::{
         CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
-        LinkedWorktreeStrategy, RepoSelection, ReviewSnapshotRepoSpec,
-        compute_repo_stat_against_base, materialize_review_snapshot, repo_diff_against_ref,
-        repo_has_uncommitted_changes, repo_head_oid, repo_status_porcelain,
-        resolve_default_base_ref, resolve_explicit_base_ref,
+        LinkedWorktreeStrategy, RepoBranchState, RepoSelection, ReviewSnapshotRepoSpec,
+        compute_repo_diff_against_base, compute_repo_stat_against_base,
+        fetch_branch_ref_from_local_repo, inspect_repo_current_branch, inspect_repo_head,
+        list_local_branches, materialize_review_snapshot, repo_current_branch,
+        repo_diff_against_ref, repo_has_commit_object, repo_has_uncommitted_changes, repo_head_oid,
+        repo_status_porcelain, resolve_base_branch_ref, resolve_default_base_ref,
+        resolve_effective_base_oid, resolve_effective_base_oid_for_target,
+        resolve_explicit_base_ref,
     },
     db::WorkspaceDb,
     error::HostError,
@@ -1605,4 +1609,285 @@ fn repo_has_uncommitted_changes_detects_untracked_and_modified() {
     // Modified tracked file.
     fs::write(repo.join("README.md"), "hello modified\n").unwrap();
     assert!(repo_has_uncommitted_changes(&repo).unwrap());
+}
+
+#[test]
+fn stacked_branch_diff_uses_base_branch_not_main() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    run_git(&repo, ["config", "user.name", "Test"]);
+    run_git(&repo, ["config", "user.email", "test@example.com"]);
+    run_git(&repo, ["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("base.txt"), "main\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "main commit"]);
+    let main_oid = repo_head_oid(&repo).unwrap();
+
+    // First PR branch stacked on main.
+    run_git(&repo, ["checkout", "-b", "feat/part-1"]);
+    fs::write(repo.join("part1.txt"), "part 1 change\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "part 1"]);
+    let part1_oid = repo_head_oid(&repo).unwrap();
+
+    // Second PR branch stacked on feat/part-1.
+    run_git(&repo, ["checkout", "-b", "feat/part-2"]);
+    fs::write(repo.join("part2.txt"), "part 2 change\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "part 2"]);
+
+    assert_eq!(repo_current_branch(&repo).as_deref(), Some("feat/part-2"));
+    let branches = list_local_branches(&repo);
+    assert!(branches.contains(&"main".to_owned()));
+    assert!(branches.contains(&"feat/part-1".to_owned()));
+    assert!(branches.contains(&"feat/part-2".to_owned()));
+
+    // Effective base against feat/part-1 must resolve to part1_oid (not main_oid).
+    let effective_base = resolve_effective_base_oid(&repo, "feat/part-1", &main_oid);
+    assert_eq!(effective_base, part1_oid);
+
+    let diff = compute_repo_diff_against_base(&repo, &effective_base).unwrap();
+    assert!(diff.unified_patch.contains("part2.txt"));
+    assert!(!diff.unified_patch.contains("part1.txt"));
+    assert_eq!(diff.lines_added, 1);
+    assert_eq!(diff.lines_deleted, 0);
+}
+
+#[test]
+fn branch_and_tag_name_collision_returns_clean_branch_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    run_git(&repo, ["config", "user.name", "Test"]);
+    run_git(&repo, ["config", "user.email", "test@example.com"]);
+    run_git(&repo, ["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("a.txt"), "init\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "init"]);
+
+    // Create a branch and tag with the exact same name `part`.
+    run_git(&repo, ["checkout", "-b", "part"]);
+    run_git(&repo, ["-c", "tag.gpgSign=false", "tag", "part"]);
+
+    assert_eq!(
+        inspect_repo_current_branch(&repo).unwrap(),
+        RepoBranchState::Branch("part".to_owned())
+    );
+    assert_eq!(repo_current_branch(&repo).as_deref(), Some("part"));
+    let branches = list_local_branches(&repo);
+    assert!(branches.contains(&"part".to_owned()));
+    assert!(!branches.iter().any(|b| b == "heads/part"));
+
+    let head = inspect_repo_head(&repo).unwrap();
+    assert!(!head.detached);
+    assert_eq!(head.ref_name, "part");
+}
+
+#[test]
+fn detached_head_distinguished_from_git_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    run_git(&repo, ["config", "user.name", "Test"]);
+    run_git(&repo, ["config", "user.email", "test@example.com"]);
+    run_git(&repo, ["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("a.txt"), "init\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "init"]);
+
+    run_git(&repo, ["checkout", "--detach", "HEAD"]);
+    assert_eq!(
+        inspect_repo_current_branch(&repo).unwrap(),
+        RepoBranchState::Detached
+    );
+    assert_eq!(repo_current_branch(&repo), None);
+
+    let not_a_repo = temp.path().join("plain-dir");
+    fs::create_dir_all(&not_a_repo).unwrap();
+    assert!(inspect_repo_current_branch(&not_a_repo).is_err());
+    assert_eq!(repo_current_branch(&not_a_repo), None);
+}
+
+#[test]
+fn resolve_base_branch_ref_rejects_revision_expressions_and_preserves_remote() {
+    let temp = tempfile::tempdir().unwrap();
+    let bare = temp.path().join("origin.git");
+    fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, ["init", "--bare", "--initial-branch=main"]);
+
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    run_git(&repo, ["config", "user.name", "Test"]);
+    run_git(&repo, ["config", "user.email", "test@example.com"]);
+    run_git(&repo, ["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("a.txt"), "v1\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "v1"]);
+    let v1_oid = repo_head_oid(&repo).unwrap();
+    run_git(&repo, ["remote", "add", "origin", &bare.to_string_lossy()]);
+    run_git(&repo, ["push", "-u", "origin", "main"]);
+    run_git(&repo, ["-c", "tag.gpgSign=false", "tag", "v1"]);
+
+    // Advance local main ahead of origin/main.
+    fs::write(repo.join("a.txt"), "v2\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "v2"]);
+    let v2_oid = repo_head_oid(&repo).unwrap();
+
+    // Reject revision expressions, raw OIDs, HEAD, tags, and flags.
+    for bad in [
+        "main~1",
+        "main^",
+        "HEAD",
+        &v1_oid,
+        "refs/tags/v1",
+        "-main",
+        "",
+    ] {
+        assert!(
+            matches!(
+                resolve_base_branch_ref(&repo, bad),
+                Err(HostError::InvalidArgument(_))
+            ),
+            "expected '{bad}' to be rejected"
+        );
+    }
+
+    // Remote ref preserves origin/main and resolves to origin/main (v1), not local main (v2).
+    let remote = resolve_base_branch_ref(&repo, "origin/main").unwrap();
+    assert_eq!(remote.base_ref, "origin/main");
+    assert_eq!(remote.full_ref, "refs/remotes/origin/main");
+    assert_eq!(remote.oid, v1_oid);
+
+    let full_remote = resolve_base_branch_ref(&repo, "refs/remotes/origin/main").unwrap();
+    assert_eq!(full_remote.base_ref, "origin/main");
+    assert_eq!(full_remote.oid, v1_oid);
+
+    // Local ref resolves to local main (v2).
+    let local = resolve_base_branch_ref(&repo, "main").unwrap();
+    assert_eq!(local.base_ref, "main");
+    assert_eq!(local.full_ref, "refs/heads/main");
+    assert_eq!(local.oid, v2_oid);
+
+    let full_local = resolve_base_branch_ref(&repo, "refs/heads/main").unwrap();
+    assert_eq!(full_local.base_ref, "main");
+    assert_eq!(full_local.oid, v2_oid);
+}
+
+#[test]
+fn stacked_branch_divergent_parent_and_deleted_ref_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, ["init", "--initial-branch=main"]);
+    run_git(&repo, ["config", "user.name", "Test"]);
+    run_git(&repo, ["config", "user.email", "test@example.com"]);
+    run_git(&repo, ["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("base.txt"), "main\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "main"]);
+    let main_oid = repo_head_oid(&repo).unwrap();
+
+    // Parent branch part-1 with commit P1.
+    run_git(&repo, ["checkout", "-b", "feat/part-1"]);
+    fs::write(repo.join("part1.txt"), "p1\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "p1"]);
+    let p1_oid = repo_head_oid(&repo).unwrap();
+
+    // Child branch part-2 forked from P1.
+    run_git(&repo, ["checkout", "-b", "feat/part-2"]);
+    fs::write(repo.join("part2.txt"), "p2\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "p2"]);
+    let p2_oid = repo_head_oid(&repo).unwrap();
+
+    // Parent advances independently with P1b (divergent parent).
+    run_git(&repo, ["checkout", "feat/part-1"]);
+    fs::write(repo.join("part1_extra.txt"), "p1b\n").unwrap();
+    run_git(&repo, ["add", "."]);
+    run_git(&repo, ["commit", "-m", "p1b"]);
+    let p1b_oid = repo_head_oid(&repo).unwrap();
+
+    // Back on child: effective base against divergent parent must be merge-base (P1),
+    // so diff does not include reverse-diff of P1b.
+    run_git(&repo, ["checkout", "feat/part-2"]);
+    let divergent_base = resolve_effective_base_oid(&repo, "feat/part-1", &main_oid);
+    assert_eq!(divergent_base, p1_oid);
+    let diff = compute_repo_diff_against_base(&repo, &divergent_base).unwrap();
+    assert!(diff.unified_patch.contains("part2.txt"));
+    assert!(!diff.unified_patch.contains("part1_extra.txt"));
+
+    // Child incorporates parent P1b via merge: effective base advances to P1b.
+    run_git(
+        &repo,
+        ["merge", "--no-ff", "feat/part-1", "-m", "merge part-1"],
+    );
+    let merged_head = repo_head_oid(&repo).unwrap();
+    let incorporated_base = resolve_effective_base_oid(&repo, "feat/part-1", &p1_oid);
+    assert_eq!(incorporated_base, p1b_oid);
+    assert_eq!(
+        resolve_effective_base_oid_for_target(&repo, "feat/part-1", &merged_head, &p1_oid),
+        p1b_oid
+    );
+    // And for an older checkpoint OID (p2_oid), target-aware resolution still returns P1.
+    assert_eq!(
+        resolve_effective_base_oid_for_target(&repo, "feat/part-1", &p2_oid, &main_oid),
+        p1_oid
+    );
+
+    // If base branch ref is deleted, effective base falls back cleanly to stored fallback OID.
+    run_git(&repo, ["branch", "-D", "feat/part-1"]);
+    let fallback = resolve_effective_base_oid(&repo, "feat/part-1", &p1b_oid);
+    assert_eq!(fallback, p1b_oid);
+    assert!(repo_has_commit_object(&repo, &fallback));
+}
+
+#[test]
+fn fetch_branch_ref_from_local_repo_transfers_missing_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let discovery = temp.path().join("discovery");
+    fs::create_dir_all(&discovery).unwrap();
+    run_git(&discovery, ["init", "--initial-branch=main"]);
+    run_git(&discovery, ["config", "user.name", "Test"]);
+    run_git(&discovery, ["config", "user.email", "test@example.com"]);
+    run_git(&discovery, ["config", "commit.gpgsign", "false"]);
+    fs::write(discovery.join("a.txt"), "main\n").unwrap();
+    run_git(&discovery, ["add", "."]);
+    run_git(&discovery, ["commit", "-m", "main"]);
+
+    let checkout = temp.path().join("checkout");
+    let out = Command::new("git")
+        .args([
+            "clone",
+            &discovery.to_string_lossy(),
+            &checkout.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    // Add a new branch in discovery that does not exist in checkout.
+    run_git(&discovery, ["checkout", "-b", "feat/discovery-only"]);
+    fs::write(discovery.join("only.txt"), "from discovery\n").unwrap();
+    run_git(&discovery, ["add", "."]);
+    run_git(&discovery, ["commit", "-m", "discovery only"]);
+    let discovery_oid = repo_head_oid(&discovery).unwrap();
+
+    assert!(!repo_has_commit_object(&checkout, &discovery_oid));
+    fetch_branch_ref_from_local_repo(&checkout, &discovery, "refs/heads/feat/discovery-only")
+        .unwrap();
+    assert!(repo_has_commit_object(&checkout, &discovery_oid));
+    let resolved = resolve_base_branch_ref(&checkout, "feat/discovery-only").unwrap();
+    assert_eq!(resolved.oid, discovery_oid);
 }

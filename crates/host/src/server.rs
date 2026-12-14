@@ -769,6 +769,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn update_session_repo_base(
+        &self,
+        request: Request<devcroft_next_protocol::v1::UpdateSessionRepoBaseRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update_session_repo_base(&req))
+            .await
+    }
+
     async fn retry_session_checkouts(
         &self,
         request: Request<GetSessionRequest>,

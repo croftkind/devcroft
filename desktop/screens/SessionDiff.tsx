@@ -29,6 +29,14 @@ const diffModes: readonly DiffModeOption[] = [
 ];
 const externalEditors = ["VS Code", "Cursor", "Zed"] as const;
 
+function formatBranchRef(ref: string): string {
+  return ref
+    .trim()
+    .replace(/^refs\/remotes\/origin\//, "")
+    .replace(/^origin\//, "")
+    .replace(/^refs\/heads\//, "");
+}
+
 type TreeFolder = {
   name: string;
   key: string;
@@ -270,10 +278,20 @@ export function SessionDiff(props: {
   });
 
   const activeFile = computed(() => allFiles().find((f) => f.id === selectedFileId()) ?? allFiles()[0]);
+  const activeRepoDiff = computed(() => {
+    const repoId = activeFile()?.workspaceRepoId;
+    return repoDiffs().find((r) => r.workspaceRepoId === repoId) ?? repoDiffs()[0];
+  });
   const activeSessionRepo = computed(() => {
     const repoId = activeFile()?.workspaceRepoId;
     return props.session.repos.find((r) => r.workspaceRepoId === repoId) ?? props.session.repos[0];
   });
+  const activeBaseLabel = computed(() =>
+    formatBranchRef(activeRepoDiff()?.baseRef || activeSessionRepo()?.baseRef || ""),
+  );
+  const activeBranchLabel = computed(() =>
+    activeRepoDiff()?.branchName || activeSessionRepo()?.branchName || "",
+  );
   const isWriteLocked = computed(() => !!activeSessionRepo()?.writeLockAttemptId);
   const canRevertUncommitted = computed(
     () => mode() === "uncommitted" && props.session.summary.cleanupPhase === "active",
@@ -657,6 +675,9 @@ export function SessionDiff(props: {
                   const repoKey = `repo:${repoDiff.workspaceRepoId}`;
                   const open = () => !collapsedNodes().has(repoKey);
                   const isActiveRepo = () => activeFile()?.workspaceRepoId === repoDiff.workspaceRepoId;
+                  const matchingRepo = props.session.repos.find((r) => r.workspaceRepoId === repoDiff.workspaceRepoId);
+                  const baseLabel = formatBranchRef(repoDiff.baseRef || matchingRepo?.baseRef || "");
+                  const branchLabel = repoDiff.branchName || matchingRepo?.branchName || "";
                   return (
                     <View class="gap-0.5">
                       <View
@@ -664,13 +685,20 @@ export function SessionDiff(props: {
                         accessibilityLabel={`Diff repository ${repoDiff.repoName}`}
                         accessibilityState={{ expanded: open() }}
                         onPress={() => toggleNode(repoKey)}
-                        class={`h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#202027] ${isActiveRepo() ? "bg-[#19191f]" : ""}`}
+                        class={`min-h-6 flex-row items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[#202027] ${isActiveRepo() ? "bg-[#19191f]" : ""}`}
                       >
                         <Icon name={open() ? "chevron" : "right"} size={10} color="#6d6d7b" />
                         <Icon name="folder" size={11} color={isActiveRepo() ? "#7aa2f7" : "#7c7c8a"} />
-                        <Text class={`min-w-0 flex-1 line-clamp-1 text-[11px] ${isActiveRepo() ? "font-semibold text-[#e6e6ee]" : "font-medium text-[#b8b8c4]"}`}>
-                          {repoDiff.repoName}
-                        </Text>
+                        <View class="min-w-0 flex-1">
+                          <Text class={`line-clamp-1 text-[11px] ${isActiveRepo() ? "font-semibold text-[#e6e6ee]" : "font-medium text-[#b8b8c4]"}`}>
+                            {repoDiff.repoName}
+                          </Text>
+                          {mode() === "against_base" && (baseLabel || branchLabel) && (
+                            <Text class="line-clamp-1 font-mono text-[9.5px] text-[#7a7a8b]">
+                              {baseLabel || "base"} → {branchLabel || "HEAD"}
+                            </Text>
+                          )}
+                        </View>
                         <DiffCounts additions={additions} deletions={deletions} />
                       </View>
                       {open() && (
@@ -747,6 +775,14 @@ export function SessionDiff(props: {
                       {activeFile()!.path}
                     </Text>
                     <DiffCounts additions={activeFile()!.additions} deletions={activeFile()!.deletions} />
+                    {mode() === "against_base" && (activeBaseLabel() || activeBranchLabel()) && (
+                      <View class="shrink-0 flex-row items-center gap-1 rounded border border-[#262630] bg-[#15151c] px-1.5 py-0.5">
+                        <Icon name="branch" size={9} color="#747486" />
+                        <Text class="font-mono text-[10px] text-[#9b9bac]">{activeBaseLabel() || "base"}</Text>
+                        <Text class="font-mono text-[10px] text-[#5e5e6d]">→</Text>
+                        <Text class="font-mono text-[10px] text-[#d5dcf0]">{activeBranchLabel() || "HEAD"}</Text>
+                      </View>
+                    )}
                   </View>
                   {canRevertUncommitted() && (
                     confirmRevertFile() ? (
