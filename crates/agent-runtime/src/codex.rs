@@ -1243,6 +1243,47 @@ async fn setup_codex_turn(
         }
     }
 
+    if req.prompt.trim() == "/compact" {
+        let thread_id = thread_id.context("No resumable Codex thread to compact")?;
+        let id = rpc
+            .send_request("thread/compact/start", json!({"threadId": thread_id}))
+            .await?;
+        if let Err(err) = rpc
+            .wait_response(id, timeout, control_rx, cancel_requested, force_killed)
+            .await?
+        {
+            bail!("Codex compaction failed: {err}");
+        }
+        // The response is empty. The turn ID arrives separately, possibly before the response.
+        let started = |msg: &Value| {
+            (msg["method"] == "turn/started" && msg["params"]["threadId"] == thread_id)
+                .then(|| msg["params"]["turn"]["id"].as_str().map(str::to_owned))
+                .flatten()
+        };
+        let turn_id = if let Some(id) = rpc.buffered_messages.iter().find_map(started) {
+            id
+        } else {
+            let deadline = tokio::time::sleep(timeout);
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    _ = &mut deadline => bail!("Timed out starting Codex compaction"),
+                    ctrl = control_rx.recv() => {
+                        if matches!(ctrl, Some(CodexControl::AnswerRequest { .. })) { continue; }
+                        *cancel_requested = true;
+                        bail!("Cancelled starting Codex compaction");
+                    }
+                    msg = rpc.next_raw_message() => {
+                        let msg = msg?.context("Codex closed before compaction started")?;
+                        if let Some(id) = started(&msg) { break id; }
+                        rpc.buffered_messages.push_back(msg);
+                    }
+                }
+            }
+        };
+        return Ok((thread_id, turn_id, limits_request));
+    }
+
     let thread_id = match thread_id {
         Some(id) => id,
         None => {

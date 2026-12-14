@@ -945,6 +945,7 @@ async fn run_turn(
         };
         crate::usage::report(&events, crate::usage::claude_plan(&init_res));
 
+        ensure!(req.prompt.trim() != "/compact" || resumed_session_id.is_some(), "No resumable Claude session to compact");
         // 2. Build prompt (include handoff context when not resuming a native session).
         let prompt_text = if resumed_session_id.is_none()
             && let Some(handoff) = req

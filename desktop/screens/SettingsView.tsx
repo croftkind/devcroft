@@ -1,3 +1,4 @@
+import { compactConversation, toggleCompactConversation } from "./conversationAppearance";
 import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
@@ -69,7 +70,7 @@ export const globalSettingsSectionMeta = [
   { id: "Profiles & Usage", subtitle: "Profile identities and usage limits", icon: "barChart" },
   { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
   { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
-  { id: "Appearance", subtitle: "App font size & text scaling", icon: "sliders" },
+  { id: "Appearance", subtitle: "Font size & conversation spacing", icon: "sliders" },
   { id: "Keybindings", subtitle: "Default & Neovim presets, leader & escape keys", icon: "command" },
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
 ] as const;
@@ -984,6 +985,22 @@ export function SettingsView(props: {
           </View>
         ) : props.section === "Appearance" ? (
           <View class="gap-4">
+            <View class={cardClass}>
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="min-w-0 flex-1 gap-1">
+                  <Text class="text-[13px] font-semibold text-dev-foreground">Compact conversation view</Text>
+                  <Text class="text-[12px] text-dev-muted">Reduce spacing between messages in all conversations.</Text>
+                </View>
+                <Button
+                  accessibilityLabel="Compact conversation view"
+                  selected={compactConversation()}
+                  onPress={toggleCompactConversation}
+                  class="h-8 justify-center rounded-lg border border-dev-field-outline bg-dev-panel px-3"
+                >
+                  <Text class="text-[12px] text-dev-foreground">{compactConversation() ? "On" : "Off"}</Text>
+                </Button>
+              </View>
+            </View>
             <View class={cardClass}>
               <View class="flex-row items-start justify-between gap-3">
                 <View class="min-w-0 flex-1 gap-1">

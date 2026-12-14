@@ -947,8 +947,13 @@ async fn run(
         let session = result.context("Antigravity ACP setup timed out")??;
         crate::usage::report(&events, session.usage);
         let turn_id = Uuid::new_v4().to_string();
-        let prompt = req.launch_context.instructions_for_session(!session.reused)
-            .map_or_else(|| req.prompt.clone(), |context| format!("{context}\n\n## User request\n\n{}", req.prompt));
+        let prompt = if req.prompt.trim() == "/compact" {
+            ensure!(session.reused, "No resumable Antigravity session to compact");
+            req.prompt.clone()
+        } else {
+            req.launch_context.instructions_for_session(!session.reused)
+                .map_or_else(|| req.prompt.clone(), |context| format!("{context}\n\n## User request\n\n{}", req.prompt))
+        };
         let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);
         let mut prompt_blocks = vec![json!({"type": "text", "text": prompt_text})];
         for att in req.attachments.iter().filter(|a| a.is_image()) {

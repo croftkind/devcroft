@@ -529,7 +529,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const stream = createStreamingBuffers();
   const actionBusy = signal(false);
   const actionError = signal("");
-  const compact = signal(false);
 
   // --- Shell layout state ---
   const query = signal("");
@@ -2193,7 +2192,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const inst = (activeProfile()?.providerInstances ?? []).find((p) => p.providerInstanceId === providerId);
     const execOpts = executionOptionsByConv()[convId] ?? defaultExecutionOptionsForInstance(inst);
     const optionsJson = serializeTurnExecutionOptions(execOpts);
-    const anchors = draftAnchors()[convId] ?? [];
+    const anchors = text === "/compact" ? [] : draftAnchors()[convId] ?? [];
     const anchorsJson = JSON.stringify(anchors);
     const initialDraft = drafts()[convId];
     const key = JSON.stringify([wsId, providerId, sel.model, effort, optionsJson, text, anchorsJson]);
@@ -2209,6 +2208,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     enqueueReceipts.delete(convId);
     if (disposed) return;
     batch(() => {
+      if (text === "/compact") return;
       drafts.update((prev) => prev[convId] === initialDraft ? { ...prev, [convId]: "" } : prev);
       draftAnchors.update((prev) => ({
         ...prev,
@@ -3873,7 +3873,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           ...all,
           [convId()]: (all[convId()] ?? []).filter((item) => item !== anchor),
         }))}
-        compact={compact()}
         streamingText={stream.textFor(convId())}
         toolActivity={stream.toolFor(convId())}
         actionBusy={actionBusy()}
@@ -3883,7 +3882,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         reviewConversations={props.session?.reviewConversations}
         onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
-        onCompact={() => compact.update((v) => !v)}
+        onCompact={() => void sendMessage("/compact")}
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
         onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
         onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}

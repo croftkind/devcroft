@@ -101,7 +101,6 @@ export function GeneralChatsView(props: {
   const draft = signal("");
   const isRenaming = signal(false);
   const renamingTitle = signal("");
-  const compact = signal(false);
   const stream = createStreamingBuffers();
   const selection = signal<ThreadModelSelection>({
     providerInstanceId: "",
@@ -459,12 +458,15 @@ export function GeneralChatsView(props: {
     const sel = selection();
     const piId = sel.providerInstanceId || snap.summary.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
     const anchorKey = `${profile.profileId}:${snap.summary.conversationId}`;
-    const anchors = draftAnchorsByKey()[anchorKey] ?? [];
+    const compacting = text === "/compact";
+    const anchors = compacting ? [] : draftAnchorsByKey()[anchorKey] ?? [];
     const anchorsJson = JSON.stringify(anchors);
     actionBusy.set(true);
     actionError.set("");
-    draft.set("");
-    draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
+    if (!compacting) {
+      draft.set("");
+      draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
+    }
     stream.clearConversation(snap.summary.conversationId);
     try {
       const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
@@ -488,8 +490,10 @@ export function GeneralChatsView(props: {
       }
     } catch (error) {
       if (!disposed) {
-        draft.set(text);
-        draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: anchors }));
+        if (!compacting) {
+          draft.set(text);
+          draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: anchors }));
+        }
         actionError.set(String(error));
       }
     } finally {
@@ -826,14 +830,13 @@ export function GeneralChatsView(props: {
             onOpenArtifactRevision={() => {}}
             onOpenWiki={props.onOpenWiki}
             onLoadEarlier={loadEarlier}
-            compact={compact()}
             streamingText={stream.textFor(activeSnapshot()?.summary.conversationId ?? "")}
             toolActivity={stream.toolFor(activeSnapshot()?.summary.conversationId ?? "")}
             actionBusy={actionBusy()}
             actionError={actionError()}
             onDraft={(value) => draft.set(value)}
             onSubmit={(text) => void submitPrompt(text)}
-            onCompact={() => compact.set(!compact())}
+            onCompact={() => void submitPrompt("/compact")}
             onSelectionChange={(next) => selection.set(next)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}

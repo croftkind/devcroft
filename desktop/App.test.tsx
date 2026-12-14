@@ -5461,6 +5461,43 @@ for (const [width, expectedWidth] of [[1500, 740], [1920, 800]]) {
   });
 }
 
+test("compact session context from the command and context popover preserves unrelated drafts", async () => {
+  const state = createFixtureState();
+  state.conversations["conv-session-1"].attempts[0].usageJson = JSON.stringify({
+    context: { usedTokens: 32000, capacityTokens: 100000, estimated: true },
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  const requests = () => state.calls.filter(({ name }) => name === "ThreadHost.enqueueWork");
+  await app.waitFor("Add rate limiting");
+  await app.type("label:Message", "/compact");
+  await app.press("label:Send message");
+  await app.waitUntil(() => requests().length === 1);
+  expect(app.value("label:Message")).toBe("");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("id:composer-context-trigger");
+  await app.press("label:Compact session context");
+  await app.waitUntil(() => requests().length === 2);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  for (const { args } of requests()) {
+    expect(args[3]).toBe("conv-session-1");
+    expect(args[8]).toBe("/compact");
+    expect(args[10]).toBe("[]");
+  }
+
+  await app.press("label:Settings");
+  await app.press("label:Appearance");
+  const toggle = "label:Compact conversation view";
+  await app.waitFor(toggle);
+  await app.press(toggle);
+  expect(app.accessibility(toggle)?.selected).toBe(true);
+  await app.press(toggle);
+  expect(app.accessibility(toggle)?.selected).toBe(false);
+  expect(requests().length).toBe(2);
+});
+
 test("assistant response metadata shows compact token counts with details on click and context window popover", async () => {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];

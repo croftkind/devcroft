@@ -536,68 +536,87 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     );
 
     // Turn 2: matching cwd -> uses `thread/resume` with `excludeTurns: true` & NO handoff
-    let record_file_2 = tmp.path().join("rec2.json");
-    let mut ctx2 = launch_ctx.clone();
-    ctx2.env_vars.insert(
-        "MOCK_RECORD_PATH".into(),
-        record_file_2.to_string_lossy().into_owned(),
-    );
-    ctx2.env_vars
-        .insert("MOCK_SCENARIO".into(), "simple".into());
-    let (tx2, mut rx2) = mpsc::unbounded_channel();
-    let _h2 = adapter
-        .dispatch_turn(
-            DispatchTurnRequest {
-                attempt_id: "att-2".into(),
-                conversation_id: "conv-1".into(),
-                provider_instance_id: "pi-1".into(),
-                account: account.clone(),
-                cwd: repo_api.clone(),
-                approval_policy: ApprovalPolicy::OnRequest,
-                model: None,
-                effort: None,
-                prompt: "Follow up".into(),
-                attachments: Vec::new(),
-                launch_context: ctx2,
-                resume_session: Some(NativeSessionRecord {
-                    native_session_id: "ns-1".into(),
+    for (scenario, prompt) in [
+        ("simple", "Follow up"),
+        ("compact_early", "/compact"),
+        ("compact_late", "/compact"),
+    ] {
+        let record_file_2 = tmp.path().join(format!("{scenario}.json"));
+        let mut ctx2 = launch_ctx.clone();
+        ctx2.env_vars.insert(
+            "MOCK_RECORD_PATH".into(),
+            record_file_2.to_string_lossy().into_owned(),
+        );
+        ctx2.env_vars
+            .insert("MOCK_SCENARIO".into(), scenario.into());
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let _h2 = adapter
+            .dispatch_turn(
+                DispatchTurnRequest {
+                    attempt_id: "att-2".into(),
                     conversation_id: "conv-1".into(),
                     provider_instance_id: "pi-1".into(),
+                    account: account.clone(),
                     cwd: repo_api.clone(),
-                    native_ref: ack_thread.clone(),
-                    coverage_item_seq: 2,
-                }),
-                mcp_servers: Vec::new(),
-                options_json: "{}".into(),
-                ephemeral: false,
-            },
-            tx2,
-        )
-        .unwrap();
-    let mut completed_2 = false;
-    while let Some(evt) = rx2.recv().await {
-        if let ProviderEvent::Completed { .. } = evt {
-            completed_2 = true;
-            break;
+                    approval_policy: ApprovalPolicy::OnRequest,
+                    model: None,
+                    effort: None,
+                    prompt: prompt.into(),
+                    attachments: Vec::new(),
+                    launch_context: ctx2,
+                    resume_session: Some(NativeSessionRecord {
+                        native_session_id: "ns-1".into(),
+                        conversation_id: "conv-1".into(),
+                        provider_instance_id: "pi-1".into(),
+                        cwd: repo_api.clone(),
+                        native_ref: ack_thread.clone(),
+                        coverage_item_seq: 2,
+                    }),
+                    mcp_servers: Vec::new(),
+                    options_json: "{}".into(),
+                    ephemeral: false,
+                },
+                tx2,
+            )
+            .unwrap();
+        let mut completed_2 = false;
+        while let Some(evt) = rx2.recv().await {
+            if let ProviderEvent::Completed { .. } = evt {
+                completed_2 = true;
+                break;
+            }
         }
-    }
-    assert!(completed_2);
-    let rec2: Value = serde_json::from_str(&fs::read_to_string(&record_file_2).unwrap()).unwrap();
-    let resume_msg = rec2["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["method"] == "thread/resume")
-        .expect("expected thread/resume on matching cwd");
-    assert_eq!(resume_msg["params"]["threadId"], "mock-thread-1");
-    assert_eq!(resume_msg["params"]["excludeTurns"], true);
-    assert!(
-        !resume_msg["params"]["developerInstructions"]
-            .as_str()
+        assert!(completed_2);
+        let rec2: Value =
+            serde_json::from_str(&fs::read_to_string(&record_file_2).unwrap()).unwrap();
+        let resume_msg = rec2["messages"]
+            .as_array()
             .unwrap()
-            .contains("Prior Conversation Context")
-    );
+            .iter()
+            .find(|m| m["method"] == "thread/resume")
+            .expect("expected thread/resume on matching cwd");
+        assert_eq!(resume_msg["params"]["threadId"], "mock-thread-1");
+        assert_eq!(resume_msg["params"]["excludeTurns"], true);
+        assert!(
+            !resume_msg["params"]["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("Prior Conversation Context")
+        );
 
+        let messages = rec2["messages"].as_array().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .any(|m| m["method"] == "thread/compact/start"
+                    && m["params"]["threadId"] == "mock-thread-1"),
+            prompt == "/compact"
+        );
+        assert_eq!(
+            messages.iter().any(|m| m["method"] == "turn/start"),
+            prompt != "/compact"
+        );
+    }
     // Turn 3: incompatible cwd, account, or policy starts fresh with the handoff.
     let mut other_account = account.clone();
     let other_home = tmp.path().join("other-codex-home");
@@ -1130,6 +1149,16 @@ for raw in sys.stdin:
     elif method == "thread/start":
         active_thread = "mock-thread-1"
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"thread": {"id": active_thread}}})
+    elif method == "thread/compact/start":
+        turn = {"id": "compact-1", "status": "inProgress"}
+        started = {"method": "turn/started", "params": {"threadId": active_thread, "turn": turn}}
+        if scenario == "compact_early":
+            send(started)
+        send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
+        if scenario == "compact_late":
+            send(started)
+        turn["status"] = "completed"
+        send({"method": "turn/completed", "params": {"threadId": active_thread, "turn": turn}})
     elif method == "turn/start":
         active_turn = "mock-turn-1"
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"turn": {"id": active_turn, "status": "inProgress"}}})

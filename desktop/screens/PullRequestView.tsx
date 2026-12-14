@@ -367,7 +367,6 @@ export function PullRequestView(props: {
   const convDraft = signal("");
   const convDraftAnchors = signal<MessageAnchor[]>([]);
   const composerFocusRequest = signal(0);
-  const convCompact = signal(false);
   const convStream = createStreamingBuffers();
   const convActionBusy = signal(false);
   const convActionError = signal("");
@@ -2806,14 +2805,13 @@ export function PullRequestView(props: {
                 convSnapshot.update((prev) => prev ? { ...prev, items: [...earlier.items, ...prev.items] } : earlier);
               }
             }}
-            compact={convCompact()}
             streamingText={convStream.textFor(snap.summary.conversationId)}
             toolActivity={convStream.toolFor(snap.summary.conversationId)}
             actionBusy={convActionBusy()}
             actionError={convActionError()}
             onDraft={(text) => convDraft.set(text)}
             onSubmit={(text) => void submitPrMessage(text)}
-            onCompact={() => convCompact.update((value) => !value)}
+            onCompact={() => void submitPrMessage("/compact", false)}
             onSelectionChange={(selection) => convSelection.set(selection)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}

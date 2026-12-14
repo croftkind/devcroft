@@ -34,7 +34,6 @@ function ContextRing(props: { percent: number; size?: number }) {
 
 export function ComposerStatus(props: {
   context?: ContextUsage | null;
-  compact?: boolean;
   ringOnly?: boolean;
   onCompact?: () => void;
 }) {
@@ -186,8 +185,7 @@ export function ComposerStatus(props: {
             <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
               <Text class="text-[11.5px] text-dev-subtle">Summarize older turns</Text>
               <Button
-                accessibilityLabel="Compact conversation"
-                selected={props.compact}
+                accessibilityLabel="Compact session context"
                 onPress={() => {
                   open.set(false);
                   props.onCompact?.();

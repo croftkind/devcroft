@@ -1,3 +1,4 @@
+import { compactConversation } from "./conversationAppearance";
 import { Buffer } from "buffer";
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, token, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, TextView } from "./fontScale";
@@ -993,7 +994,6 @@ export function WorkspaceConversation(props: {
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
   onOpenWiki?: (slug: string) => void;
   onLoadEarlier: () => Promise<void>;
-  compact: boolean;
   streamingText: string;
   toolActivity: string;
   actionBusy: boolean;
@@ -1510,6 +1510,10 @@ export function WorkspaceConversation(props: {
     }
   };
 
+  const canCompact = () =>
+    !!props.snapshot?.attempts.length && !props.actionBusy && !isSwitchingProvider() &&
+    !!composerProvider() && composerProvider()?.provider !== "scripted";
+
   const runSlashCommand = (cmd: string): boolean => {
     switch (cmd) {
       case "/login":
@@ -1518,6 +1522,7 @@ export function WorkspaceConversation(props: {
         props.onOpenProviderLogin();
         return true;
       case "/compact":
+        if (!canCompact()) return true;
         props.onDraft("");
         props.onCompact();
         return true;
@@ -1556,7 +1561,7 @@ export function WorkspaceConversation(props: {
         ...(props.onOpenProviderLogin
           ? [{ cmd: "/login", detail: "Sign in to the active provider" }]
           : []),
-        { cmd: "/compact", detail: "Toggle compact conversation view" },
+        ...(canCompact() ? [{ cmd: "/compact", detail: "Compact session context" }] : []),
         ...(props.onExecutionOptionsChange && !isNetworkLockedOn()
           ? [{ cmd: "/network", detail: "Toggle network access for the next turn" }]
           : []),
@@ -2005,7 +2010,7 @@ export function WorkspaceConversation(props: {
                     item={timelineItem()}
                     inboxFocus={focus()}
                     workspaceId={props.workspaceId}
-                    compact={props.compact}
+                    compact={compactConversation()}
                     attempt={attempt()}
                     request={request()}
                     providerName={providerDisplayName(request()?.providerInstanceId || props.snapshot?.summary.providerInstanceId)}
@@ -2039,7 +2044,7 @@ export function WorkspaceConversation(props: {
           )}
 
           {showLiveResponse() && (
-            <View class={`gap-2 ${props.compact ? "py-2" : "py-3"}`}>
+            <View class={`gap-2 ${compactConversation() ? "py-2" : "py-3"}`}>
               <View class="flex-row items-center gap-1.5">
                 <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? "#f0b649" : "#62a0ff"} />
                 <Text class="shrink-0 text-[11.5px] font-medium text-[#9cb3db]">{activeProviderName()}</Text>
@@ -2357,8 +2362,7 @@ export function WorkspaceConversation(props: {
               <ComposerStatus
                 ringOnly={!!props.toolPane || isPrReview()}
                 context={composerContext()}
-                compact={props.compact}
-                onCompact={props.onCompact}
+                onCompact={canCompact() ? props.onCompact : undefined}
               />
               <CompactModelSelector
                 openState={modelPickerOpen}
