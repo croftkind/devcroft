@@ -46,6 +46,7 @@ import { CompactModelSelector } from "./WorkspaceModelPicker";
 import {
   approvalPolicyOptionsForProvider,
   defaultExecutionOptionsForInstance,
+  formatEffortLabel,
   providerMeta,
   providerRequiresNetworkAccess,
   type ApprovalPolicyId,
@@ -717,8 +718,16 @@ function TimelineEntry(props: {
     }
     return parts.join(" · ");
   };
+  const isReply = () =>
+    role === "assistant" && (props.item.kind === "message" || props.item.kind === "assistant_message");
+  const replySettings = computed(() => {
+    if (!isReply()) return "";
+    const model = props.request?.model.trim();
+    const effort = props.request?.effort.trim();
+    return [model, effort && formatEffortLabel(effort)].filter(Boolean).join(" · ");
+  });
   const turnUsage = computed(() =>
-    role === "assistant" && (props.item.kind === "message" || props.item.kind === "assistant_message")
+    isReply()
       ? parseUsage(props.attempt?.usageJson).turn
       : undefined,
   );
@@ -815,6 +824,9 @@ function TimelineEntry(props: {
             <Text class="shrink-0 font-mono text-[11px] text-dev-metadata">
               {footerTime()}
             </Text>
+          ) : null}
+          {replySettings() ? (
+            <Text class="font-mono text-[11px] text-dev-metadata">{replySettings()}</Text>
           ) : null}
           {() => {
             const b = usageBreakdown();

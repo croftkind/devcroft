@@ -5486,6 +5486,7 @@ test("assistant response metadata shows compact token counts with details on cli
     } },
   });
 
+  await app.waitFor("gpt-6.2-sol · High");
   await app.waitFor("label:Turn token usage");
   await app.waitFor("31.2k in");
   await app.waitFor("5k out");
@@ -5527,8 +5528,14 @@ test("assistant response metadata shows compact token counts with details on cli
   });
   await app.waitFor("40%");
 
+  conversation.workRequests.push({
+    ...conversation.workRequests[0],
+    requestId: "req-without-usage",
+    effort: "low",
+  });
   conversation.attempts.push({
     ...attempt,
+    requestId: "req-without-usage",
     attemptId: "att-without-usage",
     nativeTurnId: "turn-without-usage",
     status: "completed",
@@ -5550,6 +5557,8 @@ test("assistant response metadata shows compact token counts with details on cli
     resnapshotRequired: false,
   });
   await app.waitFor("A follow-up without usage data.");
+  await app.waitFor("gpt-6.2-sol · Low");
+  expect(app.shows("gpt-6.2-sol · High")).toBe(true);
   await app.waitFor("40%");
   expect(app.shows("31.2k in")).toBe(true);
 
