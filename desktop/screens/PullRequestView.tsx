@@ -36,7 +36,6 @@ import {
   DiffView,
   MenuButton,
   Popover,
-  Select,
   type DiffAnnotation,
   type DiffLayout,
   type DiffLineRange,
@@ -88,6 +87,19 @@ const controlClass = "h-6 shrink-0 flex-row items-center gap-1 rounded-md border
 const primaryClass = "h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md bg-[#ededf1] px-2.5 hover:bg-white disabled:opacity-50";
 const controlText = "text-[11px] text-[#aeaeb9]";
 type ListFilter = "all" | "open" | "draft" | "closed" | "merged";
+function prStatus(pr: PullRequestDto) {
+  const state = pr.state.toLowerCase();
+  if (state === "open") return pr.isDraft ? "draft" : "open";
+  if (state === "closed" || state === "merged") return state;
+  return null;
+}
+
+const optionPopup = "overflow-hidden rounded-[10px] border border-[#ffffff30] bg-[#15151aee] shadow-xl";
+const optionHeading = "px-1 py-1 text-[10.5px] font-medium text-[#838390]";
+const optionRow = "h-[29px] flex-row items-center gap-2 rounded-md px-1.5 hover:bg-[#ffffff0e]";
+const optionChip = "h-[23px] flex-row items-center rounded-md hover:bg-[#ffffff0e] selected:bg-[#ffffff29]";
+const optionTrigger = "h-[23px] flex-row items-center gap-1.5 rounded-md border border-transparent px-2 hover:bg-[#ffffff0e] selected:border-[#ffffff30] selected:bg-[#ffffff1c]";
+
 const prViews = [
   { id: "all", label: "All Pull Requests", icon: "branch", color: "#bcbcc7", matches: (_: PullRequestDto) => true },
   { id: "watched", label: "Watched", icon: "eye", color: "#699cf1", matches: (pr: PullRequestDto) => pr.watched },
@@ -246,7 +258,7 @@ export function createPrTabState() {
     authorFilter: signal(""),
     ciFilter: signal<"" | CheckStatus>(""),
     groupBy: signal<"repo" | "status" | "flat">("repo"),
-    sortBy: signal<"recent" | "number">("recent"),
+    sortBy: signal<"recent" | "unresolved" | "size">("recent"),
     collapsedGroups: signal<Record<string, boolean>>({}),
     handledTargetNonce: 0,
     selectedPrId: signal(""),
@@ -291,8 +303,15 @@ export function PullRequestView(props: {
   const loadingList = signal(false);
   const syncing = signal(false);
   const listError = signal("");
-  const mergedCount = computed(() => prs().filter((pr) => pr.state.toLowerCase() === "merged").length);
-  const listOptions = signal<"filter" | "display" | null>(null);
+  const statusCounts = computed(() => {
+    const counts = { open: 0, draft: 0, merged: 0, closed: 0 };
+    for (const pr of prs()) {
+      const status = prStatus(pr);
+      if (status) counts[status]++;
+    }
+    return counts;
+  });
+  const listOptions = signal<"filter" | "view" | null>(null);
   const reviewOptions = signal(false);
   const fileSearchOpen = signal(false);
   const fileSearch = signal("");
@@ -400,12 +419,17 @@ export function PullRequestView(props: {
 
   const workspaceId = computed(() => props.workspace.summary.workspaceId);
   const activeRepos = computed(() => props.workspace.repos.filter((r) => r.removedAtMs === 0));
+  const statusOptions = computed(() => (["all", "open", "draft", "merged", "closed"] as const)
+    .filter(status => status !== "closed" || statusCounts().closed > 0 || stateFilter() === status));
+  const checkOptions = computed(() => (["", "passed", "pending", "failed"] as const)
+    .filter(ci => ci !== "failed" || ciFilter() === ci || prs().some(pr => checksRollup(parseChecks(pr.checksJson)) === ci)));
+  const ownAuthorNames = computed(() => new Set(prs().filter(pr => pr.authoredByMe).map(pr => pr.author)));
   const authors = computed(() => {
     const unique = new Set<string>();
     for (const pr of prs()) {
       if (pr.author) unique.add(pr.author);
     }
-    return [...unique].sort((a, b) => a.localeCompare(b));
+    return [...unique].sort((a, b) => Number(ownAuthorNames().has(b)) - Number(ownAuthorNames().has(a)) || a.localeCompare(b));
   });
   const visiblePrs = computed(() => {
     const query = search().trim().toLowerCase();
@@ -415,12 +439,10 @@ export function PullRequestView(props: {
     const repo = repoFilter();
     const view = activeView();
     const filtered = prs().filter((pr) => {
-      if (filter === "draft" && !pr.isDraft) return false;
-      if (filter === "open" && (pr.state.toLowerCase() !== "open" || pr.isDraft)) return false;
       if (!view.matches(pr)) return false;
-      if (!includeMerged() && pr.state.toLowerCase() === "merged") return false;
-      if (filter === "merged" && pr.state.toLowerCase() !== "merged") return false;
-      if (filter === "closed" && pr.state.toLowerCase() !== "closed") return false;
+      const status = prStatus(pr);
+      if (filter !== "all" && status !== filter) return false;
+      if (!includeMerged() && status === "merged") return false;
       if (repo && pr.workspaceRepoId !== repo) return false;
       if (author && pr.author !== author) return false;
       if (ci) {
@@ -432,11 +454,12 @@ export function PullRequestView(props: {
       }
       return true;
     });
-    return [...filtered].sort((a, b) =>
-      sortBy() === "number"
-        ? b.prNumber - a.prNumber
-        : (b.updatedAtMs - a.updatedAtMs) || (b.prNumber - a.prNumber),
-    );
+    const order = sortBy();
+    return filtered.sort((a, b) => {
+      const difference = order === "unresolved" ? b.unresolvedThreads - a.unresolvedThreads
+        : order === "size" ? (b.additions + b.deletions) - (a.additions + a.deletions) : 0;
+      return difference || b.updatedAtMs - a.updatedAtMs || b.prNumber - a.prNumber;
+    });
   });
   const groupedPrs = computed(() => {
     const list = visiblePrs();
@@ -2002,151 +2025,100 @@ export function PullRequestView(props: {
                 <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
               ) : null}
             </View>
-            <Button accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"}
-              onPress={() => listOptions.update((value) => value === "filter" ? null : "filter")}
-              class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#25252d]">
-              <Icon name="sliders" size={12} />
-              <Text class="text-[11.5px] text-[#aaaab8]">Filter{stateFilter() !== "all" || authorFilter() || ciFilter() || !includeMerged() ? " •" : ""}</Text>
-            </Button>
-          </View>
-          <Button accessibilityLabel="Display pull requests" selected={listOptions() === "display"}
-            onPress={() => listOptions.update((value) => value === "display" ? null : "display")}
-            class="h-6 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#25252d]">
-            <Icon name="panelRight" size={12} />
-            <Text class="text-[11.5px] text-[#aaaab8]">Display</Text>
-          </Button>
-        </View>
-        {listOptions() === "filter" && (
-          <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#1f1f26] px-4 py-2">
-            <Select
-              accessibilityLabel="Filter PR status"
-              items={[
-                { value: "all", title: "Status: All" },
-                { value: "open", title: "Status: Open" },
-                { value: "draft", title: "Status: Draft" },
-                { value: "merged", title: "Status: Merged" },
-                { value: "closed", title: "Status: Closed" },
-              ]}
-              value={stateFilter()}
-              onChange={({ value }) => {
-                if (value == null) return;
-                if (activeView().id === "merged") activeView.set(prViews[0]);
-                if (value === "merged") includeMerged.set(true);
-                stateFilter.set(value as ListFilter);
-              }}
-              cover={false}
-              offset={4}
-              popupClass="min-w-[140px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
-              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
-              trigger={(
-                <View class={controlClass}>
-                  <Text class={controlText}>
-                    Status: {stateFilter() === "all" ? "All" : stateFilter()[0].toUpperCase() + stateFilter().slice(1)}
-                  </Text>
-                  <Icon name="chevron" size={10} color="#7d7d8c" />
+            <Popover placement="bottom" align="start" offset={6}
+              open={listOptions() === "filter"}
+              onOpenChange={({ open }) => listOptions.set(open ? "filter" : null)}
+              popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 256 }}
+              trigger={
+                <Button accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"} class={optionTrigger}>
+                  <Icon name="sliders" size={12} />
+                  <Text class={listOptions() === "filter" ? "text-[11.5px] text-white" : controlText}>Filter{stateFilter() !== "all" || authorFilter() || ciFilter() || !includeMerged() ? " •" : ""}</Text>
+                </Button>
+              }>
+              <View class="gap-0.5 p-2">
+                <Text class={optionHeading}>Status</Text>
+                <View class="flex-row flex-wrap gap-y-0.5 pb-1.5">
+                  {statusOptions().map((status) => (
+                    <Button accessibilityLabel={`Filter PR status: ${status}`} selected={stateFilter() === status}
+                      class={`${optionChip} w-1/2 justify-start px-1.5`}
+                      onPress={() => batch(() => {
+                        if (activeView().id === "merged") activeView.set(prViews[0]);
+                        if (status === "merged") includeMerged.set(true);
+                        stateFilter.set(status);
+                      })}>
+                      <Text class={stateFilter() === status ? "text-[11px] text-white" : controlText}>
+                        {status === "all" ? "All" : `${status[0].toUpperCase()}${status.slice(1)} (${statusCounts()[status]})`}
+                      </Text>
+                    </Button>
+                  ))}
                 </View>
-              )}
-            />
-
-            {authors().length > 0 && (
-              <Select
-                accessibilityLabel="Filter PR author"
-                items={[
-                  { value: "", title: "Author: All" },
-                  ...authors().map((a) => ({ value: a, title: `@${a}` })),
-                ]}
-                value={authorFilter()}
-                onChange={({ value }) => authorFilter.set(value ?? "")}
-                cover={false}
-                offset={4}
-                popupClass="min-w-[150px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
-                itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
-                trigger={(
-                  <View class={controlClass}>
-                    <Text class={controlText}>{authorFilter() ? `Author: @${authorFilter()}` : "Author: All"}</Text>
-                    <Icon name="chevron" size={10} color="#7d7d8c" />
+                <Text class={optionHeading}>CI Checks</Text>
+                <View class="flex-row gap-1 pb-1.5">
+                  {checkOptions().map((ci) => (
+                    <Button accessibilityLabel={`Filter PR checks: ${ci || "all"}`} class={`${optionChip} flex-1 justify-center`}
+                      selected={ciFilter() === ci} onPress={() => ciFilter.set(ci)}>
+                      <Text class={ciFilter() === ci ? "text-[11px] text-white" : controlText}>{ci ? checkLabels[ci] : "All"}</Text>
+                    </Button>
+                  ))}
+                </View>
+                <Text class={optionHeading}>Author</Text>
+                <Scroll class="max-h-[140px]" scrollbar={false}>
+                  {["", ...authors()].map((author) => (
+                    <Button accessibilityLabel={`Filter PR author: ${author || "all"}`} class="h-[25px] flex-row items-center rounded-md px-1.5 hover:bg-[#ffffff0e]"
+                      selected={authorFilter() === author} onPress={() => authorFilter.set(author)}>
+                      <Text class={`min-w-0 flex-1 line-clamp-1 ${author ? "font-mono text-[11px]" : "text-[12px]"} ${authorFilter() === author ? "text-white" : "text-[#aaaab8]"}`}>
+                        {author ? `@${author}${ownAuthorNames().has(author) ? " (me)" : ""}` : "All authors"}
+                      </Text>
+                      {authorFilter() === author && <Icon name="check" size={11} />}
+                    </Button>
+                  ))}
+                </Scroll>
+                <Button accessibilityLabel="Include merged pull requests" selected={includeMerged()}
+                  class="mt-1.5 flex-row items-center border-t border-[#ffffff18] px-1 pt-2"
+                  onPress={() => batch(() => {
+                    if (activeView().id === "merged") activeView.set(prViews[0]);
+                    if (stateFilter() === "merged") stateFilter.set("all");
+                    includeMerged.set(!includeMerged());
+                  })}>
+                  <Text class="flex-1 text-[11.5px] text-[#d6d6de]">Show merged ({statusCounts().merged})</Text>
+                  <View class={`h-[13px] w-[23px] flex-row items-center rounded-full px-0.5 ${includeMerged() ? "justify-end bg-[#1084ff]" : "bg-[#51515c]"}`}>
+                    <View class="h-[10px] w-[10px] rounded-full bg-white" />
                   </View>
-                )}
-              />
-            )}
-
-            <Select
-              accessibilityLabel="Filter PR CI status"
-              items={[
-                { value: "", title: "CI: All" },
-                { value: "passed", title: "CI: Passing" },
-                { value: "pending", title: "CI: Running" },
-                { value: "failed", title: "CI: Failing" },
-              ]}
-              value={ciFilter()}
-              onChange={({ value }) => ciFilter.set((value ?? "") as "" | CheckStatus)}
-              cover={false}
-              offset={4}
-              popupClass="min-w-[136px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
-              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
-              trigger={(
-                <View class={controlClass}>
-                  <Text class={controlText}>
-                    CI: {ciFilter() ? checkLabels[ciFilter() as CheckStatus] : "All"}
-                  </Text>
-                  <Icon name="chevron" size={10} color="#7d7d8c" />
-                </View>
-              )}
-            />
-            <Button accessibilityLabel="Include merged pull requests" selected={includeMerged()} class={controlClass}
-              onPress={() => batch(() => {
-                if (activeView().id === "merged") activeView.set(prViews[0]);
-                if (stateFilter() === "merged") stateFilter.set("all");
-                includeMerged.set(!includeMerged());
-              })}>
-              <Icon name={includeMerged() ? "checkCircle" : "branch"} size={12} color={includeMerged() ? "#b48df6" : "#777782"} />
-              <Text class={controlText}>Merged ({mergedCount()})</Text>
-            </Button>
+                </Button>
+              </View>
+            </Popover>
           </View>
-        )}
-        {listOptions() === "display" && (
-          <View class="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-b border-[#1f1f26] px-4 py-2">
-            <View class="flex-row items-center rounded-md border border-[#282830] bg-[#121216] p-0.5">
-              {([
-                { id: "repo", label: "By Repo" },
-                { id: "status", label: "By Status" },
-                { id: "flat", label: "Flat" },
-              ] as const).map((opt) => (
-                <Button
-                  accessibilityLabel={`Group PRs ${opt.label}`}
-                  selected={groupBy() === opt.id}
-                  onPress={() => groupBy.set(opt.id)}
-                  class="h-5 flex-row items-center justify-center gap-1 rounded px-1.5 hover:bg-[#1e1e26] selected:bg-[#252530]"
-                >
-                  <Icon name={opt.id === "repo" ? "folder" : opt.id === "status" ? "branch" : "bubble"} size={10} />
-                  <Text class={`text-[10.5px] ${groupBy() === opt.id ? "font-medium text-[#ededf2]" : "text-[#8e8e9c]"}`}>
-                    {opt.label}
-                  </Text>
+          <Popover placement="bottom" align="end" offset={6}
+            open={listOptions() === "view"}
+            onOpenChange={({ open }) => listOptions.set(open ? "view" : null)}
+            popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 228 }}
+            trigger={
+              <Button accessibilityLabel="View pull requests" selected={listOptions() === "view"} class={optionTrigger}>
+                <Icon name="listView" size={12} />
+                <Text class={listOptions() === "view" ? "text-[11.5px] text-white" : controlText}>View</Text>
+              </Button>
+            }>
+            <View class="p-2">
+              <Text class={optionHeading}>Grouping</Text>
+              {([["repo", "Repository", "folder"], ["status", "Status", "branch"], ["flat", "No grouping", "bubble"]] as const).map(([id, label, icon]) => (
+                <Button accessibilityLabel={`Group PRs: ${label}`} selected={groupBy() === id} class={optionRow} onPress={() => groupBy.set(id)}>
+                  <Icon name={icon} size={11} />
+                  <Text class={`flex-1 text-[11.5px] ${groupBy() === id ? "text-white" : "text-[#aaaab8]"}`}>{label}</Text>
+                  {groupBy() === id && <Icon name="check" size={11} />}
                 </Button>
               ))}
+              <View class="mt-2 border-t border-[#ffffff18] pt-1">
+                <Text class={optionHeading}>Ordering</Text>
+                {([["recent", "Recently updated"], ["unresolved", "Most unresolved"], ["size", "Largest diff"]] as const).map(([id, label]) => (
+                  <Button accessibilityLabel={`Order PRs: ${label}`} selected={sortBy() === id} class={optionRow} onPress={() => sortBy.set(id)}>
+                    <Text class={`flex-1 text-[11.5px] ${sortBy() === id ? "text-white" : "text-[#aaaab8]"}`}>{label}</Text>
+                    {sortBy() === id && <Icon name="check" size={11} />}
+                  </Button>
+                ))}
+              </View>
             </View>
-
-            <Select
-              accessibilityLabel="Sort pull requests"
-              items={[
-                { value: "recent", title: "Sort: Recent" },
-                { value: "number", title: "Sort: PR #" },
-              ]}
-              value={sortBy()}
-              onChange={({ value }) => { if (value != null) sortBy.set(value as "recent" | "number"); }}
-              cover={false}
-              offset={4}
-              popupClass="min-w-[130px] rounded-lg border border-[#303039] bg-[#151518] p-1 shadow-xl"
-              itemClass="rounded-md px-2 py-1.5 text-[11px] text-[#e5e5ef] hover:bg-[#24242c]"
-              trigger={(
-                <View class={controlClass}>
-                  <Text class={controlText}>{sortBy() === "recent" ? "Sort: Recent" : "Sort: PR #"}</Text>
-                  <Icon name="chevron" size={10} color="#7d7d8c" />
-                </View>
-              )}
-            />
-          </View>
-        )}
+          </Popover>
+        </View>
 
         {!!listError() && (
           <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-[#f09a9e]">{listError()}</Text>

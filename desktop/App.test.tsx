@@ -2282,7 +2282,14 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.press("label:Task actions");
   await app.chooseMenuItem("Restore task");
   await app.waitFor("label:Edit description");
-  await app.press("label:Sessions task tab");
+  await app.waitFor("label:Task inspector Subtasks");
+  await app.waitFor("label:Task inspector Sessions");
+  await app.waitFor("label:Task inspector Pull Requests");
+  await app.waitFor("label:Task inspector Artifacts");
+  await app.press("label:Task inspector Subtasks");
+  await app.waitUntil(() => !app.shows("Overview"));
+  await app.press("label:Task inspector Subtasks");
+  await app.waitFor("Overview");
   await app.press("label:New linked session");
   await app.waitFor("label:Message");
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
@@ -2307,7 +2314,6 @@ test("creates a linked task with a description from the session inspector", asyn
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Linked Tasks inspector tab");
   await app.press("label:Create linked task");
   await app.type("label:New task title", "Check limits");
   await app.type("label:New task description", "Verify account limits");
@@ -2339,7 +2345,6 @@ test("passes task links selected in the session pull request form", async () => 
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Pull Requests inspector tab");
   await app.waitUntil(() => state.calls.some(({ name, args }) =>
     name === "ContentHost.syncPullRequests" && args[2] === "session-1"));
   await app.press("Create PR");
@@ -3326,7 +3331,6 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   });
 
   await app.waitFor("Waiting for your approval or answer…");
-  await app.press("label:Artifacts inspector tab");
   await app.press("label:Rollout notes");
   await app.waitFor("Original rollout");
   await app.press("Source");
@@ -3399,7 +3403,6 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   };
 
   await app.waitFor("Waiting for your approval or answer…");
-  await app.press("label:Artifacts inspector tab");
   await app.press("label:First artifact");
   await app.waitFor(firstBody);
   await app.waitFor("label:Artifact session thread");
@@ -3484,7 +3487,6 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.press("label:Inspector thread: Canary follow-up");
   await app.waitFor("Inspect the canary logs.");
   await app.type("label:Message", "Compare both regions");
-  await app.press("label:Artifacts inspector tab");
   await app.press("label:Canary notes");
   await app.waitFor(content);
   await app.waitFor("label:Artifact session thread");
@@ -3701,7 +3703,7 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
       },
     },
   });
-  await app.waitFor("label:Shortcut m: Model");
+  await app.waitFor("label:Shortcut M: Model");
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("m");
   await app.waitFor("label:Update 3");
@@ -5837,6 +5839,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     pullRequestId: "pr-43",
     prNumber: 43,
     title: "Measure rejected requests",
+    additions: 40,
     authoredByMe: true,
     reviewRequested: false,
     unresolvedThreads: 0,
@@ -5927,12 +5930,38 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:Filter PRs: all");
   await app.waitFor("Enforce token bucket burst limit");
 
+  const listTop = app.layout("label:Pull request list")!.y;
   await app.press("label:Filter pull requests");
-  await app.waitFor("label:Filter PR status");
-  await app.press("label:Display pull requests");
-  await app.press("label:Group PRs Flat");
-  await app.press("label:Group PRs By Repo");
-  await app.press("label:Display pull requests");
+  await app.waitFor("label:Filter PR status: draft");
+  expect(app.layout("label:Pull request list")!.y).toBe(listTop);
+  await app.press("label:Filter PR status: draft");
+  await app.waitUntil(() => !app.texts().includes("Enforce token bucket burst limit"));
+  await app.press("label:Filter PR status: all");
+  expect(app.shows("label:Filter PR status: closed")).toBe(false);
+  expect(app.shows("label:Filter PR checks: failed")).toBe(false);
+  const statusCell = (name: string) => app.layout(`label:Filter PR status: ${name}`)!;
+  expect(statusCell("open").y).toBe(statusCell("all").y);
+  expect(statusCell("draft").y).toBeGreaterThan(statusCell("all").y);
+  expect(statusCell("merged").x).toBe(statusCell("open").x);
+  await app.press("label:Filter PR checks: passed");
+  await app.waitUntil(() => !app.texts().includes("Measure rejected requests"));
+  await app.press("label:Filter PR checks: all");
+  await app.press("label:Filter PR author: alice");
+  await app.press("label:Filter PR author: all");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Filter PR status: draft"));
+  await app.press("label:View pull requests");
+  await app.press("label:Group PRs: No grouping");
+  await app.press("label:Order PRs: Most unresolved");
+  const firstPrAboveDraft = () => app.layout("label:Open PR #42 Enforce token bucket burst limit")!.y
+    < app.layout("label:Open PR #43 Measure rejected requests")!.y;
+  await app.waitUntil(firstPrAboveDraft);
+  await app.press("label:Order PRs: Largest diff");
+  await app.waitUntil(() => !firstPrAboveDraft());
+  await app.press("label:Order PRs: Recently updated");
+  await app.press("label:Group PRs: Repository");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Group PRs: Repository"));
 
   // Sync and watch toggle
   await app.press("label:Pull request actions");
@@ -6928,14 +6957,24 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("WORKSPACES");
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+b");
-  await app.waitFor("label:Shortcut m: Model");
+  await app.waitFor("label:Shortcut w: Workspace");
+  await app.waitFor("label:Shortcut m: Inbox");
+  await app.waitFor("label:Shortcut u: Usage");
+  expect(app.shows("label:Shortcut :: Commands")).toBe(false);
   await app.keyboard.press("m");
+  await app.waitFor("label:Inbox tab");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("u");
+  await app.waitFor("id:usage-limits-popover");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Shortcut M: Model");
+  await app.keyboard.press("shift+m");
   await app.waitFor("PROVIDER");
   await app.keyboard.press("escape");
   await app.keyboard.press("ctrl+l");
   await app.waitFor("label:Shortcut p: PRs");
   await app.keyboard.press("p");
-  await app.waitFor("label:Shortcut c: Chat");
+  await app.waitFor("label:Shortcut c: Threads");
   await app.keyboard.press("a");
   await app.waitFor("label:Shortcut p: PRs");
   await app.keyboard.press("c");
@@ -7284,11 +7323,12 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("ctrl+o");
   await app.waitFor("Add rate limiting");
 
-  // Finding 6 (Inspector): Linked PR #99 is navigable in its inspector tab and Enter opens it.
-  await app.press("label:Pull Requests inspector tab");
+  // Jump to the pull request section and open its first row.
+  await app.press("label:Threads & Reviews");
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("ctrl+l");
-  await app.keyboard.press("shift+g");
+  await app.keyboard.press("p");
+  await app.keyboard.press("j");
   await app.keyboard.press("enter");
   await app.waitFor("Rate limiter PR");
   // Return to PR dashboard (empty PR selection) and verify visible PR list cursor navigation.
@@ -7695,6 +7735,8 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
 
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("shift+g");
+  await app.keyboard.press("p"); // Pull Requests header
+  await app.keyboard.press("k"); // api
   // Only api changed. The clean web checkout must not consume a cursor stop.
   await app.keyboard.press("k"); // Repositories header
   await app.keyboard.press("k"); // Last child thread
@@ -10064,7 +10106,7 @@ test("all workspace and session tabs share one persistent sidebar with identical
     const expectedTabs = app.layout("label:Workspace sections")!;
     const expectedFooter = app.layout("label:Workspace utilities")!;
 
-    const expectSharedSidebar = (includeChrome: boolean) => {
+    const expectSharedSidebar = () => {
       const handle = app.layout("label:Resize sidebar")!;
       const picker = app.layout("label:Workspace")!;
       expect(handle.x).toBe(expectedHandle.x);
@@ -10072,50 +10114,56 @@ test("all workspace and session tabs share one persistent sidebar with identical
       expect(picker.y).toBe(expectedPicker.y);
       expect(picker.width).toBe(expectedPicker.width);
       expect(picker.height).toBe(expectedPicker.height);
-      if (includeChrome) {
-        const tabs = app.layout("label:Workspace sections")!;
-        const footer = app.layout("label:Workspace utilities")!;
-        expect(tabs.x).toBe(expectedTabs.x);
-        expect(tabs.y).toBe(expectedTabs.y);
-        expect(tabs.width).toBe(expectedTabs.width);
-        expect(footer.x).toBe(expectedFooter.x);
-        expect(footer.y).toBe(expectedFooter.y);
-        expect(footer.width).toBe(expectedFooter.width);
-      }
+      const tabs = app.layout("label:Workspace sections")!;
+      const footer = app.layout("label:Workspace utilities")!;
+      expect(tabs.x).toBe(expectedTabs.x);
+      expect(tabs.y).toBe(expectedTabs.y);
+      expect(tabs.width).toBe(expectedTabs.width);
+      expect(footer.x).toBe(expectedFooter.x);
+      expect(footer.y).toBe(expectedFooter.y);
+      expect(footer.width).toBe(expectedFooter.width);
     };
 
     // Switch across all 5 workspace tabs
     await app.press("label:Workspace Tasks");
     await app.waitFor("label:Task list");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
 
     await app.press("label:Pull Requests");
     await app.waitFor("label:Hide pull request views");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
 
     await app.press("label:Workspace Artifacts");
     await app.waitFor("label:Hide sidebar");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
 
     await app.press("label:Workspace Repositories");
     await app.waitFor("label:Open repository api");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
 
     await app.press("label:Sessions");
     await app.waitFor("label:Conversation messages");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
 
     // Switch across Session sub-tabs (Diff, Editor, Chat)
     await app.press("label:Diff");
     await app.waitFor("label:Diff changed files");
-    expectSharedSidebar(false);
+    expectSharedSidebar();
+    await app.waitFor("label:Search in Files");
 
     await app.press("label:Editor");
     await app.waitFor("label:Editor explorer");
-    expectSharedSidebar(false);
+    expectSharedSidebar();
+    await app.press("label:Search in Files");
+    await app.waitFor("label:Search in files query");
+    await app.keyboard.press("escape");
+    if (app.shows("label:Search in files query")) await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("label:Search in files query"));
+    await app.waitFor("label:Editor explorer");
+    expectSharedSidebar();
 
     await app.press("label:Chat");
     await app.waitFor("label:Conversation messages");
-    expectSharedSidebar(true);
+    expectSharedSidebar();
   }
 });

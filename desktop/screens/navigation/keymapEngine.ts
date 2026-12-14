@@ -287,6 +287,12 @@ export type KeymapEngineOptions = {
 
 type Shortcut = { key: string; label: string };
 
+const workspaceShortcuts = [
+  { key: "w", label: "Workspace", actionId: "nav.workspaces" },
+  { key: "m", label: "Inbox", actionId: "nav.inbox" },
+  { key: "u", label: "Usage", actionId: "nav.usage" },
+] as const;
+
 export function normalModeShortcuts(
   registry: ActionRegistry,
   settingsOpen: boolean,
@@ -310,8 +316,11 @@ export function normalModeShortcuts(
       shortcuts.push({ key: "yy", label: "Allow once" }, { key: "a", label: "Allow session" }, { key: "N", label: "Deny" });
     }
     if (pane?.top) shortcuts.push({ key: "gg", label: "Top" });
+    for (const shortcut of workspaceShortcuts) {
+      if (registry.canRun(shortcut.actionId)) global.push(shortcut);
+    }
     if (!actions.some(action => action.key === "t") && registry.canRun("session.terminal")) global.push({ key: "t", label: "Terminal" });
-    global.push({ key: "f", label: "Flash" }, { key: ":", label: "Commands" }, { key: "?", label: "Help" });
+    global.push({ key: "f", label: "Flash" }, { key: "?", label: "Help" });
   }
   if (pane?.bottom) shortcuts.push({ key: "G", label: "Bottom" });
   return { pane: shortcuts, global };
@@ -335,15 +344,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
   effect(() => {
     if (isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
-    return keymap.bind({
-      m: () => {
-        const model = navigationPreset() === "neovim" && options.paneShortcuts().find(action => action.key === "m");
-        if (model) model.run();
-        else runIfUnblocked("nav.inbox");
-      },
-      u: () => runIfUnblocked("nav.usage"),
-      w: () => runIfUnblocked("nav.workspaces"),
-    }, { when: "notEditing" });
+    const bindings: Record<string, () => void> = {};
+    for (const { key, actionId } of workspaceShortcuts) {
+      bindings[key] = () => runIfUnblocked(actionId);
+    }
+    return keymap.bind(bindings, { when: "notEditing" });
   });
 
   // 1. Always-active desktop chords (both Default and Neovim presets), paused while recording a shortcut
@@ -596,6 +601,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         openPrefix("y", canApprove ? Y_APPROVAL_PREFIX_NODES : Y_PREFIX_NODES);
       },
       a: () => runPaneAction("a"),
+      "shift+m": () => runPaneAction("M"),
       n: () => runPaneAction("n"),
       "shift+n": () => runPaneAction("N"),
       "]": () => openPrefix("]", NEXT_BRACKET_NODES),

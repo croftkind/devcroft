@@ -647,7 +647,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       rightPaneSlot.set(slot);
     }
   };
-  const hideSidebarWorkspaceChrome = computed(() => !!sidebarSlot()?.hideWorkspaceChrome);
   const activeSidebarPane = computed<PaneId | null>(() => {
     const slot = sidebarSlot();
     if (slot) return slot.pane ? slot.pane() : null;
@@ -846,7 +845,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sessionEditorOpen = computed(() => isSessionSelected() && tool() === "editor");
   const sessionDiffOpen = computed(() => isSessionSelected() && tool() === "diff");
   const sessionSurfaceOpen = computed(() => sessionEditorOpen() || sessionDiffOpen());
-  const chatInspectorWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId);
+  const sessionInspectorWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId);
   const onboardingActive = computed(() => !connecting() && !connectionError() && !activeWorkspace() && page() === "sessions");
   const currentGlobalDestination = computed(() => globalDestinations.find(({ id }) => id === page()));
   const workspacePage = computed(() => !currentGlobalDestination() || page() === "sessions");
@@ -3595,7 +3594,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         actions.push({ key: "d", label: "Diff", run: () => selectTool("diff") });
       if (!sessionEditorOpen() && actionRegistry.canRun("session.editor"))
         actions.push({ key: "e", label: "Editor", run: () => selectTool("editor") });
-      if (pane?.openModelPicker) actions.push({ key: "m", label: "Model", run: pane.openModelPicker });
+      if (pane?.openModelPicker) actions.push({ key: "M", label: "Model", run: pane.openModelPicker });
       if (!sessionDraft() && !actionBusy() && actionRegistry.canRun("create.session"))
         actions.push({ key: "n", label: "New session", run: () => openSessionDraft() });
     }
@@ -4160,7 +4159,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     { id: "repositories", hint: "repos", label: "Workspace Repositories", icon: "folder" },
   ] as const;
 
-  const showingInlineSearch = computed(() => collapsibleSearch() && sidebarSearchOpen());
+  const showingInlineSearch = computed(() => !sessionSurfaceOpen() && collapsibleSearch() && sidebarSearchOpen());
   const hasWorkspace = computed(() => !!activeWorkspace());
   const SectionButtons = () => (
     <View role="toolbar" accessibilityLabel="Workspace sections" class={`${sidebarTabsClass} min-w-0 flex-1`}>
@@ -4190,9 +4189,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (customSearch) return customSearch();
         if (collapsibleSearch()) {
           return (
-            <Button accessibilityLabel={page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
+            <Button accessibilityLabel={sessionSurfaceOpen() ? "Search in Files" : page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
               class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-[#729ce3]`}
-              onPress={focusSearch}>
+              onPress={() => sessionSurfaceOpen() ? actionRegistry.run("search.code") : focusSearch()}>
               <Icon name="search" size={13} color={sidebarIconColor} />
             </Button>
           );
@@ -4717,9 +4716,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const ChatInspector = () => () => {
-    const workspaceId = chatInspectorWorkspaceId();
-    if (!workspaceId || !workspacePage() || !hasSelectedSession() || sessionSurfaceOpen() || !inspectorOpen()) return null;
+  const SessionRightSidebar = () => () => {
+    const workspaceId = sessionInspectorWorkspaceId();
+    if (!workspaceId || !workspacePage() || !hasSelectedSession() || !inspectorOpen()) return null;
+    if (sessionSurfaceOpen()) return <SessionToolChat workspaceId={workspaceId} />;
     return (
       <SessionInspector
         inactive={!isSessionSelected()}
@@ -5134,25 +5134,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
-  const SidebarContent = (sidebar: { docked: boolean }) => () =>
-    hideSidebarWorkspaceChrome() ? (
-      sidebarSlot()?.render() ?? null
-    ) : (
+  const SidebarContent = (sidebar: { docked: boolean }) => (
+    <View class="min-h-0 flex-1">
+      <WorkspaceSidebarControls />
       <View class="min-h-0 flex-1">
-        <WorkspaceSidebarControls />
-        <View class="min-h-0 flex-1">
-          {() => {
-            const slot = sidebarSlot();
-            if (slot) return slot.render();
-            if (page() === "repositories" && activeWorkspace()) return renderRepositoriesSidebar();
-            if (page() === "artifacts") return renderArtifactsSidebar(sidebar.docked);
-            if (page() === "sessions") return renderSessionsSidebar();
-            return null;
-          }}
-        </View>
-        {sidebar.docked && <WorkspaceUtilities docked />}
+        {() => {
+          const slot = sidebarSlot();
+          if (slot) return slot.render();
+          if (page() === "repositories" && activeWorkspace()) return renderRepositoriesSidebar();
+          if (page() === "artifacts") return renderArtifactsSidebar(sidebar.docked);
+          if (page() === "sessions") return renderSessionsSidebar();
+          return null;
+        }}
       </View>
-    );
+      {sidebar.docked && <WorkspaceUtilities docked />}
+    </View>
+  );
 
   return (
     <View
@@ -5640,10 +5637,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
                 <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
                 {page() === "repositories" && repoAssistantOpen() && <RepositoryAssistant />}
-                {sessionSurfaceOpen() && inspectorOpen() && artifactWorkspaceId() && (
-                  <SessionToolChat workspaceId={artifactWorkspaceId()} />
-                )}
-                <ChatInspector />
+                <SessionRightSidebar />
               </View>
             </ResizablePanel>
           </ResizablePanelGroup>

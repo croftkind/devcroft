@@ -191,15 +191,15 @@ export function SessionPullRequests(props: {
     });
   });
 
-  async function run(action: "refresh" | "create", request: () => Promise<void>) {
+  async function run(action: "refresh" | "create", request: () => Promise<boolean>) {
     if (busy()) return;
     const started = generation;
     const id = sessionId();
     busy.set(action);
     error.set("");
     try {
-      await request();
-      if (started !== generation) return;
+      const changed = await request();
+      if (started !== generation || !changed) return;
       if (action === "create") {
         initiallyRefreshed = true;
         creating.set(false);
@@ -218,7 +218,8 @@ export function SessionPullRequests(props: {
 
   function refresh() {
     return run("refresh", async () => {
-      await ContentHost.syncPullRequests(nextCommandId("refresh-prs"), props.workspaceId, sessionId());
+      const prs = await ContentHost.syncPullRequests(nextCommandId("refresh-prs"), props.workspaceId, sessionId());
+      return prs.length > 0 || hasLinks();
     });
   }
 
@@ -256,13 +257,14 @@ export function SessionPullRequests(props: {
         prDraft(),
         prTasks().map((task) => task.taskId),
       );
+      return true;
     });
   }
 
   return (
     <Collapsible
       open={props.open}
-      class="px-2 py-1"
+      class="border-b border-[#1e1e24] px-2 py-2"
       content={
         <View class="gap-1 pt-1">
           {canCreate() && creating() && (
@@ -370,15 +372,15 @@ export function SessionPullRequests(props: {
         <View
           ref={props.headerRef}
           role="button"
-          accessibilityLabel="Pull Requests"
+          accessibilityLabel="Session pull requests"
           accessibilityState={{ expanded: props.open }}
           class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
             props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
           }`}
           onPress={props.onToggle}
         >
-          {!props.open && <Icon name="right" size={10} color="#686876" />}
-          <Text class="min-w-0 flex-1 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
+          <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
+          <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
           <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
         </View>
         {props.open && canCreate() && !creating() && (

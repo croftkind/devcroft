@@ -695,7 +695,6 @@ export function SessionDiff(props: {
 
   const sidebarSlot: SidebarSlot = {
     pane: () => "diff-files",
-    hideWorkspaceChrome: true,
     render: renderDiffSidebar,
   };
   props.onSidebar?.(sidebarSlot);

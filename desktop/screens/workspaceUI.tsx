@@ -7,8 +7,6 @@ import type { PaneId } from "./navigation/navigationStore";
 export interface SidebarSlot {
   /** Pane ID for keyboard navigation focus ring & focus tracking (none when omitted). */
   pane?: () => PaneId | null;
-  /** True when the view replaces workspace section tabs and utilities footer (SessionDiff / SessionEditor). */
-  hideWorkspaceChrome?: boolean;
   /** Optional trailing search/filter action rendered beside the workspace section tabs. */
   searchAction?: () => JSX.Element;
   /** Sidebar body rendered inside the shared sidebar. */
@@ -135,6 +133,7 @@ const iconPaths = {
   command: "M9 7V6a2 2 0 1 0-2 2h10a2 2 0 1 0-2-2v12a2 2 0 1 0 2-2H7a2 2 0 1 0 2 2V7Z",
   refresh: "M20 8a8 8 0 1 0 .3 8M20 3v6h-6",
   panelLeft: "M3 4h18v16H3Z M9 4v16",
+  listView: "M3 3h6v7H3zM3 14h6v7H3zM13 4h8m-8 5h5m-5 6h8m-8 5h5",
   panelRight: "M3 4h18v16H3Z M15 4v16",
   panelBottom: "M3 4h18v16H3Z M3 14h18",
   inbox: "M3 13l3-7h12l3 7v6H3Z M3 13h5l2 3h4l2-3h5",

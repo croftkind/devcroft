@@ -3,7 +3,7 @@ import { setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Checkbox, Dialog, MenuButton } from "nsh/base";
+import { Button, Checkbox, Collapsible, Dialog, MenuButton } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   ContentHost, TaskHost, type ArtifactSummaryDto, type PullRequestDto, type TaskDetailDto, type SubtaskDto,
@@ -17,7 +17,7 @@ import { pullRequestCheckSummary } from "./SessionPullRequests";
 import {
   Icon, IconButton, Spinner, StatusDot,
   glassControlStyle, glassPillClass, glassStyle, headerIconButtonClass, headerPillButtonClass,
-  sidebarIconColor, sidebarTabClass, sidebarTabsClass, toolbarButtonClass,
+  toolbarButtonClass,
   type CenterHeaderSlot, type RightPaneSlot, type SidebarSlot,
 } from "./workspaceUI";
 
@@ -37,7 +37,7 @@ const taskMarkdown = {
   code: "rounded border border-[#242429] bg-[#151518] font-mono text-[12px] text-[#e1e1e8]",
 };
 const pill = `${headerPillButtonClass} disabled:opacity-45`;
-const cardClass = "min-w-0 flex-row items-center gap-2 rounded-lg border border-[#282830] bg-[#15151a]";
+const cardClass = "min-w-0 flex-row items-center gap-1 rounded-md hover:bg-[#1a1a21]";
 const rowLabel = (task: Pick<TaskSummaryDto, "taskNumber" | "title">) => `#${task.taskNumber} ${task.title}`;
 
 function TaskProgress(props: { task: TaskSummaryDto }) {
@@ -67,15 +67,26 @@ function TaskProgress(props: { task: TaskSummaryDto }) {
   );
 }
 
-function TaskSection(props: { title: string; action?: JSX.Element; children?: JSX.Element }) {
+function subtaskCount(task: TaskDetailDto) {
+  return `${task.subtasks.filter((subtask) => subtask.status === "done").length}/${task.subtasks.length}`;
+}
+
+function TaskSection(props: { title: string; count: string | number; action?: JSX.Element; children?: JSX.Element }) {
+  const open = signal(true);
   return (
-    <View class="gap-1">
-      <View class="min-h-7 flex-row items-center justify-between gap-2">
-        <Text class="text-[10.5px] font-medium uppercase tracking-[0.6px] text-[#797987]">{props.title}</Text>
+    <Collapsible open={open()} class="border-b border-[#1e1e24] px-2 py-2"
+      content={<View class="gap-1 pt-1">{props.children}</View>}>
+      <View class="min-h-6 flex-row items-center gap-1">
+        <Button accessibilityLabel={`Task inspector ${props.title}`} accessibilityState={{ expanded: open() }}
+          class="min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md px-1 hover:bg-[#17171e]"
+          onPress={() => open.set(!open())}>
+          <Icon name={open() ? "chevron" : "right"} size={10} color="#686876" />
+          <Text class="text-[10.5px] font-medium tracking-[0.5px] text-[#777787]">{props.title}</Text>
+          <Text class="font-mono text-[10.5px] text-[#686876]">{props.count}</Text>
+        </Button>
         {props.action}
       </View>
-      {props.children}
-    </View>
+    </Collapsible>
   );
 }
 
@@ -88,7 +99,6 @@ export function createTaskTabState() {
     filtersOpen: signal(false),
     collapsed: signal(new Set<string>()),
     status: signal("all"),
-    inspectorTab: signal<"subtasks" | "sessions" | "prs" | "artifacts">("subtasks"),
     comment: signal(""),
     draftTaskId: "",
     titleDraft: signal<string | null>(null),
@@ -116,7 +126,7 @@ export function TasksView(props: {
   onOpenArtifact: (artifactId: string, rev: number) => void;
   onOpenPullRequest: (pullRequestId: string) => void;
 }) {
-  const { tasks, detail, loading, search, filtersOpen, collapsed, status, inspectorTab, comment } = props.tab;
+  const { tasks, detail, loading, search, filtersOpen, collapsed, status, comment } = props.tab;
   const creating = signal<"task" | "subtask" | null>(null);
   const { titleDraft, descriptionDraft, expanded, activeSection, drafts } = props.tab;
   const artifacts = signal<ArtifactSummaryDto[]>([]);
@@ -534,13 +544,6 @@ export function TasksView(props: {
     itemActions: { n: newTask, s: () => { if (editable() && !creating()) addSubtask(); } },
   }));
 
-  const inspectorTabs = (task: () => TaskDetailDto) => [
-    { id: "subtasks", label: "Subtasks", icon: "checkCircle", count: () => `${task().subtasks.filter((s) => s.status === "done").length}/${task().subtasks.length}` },
-    { id: "sessions", label: "Sessions", icon: "bubble", count: () => task().sessions.length },
-    { id: "prs", label: "Pull Requests", icon: "branch", count: () => task().pullRequests.length },
-    { id: "artifacts", label: "Artifacts", icon: "layers", count: () => task().artifacts.length },
-  ] as const;
-
   const centerHeaderSlot: CenterHeaderSlot = {
     sidebarToggleLabel: () => ({ hide: "Hide task list", show: "Show task list" }),
     leading: () => () => {
@@ -602,28 +605,6 @@ export function TasksView(props: {
     docked: inspectorDocked,
     label: () => "Task inspector",
     width: () => 316,
-    headerClass: () => "justify-center",
-    header: () => () => {
-      const task = current();
-      if (!task) return null;
-      const tabs = inspectorTabs(() => current() ?? task);
-      return (
-        <>
-          <View role="toolbar" accessibilityLabel="Task inspector tabs" class={`${sidebarTabsClass} w-[220px]`}>
-            {tabs.map(({ id, label, icon, count }) => (
-              <Button accessibilityLabel={`${label} task tab`} class={sidebarTabClass}
-                selected={inspectorTab() === id} onPress={() => inspectorTab.set(id)}>
-                <Icon name={icon} size={13} color={inspectorTab() === id ? "#d9d9e0" : sidebarIconColor} />
-                <Text class={`text-[10px] ${inspectorTab() === id ? "text-[#d9d9e0]" : "text-[#858591]"}`}>{count()}</Text>
-              </Button>
-            ))}
-          </View>
-          {!inspectorDocked() && (
-            <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
-          )}
-        </>
-      );
-    },
     render: () => () => {
       const task = () => current()!;
       if (!current()) return null;
@@ -635,11 +616,15 @@ export function TasksView(props: {
       const unlinkedPrs = () => pullRequests().filter((pr) => !task().pullRequests.some((link) => link.pullRequestId === pr.pullRequestId));
       const unlinkedSessions = () => props.workspace.sessions
         .filter((session) => session.cleanupPhase === "active" && !task().sessions.some(({ sessionId }) => sessionId === session.sessionId));
-      const tabs = inspectorTabs(task);
       return (
-        <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-3 pb-3" scrollbar={false}>
-          {inspectorTab() === "subtasks" && (
-            <TaskSection title={`Subtasks  ${tabs[0].count()}`} action={editable() ? (
+        <>
+          {!inspectorDocked() && (
+            <View class="shrink-0 flex-row justify-end px-2 py-1">
+              <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
+            </View>
+          )}
+          <Scroll class="min-h-0 flex-1" contentClass="pb-3" scrollbar={false}>
+            <TaskSection title="Subtasks" count={subtaskCount(task())} action={editable() ? (
               <Button accessibilityLabel="Add subtask" class={toolbarButtonClass} onPress={addSubtask}><Text class={mutedClass}>+ Add</Text></Button>
             ) : undefined}>
               <View class="flex-row items-center gap-2 pb-1">
@@ -675,66 +660,15 @@ export function TasksView(props: {
               ))}
               {!task().subtasks.length && !archivedSubtasks().length && <Text class={mutedClass}>No subtasks.</Text>}
             </TaskSection>
-          )}
-          {inspectorTab() === "artifacts" && (
-            <TaskSection title="Artifacts" action={editable() ? (
-              <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
-                items={unlinkedArtifacts().map((artifact) => ({ id: artifact.artifactId, label: artifact.title }))}
-                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact(nextCommandId("link-artifact"), ws, taskId, id))}>
-                <Text class={labelClass}>+ Link artifact</Text>
-              </MenuButton>
-            ) : undefined}>
-              {task().artifacts.map((artifact) => (
-                <View class={`${cardClass} pr-2`}>
-                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenArtifact(artifact.artifactId, artifact.latestRev)}>
-                    <Icon name="layers" size={13} color="#9baee0" />
-                    <View class="min-w-0 flex-1">
-                      <Text class={labelClass}>{artifact.title}</Text>
-                      <Text class={mutedClass}>{artifactFormat(artifact.mimeType)} · Revision {artifact.latestRev}</Text>
-                    </View>
-                  </Button>
-                  {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12}
-                    onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
-                </View>
-              ))}
-              {!task().artifacts.length && <Text class={mutedClass}>No linked artifacts.</Text>}
-            </TaskSection>
-          )}
-          {inspectorTab() === "prs" && (
-            <TaskSection title="Pull requests" action={editable() ? (
-              <MenuButton accessibilityLabel="Link pull request" class={toolbarButtonClass} disabled={!unlinkedPrs().length}
-                items={unlinkedPrs().map((pr) => ({ id: pr.pullRequestId, label: `${pr.repoName} #${pr.prNumber} ${pr.title}` }))}
-                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, taskId, id))}>
-                <Text class={labelClass}>+ Link PR</Text>
-              </MenuButton>
-            ) : undefined}>
-              {task().pullRequests.map((pr) => (
-                <View class={`${cardClass} pr-2`}>
-                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
-                    <Icon name="branch" size={13} color="#8ccab5" />
-                    <View class="min-w-0 flex-1">
-                      <Text class={labelClass}>#{pr.prNumber} {pr.title}</Text>
-                      <Text class={mutedClass}>{pr.repoName} · {pr.state} · {pullRequestCheckSummary(pr.checksJson)}</Text>
-                    </View>
-                  </Button>
-                  {editable() && <IconButton label={`Unlink PR #${pr.prNumber}`} icon="close" size={12}
-                    onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, taskId, pr.pullRequestId))} />}
-                </View>
-              ))}
-              {!task().pullRequests.length && <Text class={mutedClass}>No linked pull requests.</Text>}
-              {!!linkOptionsError() && <Text class="text-[11px] text-[#f2a8ac]">{linkOptionsError()}</Text>}
-            </TaskSection>
-          )}
-          {inspectorTab() === "sessions" && (
-            <TaskSection title="Sessions" action={editable() ? (
+            <TaskSection title="Sessions" count={task().sessions.length} action={editable() ? (
               <View class="flex-row items-center gap-1">
                 <MenuButton accessibilityLabel="Link session to task" class={toolbarButtonClass} disabled={!unlinkedSessions().length}
                   items={unlinkedSessions().map(({ sessionId, title }) => ({ id: sessionId, label: title }))}
                   onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkSession(nextCommandId("link-session"), ws, id, taskId))}>
-                  <Text class={labelClass}>Link</Text>
+                  <Text class={mutedClass}>Link</Text>
                 </MenuButton>
                 <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(summary())}>
-                  <Text class={labelClass}>New</Text>
+                  <Text class={mutedClass}>+ New</Text>
                 </Button>
               </View>
             ) : undefined}>
@@ -755,8 +689,53 @@ export function TasksView(props: {
               })}
               {!task().sessions.length && <Text class={mutedClass}>No linked sessions.</Text>}
             </TaskSection>
-          )}
-        </Scroll>
+            <TaskSection title="Pull Requests" count={task().pullRequests.length} action={editable() ? (
+              <MenuButton accessibilityLabel="Link pull request" class={toolbarButtonClass} disabled={!unlinkedPrs().length}
+                items={unlinkedPrs().map((pr) => ({ id: pr.pullRequestId, label: `${pr.repoName} #${pr.prNumber} ${pr.title}` }))}
+                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, taskId, id))}>
+                <Text class={mutedClass}>+ Link</Text>
+              </MenuButton>
+            ) : undefined}>
+              {task().pullRequests.map((pr) => (
+                <View class={`${cardClass} pr-2`}>
+                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
+                    <Icon name="branch" size={13} color="#8ccab5" />
+                    <View class="min-w-0 flex-1">
+                      <Text class={labelClass}>#{pr.prNumber} {pr.title}</Text>
+                      <Text class={mutedClass}>{pr.repoName} · {pr.state} · {pullRequestCheckSummary(pr.checksJson)}</Text>
+                    </View>
+                  </Button>
+                  {editable() && <IconButton label={`Unlink PR #${pr.prNumber}`} icon="close" size={12}
+                    onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, taskId, pr.pullRequestId))} />}
+                </View>
+              ))}
+              {!task().pullRequests.length && <Text class={mutedClass}>No linked pull requests.</Text>}
+              {!!linkOptionsError() && <Text class="text-[11px] text-[#f2a8ac]">{linkOptionsError()}</Text>}
+            </TaskSection>
+            <TaskSection title="Artifacts" count={task().artifacts.length} action={editable() ? (
+              <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
+                items={unlinkedArtifacts().map((artifact) => ({ id: artifact.artifactId, label: artifact.title }))}
+                onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact(nextCommandId("link-artifact"), ws, taskId, id))}>
+                <Text class={mutedClass}>+ Link</Text>
+              </MenuButton>
+            ) : undefined}>
+              {task().artifacts.map((artifact) => (
+                <View class={`${cardClass} pr-2`}>
+                  <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2.5 py-2" onPress={() => props.onOpenArtifact(artifact.artifactId, artifact.latestRev)}>
+                    <Icon name="layers" size={13} color="#9baee0" />
+                    <View class="min-w-0 flex-1">
+                      <Text class={labelClass}>{artifact.title}</Text>
+                      <Text class={mutedClass}>{artifactFormat(artifact.mimeType)} · v{artifact.latestRev}</Text>
+                    </View>
+                  </Button>
+                  {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12}
+                    onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
+                </View>
+              ))}
+              {!task().artifacts.length && <Text class={mutedClass}>No linked artifacts.</Text>}
+            </TaskSection>
+          </Scroll>
+        </>
       );
     },
   };
@@ -840,7 +819,7 @@ export function TasksView(props: {
                 ) : <Text class={mutedClass}>No description.</Text>}
                 <View class="mt-3 flex-row items-center gap-2 border-t border-[#1d1d21] pt-4">
                   <Text class="text-[13px] font-medium text-[#b7b7c3]">Subtasks</Text>
-                  <Text class="flex-1 font-mono text-[11px] text-[#737381]">{inspectorTabs(task)[0].count()}</Text>
+                  <Text class="flex-1 font-mono text-[11px] text-[#737381]">{subtaskCount(task())}</Text>
                   {!!task().subtasks.length && (
                     <Button class="p-1" onPress={() => expanded.set(expanded().size ? new Set() : new Set(task().subtasks.map((item) => item.taskId)))}>
                       <Text class={mutedClass}>{expanded().size ? "Collapse all" : "Expand all"}</Text>

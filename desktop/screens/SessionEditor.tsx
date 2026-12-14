@@ -600,7 +600,6 @@ export function SessionEditor(props: {
 
   const sidebarSlot: SidebarSlot = {
     pane: () => "editor-tree",
-    hideWorkspaceChrome: true,
     render: renderExplorerSidebar,
   };
   props.onSidebar?.(sidebarSlot);
