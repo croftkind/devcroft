@@ -5288,7 +5288,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   axis="horizontal"
                   class="min-h-0 min-w-0 flex-1"
                   handleAccessibilityLabel={resizableRightPane()?.resizable?.handleLabel ?? "Resize right pane"}
-                  handleClass="bg-[#29292d] group-hover:bg-[#555568]"
+                  handleClass="bg-[#202024] group-hover:bg-[#555568]"
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
                     <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>

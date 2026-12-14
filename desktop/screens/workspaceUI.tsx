@@ -78,7 +78,7 @@ export const sidebarIconColor = "#777783";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
-export const sidebarResizeHandleClass = "bg-[#303032] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const sidebarResizeHandleClass = "bg-[#242426] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
 export const SIDEBAR_MIN_WIDTH = 200;

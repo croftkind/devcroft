@@ -62,7 +62,6 @@ import {
 import { setActivePane, type PaneId } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
-const chatColumnClass = "w-full max-w-[780px] self-center";
 const threadCardClass = "gap-1.5 rounded-[10px] border border-dev-event-outline bg-dev-event px-3 py-2.5";
 const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-[#34343b] bg-[#18181d] px-2 hover:bg-[#24242b] focus-visible:border-dev-focus";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
@@ -1019,7 +1018,13 @@ export function WorkspaceConversation(props: {
   const historyError = signal("");
   const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
   const firstSeq = computed(() => props.snapshot?.items[0]?.itemSeq ?? 0);
-  const chatGutterClass = () => props.sidePane ? "px-2.5" : "px-5";
+  const chatColumnClass = () => {
+    if (props.sidePane) return "w-full max-w-[780px] self-center px-2.5";
+    // Include the 20px gutters on each side of the reading column.
+    return windowSize().width >= 1600
+      ? "w-full max-w-[840px] self-center px-5"
+      : "w-full max-w-[780px] self-center px-5";
+  };
   const reportTimelineHeaderVisibility = () =>
     props.onTimelineHeaderHiddenChange?.(timelineHeaderHeight > 0 && scrollOffset >= timelineHeaderHeight + 12);
 
@@ -1929,7 +1934,7 @@ export function WorkspaceConversation(props: {
       >
         {showEmptyState() && props.emptyState}
         <View
-          class={showEmptyState() ? "hidden" : `${chatColumnClass} ${chatGutterClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
+          class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
           style={props.toolbarInset && !toolbarAboveNotices() ? { paddingTop: props.toolbarInset + 12 } : undefined}
           onLayout={({ bounds: { size: { height } } }) => {
             transcriptHeight = height;
@@ -2096,7 +2101,7 @@ export function WorkspaceConversation(props: {
         />
       ) : null}
 
-      <View class={`${chatColumnClass} ${chatGutterClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
+      <View class={`${chatColumnClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
         {props.actionError || attachError() ? (
           <Text role="alert" class="text-[11.5px] text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}

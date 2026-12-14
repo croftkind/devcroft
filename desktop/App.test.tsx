@@ -5410,6 +5410,17 @@ test("composer quota follows the selected provider account and hides unavailable
   expect(app.shows("70% left")).toBe(true);
 });
 
+for (const [width, expectedWidth] of [[1500, 740], [1920, 800]]) {
+  test(`conversation composer uses a ${expectedWidth}px reading column at ${width}px`, async () => {
+    const app = await open("./App.tsx", {
+      width, height: 900, platform: "macos", host: {},
+      modules: { "devcroft-next/native": buildNativeMocks(createFixtureState()) },
+    });
+    await app.waitFor("id:conversation-composer");
+    expect(app.layout("id:conversation-composer")!.width).toBe(expectedWidth);
+  });
+}
+
 test("assistant response metadata shows compact token counts with details on click and context window popover", async () => {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];
