@@ -2521,8 +2521,95 @@ test("Wide Markdown tables wrap inside the user message bubble", async () => {
   await app.waitFor(selector);
   const bubble = app.layout(selector)!;
   const composer = app.layout("id:conversation-composer")!;
-  expect(bubble.width <= Math.ceil(composer.width * 0.72)).toBe(true);
-  expect(bubble.height).toBeGreaterThan(150);
+  expect(bubble.width <= Math.ceil(composer.width * 0.85)).toBe(true);
+  expect(bubble.height).toBeGreaterThan(130);
+});
+
+test("Large Markdown user prompt does not overlap the following assistant reply and short prompts stay compact", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const userMessage = conv.items[0];
+  const assistantMessage = conv.items[1];
+  userMessage.content = [
+    "### 2. P2 — Repository terminal Hide shortcut targets the wrong terminal",
+    "The repository terminal displays `⌘/` Hide, but that chord dispatches `session.terminal`.",
+    "`WorkspaceLayout.tsx:3377–3385` restricts this action to selected sessions and toggles `sessionTerminalOpen`. Repository terminals use a separate `repoTerminalOpen` signal.",
+    "Consequently, the advertised shortcut cannot hide the repository terminal.",
+    "**Recommendation:** Route the shortcut to the active terminal panel or bind it locally to the repository terminal's `onClose`.",
+    "",
+    "### 3. P2 — Model picker shortcut hints may be misleading",
+    "The full `WorkspaceModelPicker` registers `↑/↓ Move` and `↵ Select`, but its search input has no result cursor, directional navigation handler, or submit handler. The results are ordinary buttons inside a scroll container.",
+    "The compact selector implements explicit keyboard handlers. The full picker relies on native focus behavior, which needs verification while the search input owns focus.",
+    "**Recommendation:** Implement explicit filtered-result navigation and selection, with a test that searches, moves, selects, and verifies the resulting model.",
+    "",
+    "### 4. P3 — Legacy terminology remains",
+    "- `SettingsView.tsx:72` still describes \"leader & escape keys\" in the visible settings subtitle.",
+    "- `WorkspaceLayout.tsx:2617` retains a stale Flash snapshot comment.",
+    "- `App.test.tsx:6651, 6741`, and `6819` retain outdated test descriptions.",
+    "",
+    "### Architecture and maintainability",
+    "The scope stack uses identity-based removal, which correctly accommodates out-of-order cleanup. I found no confirmed permanent scope leak or stale memoization defect.",
+    "The main architectural weakness is that shortcut hints, eligibility, and dispatch are maintained separately. This allows the status bar to advertise actions that cannot execute, as demonstrated by the repository terminal.",
+    "I recommend deriving displayed shortcuts and bindings from the same action definitions, including availability predicates, while retaining the existing lightweight scope stack.",
+    "",
+    "```ts",
+    "export function canRunGlobalShortcut(actionId: string): boolean { return Boolean(actionId); }",
+    "```",
+    "",
+    "### Verification",
+    [
+      "| Check | Result |",
+      "| --- | --- |",
+      "| `mise exec -- nsh check App.tsx` | Passed |",
+      "| `mise exec -- nsh test App.test.tsx` | 104 passed, 0 failed |",
+      "| Temporary Create Task modal isolation test | Passed — confirmed shortcut ignored |",
+      "| Temporary child-thread model picker -> Escape test | Passed |",
+    ].join("\n"),
+  ].join("\n\n");
+  assistantMessage.metadataJson = JSON.stringify({ progress: "Checked files and ran tests." });
+  assistantMessage.content = [
+    "Addressed all findings from the expert review and verified with typechecking and the full desktop test suite.",
+    "### Summary of Fixes",
+    "1. **P1 — Centralized global shortcut eligibility & blocking dialog isolation**",
+    "- Added `allowGlobalActions` on `ShortcutScope` plus `activeBlockingShortcutScope` and `isGlobalActionAllowedByScope` in `navigationStore.ts`.",
+    "2. **P2 — Repository terminal Hide shortcut & panel terminal routing**",
+    "- Routed the shortcut to the active terminal panel.",
+  ].join("\n\n");
+  conv.items.push({
+    itemId: "item-3",
+    conversationId: "conv-session-1",
+    itemSeq: 3,
+    role: "user",
+    kind: "message",
+    content: "Looks good!",
+    anchorsJson: "[]",
+    attemptId: "att-1",
+    metadataJson: "{}",
+    createdAtMs: userMessage.createdAtMs + 8000,
+  });
+  conv.attempts[0].status = "completed";
+  conv.workRequests[0].status = "completed";
+  conv.pendingRequests = [];
+
+  const app = await open("./App.tsx", {
+    width: 1700, height: 1000, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  const bubbleSelector = `id:user-bubble-${userMessage.itemId}`;
+  const shortBubbleSelector = "id:user-bubble-item-3";
+  await app.waitFor(bubbleSelector);
+  await app.waitFor(shortBubbleSelector);
+  await app.waitFor("Summary of Fixes");
+
+  const composer = app.layout("id:conversation-composer")!;
+  const bubble = app.layout(bubbleSelector)!;
+  const shortBubble = app.layout(shortBubbleSelector)!;
+  const reply = app.layout("label:Show progress updates")!;
+
+  expect(bubble.width).toBeGreaterThan(Math.floor(composer.width * 0.72));
+  expect(bubble.width).toBeLessThanOrEqual(Math.ceil(composer.width * 0.85));
+  expect(bubble.y + bubble.height).toBeLessThanOrEqual(reply.y);
+  expect(shortBubble.width).toBeLessThan(Math.floor(composer.width * 0.35));
 });
 
 test("Message composer grows with wrapped text and newlines and shrinks when cleared", async () => {

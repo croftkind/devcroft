@@ -597,11 +597,15 @@ function TimelineEntry(props: {
         focusable={isFocused()}
         testID={isFocused() ? "inbox-conversation-target" : undefined}
         accessibilityLabel={props.inboxFocus?.item.title}
-        class={`max-w-[72%] self-end items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
+        class={`w-full items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
       >
-        {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
+        {anchors().length > 0 && (
+          <View class="max-w-[85%]">
+            <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />
+          </View>
+        )}
         <If when={hasContent()}>
-          <View testID={`user-bubble-${props.item.itemId}`} class="max-w-full rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
+          <View testID={`user-bubble-${props.item.itemId}`} class="max-w-[85%] rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
