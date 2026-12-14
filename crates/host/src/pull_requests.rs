@@ -2060,31 +2060,19 @@ impl PullRequestManager {
     ) -> Result<(bool, bool), HostError> {
         let _guard = self.lock(db.workspace_id(), repo_id, snapshot.number).await;
         let new_fp = snapshot.fingerprint();
-        let (added, newly_watched, notify): (bool, bool, Option<(String, String, String, String)>) =
-            db.with_tx_post_commit(
-                |tx| {
-                    let existing =
-                        find_pr_with_fingerprint(tx, db.workspace_id(), repo_id, snapshot.number)?;
-                    let now = now_ms();
-                    let is_new = existing.is_none();
-                    let (pr_id, mut session_id, watched, old_fp, old_state, old_head) = match existing {
-                        Some((pr, fp)) => (
-                            pr.pull_request_id,
-                            pr.session_id,
-                            pr.watched,
-                            fp,
-                            pr.state,
-                            pr.head_oid,
-                        ),
-                        None => (
-                            format!("pr-{}", Uuid::new_v4()),
-                            String::new(),
-                            auto_watch_new,
-                            String::new(),
-                            String::new(),
-                            String::new(),
-                        ),
-                    };
+        let (added, newly_watched, notify): (
+            bool,
+            bool,
+            Option<(String, String, String, PrNotification)>,
+        ) = db.with_tx_post_commit(
+            |tx| {
+                let existing = find_pr(tx, db.workspace_id(), repo_id, snapshot.number)?;
+                let now = now_ms();
+                let is_new = existing.is_none();
+                let (pr_id, mut session_id) = match &existing {
+                    Some(pr) => (pr.pull_request_id.clone(), pr.session_id.clone()),
+                    None => (format!("pr-{}", Uuid::new_v4()), String::new()),
+                };
                     // Preserve explicit links and avoid guessing when branches are shared.
                     if session_id.is_empty() && !snapshot.is_cross_repository && !snapshot.head_ref.is_empty() {
                         session_id = tx.query_row(
@@ -2158,21 +2146,13 @@ impl PullRequestManager {
                         )
                         .optional()?
                         .unwrap_or_default();
-                    let notification = if watched && !old_fp.is_empty() && old_fp != new_fp {
-                        let summary = describe_pr_change(
-                            repo_name,
-                            snapshot.number,
-                            &snapshot.title,
-                            &old_state,
-                            &snapshot.state,
-                            &old_head,
-                            &snapshot.head_oid,
-                            &snapshot.review_decision,
-                        );
-                        Some((pr_id, session_id, pr_conv_id, summary))
-                    } else {
-                        None
-                    };
+                    let notification = existing
+                        .as_ref()
+                        .filter(|old_pr| old_pr.watched)
+                        .and_then(|old_pr| {
+                            build_important_pr_notification(repo_name, old_pr, &snapshot)
+                        })
+                        .map(|notif| (pr_id.clone(), session_id.clone(), pr_conv_id, notif));
                     Ok(((is_new, initial_watched, notification), Some(evt)))
                 },
                 |(_, evt)| self.publish(db.workspace_id(), evt.as_ref()),
@@ -2182,17 +2162,17 @@ impl PullRequestManager {
         if snapshot.state != "open" {
             prune_pr_checkout(db.workspace_dir(), repo_name, snapshot.number);
         }
-        if let Some((pr_id, session_id, conv_id, summary)) = notify {
-            let source_id = format!("{pr_id}:{}", &new_fp[..new_fp.len().min(12)]);
+        if let Some((pr_id, session_id, conv_id, notif)) = notify {
+            let source_id = pr_notification_source_id(&pr_id, &notif.event_key, &snapshot.head_oid);
             let _ = self.inbox.upsert_live_item(
                 db.workspace_id(),
                 &session_id,
                 &conv_id,
                 PR_UPDATE_SOURCE,
                 &source_id,
-                "info",
-                &format!("PR #{} updated", snapshot.number),
-                &summary,
+                notif.severity,
+                &notif.title,
+                &notif.body,
             );
         }
         Ok((added, newly_watched))
@@ -2211,22 +2191,17 @@ impl PullRequestManager {
             .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
             .await;
         let repo_meta = db.with_conn(|conn| {
-            let Some(current) = find_pr_with_fingerprint(
-                conn,
-                db.workspace_id(),
-                &pr.workspace_repo_id,
-                pr.pr_number,
-            )?
+            let Some(current) = find_pr(conn, db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)?
             else {
                 return Ok(None);
             };
-            if current.0.pull_request_id != pr.pull_request_id {
+            if current.pull_request_id != pr.pull_request_id {
                 return Ok(None);
             }
             let origin = registered_origin_and_name(conn, &pr.workspace_repo_id)?;
-            Ok(Some((current.0, current.1, origin)))
+            Ok(Some((current, origin)))
         })?;
-        let Some((current_pr, old_fp, origin_and_name)) = repo_meta else {
+        let Some((current_pr, origin_and_name)) = repo_meta else {
             return Ok(());
         };
         let origin = origin_and_name.as_ref().map(|(url, _)| url.clone());
@@ -2246,7 +2221,7 @@ impl PullRequestManager {
         };
 
         let mut new_state = current_pr.state.clone();
-        let mut notification: Option<(String, String, String, String)> = None;
+        let mut notification: Option<(String, String, PrNotification)> = None;
         db.with_tx_post_commit(
             |tx| {
                 let active_origin = registered_origin(tx, &pr.workspace_repo_id)?;
@@ -2283,7 +2258,10 @@ impl PullRequestManager {
                             ],
                         )?;
                         snap.save_dashboard(tx, &pr.workspace_repo_id)?;
-                        if current_pr.watched && !old_fp.is_empty() && old_fp != new_fp {
+                        if current_pr.watched
+                            && let Some(notif) =
+                                build_important_pr_notification(&repo_name, &current_pr, snap)
+                        {
                             let pr_conv_id: String = tx
                                 .query_row(
                                     "SELECT conversation_id FROM conversations WHERE pull_request_id = ?1 AND kind = 'pr_review' LIMIT 1",
@@ -2292,21 +2270,14 @@ impl PullRequestManager {
                                 )
                                 .optional()?
                                 .unwrap_or_default();
-                            let summary = describe_pr_change(
-                                &repo_name,
-                                pr.pr_number,
-                                &snap.title,
-                                &current_pr.state,
-                                &snap.state,
-                                &current_pr.head_oid,
-                                &snap.head_oid,
-                                &snap.review_decision,
-                            );
                             notification = Some((
-                                format!("{}:{}", pr.pull_request_id, &new_fp[..new_fp.len().min(12)]),
+                                pr_notification_source_id(
+                                    &pr.pull_request_id,
+                                    &notif.event_key,
+                                    &snap.head_oid,
+                                ),
                                 pr_conv_id,
-                                format!("PR #{} updated", pr.pr_number),
-                                summary,
+                                notif,
                             ));
                         }
                         updated
@@ -2341,16 +2312,16 @@ impl PullRequestManager {
         if new_state != "open" && !repo_name.is_empty() {
             prune_pr_checkout(db.workspace_dir(), &repo_name, pr.pr_number);
         }
-        if let Some((source_id, conv_id, title, body)) = notification {
+        if let Some((source_id, conv_id, notif)) = notification {
             let _ = self.inbox.upsert_live_item(
                 db.workspace_id(),
                 &current_pr.session_id,
                 &conv_id,
                 PR_UPDATE_SOURCE,
                 &source_id,
-                "info",
-                &title,
-                &body,
+                notif.severity,
+                &notif.title,
+                &notif.body,
             );
         }
         Ok(())
@@ -2572,33 +2543,119 @@ fn run_git(cwd: &Path, args: &[&str], ssh_command: Option<&str>) -> Result<(), H
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn describe_pr_change(
-    repo_name: &str,
-    pr_number: i64,
-    title: &str,
-    old_state: &str,
-    new_state: &str,
-    old_head: &str,
-    new_head: &str,
-    review_decision: &str,
-) -> String {
-    let mut parts = Vec::new();
-    if !old_state.is_empty() && old_state != new_state {
-        parts.push(format!("state changed {old_state} -> {new_state}"));
-    }
-    if !old_head.is_empty() && old_head != new_head {
-        parts.push(format!("new commit {}", &new_head[..new_head.len().min(7)]));
-    }
-    if !review_decision.is_empty() {
-        parts.push(format!("review: {review_decision}"));
-    }
-    let detail = if parts.is_empty() {
-        "checks or comments updated".to_owned()
+#[derive(Debug, PartialEq, Eq)]
+struct PrNotification {
+    event_key: &'static str,
+    severity: &'static str,
+    title: String,
+    body: String,
+}
+
+fn pr_notification_source_id(pull_request_id: &str, event_key: &str, head_oid: &str) -> String {
+    let short_head = &head_oid[..head_oid.len().min(7)];
+    if short_head.is_empty() {
+        format!("{pull_request_id}:{event_key}")
     } else {
-        parts.join(", ")
+        format!("{pull_request_id}:{event_key}:{short_head}")
+    }
+}
+
+/// Returns a notification only for high-signal PR lifecycle and review milestones
+/// (merged, closed, reopened, approved, changes requested, review requested, or ready for review).
+/// Routine updates such as new commits, check runs, comments, or metadata edits return `None`.
+fn build_important_pr_notification(
+    repo_name: &str,
+    old: &PullRequestRecord,
+    new: &Snapshot,
+) -> Option<PrNotification> {
+    if old.state.is_empty() {
+        return None;
+    }
+
+    let make = |event_key: &'static str, severity: &'static str, title: String, detail: &str| {
+        PrNotification {
+            event_key,
+            severity,
+            title,
+            body: format!("{repo_name}#{} ({}): {detail}", new.number, new.title),
+        }
     };
-    format!("{repo_name}#{pr_number} ({title}): {detail}")
+
+    if old.state != new.state {
+        match new.state.as_str() {
+            "merged" => {
+                return Some(make(
+                    "merged",
+                    "info",
+                    format!("PR #{} merged", new.number),
+                    "merged",
+                ));
+            }
+            "closed" => {
+                return Some(make(
+                    "closed",
+                    "info",
+                    format!("PR #{} closed", new.number),
+                    "closed",
+                ));
+            }
+            "open" if old.state == "closed" => {
+                return Some(make(
+                    "reopened",
+                    "info",
+                    format!("PR #{} reopened", new.number),
+                    "reopened",
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if new.state != "open" {
+        return None;
+    }
+
+    if old.review_decision != new.review_decision {
+        match new.review_decision.as_str() {
+            "APPROVED" => {
+                return Some(make(
+                    "approved",
+                    "info",
+                    format!("PR #{} approved", new.number),
+                    "approved",
+                ));
+            }
+            "CHANGES_REQUESTED" => {
+                return Some(make(
+                    "changes_requested",
+                    "attention",
+                    format!("Changes requested on PR #{}", new.number),
+                    "changes requested",
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if new.authored_by_me.is_some() && !old.review_requested && new.review_requested {
+        return Some(make(
+            "review_requested",
+            "attention",
+            format!("Review requested on PR #{}", new.number),
+            "review requested",
+        ));
+    }
+
+    if old.is_draft && !new.is_draft {
+        return Some(make(
+            "ready_for_review",
+            "info",
+            format!("PR #{} ready for review", new.number),
+            "ready for review",
+        ));
+    }
+
+    None
 }
 
 fn pr_event(
@@ -2836,29 +2893,6 @@ fn find_pr(
             ),
             params![repo, number],
             |row| decode_pr(workspace, row),
-        )
-        .optional()?)
-}
-
-fn find_pr_with_fingerprint(
-    conn: &Connection,
-    workspace: &str,
-    repo: &str,
-    number: i64,
-) -> Result<Option<(PullRequestRecord, String)>, HostError> {
-    Ok(conn
-        .query_row(
-            &format!(
-                "SELECT {PR_COLUMNS}, notification_fingerprint FROM pull_requests
-                 WHERE workspace_repo_id = ?1 AND pr_number = ?2"
-            ),
-            params![repo, number],
-            |row| {
-                Ok((
-                    decode_pr(workspace, row)?,
-                    row.get("notification_fingerprint")?,
-                ))
-            },
         )
         .optional()?)
 }
@@ -3226,7 +3260,6 @@ struct Snapshot {
     base_oid: String,
     head_oid: String,
     checks_json: String,
-    comment_count: usize,
     review_count: usize,
 }
 
@@ -3255,11 +3288,9 @@ impl Snapshot {
     fn fingerprint(&self) -> String {
         hash_payload(&json!([
             self.state,
-            self.head_oid,
             self.review_decision,
-            self.checks_json,
-            self.comment_count,
-            self.review_count
+            self.is_draft,
+            self.review_requested,
         ]))
     }
 }
@@ -3335,7 +3366,6 @@ fn snapshot_from_gh(
         base_oid: pr.base_ref_oid,
         head_oid: pr.head_ref_oid,
         checks_json: serde_json::to_string(&checks).map_err(|_| "Could not encode PR checks")?,
-        comment_count: pr.comments.len(),
         review_count: pr.reviews.len(),
     })
 }
@@ -3655,7 +3685,6 @@ fn snapshot_from_rest_pr(
             .unwrap_or_default()
             .to_owned(),
         checks_json: "[]".to_owned(),
-        comment_count: 0,
         review_count: 0,
     }
 }
@@ -4028,5 +4057,150 @@ fn gh_error(code: Option<i32>, stderr: &[u8]) -> &'static str {
         "This pull request is unavailable to the workspace Profile. Check the PR number and account access."
     } else {
         "Could not read the pull request from GitHub. Check the connection and the workspace Profile's GitHub access."
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    fn sample_pr() -> PullRequestRecord {
+        PullRequestRecord {
+            pull_request_id: "pr-1".into(),
+            workspace_id: "ws-1".into(),
+            workspace_repo_id: "repo-1".into(),
+            pr_number: 42,
+            session_id: String::new(),
+            title: "Add rate limiting".into(),
+            author: "alice".into(),
+            state: "open".into(),
+            base_ref: "main".into(),
+            head_ref: "feat-rate-limit".into(),
+            base_oid: "aaaa1111".into(),
+            head_oid: "1111aaaa".into(),
+            watched: true,
+            checks_json: "[]".into(),
+            synced_at_ms: 1,
+            url: "https://github.com/example/api/pull/42".into(),
+            refresh_error: String::new(),
+            body: String::new(),
+            is_draft: false,
+            review_decision: String::new(),
+            participating: true,
+            repo_name: "api".into(),
+            updated_at_ms: 1,
+            task_ids: vec![],
+            authored_by_me: false,
+            review_requested: false,
+            labels: vec![],
+            additions: 10,
+            deletions: 2,
+            unresolved_threads: -1,
+        }
+    }
+
+    fn sample_snapshot() -> Snapshot {
+        Snapshot {
+            is_cross_repository: false,
+            number: 42,
+            url: "https://github.com/example/api/pull/42".into(),
+            title: "Add rate limiting".into(),
+            body: String::new(),
+            author: "alice".into(),
+            state: "open".into(),
+            is_draft: false,
+            review_decision: String::new(),
+            participating: true,
+            authored_by_me: Some(false),
+            additions: 10,
+            deletions: 2,
+            unresolved_threads: None,
+            review_requested: false,
+            labels: vec![],
+            base_ref: "main".into(),
+            head_ref: "feat-rate-limit".into(),
+            base_oid: "aaaa1111".into(),
+            head_oid: "1111aaaa".into(),
+            checks_json: "[]".into(),
+            review_count: 0,
+        }
+    }
+
+    #[test]
+    fn ignores_routine_pr_updates() {
+        let old = sample_pr();
+        let mut new = sample_snapshot();
+        new.head_oid = "2222bbbb".into();
+        new.checks_json = r#"[{"name":"ci","status":"completed","conclusion":"success"}]"#.into();
+        new.review_count = 3;
+        new.title = "Add rate limiting (v2)".into();
+        new.review_decision = "REVIEW_REQUIRED".into();
+
+        assert_eq!(build_important_pr_notification("api", &old, &new), None);
+    }
+
+    #[test]
+    fn notifies_on_important_lifecycle_and_review_events() {
+        let old = sample_pr();
+
+        let mut merged = sample_snapshot();
+        merged.state = "merged".into();
+        merged.review_decision = "APPROVED".into();
+        let n = build_important_pr_notification("api", &old, &merged).unwrap();
+        assert_eq!(n.event_key, "merged");
+        assert_eq!(n.severity, "info");
+        assert_eq!(n.title, "PR #42 merged");
+
+        let mut closed = sample_snapshot();
+        closed.state = "closed".into();
+        let n = build_important_pr_notification("api", &old, &closed).unwrap();
+        assert_eq!(n.event_key, "closed");
+        assert_eq!(n.title, "PR #42 closed");
+
+        let mut closed_old = sample_pr();
+        closed_old.state = "closed".into();
+        let reopened = sample_snapshot();
+        let n = build_important_pr_notification("api", &closed_old, &reopened).unwrap();
+        assert_eq!(n.event_key, "reopened");
+        assert_eq!(n.title, "PR #42 reopened");
+
+        let mut approved = sample_snapshot();
+        approved.review_decision = "APPROVED".into();
+        let n = build_important_pr_notification("api", &old, &approved).unwrap();
+        assert_eq!(n.event_key, "approved");
+        assert_eq!(n.severity, "info");
+        assert_eq!(n.title, "PR #42 approved");
+
+        let mut changes = sample_snapshot();
+        changes.review_decision = "CHANGES_REQUESTED".into();
+        let n = build_important_pr_notification("api", &old, &changes).unwrap();
+        assert_eq!(n.event_key, "changes_requested");
+        assert_eq!(n.severity, "attention");
+        assert_eq!(n.title, "Changes requested on PR #42");
+
+        let mut review_req = sample_snapshot();
+        review_req.review_requested = true;
+        let n = build_important_pr_notification("api", &old, &review_req).unwrap();
+        assert_eq!(n.event_key, "review_requested");
+        assert_eq!(n.severity, "attention");
+        assert_eq!(n.title, "Review requested on PR #42");
+
+        let mut draft_old = sample_pr();
+        draft_old.is_draft = true;
+        let ready = sample_snapshot();
+        let n = build_important_pr_notification("api", &draft_old, &ready).unwrap();
+        assert_eq!(n.event_key, "ready_for_review");
+        assert_eq!(n.severity, "info");
+        assert_eq!(n.title, "PR #42 ready for review");
+    }
+
+    #[test]
+    fn does_not_repeat_already_known_important_state() {
+        let mut old = sample_pr();
+        old.review_decision = "APPROVED".into();
+        let mut new = sample_snapshot();
+        new.review_decision = "APPROVED".into();
+        new.head_oid = "9999ffff".into();
+        assert_eq!(build_important_pr_notification("api", &old, &new), None);
     }
 }

@@ -6271,6 +6271,38 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
     resolvedAtMs: 0,
   }, "Backend");
   expect(notif.title).toBe("Pull request updated");
+  const approvedNotif = buildSafeNotificationContent({
+    inboxItemId: "inbox-pr-2",
+    workspaceId: "ws-1",
+    sessionId: "",
+    conversationId: "",
+    sourceKind: "pull_request_update",
+    sourceId: "pr-42:approved:abcdef1",
+    severity: "info",
+    title: "PR #42 approved",
+    body: "api#42 (Add rate limiting): approved",
+    createdAtMs: 2,
+    updatedAtMs: 2,
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  }, "Backend");
+  expect(approvedNotif.title).toBe("Pull request approved");
+  const mergedNotif = buildSafeNotificationContent({
+    inboxItemId: "inbox-pr-3",
+    workspaceId: "ws-1",
+    sessionId: "",
+    conversationId: "",
+    sourceKind: "pull_request_update",
+    sourceId: "pr-42:merged:abcdef1",
+    severity: "info",
+    title: "PR #42 merged",
+    body: "api#42 (Add rate limiting): merged",
+    createdAtMs: 3,
+    updatedAtMs: 3,
+    readAtMs: 0,
+    resolvedAtMs: 0,
+  }, "Backend");
+  expect(mergedNotif.title).toBe("Pull request merged");
 });
 
 test("Add PR modal from New menu and PR Watch Rules workspace settings", async () => {

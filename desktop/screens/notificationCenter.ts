@@ -45,8 +45,31 @@ export function buildSafeNotificationContent(
       return { title: "Agent needs attention", body: `Check an uncertain run${inWs}.` };
     case "attempt_completion":
       return { title: "Agent completed", body: `A turn finished${inWs}.` };
-    case "pull_request_update":
+    case "pull_request_update": {
+      const lower = item.title.toLowerCase();
+      if (lower.includes("merged")) {
+        return { title: "Pull request merged", body: `A watched pull request was merged${inWs}.` };
+      }
+      if (lower.includes("approved")) {
+        return { title: "Pull request approved", body: `A watched pull request was approved${inWs}.` };
+      }
+      if (lower.includes("changes requested")) {
+        return { title: "Changes requested", body: `Changes were requested on a watched pull request${inWs}.` };
+      }
+      if (lower.includes("closed")) {
+        return { title: "Pull request closed", body: `A watched pull request was closed${inWs}.` };
+      }
+      if (lower.includes("reopened")) {
+        return { title: "Pull request reopened", body: `A watched pull request was reopened${inWs}.` };
+      }
+      if (lower.includes("ready for review")) {
+        return { title: "Pull request ready", body: `A watched pull request is ready for review${inWs}.` };
+      }
+      if (lower.includes("review requested")) {
+        return { title: "Review requested", body: `Your review was requested on a pull request${inWs}.` };
+      }
       return { title: "Pull request updated", body: `A watched pull request has new activity${inWs}.` };
+    }
     default:
       return { title: "Devcroft Inbox", body: `New notification${inWs}.` };
   }

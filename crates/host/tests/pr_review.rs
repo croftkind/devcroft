@@ -422,7 +422,8 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     assert_eq!(participating.pull_requests.len(), 1);
     assert_eq!(participating.pull_requests[0].pr_number, 10);
 
-    // 2. Watch PR #10 -> poll after head push -> Global Inbox notification.
+    // 2. Watch PR #10 -> routine head push should NOT spam Global Inbox;
+    //    important events (approved, merged) DO emit Global Inbox notifications.
     let watched = pull_requests
         .set_watched(SetPullRequestWatchedRequest {
             command_id: "cmd-watch-10".to_owned(),
@@ -433,7 +434,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         .unwrap();
     assert!(watched.watched);
 
-    // Advance head_oid on PR #10 and poll watched PRs.
+    // Advance head_oid on PR #10 and poll watched PRs -> no notification.
     let updated_prs = vec![
         make_pr(10, "alice", &head_oid_2, "OPEN", true),
         make_pr(11, "bob", &head_oid_1, "OPEN", false),
@@ -446,6 +447,36 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     let polled = pull_requests.poll_watched_prs_once().await.unwrap();
     assert_eq!(polled, 1);
 
+    let inbox_after_push = inbox
+        .list(&ListInboxRequest {
+            global_notifications: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        !inbox_after_push
+            .items
+            .iter()
+            .any(|i| i.source_kind == "pull_request_update" && i.workspace_id == ws_id),
+        "routine PR commit push must not notify global inbox: {:?}",
+        inbox_after_push.items
+    );
+
+    // Approve PR #10 and poll -> emits Global Inbox notification.
+    let mut approved_pr10 = make_pr(10, "alice", &head_oid_2, "OPEN", true);
+    approved_pr10["reviewDecision"] = json!("APPROVED");
+    let approved_prs = vec![
+        approved_pr10,
+        make_pr(11, "bob", &head_oid_1, "OPEN", false),
+    ];
+    fs::write(
+        state_dir.join("pr_view.json"),
+        serde_json::to_vec(&approved_prs).unwrap(),
+    )
+    .unwrap();
+    let polled = pull_requests.poll_watched_prs_once().await.unwrap();
+    assert_eq!(polled, 1);
+
     let global_inbox = inbox
         .list(&ListInboxRequest {
             global_notifications: true,
@@ -453,11 +484,12 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         })
         .unwrap();
     assert!(
-        global_inbox
-            .items
-            .iter()
-            .any(|i| i.source_kind == "pull_request_update" && i.workspace_id == ws_id),
-        "expected pull_request_update in global inbox: {:?}",
+        global_inbox.items.iter().any(|i| {
+            i.source_kind == "pull_request_update"
+                && i.workspace_id == ws_id
+                && i.title == "PR #10 approved"
+        }),
+        "expected PR #10 approved in global inbox: {:?}",
         global_inbox.items
     );
 
@@ -738,6 +770,21 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     )
     .unwrap();
     pull_requests.poll_watched_prs_once().await.unwrap();
+    let inbox_after_merge = inbox
+        .list(&ListInboxRequest {
+            global_notifications: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        inbox_after_merge.items.iter().any(|i| {
+            i.source_kind == "pull_request_update"
+                && i.workspace_id == ws_id
+                && i.title == "PR #10 merged"
+        }),
+        "expected PR #10 merged in global inbox: {:?}",
+        inbox_after_merge.items
+    );
     assert!(
         !ws_db
             .workspace_dir()
