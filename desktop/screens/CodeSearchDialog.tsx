@@ -214,7 +214,7 @@ export function CodeSearchDialog(props: {
 
       {error() && (
         <View class="border-b border-[#4a262a] bg-[#221215] px-3.5 py-2">
-          <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+          <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
         </View>
       )}
 
@@ -237,7 +237,7 @@ export function CodeSearchDialog(props: {
                   props.onOpenFile(item.workspaceRepoId, item.relPath);
                 }}
                 class={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                  idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-[#1a1a22]"
+                  idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
                 }`}
               >
                 <Icon name="file" size={12} color="#7aa2f7" />
@@ -263,7 +263,7 @@ export function CodeSearchDialog(props: {
                 props.onOpenFile(match.workspaceRepoId, match.relPath);
               }}
               class={`gap-0.5 rounded-lg px-2.5 py-1.5 ${
-                idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-[#1a1a22]"
+                idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
               }`}
             >
               <View class="flex-row items-center gap-2">

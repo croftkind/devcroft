@@ -88,11 +88,11 @@ export type SettingsSectionId = (typeof settingsSectionMeta)[number]["id"];
 export const settingsSections = settingsSectionMeta.map(({ id }) => id);
 
 const cardClass = "gap-4 rounded-xl border border-[#24242b] bg-[#111115] p-4";
-const inputClass = "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 text-[12.5px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]";
-const monoInputClass = "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]";
+const inputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
+const monoInputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const labelClass = "text-[11.5px] font-medium text-[#b5b5c2]";
-const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
-const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45";
+const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
+const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45";
 const dangerBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#612d31] bg-[#2a1518] px-3 hover:bg-[#3a1c20] disabled:opacity-45";
 
 type RoleBindingValue = {
@@ -867,7 +867,7 @@ export function SettingsView(props: {
         {props.section !== "PR Watch Rules" && (
           <View class="gap-1 pr-8">
             <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-[#7c7c8a]">{props.section === "Profiles & Usage" && props.profiles.length ? props.profiles.map((profile) => profile.name).join(" & ") + " identities" : currentMeta().subtitle}</Text>
+            <Text class="text-[12px] text-dev-subtle">{props.section === "Profiles & Usage" && props.profiles.length ? props.profiles.map((profile) => profile.name).join(" & ") + " identities" : currentMeta().subtitle}</Text>
           </View>
         )}
 
@@ -889,8 +889,8 @@ export function SettingsView(props: {
 
             <View class={cardClass}>
               <View class="gap-1">
-                <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
-                <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
+                <Text class="text-[12px] leading-[18px] text-dev-muted">
                   Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated session checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
                 </Text>
               </View>
@@ -939,7 +939,7 @@ export function SettingsView(props: {
               )}
 
               {dataDirError() ? (
-                <Text role="alert" class="text-[12px] text-[#f09a9e]">{dataDirError()}</Text>
+                <Text role="alert" class="text-[12px] text-dev-error">{dataDirError()}</Text>
               ) : null}
               {dataDirMessage() ? (
                 <Text class="text-[12px] text-[#6cd09d]">{dataDirMessage()}</Text>
@@ -956,7 +956,7 @@ export function SettingsView(props: {
                   onPress={() => void saveDataDir(dataDirInput())}
                   class={primaryBtnClass}
                 >
-                  <Text class="text-[12px] font-semibold text-[#141419]">
+                  <Text class="text-[12px] font-semibold text-dev-on-primary">
                     {dataDirPending() ? "Saving…" : "Save Path"}
                   </Text>
                 </Button>
@@ -987,8 +987,8 @@ export function SettingsView(props: {
             <View class={cardClass}>
               <View class="flex-row items-start justify-between gap-3">
                 <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-[13px] font-semibold text-[#ededf2]">App Font Size</Text>
-                  <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                  <Text class="text-[13px] font-semibold text-dev-foreground">App Font Size</Text>
+                  <Text class="text-[12px] leading-[18px] text-dev-muted">
                     Scale text across the interface, chats, code editors, diffs, and terminals. You can also use ⌘+, ⌘-, and ⌘0 anytime.
                   </Text>
                 </View>
@@ -997,12 +997,12 @@ export function SettingsView(props: {
                     accessibilityLabel="Decrease font size"
                     disabled={!canDecreaseFontScale()}
                     onPress={() => stepAppFontScale(-1)}
-                    class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
+                    class="h-8 w-8 items-center justify-center rounded-lg border border-dev-field-outline bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
                   >
                     <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">−</Text>
                   </Button>
                   <View class="h-8 min-w-[58px] items-center justify-center rounded-lg border border-[#262630] bg-[#0d0d11] px-2">
-                    <Text class="font-mono text-[12px] font-semibold text-[#ededf2]">
+                    <Text class="font-mono text-[12px] font-semibold text-dev-foreground">
                       {appFontSize()}px
                     </Text>
                   </View>
@@ -1010,7 +1010,7 @@ export function SettingsView(props: {
                     accessibilityLabel="Increase font size"
                     disabled={!canIncreaseFontScale()}
                     onPress={() => stepAppFontScale(1)}
-                    class="h-8 w-8 items-center justify-center rounded-lg border border-[#2d2d36] bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
+                    class="h-8 w-8 items-center justify-center rounded-lg border border-dev-field-outline bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
                   >
                     <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">+</Text>
                   </Button>
@@ -1033,12 +1033,12 @@ export function SettingsView(props: {
                       accessibilityLabel={`Font size preset: ${preset.label}`}
                       selected={active()}
                       onPress={() => setAppFontPreset(preset.id)}
-                      class="min-w-[100px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
+                      class="min-w-[100px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
                     >
                       <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
                         {preset.label}
                       </Text>
-                      <Text class={`font-mono text-[11px] ${active() ? "text-[#8cb4ff]" : "text-[#7c7c8a]"}`}>
+                      <Text class={`font-mono text-[11px] ${active() ? "text-[#8cb4ff]" : "text-dev-subtle"}`}>
                         {preset.baseSize}px
                       </Text>
                     </Button>
@@ -1046,9 +1046,9 @@ export function SettingsView(props: {
                 })}
               </View>
 
-              <View class="gap-2 rounded-lg border border-[#23232c] bg-[#0b0b0e] p-3">
-                <Text class="text-[11px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Preview</Text>
-                <Text class="text-[13px] font-semibold text-[#ededf2]">
+              <View class="gap-2 rounded-lg border border-[#23232c] bg-dev-field p-3">
+                <Text class="text-[11px] font-semibold uppercase tracking-wide text-dev-subtle">Preview</Text>
+                <Text class="text-[13px] font-semibold text-dev-foreground">
                   Migrate CreateEphemeralDashboardToken RPC to cluster-service
                 </Text>
                 <Text class="text-[12px] leading-[18px] text-[#b4b4c2]">
@@ -1062,8 +1062,8 @@ export function SettingsView(props: {
 
             <View class={cardClass}>
               <View class="gap-1">
-                <Text class="text-[13px] font-semibold text-[#ededf2]">Preferred External Editor</Text>
-                <Text class="text-[12px] leading-[18px] text-[#9b9ba9]">
+                <Text class="text-[13px] font-semibold text-dev-foreground">Preferred External Editor</Text>
+                <Text class="text-[12px] leading-[18px] text-dev-muted">
                   Used by "Open in Editor" buttons in Session Editor, Session Diff, and Session Inspector.
                 </Text>
               </View>
@@ -1076,7 +1076,7 @@ export function SettingsView(props: {
                       accessibilityLabel={`External editor preset: ${preset}`}
                       selected={active()}
                       onPress={() => setExternalEditorPreset(preset)}
-                      class="min-w-[110px] flex-1 items-center justify-center rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-[#4f7ce0] selected:bg-[#142038]"
+                      class="min-w-[110px] flex-1 items-center justify-center rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
                     >
                       <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
                         {preset}
@@ -1123,7 +1123,7 @@ export function SettingsView(props: {
                     onPress={() => loadProfileForm(prof.profileId)}
                     class="h-8 flex-row items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#131318] px-3 hover:bg-[#1b1b23] selected:border-[#4b679e] selected:bg-[#161e30]"
                   >
-                    <Text class="text-[12px] font-medium text-[#ededf2]">{prof.name}</Text>
+                    <Text class="text-[12px] font-medium text-dev-foreground">{prof.name}</Text>
                     <Text class="font-mono text-[10px] text-[#848494]">{prof.providerInstances.length}</Text>
                   </Button>
                 );
@@ -1132,7 +1132,7 @@ export function SettingsView(props: {
                 accessibilityLabel="New Profile"
                 selected={selectedProfileId() === "__new__"}
                 onPress={() => loadProfileForm("__new__")}
-                class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dashed border-[#363642] bg-[#111116] px-3 hover:bg-[#1a1a22] selected:border-[#60b990]"
+                class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dashed border-[#363642] bg-[#111116] px-3 hover:bg-dev-card selected:border-[#60b990]"
               >
                 <Icon name="plus" size={12} color="#6cd09d" />
                 <Text class="text-[12px] font-medium text-[#d8d8e2]">New Profile</Text>
@@ -1167,13 +1167,13 @@ export function SettingsView(props: {
 
               <View class="gap-3 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
                 <View class="flex-row items-center justify-between gap-3">
-                  <Text class="text-[12.5px] font-semibold text-[#ededf2]">Git &amp; GitHub</Text>
+                  <Text class="text-[12.5px] font-semibold text-dev-foreground">Git &amp; GitHub</Text>
                   <Button
                     accessibilityLabel="Advanced Git settings"
                     class={secondaryBtnClass}
                     onPress={() => gitAdvanced.set(!gitAdvanced())}
                   >
-                    <Text class="text-[11.5px] text-[#dedee6]">{gitAdvanced() ? "Hide advanced" : "Advanced"}</Text>
+                    <Text class="text-[11.5px] text-dev-body">{gitAdvanced() ? "Hide advanced" : "Advanced"}</Text>
                   </Button>
                 </View>
                 <View class="gap-1.5">
@@ -1189,8 +1189,8 @@ export function SettingsView(props: {
                       popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
                       itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
                       trigger={(
-                        <View class="h-8 flex-row items-center gap-2 rounded-md border border-[#282832] bg-[#141418] px-2.5">
-                          <Text class="text-[11.5px] font-medium text-[#ededf2]">
+                        <View class="h-8 flex-row items-center gap-2 rounded-md border border-[#282832] bg-dev-panel px-2.5">
+                          <Text class="text-[11.5px] font-medium text-dev-foreground">
                             {githubConfigOptions.find(({ value }) => value === githubMode())?.title}
                           </Text>
                           <Icon name="chevron" size={10} color="#7c7c8a" />
@@ -1203,7 +1203,7 @@ export function SettingsView(props: {
                         class={secondaryBtnClass}
                         onPress={() => providerLogin.set({ profileId: selectedProfileId(), github: true })}
                       >
-                        <Text class="text-[11.5px] text-[#dedee6]">Sign in</Text>
+                        <Text class="text-[11.5px] text-dev-body">Sign in</Text>
                       </Button>
                     )}
                   </View>
@@ -1237,7 +1237,7 @@ export function SettingsView(props: {
                         class={secondaryBtnClass}
                         onPress={() => void browseProfileDir("Choose GitHub CLI config folder", ghConfigDir(), (dir) => ghConfigDir.set(dir))}
                       >
-                        <Text class="text-[11.5px] text-[#dedee6]">Browse…</Text>
+                        <Text class="text-[11.5px] text-dev-body">Browse…</Text>
                       </Button>
                     </View>
                   </View>
@@ -1330,7 +1330,7 @@ export function SettingsView(props: {
                   value={instructionsMd()}
                   onChange={({ value }) => instructionsMd.set(value)}
                   placeholder="Optional instructions inherited by every workspace in this profile..."
-                  class="h-20 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] p-2.5 font-mono text-[11.5px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]"
+                  class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11.5px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus"
                 />
               </View>
 
@@ -1338,7 +1338,7 @@ export function SettingsView(props: {
                 <View class="flex-row items-start justify-between gap-3">
                   <View class="min-w-0 flex-1 gap-0.5">
                     <Text class="text-[12.5px] font-semibold text-[#efeff4]">Agent Roles</Text>
-                    <Text class="text-[11px] leading-[16px] text-[#858594]">
+                    <Text class="text-[11px] leading-[16px] text-dev-caption">
                       Named purposes bound to per-provider models &amp; effort below. Unbound roles inherit Main&apos;s model/effort.
                     </Text>
                   </View>
@@ -1346,14 +1346,14 @@ export function SettingsView(props: {
                     <Button
                       accessibilityLabel="Reset default agent roles"
                       onPress={() => agentRoles.set(DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)))}
-                      class="h-6 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                      class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                     >
                       <Text class="text-[10.5px] text-[#b8b8c6]">Defaults</Text>
                     </Button>
                     <Button
                       accessibilityLabel="Add agent role"
                       onPress={() => agentRoles.update((list) => [...list, makeEditableRole()])}
-                      class="h-6 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                      class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                     >
                       <Icon name="plus" size={10} color="#6cd09d" />
                       <Text class="text-[10.5px] text-[#d4d4de]">Add Role</Text>
@@ -1362,7 +1362,7 @@ export function SettingsView(props: {
                 </View>
 
                 {agentRoles().length === 0 ? (
-                  <Text class="text-[11px] text-[#7c7c8a]">
+                  <Text class="text-[11px] text-dev-subtle">
                     No roles defined. Click Defaults or Add Role to configure presets like worker or expert-reviewer.
                   </Text>
                 ) : (
@@ -1376,14 +1376,14 @@ export function SettingsView(props: {
                           placeholder="e.g. worker"
                           autoCorrect={false}
                           autoCapitalize="none"
-                          class="h-8 w-[156px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]"
+                          class="h-8 w-[156px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
                         />
                         <Input
                           accessibilityLabel={`Agent role description ${roleIdx + 1}`}
                           value={role.description()}
                           onChange={({ value }) => role.description.set(value)}
                           placeholder="When the main agent should pick this role..."
-                          class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2.5 text-[11.5px] text-[#d6d6e0] placeholder:text-[#666674] focus:border-[#729ce3]"
+                          class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2.5 text-[11.5px] text-[#d6d6e0] placeholder:text-dev-placeholder focus:border-dev-focus"
                         />
                         <IconButton
                           label={`Remove agent role ${roleIdx + 1}`}
@@ -1406,7 +1406,7 @@ export function SettingsView(props: {
                       <Button
                         accessibilityLabel={`Add ${providers[kind].name} provider`}
                         onPress={() => instances.update((list) => [...list, makeInstance(kind)])}
-                        class="h-6 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                        class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                       >
                         <StatusDot color={providers[kind].color} />
                         <Text class="text-[10.5px] text-[#d4d4de]">+ {providers[kind].name}</Text>
@@ -1460,8 +1460,8 @@ export function SettingsView(props: {
                         popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
                         itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
                         trigger={(
-                          <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
-                            <Text class="text-[11.5px] font-medium text-[#ededf2]">{providerMeta(inst.provider).label}</Text>
+                          <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
+                            <Text class="text-[11.5px] font-medium text-dev-foreground">{providerMeta(inst.provider).label}</Text>
                             <Icon name="chevron" size={10} color="#7c7c8a" />
                           </View>
                         )}
@@ -1471,7 +1471,7 @@ export function SettingsView(props: {
                         value={inst.displayName}
                         onChange={({ value }) => updateInstance(index, { displayName: value })}
                         placeholder="Display name"
-                        class="h-7 min-w-0 flex-1 rounded-md border border-[#2c2c35] bg-[#121217] px-2 text-[11.5px] text-[#ededf2]"
+                        class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-[#121217] px-2 text-[11.5px] text-dev-foreground"
                       />
                       {availBadge && (
                         <Text
@@ -1481,8 +1481,8 @@ export function SettingsView(props: {
                               : availBadge.tone === "amber"
                                 ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
                                 : availBadge.tone === "red"
-                                  ? "border-[#5b232a] bg-[#271216] text-[#f09a9e]"
-                                  : "border-[#2c2c35] bg-[#17171e] text-[#9b9ba8]"
+                                  ? "border-[#5b232a] bg-[#271216] text-dev-error"
+                                  : "border-dev-outline bg-[#17171e] text-[#9b9ba8]"
                           }`}
                         >
                           {availBadge.label}
@@ -1501,7 +1501,7 @@ export function SettingsView(props: {
                     <View class="flex-row items-start gap-2">
                       <View class="min-w-0 flex-1 gap-1">
                         <View class="h-5 flex-row items-center justify-between gap-2">
-                          <Text class="text-[10.5px] text-[#858594]">Default Model</Text>
+                          <Text class="text-[10.5px] text-dev-caption">Default Model</Text>
                           {supportsModelDiscovery && (
                             <Button
                               accessibilityLabel={`Refresh models for provider ${index + 1}`}
@@ -1549,7 +1549,7 @@ export function SettingsView(props: {
                               popupClass={`${workspaceSurfaceClass} min-w-[210px] rounded-xl p-1.5 shadow-xl`}
                               itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                               trigger={(
-                                <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                                <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-[#282832] bg-dev-panel px-2.5">
                                   <Text class="text-[11px] font-medium text-[#e5e5ef]">
                                     {matchedModel?.label ?? (inst.defaultModel ? "Custom" : "Provider default")}
                                   </Text>
@@ -1565,7 +1565,7 @@ export function SettingsView(props: {
                             placeholder="Leave blank for provider default"
                             autoCorrect={false}
                             autoCapitalize="none"
-                            class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                            class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-body"
                           />
                         </View>
                         {modelCacheEntry?.note && supportsModelDiscovery ? (
@@ -1574,14 +1574,14 @@ export function SettingsView(props: {
                       </View>
                       <View class="w-[136px] shrink-0 gap-1">
                         <View class="h-5 flex-row items-center">
-                          <Text class="text-[10.5px] text-[#858594]">Default Effort</Text>
+                          <Text class="text-[10.5px] text-dev-caption">Default Effort</Text>
                         </View>
                         {effortOptions.length <= 1 ? (
                           <View
                             accessibilityLabel={`Provider default effort ${index + 1}`}
                             class="h-8 flex-row items-center rounded-md border border-[#282832] bg-[#121217] px-2.5 opacity-60"
                           >
-                            <Text class="text-[11px] text-[#858594]">{effortOptions[0]?.label ?? "Fixed"}</Text>
+                            <Text class="text-[11px] text-dev-caption">{effortOptions[0]?.label ?? "Fixed"}</Text>
                           </View>
                         ) : (
                           <Select
@@ -1601,7 +1601,7 @@ export function SettingsView(props: {
                             popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                             trigger={(
-                              <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                              <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-dev-panel px-2.5">
                                 <Text class="text-[11px] font-medium text-[#e5e5ef]">
                                   {selectedEffort?.label ?? formatEffortLabel(inst.defaultEffort)}
                                 </Text>
@@ -1613,9 +1613,9 @@ export function SettingsView(props: {
                       </View>
                     </View>
 
-                    <View class="flex-row flex-wrap items-end gap-2.5 border-t border-[#1e1e26] pt-2.5">
+                    <View class="flex-row flex-wrap items-end gap-2.5 border-t border-dev-hover pt-2.5">
                       <View class="w-[172px] shrink-0 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">Approval Policy</Text>
+                        <Text class="text-[10.5px] text-dev-caption">Approval Policy</Text>
                         <Select
                           accessibilityLabel={`Provider approval policy ${index + 1}`}
                           items={approvalPolicyOptionsForProvider(inst.provider).map((opt) => ({
@@ -1633,7 +1633,7 @@ export function SettingsView(props: {
                           popupClass={`${workspaceSurfaceClass} min-w-[172px] rounded-xl p-1.5 shadow-xl`}
                           itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                           trigger={(
-                            <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-[#141418] px-2.5">
+                            <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-[#282832] bg-dev-panel px-2.5">
                               <Text class="text-[11px] font-medium text-[#e5e5ef]">
                                 {approvalPolicyOptionsForProvider(inst.provider).find((o) => o.value === inst.approvalPolicy)?.title ?? "On request"}
                               </Text>
@@ -1643,7 +1643,7 @@ export function SettingsView(props: {
                         />
                       </View>
                       <View class="min-w-0 flex-1 gap-1">
-                        <Text class="text-[10.5px] text-[#858594]">Network Access</Text>
+                        <Text class="text-[10.5px] text-dev-caption">Network Access</Text>
                         <View class="flex-row items-center gap-2">
                           {providerRequiresNetworkAccess(inst.provider) ? (
                             <View
@@ -1689,7 +1689,7 @@ export function SettingsView(props: {
                     </View>
 
                     {agentRoles().length > 0 && (
-                      <View class="gap-1.5 border-t border-[#1e1e26] pt-2.5">
+                      <View class="gap-1.5 border-t border-dev-hover pt-2.5">
                         <Text class="text-[10.5px] font-medium text-[#9a9aa8]">
                           Role Model &amp; Effort Presets (optional · blank inherits Main / default)
                         </Text>
@@ -1760,7 +1760,7 @@ export function SettingsView(props: {
                                 <View class="w-[120px] shrink-0">
                                   {roleEfforts.length === 0 ? (
                                     <View class="h-7 flex-row items-center rounded-md border border-[#262630] bg-[#121217] px-2 opacity-55">
-                                      <Text class="text-[10.5px] text-[#858594]">Fixed</Text>
+                                      <Text class="text-[10.5px] text-dev-caption">Fixed</Text>
                                     </View>
                                   ) : (
                                     <Select
@@ -1803,7 +1803,7 @@ export function SettingsView(props: {
                         onPress={() => providerLogin.set({ profileId, instance: savedInstance })}
                         class="h-8 self-start items-center justify-center rounded-md border border-[#353540] bg-[#1c1c24] px-3 hover:bg-[#272733]"
                       >
-                        <Text class="text-[11px] font-medium text-[#ededf2]">Sign in</Text>
+                        <Text class="text-[11px] font-medium text-dev-foreground">Sign in</Text>
                       </Button>
                     ) : (
                       <Text class="text-[11px] text-[#a3a3b1]">Save the profile to sign in.</Text>
@@ -1817,14 +1817,14 @@ export function SettingsView(props: {
                 <View class="flex-row items-start justify-between gap-3">
                   <View class="min-w-0 flex-1 gap-0.5">
                     <Text class="text-[12.5px] font-semibold text-[#efeff4]">Custom MCP Servers</Text>
-                    <Text class="text-[11px] leading-[16px] text-[#858594]">
+                    <Text class="text-[11px] leading-[16px] text-dev-caption">
                       Optional external MCP servers injected alongside Devcroft&apos;s built-in MCP server. Quote arguments containing spaces. Antigravity supports stdio servers only (HTTP servers apply to Codex/Claude).
                     </Text>
                   </View>
                   <Button
                     accessibilityLabel="Add MCP server"
                     onPress={() => mcpServers.update((list) => [...list, makeEditableMcpServer()])}
-                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                   >
                     <Icon name="plus" size={10} color="#c5c5d2" />
                     <Text class="text-[10.5px] text-[#d5d5e2]">Add MCP</Text>
@@ -1845,7 +1845,7 @@ export function SettingsView(props: {
                             placeholder="server-name"
                             autoCorrect={false}
                             autoCapitalize="none"
-                            class="h-7 min-w-0 flex-1 rounded-md border border-[#2c2c35] bg-[#121217] px-2 font-mono text-[11.5px] text-[#ededf2]"
+                            class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-[#121217] px-2 font-mono text-[11.5px] text-dev-foreground"
                           />
                           <Select
                             accessibilityLabel={`MCP server transport ${idx + 1}`}
@@ -1864,8 +1864,8 @@ export function SettingsView(props: {
                             popupClass={`${workspaceSurfaceClass} min-w-[110px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                             trigger={(
-                              <View class="h-7 flex-row items-center gap-1 rounded-md border border-[#2c2c35] bg-[#141418] px-2">
-                                <Text class="font-mono text-[11px] text-[#dedee6]">{server.transport()}</Text>
+                              <View class="h-7 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-panel px-2">
+                                <Text class="font-mono text-[11px] text-dev-body">{server.transport()}</Text>
                                 <Icon name="chevron" size={9} color="#7c7c8a" />
                               </View>
                             )}
@@ -1877,7 +1877,7 @@ export function SettingsView(props: {
                             class={`h-7 rounded-md border px-2 ${
                               server.enabled()
                                 ? "border-[#214a39] bg-[#11241c]"
-                                : "border-[#2c2c35] bg-[#17171d]"
+                                : "border-dev-outline bg-[#17171d]"
                             }`}
                           >
                             <Text class={`text-[10.5px] ${server.enabled() ? "text-[#7ee0b1]" : "text-[#8d8d9b]"}`}>
@@ -1902,7 +1902,7 @@ export function SettingsView(props: {
                               placeholder="npx"
                               autoCorrect={false}
                               autoCapitalize="none"
-                              class="h-7 w-[140px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                              class="h-7 w-[140px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-body"
                             />
                             <Input
                               accessibilityLabel={`MCP server args ${idx + 1}`}
@@ -1911,7 +1911,7 @@ export function SettingsView(props: {
                               placeholder="-y @modelcontextprotocol/server-filesystem /path"
                               autoCorrect={false}
                               autoCapitalize="none"
-                              class="h-7 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                              class="h-7 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-body"
                             />
                           </View>
                         ) : (
@@ -1922,7 +1922,7 @@ export function SettingsView(props: {
                             placeholder="https://mcp.example.com/mcp"
                             autoCorrect={false}
                             autoCapitalize="none"
-                            class="h-7 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-[#dedee6]"
+                            class="h-7 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-body"
                           />
                         )}
 
@@ -1934,7 +1934,7 @@ export function SettingsView(props: {
                           placeholder={server.transport() === "stdio" ? "Optional ENV_VAR=value (one per line)" : "Optional Header-Name=value (one per line)"}
                           autoCorrect={false}
                           autoCapitalize="none"
-                          class="h-12 rounded-md border border-[#282832] bg-[#121217] p-2 font-mono text-[10.5px] text-[#dedee6]"
+                          class="h-12 rounded-md border border-[#282832] bg-[#121217] p-2 font-mono text-[10.5px] text-dev-body"
                         />
                       </View>
                     ))}
@@ -1946,7 +1946,7 @@ export function SettingsView(props: {
                 <View class="flex-row items-start justify-between gap-3">
                   <View class="min-w-0 flex-1 gap-0.5">
                     <Text class={labelClass}>Delegation &amp; Routing Rules</Text>
-                    <Text class="text-[11px] leading-[16px] text-[#858594]">
+                    <Text class="text-[11px] leading-[16px] text-dev-caption">
                       Guidance injected into Main threads on when to pick each role or go cross-provider. Leave blank to use the built-in defaults.
                     </Text>
                   </View>
@@ -1954,7 +1954,7 @@ export function SettingsView(props: {
                     <Button
                       accessibilityLabel="Reset routing rules to default"
                       onPress={() => routingRulesMd.set("")}
-                      class="h-6 shrink-0 flex-row items-center rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                      class="h-6 shrink-0 flex-row items-center rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                     >
                       <Text class="text-[10.5px] text-[#b8b8c6]">Reset to Default</Text>
                     </Button>
@@ -1962,7 +1962,7 @@ export function SettingsView(props: {
                     <Button
                       accessibilityLabel="Customize default routing rules"
                       onPress={() => routingRulesMd.set(DEFAULT_ROUTING_RULES_MD)}
-                      class="h-6 shrink-0 flex-row items-center rounded-md border border-[#2d2d36] bg-[#16161c] px-2 hover:bg-[#21212a]"
+                      class="h-6 shrink-0 flex-row items-center rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                     >
                       <Text class="text-[10.5px] text-[#d4d4de]">Customize Default</Text>
                     </Button>
@@ -1974,12 +1974,12 @@ export function SettingsView(props: {
                   value={routingRulesMd()}
                   onChange={({ value }) => routingRulesMd.set(value)}
                   placeholder={DEFAULT_ROUTING_RULES_MD}
-                  class="h-32 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] p-2.5 font-mono text-[11px] leading-[16px] text-[#dedee6] placeholder:text-[#5d5d6b] focus:border-[#729ce3]"
+                  class="h-32 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11px] leading-[16px] text-dev-body placeholder:text-[#5d5d6b] focus:border-dev-focus"
                 />
               </View>
 
               {profileError() ? (
-                <Text role="alert" class="text-[12px] text-[#f09a9e]">{profileError()}</Text>
+                <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text>
               ) : null}
               {profileSuccess() ? (
                 <Text class="text-[12px] text-[#6cd09d]">{profileSuccess()}</Text>
@@ -1994,7 +1994,7 @@ export function SettingsView(props: {
                     class={dangerBtnClass}
                   >
                     <Icon name="trash" size={12} color="#f09a9e" />
-                    <Text class="text-[12px] font-medium text-[#f2a8ac]">Delete Profile</Text>
+                    <Text class="text-[12px] font-medium text-dev-error-label">Delete Profile</Text>
                   </Button>
                 ) : <View />}
                 <Button
@@ -2003,7 +2003,7 @@ export function SettingsView(props: {
                   onPress={() => void saveProfile()}
                   class={primaryBtnClass}
                 >
-                  <Text class="text-[12px] font-semibold text-[#141419]">
+                  <Text class="text-[12px] font-semibold text-dev-on-primary">
                     {profilePending() ? "Saving…" : selectedProfileId() === "__new__" ? "Create Profile" : "Save Profile"}
                   </Text>
                 </Button>
@@ -2018,7 +2018,7 @@ export function SettingsView(props: {
             />
           ) : (
             <View class={cardClass}>
-              <Text class="text-[12.5px] text-[#9b9ba9]">Select or create a workspace to configure PR watch rules.</Text>
+              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to configure PR watch rules.</Text>
             </View>
           )
         ) : (
@@ -2035,7 +2035,7 @@ export function SettingsView(props: {
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="gap-0.5">
                         <Text class="text-[14px] font-semibold text-[#f1f1f5]">{ws.summary.name}</Text>
-                        <Text class="font-mono text-[11px] text-[#7c7c8a]">ID: {ws.summary.workspaceId}</Text>
+                        <Text class="font-mono text-[11px] text-dev-subtle">ID: {ws.summary.workspaceId}</Text>
                       </View>
                       {boundProfile && <WorkspaceBadge label={boundProfile.name} />}
                     </View>
@@ -2085,7 +2085,7 @@ export function SettingsView(props: {
                           onPress={() => void saveWorkspaceSettings()}
                           class={primaryBtnClass}
                         >
-                          <Text class="text-[12px] font-semibold text-[#141419]">
+                          <Text class="text-[12px] font-semibold text-dev-on-primary">
                             {wsPending() ? "Saving…" : "Save Workspace"}
                           </Text>
                         </Button>
@@ -2136,7 +2136,7 @@ export function SettingsView(props: {
                           onPress={() => addRepo()}
                           class={primaryBtnClass}
                         >
-                          <Text class="text-[12px] font-semibold text-[#141419]">Add Repo</Text>
+                          <Text class="text-[12px] font-semibold text-dev-on-primary">Add Repo</Text>
                         </Button>
                       </View>
 
@@ -2159,7 +2159,7 @@ export function SettingsView(props: {
                                 <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{item.repoName}</Text>
                                 <Text
                                   class={`font-mono text-[10px] ${
-                                    item.status === "failed" ? "text-[#f09a9e]" : "text-[#7eaaf7]"
+                                    item.status === "failed" ? "text-dev-error" : "text-[#7eaaf7]"
                                   }`}
                                 >
                                   {item.status === "failed" ? "Clone failed" : "Cloning…"}
@@ -2167,7 +2167,7 @@ export function SettingsView(props: {
                               </View>
                               <Text class="line-clamp-1 font-mono text-[10.5px] text-[#6d6d7b]">{item.cloneUrl}</Text>
                               {item.error ? (
-                                <Text role="alert" class="text-[11px] text-[#f09a9e]">{item.error}</Text>
+                                <Text role="alert" class="text-[11px] text-dev-error">{item.error}</Text>
                               ) : null}
                             </View>
                             {item.status === "failed" && (
@@ -2175,9 +2175,9 @@ export function SettingsView(props: {
                                 <Button
                                   accessibilityLabel={`Retry cloning ${item.repoName}`}
                                   onPress={() => startRepoClone(item.workspaceId, item.cloneUrl, item.id)}
-                                  class="h-7 items-center justify-center rounded-md border border-[#343440] bg-[#1a1a22] px-2 hover:bg-[#24242f]"
+                                  class="h-7 items-center justify-center rounded-md border border-[#343440] bg-dev-card px-2 hover:bg-[#24242f]"
                                 >
-                                  <Text class="text-[11px] font-medium text-[#dedee6]">Retry</Text>
+                                  <Text class="text-[11px] font-medium text-dev-body">Retry</Text>
                                 </Button>
                                 <IconButton
                                   label={`Dismiss failed clone ${item.repoName}`}
@@ -2196,7 +2196,7 @@ export function SettingsView(props: {
                             <View class="min-w-0 flex-1 gap-0.5">
                               <View class="flex-row items-center gap-2">
                                 <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{repo.repoName}</Text>
-                                <Text class="font-mono text-[10px] text-[#7c7c8a]">{repo.defaultBranch || "main"}</Text>
+                                <Text class="font-mono text-[10px] text-dev-subtle">{repo.defaultBranch || "main"}</Text>
                                 {repo.indexedCommitSha ? (
                                   <Text class="font-mono text-[10px] text-[#64be94]">idx {shortSha(repo.indexedCommitSha)}</Text>
                                 ) : null}
@@ -2219,13 +2219,13 @@ export function SettingsView(props: {
                     {ws.repoIndexMd ? (
                       <View class="gap-1.5 border-t border-[#22222a] pt-3">
                         <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Repository Index Snapshot</Text>
-                        <Text class="rounded-lg border border-[#23232c] bg-[#0b0b0e] p-3 font-mono text-[11px] leading-[17px] text-[#b4b4c2]">
+                        <Text class="rounded-lg border border-[#23232c] bg-dev-field p-3 font-mono text-[11px] leading-[17px] text-[#b4b4c2]">
                           {ws.repoIndexMd}
                         </Text>
                       </View>
                     ) : null}
 
-                    {wsError() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{wsError()}</Text> : null}
+                    {wsError() ? <Text role="alert" class="text-[12px] text-dev-error">{wsError()}</Text> : null}
                     {wsMessage() ? <Text class="text-[12px] text-[#6cd09d]">{wsMessage()}</Text> : null}
                   </View>
 
@@ -2262,7 +2262,7 @@ export function SettingsView(props: {
                           class={dangerBtnClass}
                         >
                           <Icon name="trash" size={12} color="#f09a9e" />
-                          <Text class="text-[12px] font-medium text-[#f2a8ac]">Delete Workspace</Text>
+                          <Text class="text-[12px] font-medium text-dev-error-label">Delete Workspace</Text>
                         </Button>
                       )}
                     </View>
@@ -2271,7 +2271,7 @@ export function SettingsView(props: {
               );
             })() : (
               <View class={cardClass}>
-                <Text class="text-[12.5px] text-[#9b9ba9]">Select or create a workspace to manage its repositories.</Text>
+                <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to manage its repositories.</Text>
               </View>
             )}
           </View>

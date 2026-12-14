@@ -93,7 +93,7 @@ export function ComposerStatus(props: {
             testID="composer-context-trigger"
             accessibilityLabel={data.accessibilityLabel}
             selected={open()}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus"
           >
             <ContextRing percent={data.pct ?? 0} size={14} />
             {!props.ringOnly && <Text class="font-mono text-[11.5px] text-[#9b9ba8]">{data.triggerText}</Text>}
@@ -176,7 +176,7 @@ export function ComposerStatus(props: {
           </View>
 
           <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
-            <Text class="font-mono text-[11.5px] text-[#858594]">Remaining headroom</Text>
+            <Text class="font-mono text-[11.5px] text-dev-caption">Remaining headroom</Text>
             <Text class="font-mono text-[12px] text-[#e2e2ea]">
               {formatCompactTokens(data.remaining)}
             </Text>
@@ -184,7 +184,7 @@ export function ComposerStatus(props: {
 
           {props.onCompact && (
             <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
-              <Text class="text-[11.5px] text-[#7c7c8a]">Summarize older turns</Text>
+              <Text class="text-[11.5px] text-dev-subtle">Summarize older turns</Text>
               <Button
                 accessibilityLabel="Compact conversation"
                 selected={props.compact}
@@ -192,10 +192,10 @@ export function ComposerStatus(props: {
                   open.set(false);
                   props.onCompact?.();
                 }}
-                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#32323d] bg-[#1a1a22] px-2.5 hover:bg-[#24242f] selected:border-[#444452] selected:bg-[#272733]"
+                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#32323d] bg-dev-card px-2.5 hover:bg-[#24242f] selected:border-[#444452] selected:bg-[#272733]"
               >
                 <Icon name="compact" size={12} color="#b4b4c2" />
-                <Text class="text-[11.5px] font-medium text-[#ededf2]">Compact</Text>
+                <Text class="text-[11.5px] font-medium text-dev-foreground">Compact</Text>
               </Button>
             </View>
           )}

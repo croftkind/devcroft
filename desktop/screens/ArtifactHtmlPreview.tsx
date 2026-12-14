@@ -60,11 +60,11 @@ export function ArtifactHtmlPreview(props: {
   return (
     <View class="min-h-0 flex-1">
       {!!error() ? (
-        <Text role="alert" class="p-3 text-[12px] text-[#f2a8ac]">{error()}</Text>
+        <Text role="alert" class="p-3 text-[12px] text-dev-error-label">{error()}</Text>
       ) : (
         <>
           {missing() && (
-            <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">The attached selection is unavailable in this revision.</Text>
+            <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">The attached selection is unavailable in this revision.</Text>
           )}
           {() => {
             const activeDocument = document();

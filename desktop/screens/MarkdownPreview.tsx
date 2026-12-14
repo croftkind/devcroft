@@ -92,11 +92,11 @@ function MarkdownDocument(props: { sections: Section[] }) {
           : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
           style={wide() ? { width: outlineWidth } : undefined}>
           {wide() ? (
-            <Text class="px-3 pb-2 pt-3 text-[11px] font-semibold text-[#dedee6]">On this page</Text>
+            <Text class="px-3 pb-2 pt-3 text-[11px] font-semibold text-dev-body">On this page</Text>
           ) : (
             <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
               class="h-8 items-center justify-center px-3 hover:bg-[#1c1c24]">
-              <Text class="text-[11px] font-semibold text-[#dedee6]">On this page</Text>
+              <Text class="text-[11px] font-semibold text-dev-body">On this page</Text>
             </Button>
           )}
           {(wide() || outlineOpen()) && (

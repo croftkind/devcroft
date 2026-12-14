@@ -1650,7 +1650,7 @@ export function PullRequestView(props: {
       const { path, range } = pending;
       const label = formatLineLabel(toGitHubSide(range.side), range.startLine, range.endLine);
       return (
-        <View accessibilityLabel="Inline review comment composer" class="mx-2 my-1.5 gap-2 rounded-lg border border-[#3a4a6e] bg-[#141419] p-2.5">
+        <View accessibilityLabel="Inline review comment composer" class="mx-2 my-1.5 gap-2 rounded-lg border border-[#3a4a6e] bg-dev-on-primary p-2.5">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#9bb8f5]">
               New review draft · {path.split("/").pop()}:{label}
@@ -1835,7 +1835,7 @@ export function PullRequestView(props: {
           </View>
 
           {!!draft.submitError && (
-            <Text role="alert" class="px-2.5 pt-1 text-[11px] text-[#f09a9e]">{draft.submitError}</Text>
+            <Text role="alert" class="px-2.5 pt-1 text-[11px] text-dev-error">{draft.submitError}</Text>
           )}
 
           {isEditing ? (
@@ -2000,13 +2000,13 @@ export function PullRequestView(props: {
         ref={(node) => { prListContainerRef = node; }}
         focusable
         onFocusIn={() => setActivePane("pr-list")}
-        class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
+        class="min-h-0 min-w-0 flex-1 bg-dev-canvas"
       >
         {/* Filter & grouping toolbar */}
-        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1b1b21] bg-[#09090b] px-4 py-2">
+        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1b1b21] bg-dev-canvas px-4 py-2">
           <View class="min-w-0 max-w-full flex-row flex-wrap items-center gap-1.5">
             <View class="flex-row items-center gap-1.5 border-r border-[#24242b] pr-2">
-              <Text class="text-[12px] font-medium text-[#ededf2]">{activeView().label}</Text>
+              <Text class="text-[12px] font-medium text-dev-foreground">{activeView().label}</Text>
               <Text class="font-mono text-[11px] text-[#757584]">{visiblePrs().length}</Text>
             </View>
             <View class="h-6 w-[220px] flex-row items-center gap-1.5 rounded-md border border-[#24242b] bg-[#121216] px-2">
@@ -2121,7 +2121,7 @@ export function PullRequestView(props: {
         </View>
 
         {!!listError() && (
-          <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-[#f09a9e]">{listError()}</Text>
+          <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-dev-error">{listError()}</Text>
         )}
 
         <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1" onScroll={invalidateHintsOnScroll}>
@@ -2143,12 +2143,12 @@ export function PullRequestView(props: {
                       <Button
                         accessibilityLabel={`Toggle PR group ${group.title}`}
                         onPress={() => collapsedGroups.update((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
-                        class="h-[33px] flex-row items-center gap-2 border-b border-[#1b1b20] bg-[#0d0d11] px-4 hover:bg-[#141419]"
+                        class="h-[33px] flex-row items-center gap-2 border-b border-[#1b1b20] bg-[#0d0d11] px-4 hover:bg-dev-on-primary"
                       >
                         <Icon name={collapsed() ? "right" : "chevron"} size={11} color="#757584" />
                         <Icon name={group.kind === "repo" ? "folder" : "branch"} size={12} color="#77aaf9" />
                         <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-[#e4e4ea]">{group.title}</Text>
-                        <Text class="font-mono text-[10px] text-[#7c7c8a]">
+                        <Text class="font-mono text-[10px] text-dev-subtle">
                           {group.items.length}
                         </Text>
                         <View class="flex-1" />
@@ -2182,7 +2182,7 @@ export function PullRequestView(props: {
                                   else prRowRefs.delete(pr.pullRequestId);
                                 },
                               )}
-                              class={`min-h-[60px] min-w-0 flex-row flex-wrap items-center gap-3 border-b px-4 py-2 hover:bg-[#121217] ${isCursor() ? "border-[#4f7ce0] bg-[#162034]" : "border-[#19191e] bg-[#09090b]"}`}
+                              class={`min-h-[60px] min-w-0 flex-row flex-wrap items-center gap-3 border-b px-4 py-2 hover:bg-[#121217] ${isCursor() ? "border-dev-cursor bg-dev-cursor-fill" : "border-[#19191e] bg-dev-canvas"}`}
                             >
                               <Button
                                 ref={(node) => { openPrButtonRef = node; }}
@@ -2196,7 +2196,7 @@ export function PullRequestView(props: {
                                     <Icon name="branch" size={12} color={badge.color} />
                                     <Text class="font-mono text-[11px] text-[#808090]">#{pr.prNumber}</Text>
                                   </View>
-                                  <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-[#ededf2]">
+                                  <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">
                                     {pr.title}
                                   </Text>
                                   {pr.labels.slice(0, 2).map((label) => (
@@ -2207,13 +2207,13 @@ export function PullRequestView(props: {
                                 <View class="min-w-0 flex-row flex-wrap items-center gap-2 pl-16">
                                   {pr.headRef ? (
                                     <View class="min-w-0 shrink flex-row items-center gap-1">
-                                      <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#7c7c8a]">
+                                      <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-subtle">
                                         {pr.headRef}
                                       </Text>
                                     </View>
                                   ) : null}
                                   {pr.author ? (
-                                    <Text class="font-mono text-[11px] text-[#858594]">@{pr.author}</Text>
+                                    <Text class="font-mono text-[11px] text-dev-caption">@{pr.author}</Text>
                                   ) : null}
                                   {pr.taskIds.length ? (
                                     <View class="flex-row items-center gap-1">
@@ -2226,7 +2226,7 @@ export function PullRequestView(props: {
                                     </Text>
                                   )}
                                   {pr.updatedAtMs ? (
-                                    <Text class="font-mono text-[10.5px] text-[#666674]">
+                                    <Text class="font-mono text-[10.5px] text-dev-placeholder">
                                       · {formatRelativeTime(pr.updatedAtMs)}
                                     </Text>
                                   ) : null}
@@ -2388,7 +2388,7 @@ export function PullRequestView(props: {
                     onPress={() => jumpToFile(file.path)}
                     class={`h-[26px] min-w-0 flex-row items-center gap-1 rounded-md border pl-[14px] pr-1 hover:bg-[#1b1b20] ${
                       isCursor()
-                        ? "border-[#4f7ce0] bg-[#162034]"
+                        ? "border-dev-cursor bg-dev-cursor-fill"
                         : "border-transparent selected:bg-[#26262d]"
                     }`}
                   >
@@ -2778,7 +2778,7 @@ export function PullRequestView(props: {
                   onPress={() => sendPrompt("Summarize this pull request, including its purpose, major changes, and relevant test or review risks.")}
                 >
                   <Icon name="spark" size={12} color="#bba6f3" />
-                  <Text class="text-[12px] font-medium text-[#ededf2]">Summarize PR</Text>
+                  <Text class="text-[12px] font-medium text-dev-foreground">Summarize PR</Text>
                 </Button>
                 <ReviewPrompts />
                 <Text class="mt-1 border-t border-[#28282d] pt-2 font-mono text-[10px] text-[#8c8c9a]">
@@ -2824,7 +2824,7 @@ export function PullRequestView(props: {
           <View class="flex-1 items-center justify-center gap-2 p-4">
             {convActionError() ? (
               <>
-                <Text role="alert" class="text-center text-[11.5px] text-[#f09a9e]">{convActionError()}</Text>
+                <Text role="alert" class="text-center text-[11.5px] text-dev-error">{convActionError()}</Text>
                 <Button
                   class={controlClass}
                   onPress={() => {
@@ -2846,7 +2846,7 @@ export function PullRequestView(props: {
     <Scroll
       ref={(node) => { diffScroll = node; }}
       accessibilityLabel="Pull request diff"
-      class="min-h-0 min-w-0 flex-1 bg-[#09090b]"
+      class="min-h-0 min-w-0 flex-1 bg-dev-canvas"
       onScroll={({ offset }) => {
         invalidateHintsOnScroll();
         diffOffset = offset.y;
@@ -2858,7 +2858,7 @@ export function PullRequestView(props: {
             {generalComments().map((comment) => (
               <View class="gap-0.5 rounded-md border border-[#28282e] bg-[#17171b] px-2.5 py-2">
                 <Text class="text-[11px] font-semibold text-[#dcdce6]">@{comment.author || "reviewer"}</Text>
-                <Text class="text-[11.5px] text-[#c4c4d0]">{comment.body}</Text>
+                <Text class="text-[11.5px] text-dev-secondary">{comment.body}</Text>
               </View>
             ))}
           </View>
@@ -2882,7 +2882,7 @@ export function PullRequestView(props: {
         <View class="min-w-0 flex-1 items-center justify-center gap-2 p-4">
           {detailError() ? (
             <>
-              <Text role="alert" class="text-center text-[12px] text-[#f09a9e]">{detailError()}</Text>
+              <Text role="alert" class="text-center text-[12px] text-dev-error">{detailError()}</Text>
               <Button class={controlClass} onPress={() => void loadPrDetail(selectedPrId())}><Text class={controlText}>Retry pull request</Text></Button>
             </>
           ) : (
@@ -2900,7 +2900,7 @@ export function PullRequestView(props: {
 
     const renderReviewSubHeader = () => (
       <>
-        <View class="shrink-0 gap-1.5 bg-[#09090b] px-2.5">
+        <View class="shrink-0 gap-1.5 bg-dev-canvas px-2.5">
           {reviewOptions() && (
             <View class="min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1 pb-2">
               <IconButton
@@ -2942,16 +2942,16 @@ export function PullRequestView(props: {
                       onPress={() => void submitRerunChecks(true)}
                       class="h-5 rounded border border-[#4f3235] bg-[#241517] px-1.5 hover:bg-[#311b1e] disabled:opacity-45"
                     >
-                      <Text class="text-[10px] text-[#f2a8ac]">{rerunningChecks() ? "Re-running…" : "Re-run failed"}</Text>
+                      <Text class="text-[10px] text-dev-error-label">{rerunningChecks() ? "Re-running…" : "Re-run failed"}</Text>
                     </Button>
                   )}
                   <Button
                     accessibilityLabel="Re-run all CI checks"
                     disabled={rerunningChecks()}
                     onPress={() => void submitRerunChecks(false)}
-                    class="h-5 rounded border border-[#2c2c35] bg-[#18181f] px-1.5 hover:bg-[#23232c] disabled:opacity-45"
+                    class="h-5 rounded border border-dev-outline bg-[#18181f] px-1.5 hover:bg-[#23232c] disabled:opacity-45"
                   >
-                    <Text class="text-[10px] text-[#c4c4d0]">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
+                    <Text class="text-[10px] text-dev-secondary">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
                   </Button>
                 </View>
               )}
@@ -3036,7 +3036,7 @@ export function PullRequestView(props: {
                   Submit GitHub Review · {queuedDrafts().length} queued {queuedDrafts().length === 1 ? "draft" : "drafts"}
                 </Text>
                 <Button class="h-5 items-center justify-center rounded px-1.5 hover:bg-[#22293b]" onPress={() => reviewBarOpen.set(false)}>
-                  <Text class="text-[10.5px] text-[#9b9ba9]">Close</Text>
+                  <Text class="text-[10.5px] text-dev-muted">Close</Text>
                 </Button>
               </View>
               <Input
@@ -3062,7 +3062,7 @@ export function PullRequestView(props: {
                   onPress={() => void submitReview("REQUEST_CHANGES")}
                   class="h-6 items-center justify-center rounded-md border border-[#662f37] bg-[#2b161a] px-2.5 hover:bg-[#3a1d23]"
                 >
-                  <Text class="text-[11px] text-[#f09a9e]">Request Changes</Text>
+                  <Text class="text-[11px] text-dev-error">Request Changes</Text>
                 </Button>
                 <Button
                   accessibilityLabel="Submit approve review"
@@ -3077,7 +3077,7 @@ export function PullRequestView(props: {
           )}
 
           {!!detailError() && (
-            <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{detailError()}</Text>
+            <Text role="alert" class="text-[11.5px] text-dev-error">{detailError()}</Text>
           )}
           {!!reviewBanner() && (
             <Text class="text-[11.5px] text-[#74d6af]">{reviewBanner()}</Text>
@@ -3204,7 +3204,7 @@ export function PullRequestView(props: {
                         ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
                         : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
                       <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
-                      <Text class="shrink-0 font-mono text-[11px] text-[#858594]">
+                      <Text class="shrink-0 font-mono text-[11px] text-dev-caption">
                         {check.status === "pending" ? "running" : check.durationSeconds != null
                           ? `${check.durationSeconds}s` : check.status}
                       </Text>

@@ -16,7 +16,7 @@ function ImagePreview(props: { attachment: FileAttachmentAnchor; onClose: () => 
           <IconButton label="Close image preview" icon="close" size={16} onPress={props.onClose} />
         </View>
         {failed() ? (
-          <Text role="alert" class="text-[13px] text-[#f09a9e]">Unable to load this image. Check that the file is still available.</Text>
+          <Text role="alert" class="text-[13px] text-dev-error">Unable to load this image. Check that the file is still available.</Text>
         ) : (
           <Image src={props.attachment.path} accessibilityLabel={props.attachment.name}
             class="min-h-0 w-full flex-1 object-contain" onError={() => failed.set(true)} />

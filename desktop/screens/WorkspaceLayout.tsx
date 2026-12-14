@@ -227,11 +227,11 @@ const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
 const hasLiveCheckout = (session: SessionSummaryDto) =>
   session.checkoutReadyCount > 0 && (session.cleanupPhase === "active" || session.cleanupPhase === "confirming");
 
-const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-[#7c7c8a]";
-const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-[#729ce3]";
+const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-dev-subtle";
+const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-dev-focus";
 const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
-    ? "border-[#4f7ce0] bg-[#162034]"
+    ? "border-dev-cursor bg-dev-cursor-fill"
     : selected
       ? "border-transparent bg-[#ffffff1a]"
       : "border-transparent hover:bg-[#ffffff0f]";
@@ -308,9 +308,9 @@ function SidebarConversationRow(props: {
       ref={bindHintRowRef()}
       class={`group min-w-0 gap-0.5 rounded-[10px] border px-2 py-1.5 ${
         props.cursor
-          ? "border-[#4f7ce0] bg-[#162034]"
+          ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
-            ? "border-[#2d2d32] bg-[#252529]"
+            ? "border-[#2d2d32] bg-dev-selected"
             : "border-transparent hover:bg-[#19191e]"
       }`}
     >
@@ -351,7 +351,7 @@ function SidebarConversationRow(props: {
         </Text>
 
         {hasHoverActions && (
-          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#141419] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-dev-on-primary pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
             {props.onRename && t.cleanupPhase === "active" && (
               <Button
                 accessibilityLabel={`Rename ${props.entry.title}`}
@@ -2155,7 +2155,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <Icon name="plus" size={10} />
         <Text class="text-[11px] text-[#b9b9c8]">Attach task</Text>
       </MenuButton>
-      {taskChoiceError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{taskChoiceError()}</Text>}
+      {taskChoiceError() && <Text role="alert" class="text-[11px] text-dev-error">{taskChoiceError()}</Text>}
     </View>
   );
 
@@ -3956,15 +3956,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center gap-2 border-b border-[#24242a] px-2.5">
             <Icon name="layers" size={13} color="#aa92ff" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
-            <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
+            <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
             {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
           </TitleBar>
         ) : (
           <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-[#24242a] px-2.5">
             <Icon name="layers" size={13} color="#aa92ff" />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{title()}</Text>
-            <Text class="font-mono text-[11px] text-[#858594]">v{location()?.rev}</Text>
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
+            <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
             {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
             {artifactOrigin() && <IconButton label="Show original conversation" icon="bubble" size={12} onPress={() => useOriginThread.set(true)} />}
           </View>
@@ -3984,7 +3984,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <View class="mt-2 w-full items-center border-t border-[#24242a] pt-3"><Text class="font-mono text-[10px] text-[#81818f]">v{location()?.rev} · {artifactSessionTitle() || "Workspace"}</Text></View>
           </View>
         </View>
-        {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-[#f09a9e]">{actionError()}</Text>}
+        {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-dev-error">{actionError()}</Text>}
         <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
           {artifactChatDraft() && artifactChatDraft()!.anchor.selection.kind !== "document" && (
             <View class="mb-1 flex-row items-center gap-1">
@@ -3996,7 +3996,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           )}
           <Input accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
-            placeholder={`Ask about ${title()}…`} class="h-10 text-[12px] text-[#ededf2] placeholder:text-[#777785]" />
+            placeholder={`Ask about ${title()}…`} class="h-10 text-[12px] text-dev-foreground placeholder:text-[#777785]" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={selection()} onChange={(selection) => updateArtifactDraft({ selection })} />
             <Button accessibilityLabel="Send artifact question" disabled={actionBusy() || !prompt().trim() || !selection().providerInstanceId} onPress={submit}
@@ -4193,7 +4193,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (collapsibleSearch()) {
           return (
             <Button accessibilityLabel={sessionSurfaceOpen() ? "Search in Files" : page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
-              class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-[#729ce3]`}
+              class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-dev-focus`}
               onPress={() => sessionSurfaceOpen() ? actionRegistry.run("search.code") : focusSearch()}>
               <Icon name="search" size={13} color={sidebarIconColor} />
             </Button>
@@ -4246,7 +4246,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ref={utilitiesAnchor.set}
       class={utility.docked
         ? "mx-2 mb-2 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-[#27272c] bg-[#18181c] px-1"
-        : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-[#1c1c1e] pb-2"}
+        : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-dev-chrome pb-2"}
     >
       {connection() && (
         <WorkspaceInbox
@@ -4471,11 +4471,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       closeOnEscape={navigationPreset() !== "neovim" || navigationMode() === "normal"}
       onOpenChange={({ open }) => { if (!open) settingsPage.set(undefined); }}
     >
-      <View class="overflow-hidden rounded-xl border border-[#303034] bg-[#0b0b0e] shadow-2xl"
+      <View class="overflow-hidden rounded-xl border border-[#303034] bg-dev-field shadow-2xl"
         style={{ width: Math.min(980, windowSize().width - 32), height: Math.min(680, windowSize().height - 32) }}>
         <View class="min-h-0 min-w-0 flex-1 flex-row">
           <View ref={(node) => { settingsNavigationRef = node; }} focusable onFocusIn={() => setActivePane("settings-nav")}
-            class="relative min-h-0 shrink-0 border-r border-[#242429] bg-[#101016]" style={{ width: windowSize().width >= 900 ? 228 : 172 }}>
+            class="relative min-h-0 shrink-0 border-r border-[#242429] bg-dev-sidebar" style={{ width: windowSize().width >= 900 ? 228 : 172 }}>
             <PaneFocusRing pane="settings-nav" style={{ borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
             <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
               <Text class="text-[13px] font-semibold text-[#efeff2]">
@@ -4672,7 +4672,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const assistantHeader = () => (
       <>
         <Icon name="folder" size={12} color="#7aa2f7" />
-        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">{repo()?.repoName}</Text>
+        <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{repo()?.repoName}</Text>
         <Text class="font-mono text-[10px] text-[#757584]">{repo()?.defaultBranch}</Text>
         {!inspectorDocked() && <IconButton label="Close repository assistant" icon="close" size={12} onPress={() => repoAssistantOverride.set(false)} />}
       </>
@@ -4708,7 +4708,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </Scroll>
         <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
           <Input accessibilityLabel="Repository question" multiline value={question()} onChange={({ value }) => updateDraft({ question: value })}
-            placeholder="Ask about this file or repository…" class="h-10 text-[12px] text-[#ededf2] placeholder:text-[#777785]" />
+            placeholder="Ask about this file or repository…" class="h-10 text-[12px] text-dev-foreground placeholder:text-[#777785]" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={model()} onChange={(selection) => updateDraft({ selection })} />
             <Button accessibilityLabel="Prepare repository session" disabled={actionBusy() || !question().trim()} onPress={prepare}
@@ -4939,7 +4939,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   class="h-[30px] flex-row items-center gap-1.5 rounded-[10px] border border-[#2a2a33] bg-[#1b1b20] px-2 hover:bg-[#25252a]"
                 >
                   <Icon name={!hasSelection ? "grid" : repo ? "folder" : "layers"} size={12} color={hasSelection ? "#7aa2f7" : "#7c7c8a"} />
-                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] font-medium ${hasSelection ? "text-[#ececf2]" : "text-[#9b9ba9]"}`}>
+                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] font-medium ${hasSelection ? "text-[#ececf2]" : "text-dev-muted"}`}>
                     {!hasSelection ? "Select repository…" : repo ? repo.repoName : "Workspace Root"}
                   </Text>
                   <Icon name="chevron" size={10} color="#7c7c8a" />
@@ -4959,10 +4959,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               </MenuItem>
               <View class="my-1 h-px bg-[#24242c]" />
               <View class="flex-row items-center justify-between px-2 py-1">
-                <Text class="text-[10px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+                <Text class="text-[10px] font-semibold uppercase tracking-wide text-dev-subtle">
                   Repositories
                 </Text>
-                <Text class="font-mono text-[10px] text-[#666674]">{activeRepos().length}</Text>
+                <Text class="font-mono text-[10px] text-dev-placeholder">{activeRepos().length}</Text>
               </View>
               {activeRepos().map((item) => {
                 const isSelected = currentRepoSelection === item.workspaceRepoId;
@@ -5087,7 +5087,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <>
               {!!artifactListError() && (
                 <View class="gap-2 p-2.5">
-                  <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not load artifacts. {artifactListError()}</Text>
+                  <Text role="alert" class="text-[12px] text-dev-error-label">Could not load artifacts. {artifactListError()}</Text>
                   <Button class={toolbarButtonClass} onPress={() => artifactVersion.update((n) => n + 1)}>
                     <Text class="text-[11px] text-[#d6d6e0]">Retry</Text>
                   </Button>
@@ -5170,7 +5170,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {!columnTitleBar() && (
         <>
           <TitleBar
-            class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-[#1c1c1e] px-2"
+            class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-dev-chrome px-2"
             style={{ filter: headerDialogBlur() }}
           >
             <View class="min-w-0 flex-1 flex-row items-center gap-1">
@@ -5185,7 +5185,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <WindowActions />
           </TitleBar>
           {isSessionSelected() && (
-            <View class="h-9 shrink-0 flex-row items-center justify-center border-b border-[#303032] bg-[#1c1c1e]">
+            <View class="h-9 shrink-0 flex-row items-center justify-center border-b border-[#303032] bg-dev-chrome">
               <SessionViewPicker />
             </View>
           )}
@@ -5195,17 +5195,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
-          <View class="w-full max-w-[460px] gap-3 rounded-2xl border border-[#3a2a2d] bg-[#141418] p-5">
+          <View class="w-full max-w-[460px] gap-3 rounded-2xl border border-[#3a2a2d] bg-dev-panel p-5">
             <Text class="text-[15px] font-semibold text-[#f3f3f7]">Unable to connect to Devcroft Next Host</Text>
-            <Text role="alert" class="text-[12px] leading-[18px] text-[#f09a9e]">{connectionError()}</Text>
+            <Text role="alert" class="text-[12px] leading-[18px] text-dev-error">{connectionError()}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <Button
                 accessibilityLabel="Retry host connection"
                 disabled={hostRestartPending()}
                 onPress={() => void connectToHost()}
-                class="h-8 items-center justify-center self-start rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
+                class="h-8 items-center justify-center self-start rounded-lg bg-dev-foreground px-3.5 hover:bg-white"
               >
-                <Text class="text-[12px] font-semibold text-[#141419]">Retry Connection</Text>
+                <Text class="text-[12px] font-semibold text-dev-on-primary">Retry Connection</Text>
               </Button>
               <Button
                 accessibilityLabel="Restart host and retry connection"
@@ -5222,7 +5222,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       ) : connecting() ? (
         <View class="min-h-0 flex-1 items-center justify-center">
-          <Text class="text-xs text-[#9b9ba9]">Connecting to Devcroft Next Host…</Text>
+          <Text class="text-xs text-dev-muted">Connecting to Devcroft Next Host…</Text>
         </View>
       ) : (
         <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
@@ -5236,8 +5236,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const pane = activeSidebarPane();
                 if (pane) setActivePane(pane);
               }}
-              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] shadow-2xl"
-              style={{ width: appSidebarWidth(), backgroundColor: isSessionSelected() ? "#101016" : "#1c1c1e" }}
+              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] bg-dev-sidebar shadow-2xl"
+              style={{ width: appSidebarWidth() }}
             >
               {() => {
                 const pane = activeSidebarPane();
@@ -5260,7 +5260,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r ${columnTitleBar() ? "border-[#26262a] bg-[#101016]" : "border-transparent bg-[#1c1c1e]"}`}
+              class={`min-h-0 border-r ${columnTitleBar() ? "border-dev-divider bg-dev-sidebar" : "border-transparent bg-dev-chrome"}`}
             >
               {() => sidebarOpen() && sidebarDocked() && (
                 <View
@@ -5291,7 +5291,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   handleClass="bg-[#29292d] group-hover:bg-[#555568]"
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
-                    <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-[#08080a]" : centerPaneSurfaceClass}`}>
+                    <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
                       {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
                       {columnTitleBar() && <CenterPaneHeader />}
                       {() => !columnTitleBar() && !isSessionSelected() && (
@@ -5568,10 +5568,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                                 <Button
                                   accessibilityLabel="Start New Session"
                                   onPress={() => openSessionDraft()}
-                                  class="h-8 flex-row items-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
+                                  class="h-8 flex-row items-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white"
                                 >
                                   <Icon name="plus" size={12} color="#141419" />
-                                  <Text class="text-[12px] font-semibold text-[#141419]">New Session</Text>
+                                  <Text class="text-[12px] font-semibold text-dev-on-primary">New Session</Text>
                                 </Button>
                               )}
                             </View>
@@ -5903,7 +5903,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             onOpenChange={({ open }) => { if (!open && !renameBusy()) renameDialog.set(null); }}
           >
             <View
-              class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+              class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
               style={{ width: Math.min(440, windowSize().width - 24) }}
             >
               <View class="h-[48px] flex-row items-center justify-between border-b border-[#26262e] px-4">
@@ -5935,18 +5935,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     placeholder={"Enter a session title…"}
                     submitBehavior="submit"
                     onSubmit={() => void submitRename()}
-                    class="h-9 rounded-lg border border-[#2d2d36] bg-[#0b0b0e] px-3 text-[12.5px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]"
+                    class="h-9 rounded-lg border border-dev-field-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
                   />
                 </View>
                 {renameError() ? (
-                  <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{renameError()}</Text>
+                  <Text role="alert" class="text-[11.5px] text-dev-error">{renameError()}</Text>
                 ) : null}
                 <View class="flex-row items-center justify-end gap-2 pt-1">
                   <Button
                     accessibilityLabel="Cancel rename"
                     disabled={renameBusy()}
                     onPress={() => renameDialog.set(null)}
-                    class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#1e1e26] disabled:opacity-45"
+                    class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover disabled:opacity-45"
                   >
                     <Text class="text-[12px] font-medium text-[#a3a3b0]">Cancel</Text>
                   </Button>
@@ -5954,9 +5954,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     accessibilityLabel={"Save session title"}
                     disabled={renameBusy() || !renameValue().trim()}
                     onPress={() => void submitRename()}
-                    class="h-8 items-center justify-center rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45"
+                    class="h-8 items-center justify-center rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45"
                   >
-                    <Text class="text-[12px] font-semibold text-[#141419]">
+                    <Text class="text-[12px] font-semibold text-dev-on-primary">
                       {renameBusy() ? "Saving…" : "Save"}
                     </Text>
                   </Button>

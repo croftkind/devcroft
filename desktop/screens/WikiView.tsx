@@ -29,7 +29,7 @@ import {
 import { WikiButton, WikiEditor, wikiAssetPrefix } from "./WikiEditor";
 import { validWikiSlug } from "./wikiLinks";
 
-const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-[#303038] bg-[#121217] px-2 text-[13px] text-[#ececf4] placeholder:text-[#858594] focus-visible:border-[#82a7f0]";
+const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-[#303038] bg-[#121217] px-2 text-[13px] text-[#ececf4] placeholder:text-dev-caption focus-visible:border-[#82a7f0]";
 const labelClass = "text-[11px] font-semibold text-[#a8a8b7]";
 const dialogClass = "min-h-0 w-[900px] max-w-[94%] gap-3 rounded-xl border border-[#363640] bg-[#17171c] p-4 shadow-xl";
 const rootFolders = "folders";
@@ -650,7 +650,7 @@ export function WikiView(props: {
                 </>
               )}
             </View>
-            <View class="min-h-0 flex-1 overflow-hidden rounded-lg border border-[#303038] bg-[#141419]">
+            <View class="min-h-0 flex-1 overflow-hidden rounded-lg border border-[#303038] bg-dev-on-primary">
               {(() => {
                 const snapshot = seed();
                 if (!snapshot) return null;

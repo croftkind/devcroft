@@ -31,7 +31,7 @@ export function CreateTaskDialog(props: {
         <Input accessibilityLabel="New task description" placeholder="Description (optional)" multiline
           class={`${fieldClass} min-h-[100px] py-2`} value={description()} readonly={props.busy}
           onChange={({ value: next }) => description.set(next)} />
-        {!!props.error && <Text role="alert" class="text-[12px] text-[#f09a9e]">{props.error}</Text>}
+        {!!props.error && <Text role="alert" class="text-[12px] text-dev-error">{props.error}</Text>}
         <View class="flex-row justify-end gap-2">
           <Button accessibilityLabel={props.subtask ? "Cancel subtask" : "Cancel new task"} class={toolbarButtonClass} disabled={props.busy} onPress={cancel}><Text class={labelClass}>Cancel</Text></Button>
           <Button class={toolbarButtonClass} disabled={props.busy || !title().trim()} accessibilityLabel={heading} onPress={submit}>

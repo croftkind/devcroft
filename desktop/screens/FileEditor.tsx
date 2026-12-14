@@ -92,7 +92,7 @@ export function FileEditor(props: {
 
   return (
     <>
-      <View class="min-h-[27px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-[#0b0b0e] px-3">
+      <View class="min-h-[27px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-field px-3">
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
           <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
@@ -118,14 +118,14 @@ export function FileEditor(props: {
       </View>
       {props.belowHeader}
       {previewOpen() && <MarkdownPreview markdown={props.buffer.content} />}
-      <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-[#0b0b0e] pt-1.5"}>
+      <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-dev-field pt-1.5"}>
         <Editor
           ref={(node) => {
             editorRef = node;
             props.onEditorRef?.(node);
           }}
           accessibilityLabel={`${props.editorLabel}: ${name()}`}
-          class="min-h-0 flex-1 bg-[#0b0b0e]"
+          class="min-h-0 flex-1 bg-dev-field"
           value={props.buffer.content}
           language={name()}
           readOnly={props.readOnly || previewOpen()}
@@ -136,9 +136,9 @@ export function FileEditor(props: {
           activeLine={!props.readOnly}
           search={searchQuery() ? { query: searchQuery() } : null}
           classes={{
-            gutter: "bg-[#0b0b0e] px-3",
+            gutter: "bg-dev-field px-3",
             lineNumber: "text-[#545462]",
-            content: "bg-[#0b0b0e] px-2",
+            content: "bg-dev-field px-2",
           }}
           onChange={({ value }) => props.onChange(value)}
           onFocus={() => vim.onFocus()}

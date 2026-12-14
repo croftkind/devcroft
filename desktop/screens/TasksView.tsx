@@ -352,7 +352,7 @@ export function TasksView(props: {
       </View>}
       <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-1.5 py-1.5">
         {loading() && <Spinner />}
-        {!!listError() && <Text role="alert" class="px-2 py-2 text-[12px] text-[#f2a8ac]">{listError()}</Text>}
+        {!!listError() && <Text role="alert" class="px-2 py-2 text-[12px] text-dev-error-label">{listError()}</Text>}
         {!loading() && !listError() && !visibleTasks().length && (
           <Text class="px-2 py-2 text-[12px] text-[#9393a3]">{status() === "all" && !search() ? "No tasks yet." : "No matching tasks."}</Text>
         )}
@@ -654,7 +654,7 @@ export function TasksView(props: {
                   class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-[#1a1a21]"
                   onPress={() => openTask(subtask.taskId)}>
                   <Icon name="archive" size={12} color="#777785" />
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#858594]">{subtask.title}</Text>
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-caption">{subtask.title}</Text>
                   <Text class={mutedClass}>Archived</Text>
                 </Button>
               ))}
@@ -710,7 +710,7 @@ export function TasksView(props: {
                 </View>
               ))}
               {!task().pullRequests.length && <Text class={mutedClass}>No linked pull requests.</Text>}
-              {!!linkOptionsError() && <Text class="text-[11px] text-[#f2a8ac]">{linkOptionsError()}</Text>}
+              {!!linkOptionsError() && <Text class="text-[11px] text-dev-error-label">{linkOptionsError()}</Text>}
             </TaskSection>
             <TaskSection title="Artifacts" count={task().artifacts.length} action={editable() ? (
               <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
@@ -793,7 +793,7 @@ export function TasksView(props: {
                     </View>
                   )}
                 </View>
-                {!!mutationError() && <Text role="alert" class="text-[12px] text-[#f2a8ac]">{mutationError()}</Text>}
+                {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
                 <View class="flex-row items-center justify-between">
                   <Text class="font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
                   {editable() && descriptionDraft() === null && (
@@ -835,14 +835,14 @@ export function TasksView(props: {
                     <View ref={(node) => { if (node) targets.set(id, node); else targets.delete(id); }}
                       onLayout={({ bounds }) => positions.set(id, bounds.origin.y)}
                       class="overflow-hidden rounded-[10px] border border-[#24242a] bg-[#0d0d11]">
-                      <View class={`min-h-9 flex-row items-center gap-2 px-3 ${open() ? "bg-[#141418]" : ""}`}>
+                      <View class={`min-h-9 flex-row items-center gap-2 px-3 ${open() ? "bg-dev-panel" : ""}`}>
                         <SubtaskCheck subtask={subtask} main />
                         <Button accessibilityLabel={`Toggle subtask ${rowLabel(subtask)}`} accessibilityState={{ expanded: open() }}
                           class="min-h-9 min-w-0 flex-1 flex-row items-center gap-2" onPress={() => toggleCard(id)}>
                           <Text class="font-mono text-[11px] text-[#72727f]">#{index + 1}</Text>
                           <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] text-[#e4e4eb]"
                             style={done ? { color: "#81818f", textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
-                          <Text class={`font-mono text-[10px] ${done ? "text-[#60c999]" : "text-[#858594]"}`}>{criteria(id)}{done ? " Done" : ""}</Text>
+                          <Text class={`font-mono text-[10px] ${done ? "text-[#60c999]" : "text-dev-caption"}`}>{criteria(id)}{done ? " Done" : ""}</Text>
                           {!open() && linkedPrs(id).length > 0 && <Text class={mutedClass}>PR #{linkedPrs(id)[0].prNumber}</Text>}
                           <Icon name={open() ? "chevron" : "right"} size={11} color="#808090" />
                         </Button>
@@ -884,7 +884,7 @@ export function TasksView(props: {
                         multiline value={comment()} readonly={busy()} onChange={({ value }) => comment.set(value)}
                         onFocus={() => commentFocused.set(true)} onBlur={() => commentFocused.set(false)} />
                       <View class="flex-row items-center justify-between">
-                        <Text class="font-mono text-[10px] text-[#666674]">{keymap.label("mod+enter")} to comment</Text>
+                        <Text class="font-mono text-[10px] text-dev-placeholder">{keymap.label("mod+enter")} to comment</Text>
                         <Button accessibilityLabel="Add comment" class="h-5 justify-center rounded border border-[#303039] bg-[#19191f] px-2 disabled:opacity-40"
                           disabled={busy() || !comment().trim()} onPress={submitComment}>
                           <Text class={labelClass}>Comment</Text>
@@ -902,7 +902,7 @@ export function TasksView(props: {
     <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
       ref={(node) => { taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
       <PaneFocusRing pane="center" />
-      {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-[#f2a8ac]">{detailError()}</Text>}
+      {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-dev-error-label">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
         <View class="flex-1 items-center justify-center gap-2 p-4">
           <NewTaskButton />
@@ -918,7 +918,7 @@ export function TasksView(props: {
           <View class="w-[360px] gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
             <Text class="text-[15px] font-semibold text-[#f0f0f6]">Delete task #{current()!.summary.taskNumber}?</Text>
             <Text class={mutedClass}>This permanently deletes the task and all its subtasks, including their comments and links.</Text>
-            {!!mutationError() && <Text role="alert" class="text-[12px] text-[#f2a8ac]">{mutationError()}</Text>}
+            {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
             <View class="flex-row justify-end gap-2">
               <Button class={toolbarButtonClass} disabled={busy()} onPress={() => confirmDelete.set(false)}><Text class={labelClass}>Cancel</Text></Button>
               <Button class="h-8 justify-center rounded-lg bg-[#b83d55] px-3" disabled={busy()} onPress={deleteTask}>

@@ -38,12 +38,12 @@ export function EditorFileList(props: {
     <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="px-1.5 pb-2">
       {() => {
         if (props.state?.error) {
-          return <Text class="px-2 py-2 text-[11px] text-[#f09a9e]">{props.state.error}</Text>;
+          return <Text class="px-2 py-2 text-[11px] text-dev-error">{props.state.error}</Text>;
         }
         const branch = tree();
         if (branch.folders.length === 0 && branch.files.length === 0) {
           return (
-            <Text class="px-2 py-2 text-[11px] text-[#7c7c8a]">
+            <Text class="px-2 py-2 text-[11px] text-dev-subtle">
               {props.state?.loading ? "Loading files…" : normalizedFilter() ? "No matching files." : "No files found."}
             </Text>
           );
@@ -66,7 +66,7 @@ export function EditorFileList(props: {
                   class={`min-w-0 flex-row items-center gap-1.5 rounded-md pr-2 hover:bg-[#17171e] ${props.repository ? "h-7 border border-transparent pl-[18px] selected:border-[#2b3857] selected:bg-[#171f31]" : "h-[26px] pl-1.5 selected:bg-[#26262d]"}`}
                 >
                   {props.repository ? <FileLanguageIcon name={name} size={13} /> : <Icon name="fileCode" size={11} color={selected() ? "#7da5f8" : "#696977"} />}
-                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
+                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-dev-muted"}`}>
                     {name}
                   </Text>
                   {props.isDirty(path) && <StatusDot color="#e9b343" />}

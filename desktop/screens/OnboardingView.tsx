@@ -51,13 +51,13 @@ const providerCards: { kind: ProviderKindId; tagline: string }[] = [
 
 const cardClass = "gap-4 rounded-2xl border border-[#24242d] bg-[#111116] p-5";
 const inputClass =
-  "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 text-[12.5px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]";
+  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
 const monoInputClass =
-  "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]";
+  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const secondaryBtnClass =
-  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
+  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
 const primaryBtnClass =
-  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-4 hover:bg-white disabled:opacity-45";
+  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-white disabled:opacity-45";
 
 function defaultProviderConfig(kind: ProviderKindId): SelectedProviderConfig {
   const firstModel = modelsForProviderKind(kind)[0];
@@ -548,7 +548,7 @@ export function OnboardingView(props: {
             <View class={cardClass}>
               <View class="gap-1.5">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[13px] font-semibold text-[#ededf2]">Profile Name</Text>
+                  <Text class="text-[13px] font-semibold text-dev-foreground">Profile Name</Text>
                   <View class="flex-row items-center gap-1.5">
                     {presetProfiles.map((preset) => (
                       <Button
@@ -569,15 +569,15 @@ export function OnboardingView(props: {
                   placeholder="Personal"
                   class={inputClass}
                 />
-                <Text class="text-[11.5px] text-[#7c7c8a]">
+                <Text class="text-[11.5px] text-dev-subtle">
                   Profiles group your AI provider accounts and Git identity (e.g. separate Work and Personal profiles).
                 </Text>
               </View>
 
               <View class="gap-2.5 border-t border-[#22222a] pt-4">
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-semibold text-[#ededf2]">AI Providers</Text>
-                  <Text class="text-[11.5px] text-[#7c7c8a]">
+                  <Text class="text-[13px] font-semibold text-dev-foreground">AI Providers</Text>
+                  <Text class="text-[11.5px] text-dev-subtle">
                     Choose agents for this profile. After saving, sign in from Profiles & Providers or type /login in a workspace thread.
                   </Text>
                 </View>
@@ -614,7 +614,7 @@ export function OnboardingView(props: {
                                 ? "bg-[#132b21] text-[#6cd09d]"
                                 : status().tone === "blue"
                                   ? "bg-[#16233a] text-[#8ab4fb]"
-                                  : "bg-[#1a1a22] text-[#7f7f8f]"
+                                  : "bg-dev-card text-[#7f7f8f]"
                             }`}
                           >
                             {status().label}
@@ -654,8 +654,8 @@ export function OnboardingView(props: {
                                   : availBadge.tone === "amber"
                                     ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
                                     : availBadge.tone === "red"
-                                      ? "border-[#5b232a] bg-[#271216] text-[#f09a9e]"
-                                      : "border-[#2c2c35] bg-[#17171e] text-[#9b9ba8]"
+                                      ? "border-[#5b232a] bg-[#271216] text-dev-error"
+                                      : "border-dev-outline bg-[#17171e] text-[#9b9ba8]"
                               }`}
                             >
                               {availBadge.label}
@@ -685,7 +685,7 @@ export function OnboardingView(props: {
                             popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                             trigger={(
-                              <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
+                              <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                                 <Text class="text-[11px] font-medium text-[#e5e5ef]">{chosenModel.label}</Text>
                                 <Icon name="chevron" size={10} color="#7c7c8a" />
                               </View>
@@ -702,7 +702,7 @@ export function OnboardingView(props: {
                               popupClass={`${workspaceSurfaceClass} min-w-[120px] rounded-xl p-1.5 shadow-xl`}
                               itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
                               trigger={(
-                                <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-[#2c2c35] bg-[#141418] px-2.5">
+                                <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                                   <Text class="text-[11px] font-medium text-[#e5e5ef]">
                                     {chosenEffort?.label ?? "Default"}
                                   </Text>
@@ -721,8 +721,8 @@ export function OnboardingView(props: {
 
               <View class="gap-2 border-t border-[#22222a] pt-4">
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-semibold text-[#ededf2]">Storage Folder</Text>
-                  <Text class="text-[11.5px] text-[#7c7c8a]">
+                  <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
+                  <Text class="text-[11.5px] text-dev-subtle">
                     Stores your workspaces, cloned repositories, isolated session checkouts, provider accounts, and local databases.
                   </Text>
                 </View>
@@ -773,7 +773,7 @@ export function OnboardingView(props: {
                   </Text>
                 )}
 
-                {storageError() ? <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{storageError()}</Text> : null}
+                {storageError() ? <Text role="alert" class="text-[11.5px] text-dev-error">{storageError()}</Text> : null}
                 {storageMessage() && !props.dataDir?.restartRequired ? (
                   <Text class="text-[11.5px] text-[#6cd09d]">{storageMessage()}</Text>
                 ) : null}
@@ -795,7 +795,7 @@ export function OnboardingView(props: {
                   <View class="gap-3 rounded-xl border border-[#22222c] bg-[#0c0c10] p-3.5">
                     <View class="flex-row flex-wrap gap-3">
                       <View class="min-w-[200px] flex-1 gap-1">
-                        <Text class="text-[11px] text-[#9b9ba9]">Git Author Name</Text>
+                        <Text class="text-[11px] text-dev-muted">Git Author Name</Text>
                         <Input
                           accessibilityLabel="Onboarding git author name"
                           value={gitAuthorName()}
@@ -805,7 +805,7 @@ export function OnboardingView(props: {
                         />
                       </View>
                       <View class="min-w-[200px] flex-1 gap-1">
-                        <Text class="text-[11px] text-[#9b9ba9]">Git Author Email</Text>
+                        <Text class="text-[11px] text-dev-muted">Git Author Email</Text>
                         <Input
                           accessibilityLabel="Onboarding git author email"
                           value={gitAuthorEmail()}
@@ -819,7 +819,7 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-[#9b9ba9]">Custom GitHub CLI config folder</Text>
+                      <Text class="text-[11px] text-dev-muted">Custom GitHub CLI config folder</Text>
                       <View class="flex-row items-center gap-2">
                         <Input
                           accessibilityLabel="Onboarding GH_CONFIG_DIR"
@@ -841,7 +841,7 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-[#9b9ba9]">GIT_SSH_COMMAND (optional)</Text>
+                      <Text class="text-[11px] text-dev-muted">GIT_SSH_COMMAND (optional)</Text>
                       <Input
                         accessibilityLabel="Onboarding GIT_SSH_COMMAND"
                         value={sshCommand()}
@@ -854,25 +854,25 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-[#9b9ba9]">Profile Instructions (AGENTS.md, optional)</Text>
+                      <Text class="text-[11px] text-dev-muted">Profile Instructions (AGENTS.md, optional)</Text>
                       <Input
                         accessibilityLabel="Onboarding profile instructions"
                         multiline
                         value={instructionsMd()}
                         onChange={({ value }) => instructionsMd.set(value)}
                         placeholder="Shared coding standards or conventions for this profile…"
-                        class="h-20 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] p-2.5 text-[12px] text-[#ededf2] placeholder:text-[#666674]"
+                        class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
                       />
                     </View>
                   </View>
                 )}
               </View>
 
-              {profileError() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{profileError()}</Text> : null}
+              {profileError() ? <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text> : null}
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
-                  <Button onPress={props.onSkip} class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-[#1a1a22]">
+                  <Button onPress={props.onSkip} class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card">
                     <Text class="text-[12px] text-[#8a8a98]">Skip for now</Text>
                   </Button>
                 ) : (
@@ -884,7 +884,7 @@ export function OnboardingView(props: {
                   onPress={() => void submitProfileStep()}
                   class={primaryBtnClass}
                 >
-                  <Text class="text-[12.5px] font-semibold text-[#141419]">
+                  <Text class="text-[12.5px] font-semibold text-dev-on-primary">
                     {profileBusy() ? "Saving Profile…" : "Continue to Workspace"}
                   </Text>
                 </Button>
@@ -915,7 +915,7 @@ export function OnboardingView(props: {
               )}
 
               <View class="gap-2">
-                <Text class="text-[13px] font-semibold text-[#ededf2]">Workspace Name</Text>
+                <Text class="text-[13px] font-semibold text-dev-foreground">Workspace Name</Text>
                 <View class="flex-row items-center gap-2.5">
                   <WorkspaceMark
                     initials={workspaceInitials(wsName().trim() || "WS")}
@@ -934,7 +934,7 @@ export function OnboardingView(props: {
                 {props.dataDir?.activeDir ? (
                   <View class="min-w-0 flex-row items-center gap-1.5 pl-[46px]">
                     <Icon name="folder" size={11} color="#6b6b78" />
-                    <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#858594]">
+                    <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">
                       {props.dataDir.activeDir}/workspaces/{workspaceSlug(wsName())}
                     </Text>
                   </View>
@@ -945,7 +945,7 @@ export function OnboardingView(props: {
                       accessibilityLabel={`Select workspace accent ${color}`}
                       selected={wsAccent() === color}
                       onPress={() => wsAccent.set(color)}
-                      class="h-5 w-5 items-center justify-center rounded-full border border-transparent selected:border-[#ededf2]"
+                      class="h-5 w-5 items-center justify-center rounded-full border border-transparent selected:border-dev-foreground"
                       style={{ backgroundColor: color }}
                     >
                       <View />
@@ -956,8 +956,8 @@ export function OnboardingView(props: {
 
               <View class="gap-2 border-t border-[#22222a] pt-4">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[13px] font-semibold text-[#ededf2]">Repositories</Text>
-                  <Text class="font-mono text-[10.5px] text-[#7c7c8a]">
+                  <Text class="text-[13px] font-semibold text-dev-foreground">Repositories</Text>
+                  <Text class="font-mono text-[10.5px] text-dev-subtle">
                     {() => {
                       const statuses = Object.values(cloneStatusByUrl());
                       if (wsBusy() && repos().length > 0) {
@@ -968,12 +968,12 @@ export function OnboardingView(props: {
                     }}
                   </Text>
                 </View>
-                <Text class="text-[11.5px] text-[#7c7c8a]">
+                <Text class="text-[11.5px] text-dev-subtle">
                   Paste a Git clone URL or browse for a local Git repository folder on your machine.
                 </Text>
 
                 <View class="flex-row items-center gap-2">
-                  <View class="h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] pl-3 pr-1">
+                  <View class="h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg border border-dev-outline bg-dev-field pl-3 pr-1">
                     <Icon name="link" size={12} color="#6f6f7d" />
                     <Input
                       accessibilityLabel="Onboarding repository URL"
@@ -985,7 +985,7 @@ export function OnboardingView(props: {
                       autoCorrect={false}
                       autoCapitalize="none"
                       readonly={wsBusy()}
-                      class="h-full min-w-0 flex-1 font-mono text-[12px] text-[#ededf2] placeholder:text-[#666674]"
+                      class="h-full min-w-0 flex-1 font-mono text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
                     />
                     <Button
                       accessibilityLabel="Add onboarding repository"
@@ -1007,7 +1007,7 @@ export function OnboardingView(props: {
                   </Button>
                 </View>
 
-                {repoError() ? <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{repoError()}</Text> : null}
+                {repoError() ? <Text role="alert" class="text-[11.5px] text-dev-error">{repoError()}</Text> : null}
 
                 {repos().length > 0 ? (
                   <View class="gap-1.5 pt-1">
@@ -1030,7 +1030,7 @@ export function OnboardingView(props: {
                           <Text class="shrink-0 font-mono text-[11.5px] font-medium text-[#ececf2]">
                             {label}
                           </Text>
-                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#7c7c8a]">{url}</Text>
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-subtle">{url}</Text>
                           {() => {
                             const current = phase();
                             if (current === "cloning") {
@@ -1101,7 +1101,7 @@ export function OnboardingView(props: {
                 )}
               </View>
 
-              {wsError() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{wsError()}</Text> : null}
+              {wsError() ? <Text role="alert" class="text-[12px] text-dev-error">{wsError()}</Text> : null}
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
@@ -1109,7 +1109,7 @@ export function OnboardingView(props: {
                     accessibilityLabel="Skip workspace setup"
                     disabled={wsBusy()}
                     onPress={props.onSkip}
-                    class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-[#1a1a22]"
+                    class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card"
                   >
                     <Text class="text-[12px] text-[#8a8a98]">Skip for now</Text>
                   </Button>
@@ -1127,7 +1127,7 @@ export function OnboardingView(props: {
                   ) : (
                     <Icon name="check" size={13} color="#141419" />
                   )}
-                  <Text class="text-[12.5px] font-semibold text-[#141419]">
+                  <Text class="text-[12.5px] font-semibold text-dev-on-primary">
                     {wsBusy() ? "Cloning Repositories…" : "Create Workspace"}
                   </Text>
                 </Button>

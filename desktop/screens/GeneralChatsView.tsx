@@ -647,7 +647,7 @@ export function GeneralChatsView(props: {
           <Input
             ref={(node) => { filterInput = node; }}
             accessibilityLabel="Filter general chats"
-            class="h-8 rounded-md border border-[#2c2c35] bg-[#16161c] px-2 text-[12.5px] text-[#ececf4] placeholder:text-[#7a7a89]"
+            class="h-8 rounded-md border border-dev-outline bg-[#16161c] px-2 text-[12.5px] text-[#ececf4] placeholder:text-[#7a7a89]"
             placeholder="Filter chats..."
             value={filterQuery()}
             onChange={(e) => filterQuery.set(e.value)}
@@ -671,7 +671,7 @@ export function GeneralChatsView(props: {
                 <View
                   class={`flex-row items-center gap-1 rounded-md border px-2 py-1.5 ${
                     isCursor
-                      ? "border-[#4f7ce0] bg-[#162034]"
+                      ? "border-dev-cursor bg-dev-cursor-fill"
                       : selected
                         ? "border-transparent bg-[#202430]"
                         : "border-transparent hover:bg-[#191a22]"
@@ -705,7 +705,7 @@ export function GeneralChatsView(props: {
                     disabled={actionBusy()}
                     onPress={() => void deleteChat(chat.conversationId)}
                   >
-                    <Text class="text-[11px] text-[#858594]">Delete</Text>
+                    <Text class="text-[11px] text-dev-caption">Delete</Text>
                   </Button>
                 </View>
               );
@@ -722,7 +722,7 @@ export function GeneralChatsView(props: {
 
       {/* Main conversation pane */}
       <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
-        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#24242c] bg-[#141419] px-4 py-2">
+        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#24242c] bg-dev-on-primary px-4 py-2">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             {activeSnapshot() && isRenaming() ? (
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
@@ -743,7 +743,7 @@ export function GeneralChatsView(props: {
                 </Button>
                 <Button
                   accessibilityLabel="Cancel rename"
-                  class="rounded-md bg-[#1e1e26] px-2 py-1 hover:bg-[#282832]"
+                  class="rounded-md bg-dev-hover px-2 py-1 hover:bg-[#282832]"
                   onPress={() => isRenaming.set(false)}
                 >
                   <Text class="text-[11.5px] text-[#a8a8b7]">Cancel</Text>

@@ -317,7 +317,7 @@ export function PrWatchRulesSettings(props: {
       <View class="flex-row items-start justify-between gap-3">
         <View class="min-w-0 flex-1 gap-1">
           <Text class="text-[15px] font-semibold text-[#f1f1f5]">PR Watch Rules</Text>
-          <Text class="text-[12px] text-[#858594]">
+          <Text class="text-[12px] text-dev-caption">
             Automatically discover and add matching pull requests into {props.workspace.summary.name}&apos;s PR list if they aren&apos;t tracked yet.
           </Text>
         </View>
@@ -326,7 +326,7 @@ export function PrWatchRulesSettings(props: {
             <Button
               accessibilityLabel="Add PR"
               onPress={props.onAddPullRequest}
-              class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c]"
+              class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c]"
             >
               <Icon name="plus" size={12} color="#dedee6" />
               <Text class="text-[12px] font-medium text-[#e4e4ec]">Add PR</Text>
@@ -336,12 +336,12 @@ export function PrWatchRulesSettings(props: {
             accessibilityLabel="Sync PR watch rules"
             disabled={syncing()}
             onPress={() => void syncRules()}
-            class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45"
+            class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45"
           >
             {syncing()
               ? <Spinner size={12} color="#141419" label="Syncing rules" />
               : <Icon name="refresh" size={12} color="#141419" />}
-            <Text class="text-[12px] font-semibold text-[#141419]">
+            <Text class="text-[12px] font-semibold text-dev-on-primary">
               {syncing()
                 ? "Syncing…"
                 : readyToSyncKeys().size > 0
@@ -354,7 +354,7 @@ export function PrWatchRulesSettings(props: {
 
       {/* Quick Presets */}
       <View class="gap-2">
-        <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">Quick Presets</Text>
+        <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-subtle">Quick Presets</Text>
         <View class="flex-row gap-2.5">
           <Button
             accessibilityLabel="Preset: My PRs across all repos"
@@ -363,14 +363,14 @@ export function PrWatchRulesSettings(props: {
             class="min-w-0 flex-1 gap-1 rounded-xl border border-[#24242d] bg-[#111115] p-3 hover:border-[#343440] hover:bg-[#15151b]"
           >
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="line-clamp-1 text-[12px] font-semibold text-[#ededf2]">My PRs across all repos</Text>
+              <Text class="line-clamp-1 text-[12px] font-semibold text-dev-foreground">My PRs across all repos</Text>
               <Icon
                 name={hasPreset("authored_by_me", "") ? "check" : "plus"}
                 size={12}
                 color={hasPreset("authored_by_me", "") ? "#63c798" : "#858594"}
               />
             </View>
-            <Text class="line-clamp-1 text-[11px] text-[#7c7c8a]">
+            <Text class="line-clamp-1 text-[11px] text-dev-subtle">
               {viewerLogin() ? `Authored by @${viewerLogin()} in any workspace repo` : "Authored by you in any workspace repo"}
             </Text>
           </Button>
@@ -382,14 +382,14 @@ export function PrWatchRulesSettings(props: {
             class="min-w-0 flex-1 gap-1 rounded-xl border border-[#24242d] bg-[#111115] p-3 hover:border-[#343440] hover:bg-[#15151b]"
           >
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="line-clamp-1 text-[12px] font-semibold text-[#ededf2]">Review requested from me</Text>
+              <Text class="line-clamp-1 text-[12px] font-semibold text-dev-foreground">Review requested from me</Text>
               <Icon
                 name={hasPreset("review_requested", "") ? "check" : "plus"}
                 size={12}
                 color={hasPreset("review_requested", "") ? "#63c798" : "#858594"}
               />
             </View>
-            <Text class="line-clamp-1 text-[11px] text-[#7c7c8a]">
+            <Text class="line-clamp-1 text-[11px] text-dev-subtle">
               Open PRs awaiting your review across all repos
             </Text>
           </Button>
@@ -406,7 +406,7 @@ export function PrWatchRulesSettings(props: {
               class="min-w-0 flex-1 gap-1 rounded-xl border border-[#24242d] bg-[#111115] p-3 hover:border-[#343440] hover:bg-[#15151b]"
             >
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="line-clamp-1 text-[12px] font-semibold text-[#ededf2]">
+                <Text class="line-clamp-1 text-[12px] font-semibold text-dev-foreground">
                   All PRs on {firstRepo()!.repoName}
                 </Text>
                 <Icon
@@ -415,7 +415,7 @@ export function PrWatchRulesSettings(props: {
                   color={hasPreset("all_in_repo", firstRepo()!.workspaceRepoId) ? "#63c798" : "#858594"}
                 />
               </View>
-              <Text class="line-clamp-1 text-[11px] text-[#7c7c8a]">
+              <Text class="line-clamp-1 text-[11px] text-dev-subtle">
                 Track every open PR opened against {firstRepo()!.repoName}
               </Text>
             </Button>
@@ -426,12 +426,12 @@ export function PrWatchRulesSettings(props: {
       {/* Configured Rules + Add Watch Rule */}
       <View class="overflow-hidden rounded-xl border border-[#24242b] bg-[#111115]">
         <View class="flex-row items-center justify-between border-b border-[#202028] px-4 py-3">
-          <Text class="text-[12.5px] font-semibold text-[#ededf2]">
+          <Text class="text-[12.5px] font-semibold text-dev-foreground">
             Configured Rules ({rules().length})
           </Text>
           <View class="flex-row items-center gap-1.5">
             {discovering() && <Spinner size={10} color="#7eaaf7" label="Checking GitHub" />}
-            <Text class="font-mono text-[11px] text-[#7c7c8a]">
+            <Text class="font-mono text-[11px] text-dev-subtle">
               {viewerLogin()
                 ? `GitHub identity · @${viewerLogin()}`
                 : discovering()
@@ -444,11 +444,11 @@ export function PrWatchRulesSettings(props: {
         {!rulesLoaded() ? (
           <View class="flex-row items-center justify-center gap-2 py-8">
             <Spinner size={12} color="#7eaaf7" label="Loading watch rules" />
-            <Text class="text-[12px] text-[#858594]">Loading watch rules…</Text>
+            <Text class="text-[12px] text-dev-caption">Loading watch rules…</Text>
           </View>
         ) : rules().length === 0 ? (
           <View class="px-4 py-6">
-            <Text class="text-[12px] text-[#7c7c8a]">
+            <Text class="text-[12px] text-dev-subtle">
               No watch rules configured yet. Pick a quick preset above or add a custom rule below.
             </Text>
           </View>
@@ -458,7 +458,7 @@ export function PrWatchRulesSettings(props: {
               const stats = discoveryLoaded() ? statsForRule(rule) : null;
               return (
                 <View
-                  class={`flex-row items-center gap-3 px-4 py-3 ${idx > 0 ? "border-t border-[#1e1e26]" : ""}`}
+                  class={`flex-row items-center gap-3 px-4 py-3 ${idx > 0 ? "border-t border-dev-hover" : ""}`}
                 >
                   {/* Toggle switch */}
                   <Button
@@ -466,7 +466,7 @@ export function PrWatchRulesSettings(props: {
                     disabled={busy()}
                     onPress={() => void updateRule(rule, { enabled: !rule.enabled })}
                     class={`h-[18px] w-[32px] shrink-0 justify-center rounded-full px-0.5 ${
-                      rule.enabled ? "items-end bg-[#44b97c]" : "items-start bg-[#2d2d36]"
+                      rule.enabled ? "items-end bg-[#44b97c]" : "items-start bg-dev-field-outline"
                     }`}
                   >
                     <View class="h-3.5 w-3.5 rounded-full bg-white" />
@@ -474,10 +474,10 @@ export function PrWatchRulesSettings(props: {
 
                   <View class="min-w-0 flex-1 gap-1">
                     <View class="flex-row flex-wrap items-center gap-1.5">
-                      <Text class={`text-[12.5px] font-medium ${rule.enabled ? "text-[#ededf2]" : "text-[#7c7c8a]"}`}>
+                      <Text class={`text-[12.5px] font-medium ${rule.enabled ? "text-dev-foreground" : "text-dev-subtle"}`}>
                         {describeRulePrimary(rule)}
                       </Text>
-                      <Text class="text-[12px] text-[#666674]">in</Text>
+                      <Text class="text-[12px] text-dev-placeholder">in</Text>
                       <Text class={`font-mono text-[12px] ${rule.enabled ? "text-[#7aa2f7]" : "text-[#6d6d7c]"}`}>
                         {describeRuleScope(rule)}
                       </Text>
@@ -499,7 +499,7 @@ export function PrWatchRulesSettings(props: {
                         disabled={busy()}
                         onPress={() => void updateRule(rule, { includeDrafts: !rule.includeDrafts })}
                       >
-                        <Text class="text-[11px] text-[#7c7c8a]">
+                        <Text class="text-[11px] text-dev-subtle">
                           {rule.includeDrafts ? "Includes drafts" : "Ready PRs only"}
                         </Text>
                       </Button>
@@ -548,8 +548,8 @@ export function PrWatchRulesSettings(props: {
                 popupClass={`${workspaceSurfaceClass} min-w-[260px] rounded-xl p-1.5 shadow-xl`}
                 itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
                 trigger={(
-                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-[#2c2c35] bg-[#131318] px-3">
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">
+                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-dev-outline bg-[#131318] px-3">
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">
                       {ruleKindItems().find((item) => item.value === newRuleKind())?.title ?? newRuleKind()}
                     </Text>
                     <Icon name="chevron" size={11} color="#7c7c8a" />
@@ -569,8 +569,8 @@ export function PrWatchRulesSettings(props: {
                 popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
                 itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
                 trigger={(
-                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-[#2c2c35] bg-[#131318] px-3">
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#ededf2]">
+                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-dev-outline bg-[#131318] px-3">
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">
                       {repoScopeItems().find((item) => item.value === newRepoId())?.title ?? "All workspace repositories"}
                     </Text>
                     <Icon name="chevron" size={11} color="#7c7c8a" />
@@ -588,7 +588,7 @@ export function PrWatchRulesSettings(props: {
               placeholder={newRuleKind() === "author" ? "GitHub username (e.g. sarah-m)" : "Label name (e.g. needs-review)"}
               value={newMatchValue()}
               onChange={({ value }) => newMatchValue.set(value)}
-              class="h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12px] text-[#ededf2] placeholder:text-[#666674] focus:border-[#729ce3]"
+              class="h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
             />
           )}
 
@@ -603,12 +603,12 @@ export function PrWatchRulesSettings(props: {
                   class={`h-4 w-4 items-center justify-center rounded border ${
                     newAutoWatch()
                       ? "border-[#4f86f7] bg-[#4f86f7]"
-                      : "border-[#3c3c48] bg-[#0b0b0e]"
+                      : "border-[#3c3c48] bg-dev-field"
                   }`}
                 >
                   {newAutoWatch() && <Icon name="check" size={10} color="#ffffff" />}
                 </View>
-                <Text class="text-[12px] text-[#c4c4d0]">Auto-watch matched PRs</Text>
+                <Text class="text-[12px] text-dev-secondary">Auto-watch matched PRs</Text>
               </Button>
 
               <Button
@@ -620,12 +620,12 @@ export function PrWatchRulesSettings(props: {
                   class={`h-4 w-4 items-center justify-center rounded border ${
                     newIncludeDrafts()
                       ? "border-[#4f86f7] bg-[#4f86f7]"
-                      : "border-[#3c3c48] bg-[#0b0b0e]"
+                      : "border-[#3c3c48] bg-dev-field"
                   }`}
                 >
                   {newIncludeDrafts() && <Icon name="check" size={10} color="#ffffff" />}
                 </View>
-                <Text class="text-[12px] text-[#c4c4d0]">Include Draft PRs</Text>
+                <Text class="text-[12px] text-dev-secondary">Include Draft PRs</Text>
               </Button>
             </View>
 
@@ -648,7 +648,7 @@ export function PrWatchRulesSettings(props: {
         </View>
       </View>
 
-      {error() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text> : null}
+      {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
       {message() ? <Text class="text-[12px] text-[#6cd09d]">{message()}</Text> : null}
     </View>
   );

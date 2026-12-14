@@ -118,7 +118,7 @@ function FolderBranch(props: {
                 class="h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-[#17171e] selected:bg-[#26262d]"
               >
                 <Icon name="file" size={11} color={selected() ? "#7da5f8" : "#6c6c7a"} />
-                <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#9b9ba9]"}`}>
+                <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-dev-muted"}`}>
                   {file.name}
                 </Text>
                 <DiffCounts additions={file.additions} deletions={file.deletions} />
@@ -554,7 +554,7 @@ export function SessionDiff(props: {
             indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
             onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
           >
-            <Text class="text-[11px] text-[#dedee6]">{name}</Text>
+            <Text class="text-[11px] text-dev-body">{name}</Text>
           </MenuItem>
         ))}
       </Menu>
@@ -621,7 +621,7 @@ export function SessionDiff(props: {
                       indicator={<View>{att.attemptId === selectedAttemptId() && <Icon name="check" size={11} color="#62c99d" />}</View>}
                       onSelect={() => selectedAttemptId.set(att.attemptId)}
                     >
-                      <Text class="font-mono text-[10.5px] text-[#dedee6]">
+                      <Text class="font-mono text-[10.5px] text-dev-body">
                         #{att.attemptNo} · {att.attemptId.slice(0, 8)} ({att.status})
                       </Text>
                     </MenuItem>
@@ -644,11 +644,11 @@ export function SessionDiff(props: {
                 <View class="mx-1.5 mb-1 shrink-0 flex-row items-center rounded-lg border border-[#292931] bg-[#19191f] p-0.5">
                   <Button accessibilityLabel="Checkpoints" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-[#232329]"
                     onPress={() => batch(() => { optionsOpen.set(false); mode.set("attempt_checkpoint"); selectedLines.set(null); })}>
-                    <Text class="text-[11px] text-[#dedee6]">Checkpoints</Text>
+                    <Text class="text-[11px] text-dev-body">Checkpoints</Text>
                   </Button>
                   <Button accessibilityLabel="Refresh diff" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-[#232329]"
                     onPress={() => { optionsOpen.set(false); void loadDiff(); }}>
-                    <Text class="text-[11px] text-[#dedee6]">Refresh diff</Text>
+                    <Text class="text-[11px] text-dev-body">Refresh diff</Text>
                   </Button>
                 </View>
               )}
@@ -707,12 +707,12 @@ export function SessionDiff(props: {
             ref={(node) => { diffBodyContainerRef = node; }}
             focusable
             onFocusIn={() => setActivePane("diff-body")}
-            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#09090b]"
+            class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-canvas"
             style={paneBorderStyle("diff-body")}
           >
             {error() ? (
               <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-                <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+                <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
               </View>
             ) : null}
 
@@ -765,7 +765,7 @@ export function SessionDiff(props: {
                           accessibilityLabel="Cancel revert file"
                           disabled={reverting()}
                           onPress={() => confirmRevertFile.set(false)}
-                          class="h-6 shrink-0 items-center justify-center rounded-md border border-[#2c2c35] bg-[#16161c] px-2 hover:bg-[#22222a]"
+                          class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-[#16161c] px-2 hover:bg-[#22222a]"
                         >
                           <Text class="text-[11px] text-[#a0a0ae]">Cancel</Text>
                         </Button>
@@ -810,10 +810,10 @@ export function SessionDiff(props: {
                   </Text>
                 </View>
 
-                <View accessibilityLabel={`Diff viewer: ${activeFile()!.name}`} class="min-h-0 flex-1 bg-[#09090b]">
+                <View accessibilityLabel={`Diff viewer: ${activeFile()!.name}`} class="min-h-0 flex-1 bg-dev-canvas">
                   <DiffView
                     ref={(node) => { diffViewRef = node; }}
-                    class="min-h-0 flex-1 bg-[#09090b]"
+                    class="min-h-0 flex-1 bg-dev-canvas"
                     patch={activeFile()!.patch}
                     language={activeFile()!.name}
                     layout="unified"
@@ -842,12 +842,12 @@ export function SessionDiff(props: {
                         : undefined
                     }
                     classes={{
-                      side: "bg-[#09090b]",
-                      gutter: "bg-[#09090b] px-2",
+                      side: "bg-dev-canvas",
+                      gutter: "bg-dev-canvas px-2",
                       lineNumber: "text-[#545462]",
                       lineNumberAdded: "text-[#4f9f7b]",
                       lineNumberDeleted: "text-[#c85b59]",
-                      content: "bg-[#09090b] px-2",
+                      content: "bg-dev-canvas px-2",
                       lineAdded: "bg-[#11251b]",
                       lineDeleted: "bg-[#291418]",
                       indicatorAdded: "text-[#58dbaa]",

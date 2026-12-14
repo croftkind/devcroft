@@ -433,7 +433,7 @@ export function SessionEditor(props: {
                           size={11}
                           color={repo.writeLockAttemptId ? "#eaa735" : "#8b8b99"}
                         />
-                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#dedee6]">
+                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-body">
                           {repo.repoName}
                         </Text>
                       </MenuItem>
@@ -446,7 +446,7 @@ export function SessionEditor(props: {
                   <MenuButton
                     accessibilityLabel="Check out to edit"
                     disabled={checkingOut()}
-                    class="h-7 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]"
+                    class="h-7 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card"
                     items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
                     onSelect={({ id }) => void checkoutForEditor(id)}
                   >
@@ -454,7 +454,7 @@ export function SessionEditor(props: {
                     <Text class="text-[11px] text-[#a4baf0]">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
                   </MenuButton>
                 )}
-                {checkoutError() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{checkoutError()}</Text>}
+                {checkoutError() && <Text role="alert" class="text-[11px] text-dev-error">{checkoutError()}</Text>}
               </View>
 
               <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
@@ -472,7 +472,7 @@ export function SessionEditor(props: {
                     accessibilityLabel="New file"
                     disabled={isLocked() || !activeRepo()}
                     onPress={() => openTreeAction("create-file")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
                   >
                     <Text class="text-[10px] font-medium text-[#c8c8d4]">+ File</Text>
                   </Button>
@@ -480,7 +480,7 @@ export function SessionEditor(props: {
                     accessibilityLabel="New folder"
                     disabled={isLocked() || !activeRepo()}
                     onPress={() => openTreeAction("create-folder")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
                   >
                     <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Folder</Text>
                   </Button>
@@ -488,7 +488,7 @@ export function SessionEditor(props: {
                     accessibilityLabel="Rename selected entry"
                     disabled={isLocked() || !activeTreeTarget()}
                     onPress={() => openTreeAction("rename")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-[#141418] px-1.5 hover:bg-[#202028] disabled:opacity-40"
+                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
                   >
                     <Text class="text-[10px] font-medium text-[#c8c8d4]">Rename</Text>
                   </Button>
@@ -538,11 +538,11 @@ export function SessionEditor(props: {
                         submitBehavior="submit"
                         onSubmit={() => void submitTreeAction()}
                         placeholder="src/new_file.ts"
-                        class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-[#ededf2]"
+                        class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-dev-foreground"
                       />
                     )}
                     {treeError() && (
-                      <Text role="alert" class="text-[10.5px] text-[#f2a8ac]">{treeError()}</Text>
+                      <Text role="alert" class="text-[10.5px] text-dev-error-label">{treeError()}</Text>
                     )}
                     <View class="flex-row items-center justify-end gap-1.5">
                       <Button
@@ -612,7 +612,7 @@ export function SessionEditor(props: {
             ref={(node) => { codeContainerRef = node; }}
             focusable
             onFocusIn={() => setActivePane("editor-code")}
-            class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+            class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
             style={paneBorderStyle("editor-code")}
           >
             <View accessibilityLabel="Editor tabs and actions" class={editorTabBarClass}>
@@ -677,7 +677,7 @@ export function SessionEditor(props: {
                 <Button
                   accessibilityLabel="Keep draft"
                   onPress={() => props.store.keepDraft(activeBufferKey())}
-                  class="h-6 items-center justify-center rounded-md border border-[#363644] bg-[#1a1a22] px-2 hover:bg-[#242430]"
+                  class="h-6 items-center justify-center rounded-md border border-[#363644] bg-dev-card px-2 hover:bg-[#242430]"
                 >
                   <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
                 </Button>
@@ -686,7 +686,7 @@ export function SessionEditor(props: {
 
             {() => (activeBuffer()?.error ? (
               <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-                <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
+                <Text role="alert" class="text-[11px] text-dev-error-label">{activeBuffer()!.error}</Text>
               </View>
             ) : null)}
 
@@ -720,7 +720,7 @@ export function SessionEditor(props: {
                       </Button>
                     </View>
                     <DiffView
-                      class="min-h-0 flex-1 bg-[#0b0b0e]"
+                      class="min-h-0 flex-1 bg-dev-field"
                       oldValue={activeBuffer()!.diskContent}
                       newValue={activeBuffer()!.content}
                       language={fileName(activePath())}

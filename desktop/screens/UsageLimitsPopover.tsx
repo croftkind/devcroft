@@ -137,7 +137,7 @@ export function UsageLimitsPopover(props: {
         <View class="flex-row items-center justify-between h-9 border-b border-[#2b2b32] bg-[#1a1a21] px-3">
           <View class="flex-row items-center gap-2">
             <Icon name="barChart" size={12} color="#a0a0ae" />
-            <Text class="text-[12.5px] font-medium text-[#ededf2]">Usage & Limits</Text>
+            <Text class="text-[12.5px] font-medium text-dev-foreground">Usage & Limits</Text>
           </View>
           <View class="flex-row items-center gap-1.5">
             <Text class="font-mono text-[10px] text-[#717180]">{lastUpdatedLabel()}</Text>
@@ -145,7 +145,7 @@ export function UsageLimitsPopover(props: {
               accessibilityLabel="Refresh usage and limits"
               disabled={loading()}
               onPress={() => refreshSeq.update((v) => v + 1)}
-              class="h-6 w-6 items-center justify-center rounded-md hover:bg-[#1e1e26] disabled:opacity-45"
+              class="h-6 w-6 items-center justify-center rounded-md hover:bg-dev-hover disabled:opacity-45"
             >
               <Icon name="refresh" size={12} color="#8a8a98" />
             </Button>
@@ -201,7 +201,7 @@ export function UsageLimitsPopover(props: {
                         </Text>
                       )}
                       {!profile.providerInstances.length && (
-                        <Text class="px-3 py-2.5 text-[11.5px] text-[#7c7c8a]">
+                        <Text class="px-3 py-2.5 text-[11.5px] text-dev-subtle">
                           No provider instances configured.
                         </Text>
                       )}
@@ -252,7 +252,7 @@ export function UsageLimitsPopover(props: {
                                     : formatWindowResetWeekday(window.resetsAtMs);
                                   return (
                                     <View class="flex-row items-center gap-1.5">
-                                      <Text class="w-[26px] shrink-0 font-mono text-[10.5px] text-[#7c7c8a]">{label}</Text>
+                                      <Text class="w-[26px] shrink-0 font-mono text-[10.5px] text-dev-subtle">{label}</Text>
                                       <View class="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-[#1e1e23]">
                                         <View
                                           class={`h-full rounded-full ${isLow ? "bg-[#eba33a]" : "bg-[#68cfa2]"}`}

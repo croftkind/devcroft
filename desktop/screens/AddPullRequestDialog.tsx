@@ -137,7 +137,7 @@ export function AddPullRequestDialog(props: {
       onOpenChange={({ open }) => { if (!open) dismiss(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+        class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
         style={{ width: Math.min(540, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
         {/* Header */}
@@ -163,7 +163,7 @@ export function AddPullRequestDialog(props: {
         {/* Body */}
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-[#c4c4d0]">GitHub PR URL or Reference</Text>
+            <Text class="text-[12px] font-medium text-dev-secondary">GitHub PR URL or Reference</Text>
             <Input
               accessibilityLabel="GitHub PR URL or Reference"
               autoFocus
@@ -171,7 +171,7 @@ export function AddPullRequestDialog(props: {
               autoCapitalize="none"
               readonly={submitting() || !!addingKey()}
               placeholder={`https://github.com/org/${firstRepoName()}/pull/82 or ${secondRepoName()}#42`}
-              class="h-10 rounded-xl border border-[#2d2d36] bg-[#0c0c0f] px-3 font-mono text-[12.5px] text-[#ededf2] placeholder:text-[#5d5d6b] focus:border-[#729ce3]"
+              class="h-10 rounded-xl border border-dev-field-outline bg-[#0c0c0f] px-3 font-mono text-[12.5px] text-dev-foreground placeholder:text-[#5d5d6b] focus:border-dev-focus"
               value={reference()}
               onChange={({ value }) => reference.set(value)}
               submitBehavior="submit"
@@ -181,7 +181,7 @@ export function AddPullRequestDialog(props: {
 
           <View class="flex-row items-start gap-3">
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[12px] font-medium text-[#c4c4d0]">Repository</Text>
+              <Text class="text-[12px] font-medium text-dev-secondary">Repository</Text>
               <Select
                 accessibilityLabel="Repository"
                 disabled={activeRepos().length === 0 || submitting() || !!addingKey()}
@@ -196,8 +196,8 @@ export function AddPullRequestDialog(props: {
                 popupClass={`${workspaceSurfaceClass} min-w-[220px] rounded-xl p-1.5 shadow-xl`}
                 itemClass="rounded-lg px-2.5 py-1.5 font-mono text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
                 trigger={(
-                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-xl border border-[#2d2d36] bg-[#0c0c0f] px-3">
-                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[12.5px] text-[#ededf2]">
+                  <View class="h-9 flex-row items-center justify-between gap-2 rounded-xl border border-dev-field-outline bg-[#0c0c0f] px-3">
+                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[12.5px] text-dev-foreground">
                       {activeRepos().find((r) => r.workspaceRepoId === selectedRepoId())?.repoName ?? "No repositories"}
                     </Text>
                     <Icon name="chevron" size={11} color="#7c7c8a" />
@@ -207,14 +207,14 @@ export function AddPullRequestDialog(props: {
             </View>
 
             <View class="w-[152px] shrink-0 gap-1.5">
-              <Text class="text-[12px] font-medium text-[#c4c4d0]">PR Number</Text>
+              <Text class="text-[12px] font-medium text-dev-secondary">PR Number</Text>
               <Input
                 accessibilityLabel="PR Number"
                 autoCorrect={false}
                 autoCapitalize="none"
                 readonly={submitting() || !!addingKey()}
                 placeholder="# 82"
-                class="h-9 rounded-xl border border-[#2d2d36] bg-[#0c0c0f] px-3 font-mono text-[12.5px] text-[#ededf2] placeholder:text-[#5d5d6b] focus:border-[#729ce3]"
+                class="h-9 rounded-xl border border-dev-field-outline bg-[#0c0c0f] px-3 font-mono text-[12.5px] text-dev-foreground placeholder:text-[#5d5d6b] focus:border-dev-focus"
                 value={prNumber()}
                 onChange={({ value }) => prNumber.set(value)}
                 submitBehavior="submit"
@@ -232,8 +232,8 @@ export function AddPullRequestDialog(props: {
           >
             <Icon name="eye" size={15} color={watchUpdates() ? "#6ea0f7" : "#6f6f7d"} />
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-semibold text-[#ededf2]">Watch for updates &amp; CI changes</Text>
-              <Text class="text-[11px] text-[#7c7c8a]">
+              <Text class="text-[12.5px] font-semibold text-dev-foreground">Watch for updates &amp; CI changes</Text>
+              <Text class="text-[11px] text-dev-subtle">
                 Notify Inbox on new review comments, force-pushes, or failing checks.
               </Text>
             </View>
@@ -251,17 +251,17 @@ export function AddPullRequestDialog(props: {
           {/* Open PRs in workspace repos */}
           <View class="gap-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+              <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-subtle">
                 Open PRs in Workspace Repos
               </Text>
-              <Text class="font-mono text-[10.5px] text-[#666674]">Click to add</Text>
+              <Text class="font-mono text-[10.5px] text-dev-placeholder">Click to add</Text>
             </View>
 
             <View class="overflow-hidden rounded-xl border border-[#262630] bg-[#0e0e12]">
               {loadingOpenPrs() ? (
                 <View class="flex-row items-center justify-center gap-2 py-6">
                   <Spinner size={12} color="#7eaaf7" label="Loading open PRs" />
-                  <Text class="text-[11.5px] text-[#858594]">Loading open pull requests…</Text>
+                  <Text class="text-[11.5px] text-dev-caption">Loading open pull requests…</Text>
                 </View>
               ) : openPrsError() ? (
                 <View class="gap-1 px-3.5 py-4">
@@ -282,22 +282,22 @@ export function AddPullRequestDialog(props: {
                     return (
                       <View
                         class={`flex-row items-center gap-3 px-3.5 py-2.5 ${
-                          idx > 0 ? "border-t border-[#1e1e26]" : ""
+                          idx > 0 ? "border-t border-dev-hover" : ""
                         }`}
                       >
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="flex-row items-center gap-1.5">
-                            <Text class="shrink-0 font-mono text-[11.5px] text-[#7c7c8a]">#{item.prNumber}</Text>
-                            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-[#ededf2]">
+                            <Text class="shrink-0 font-mono text-[11.5px] text-dev-subtle">#{item.prNumber}</Text>
+                            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
                               {item.title}
                             </Text>
                           </View>
                           <View class="flex-row flex-wrap items-center gap-1.5">
-                            <Text class="font-mono text-[11px] text-[#7c7c8a]">{item.repoName}</Text>
+                            <Text class="font-mono text-[11px] text-dev-subtle">{item.repoName}</Text>
                             {item.author ? (
                               <>
                                 <Text class="text-[10.5px] text-[#555562]">·</Text>
-                                <Text class="font-mono text-[11px] text-[#858594]">@{item.author}</Text>
+                                <Text class="font-mono text-[11px] text-dev-caption">@{item.author}</Text>
                               </>
                             ) : null}
                             {item.isDraft && (
@@ -340,7 +340,7 @@ export function AddPullRequestDialog(props: {
             </View>
           </View>
 
-          {error() ? <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text> : null}
+          {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
         </Scroll>
 
         {/* Footer */}
@@ -352,7 +352,7 @@ export function AddPullRequestDialog(props: {
               props.onClose();
               props.onConfigureRules();
             }}
-            class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#1a1a22]"
+            class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-dev-card"
           >
             <Icon name="eye" size={13} color="#5e97f6" />
             <Text class="text-[12px] font-medium text-[#5e97f6]">Configure automatic watch rules</Text>
@@ -363,7 +363,7 @@ export function AddPullRequestDialog(props: {
               accessibilityLabel="Cancel"
               disabled={submitting() || !!addingKey()}
               onPress={dismiss}
-              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#1e1e26] disabled:opacity-45"
+              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover disabled:opacity-45"
             >
               <Text class="text-[12px] font-medium text-[#a3a3b0]">Cancel</Text>
             </Button>
@@ -371,10 +371,10 @@ export function AddPullRequestDialog(props: {
               accessibilityLabel={watchUpdates() ? "Add & Watch PR" : "Add PR"}
               disabled={!canSubmit()}
               onPress={() => void submitManual()}
-              class="h-8 flex-row items-center justify-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white disabled:opacity-45"
+              class="h-8 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45"
             >
               <Icon name="eye" size={13} color="#141419" />
-              <Text class="text-[12px] font-semibold text-[#141419]">
+              <Text class="text-[12px] font-semibold text-dev-on-primary">
                 {submitting() ? "Adding…" : watchUpdates() ? "Add & Watch PR" : "Add PR"}
               </Text>
             </Button>

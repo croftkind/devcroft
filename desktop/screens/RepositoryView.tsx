@@ -18,19 +18,19 @@ export function RepositoriesHome(props: {
   const activeRepos = computed(() => props.workspace.repos.filter((repo) => !repo.removedAtMs));
 
   return (
-    <Scroll accessibilityLabel="Repositories homepage" class="min-h-0 flex-1 bg-[#0b0b0e]" contentClass="items-center px-6 py-8">
+    <Scroll accessibilityLabel="Repositories homepage" class="min-h-0 flex-1 bg-dev-field" contentClass="items-center px-6 py-8">
       <View class="w-full max-w-[760px] gap-6">
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
             <Text class="text-[18px] font-semibold text-[#f1f1f5]">Repositories</Text>
-            <Text class="text-[12px] text-[#858594]">
+            <Text class="text-[12px] text-dev-caption">
               Choose a repository in {props.workspace.summary.name} to browse and edit files. Your last opened repository will reopen automatically next time.
             </Text>
           </View>
           <Button
             accessibilityLabel="Manage workspace repositories"
             onPress={props.onManageRepos}
-            class="h-8 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c]"
+            class="h-8 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c]"
           >
             <Icon name="settings" size={12} color="#9b9ba9" />
             <Text class="text-[12px] font-medium text-[#e4e4ec]">Manage Repos</Text>
@@ -38,21 +38,21 @@ export function RepositoriesHome(props: {
         </View>
 
         <View class="gap-2.5">
-          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-subtle">
             Attached Repositories ({activeRepos().length})
           </Text>
 
           {activeRepos().length === 0 ? (
             <View class="items-center gap-3 rounded-xl border border-[#24242d] bg-[#111115] px-6 py-8">
               <Icon name="folder" size={20} color="#6d6d7b" />
-              <Text class="text-[12.5px] text-[#9b9ba9]">No repositories attached to this workspace yet.</Text>
+              <Text class="text-[12.5px] text-dev-muted">No repositories attached to this workspace yet.</Text>
               <Button
                 accessibilityLabel="Add repository in workspace settings"
                 onPress={props.onManageRepos}
-                class="h-8 flex-row items-center gap-1.5 rounded-lg bg-[#ededf2] px-3.5 hover:bg-white"
+                class="h-8 flex-row items-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white"
               >
                 <Icon name="plus" size={12} color="#141419" />
-                <Text class="text-[12px] font-semibold text-[#141419]">Add Repository</Text>
+                <Text class="text-[12px] font-semibold text-dev-on-primary">Add Repository</Text>
               </Button>
             </View>
           ) : (
@@ -71,7 +71,7 @@ export function RepositoriesHome(props: {
                       <Text class="font-mono text-[13px] font-semibold text-[#f0f0f5]">{repo.repoName}</Text>
                       <View class="flex-row items-center gap-1 rounded border border-[#262630] bg-[#0d0d11] px-1.5 py-0.5">
                         <Icon name="branch" size={10} color="#7c7c8a" />
-                        <Text class="font-mono text-[10px] text-[#9b9ba9]">{repo.defaultBranch || "main"}</Text>
+                        <Text class="font-mono text-[10px] text-dev-muted">{repo.defaultBranch || "main"}</Text>
                       </View>
                       {repo.indexedCommitSha ? (
                         <Text class="font-mono text-[10px] text-[#64be94]">{shortSha(repo.indexedCommitSha)}</Text>
@@ -80,7 +80,7 @@ export function RepositoriesHome(props: {
                     <Text class="line-clamp-1 font-mono text-[11px] text-[#6d6d7b]">{repo.cloneUrl}</Text>
                   </View>
                   <View class="shrink-0 flex-row items-center gap-1">
-                    <Text class="text-[11.5px] font-medium text-[#858594]">Open</Text>
+                    <Text class="text-[11.5px] font-medium text-dev-caption">Open</Text>
                     <Icon name="right" size={12} color="#7c7c8a" />
                   </View>
                 </Button>
@@ -90,7 +90,7 @@ export function RepositoriesHome(props: {
         </View>
 
         <View class="gap-2">
-          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#7c7c8a]">
+          <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-subtle">
             Workspace Root
           </Text>
           <Button
@@ -106,7 +106,7 @@ export function RepositoriesHome(props: {
               <Text class="font-mono text-[11px] text-[#757584]">AGENTS.md · skills/ · Workspace-level instructions</Text>
             </View>
             <View class="shrink-0 flex-row items-center gap-1">
-              <Text class="text-[11.5px] font-medium text-[#7c7c8a]">Open</Text>
+              <Text class="text-[11.5px] font-medium text-dev-subtle">Open</Text>
               <Icon name="right" size={12} color="#6d6d7b" />
             </View>
           </Button>
@@ -215,7 +215,7 @@ export function RepositoryView(props: {
       focusable
       onFocusIn={() => setActivePane("editor-code")}
       accessibilityLabel="Repository editor"
-      class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
       style={paneBorderStyle("editor-code")}
     >
         {() => activeBuffer()?.diskChangedWhileDirty && (
@@ -246,7 +246,7 @@ export function RepositoryView(props: {
             <Button
               accessibilityLabel="Keep repository draft"
               onPress={() => props.store.keepDraft(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#363644] bg-[#1a1a22] px-2"
+              class="h-6 items-center justify-center rounded-md border border-[#363644] bg-dev-card px-2"
             >
               <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
             </Button>
@@ -255,7 +255,7 @@ export function RepositoryView(props: {
 
         {() => (activeBuffer()?.error ? (
           <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{activeBuffer()!.error}</Text>
+            <Text role="alert" class="text-[11px] text-dev-error-label">{activeBuffer()!.error}</Text>
           </View>
         ) : null)}
 
@@ -285,7 +285,7 @@ export function RepositoryView(props: {
           if (state === "compare") {
             return (
               <DiffView
-                class="min-h-0 flex-1 bg-[#0b0b0e]"
+                class="min-h-0 flex-1 bg-dev-field"
                 oldValue={activeBuffer()!.diskContent}
                 newValue={activeBuffer()!.content}
                 language={fileName(activePath())}

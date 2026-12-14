@@ -99,7 +99,7 @@ export function ConversationCleanupDialog(props: {
       onOpenChange={({ open }) => { if (!open) void cancelAndClose(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl border border-[#37373e] bg-[#141418] shadow-2xl"
+        class="overflow-hidden rounded-2xl border border-[#37373e] bg-dev-panel shadow-2xl"
         style={{ width: Math.min(478, windowSize().width - 24), maxHeight: windowSize().height - 32 }}
       >
         <View class="h-[44px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#111115] px-4">
@@ -161,7 +161,7 @@ export function ConversationCleanupDialog(props: {
             {!archive && (
               <Text class="text-[11px] text-[#a3a3b0]">Local branches inside the isolated checkouts will be removed with them.</Text>
             )}
-            {error() && <Text role="alert" class="text-[12px] text-[#f09a9e]">{error()}</Text>}
+            {error() && <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text>}
           </View>
         </Scroll>
 
@@ -170,7 +170,7 @@ export function ConversationCleanupDialog(props: {
             accessibilityLabel="Cancel cleanup"
             disabled={busy()}
             onPress={() => void cancelAndClose()}
-            class="h-8 items-center justify-center rounded-lg px-3 hover:bg-[#1e1e26]"
+            class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
           >
             <Text class="text-[12px] font-medium text-[#a9a9b9]">{cancelling() ? "Cancelling…" : "Cancel"}</Text>
           </Button>

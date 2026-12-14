@@ -157,18 +157,18 @@ export function WorkspaceTerminal(props: {
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border bg-[#0b0b0e] px-3 shadow-xl"
+        class="overflow-hidden rounded-xl border bg-dev-field px-3 shadow-xl"
         style={{ ...paneBorderStyle("terminal"), borderColor: "#976824", width: Math.min(1140, windowSize().width - 32), height: Math.min(738, windowSize().height - 56) }}
       >
         <View class="h-12 shrink-0 flex-row items-center gap-2">
           <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
             trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class="h-7 flex-row items-center gap-2 px-2">
               <Icon name="folder" size={12} />
-              <Text class="text-[12px] text-[#ededf2]">{terminalTarget().repoName || "Workspace repositories"}</Text>
+              <Text class="text-[12px] text-dev-foreground">{terminalTarget().repoName || "Workspace repositories"}</Text>
               <Icon name="chevron" size={10} />
             </View>}>
             {() => ["", ...props.repoNames].map((name) => (
-              <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-[#252529]" onSelect={() => selectedRepo.set(name)}>
+              <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-selected" onSelect={() => selectedRepo.set(name)}>
                 <Icon name={terminalTarget().repoName === name ? "check" : "folder"} size={11} />
                 <Text class="text-[11px] text-[#dddddf]">{name || "Workspace repositories"}</Text>
               </MenuItem>
@@ -185,15 +185,15 @@ export function WorkspaceTerminal(props: {
                 </View>
               }>
               {() => terminals().map((term) => (
-                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-[#252529]" onSelect={() => activeId.set(term.terminalId)}>
+                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-selected" onSelect={() => activeId.set(term.terminalId)}>
                   <Icon name={term.terminalId === activeId() ? "check" : "terminal"} size={11} />
                   <Text class="text-[11px] text-[#dddddf]">{term.label || term.terminalId}</Text>
                 </MenuItem>
               ))}
-              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-[#252529]" disabled={loading()} onSelect={() => void openNewTab()}>
+              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-dev-selected" disabled={loading()} onSelect={() => void openNewTab()}>
                 <Text class="text-[11px] text-[#dddddf]">New workspace terminal tab</Text>
               </MenuItem>
-              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-[#252529]" disabled={!activeTerminal()} onSelect={() => void closeTab(activeId())}>
+              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-dev-selected" disabled={!activeTerminal()} onSelect={() => void closeTab(activeId())}>
                 <Text class="text-[11px] text-[#dddddf]">Close current tab</Text>
               </MenuItem>
             </Menu>
@@ -213,12 +213,12 @@ export function WorkspaceTerminal(props: {
 
         {error() ? (
           <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+            <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
           </View>
         ) : null}
 
         <View
-          class="min-h-0 flex-1 bg-[#0b0b0e]"
+          class="min-h-0 flex-1 bg-dev-field"
           onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, undefined, props.onClose); }}
           onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
         >
@@ -259,9 +259,9 @@ export function WorkspaceTerminal(props: {
                 <Button
                   accessibilityLabel="Open workspace terminal"
                   onPress={() => void openNewTab()}
-                  class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
+                  class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-dev-card px-3 hover:bg-[#242430]"
                 >
-                  <Text class="text-[11.5px] text-[#ededf2]">Open Shell</Text>
+                  <Text class="text-[11.5px] text-dev-foreground">Open Shell</Text>
                 </Button>
               )}
             </View>
@@ -270,7 +270,7 @@ export function WorkspaceTerminal(props: {
 
         <View class="h-10 shrink-0 flex-row items-center gap-1.5">
           {["ls -1", "git status", "pwd"].map((command) => (
-            <Button class="h-5 justify-center rounded border border-[#252528] bg-[#151517] px-1.5 hover:bg-[#252529] disabled:opacity-45"
+            <Button class="h-5 justify-center rounded border border-[#252528] bg-[#151517] px-1.5 hover:bg-dev-selected disabled:opacity-45"
               disabled={status() !== "attached"}
               onPress={() => {
                 void termRef?.sendText(command);
@@ -368,11 +368,11 @@ export function RepositoryTerminal(props: {
       {props.open && (
         <TerminalPaneContainer
           accessibilityLabel="Repository terminal panel"
-          class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+          class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
         >
           <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
             <Icon name="terminal" size={12} color="#858594" />
-            <Text class="shrink-0 font-mono text-[11px] font-medium text-[#ededf2]">{props.repoName || "Workspace Root"}</Text>
+            <Text class="shrink-0 font-mono text-[11px] font-medium text-dev-foreground">{props.repoName || "Workspace Root"}</Text>
             <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#888896]">{activeSession()?.cwd ?? ""}</Text>
             {status() !== "attached" && <Text class="shrink-0 text-[10px] text-[#888896]">{status()}</Text>}
             {(error() || status() === "exited") && (
@@ -387,7 +387,7 @@ export function RepositoryTerminal(props: {
             <IconButton label="Close repository terminal" icon="close" size={11} class="h-5 w-5" onPress={props.onClose} />
           </View>
           {error() && (
-            <Text role="alert" class="px-3 py-2 text-[11px] text-[#f2a8ac]">{error()}</Text>
+            <Text role="alert" class="px-3 py-2 text-[11px] text-dev-error-label">{error()}</Text>
           )}
           <View
             class="min-h-0 flex-1"
@@ -618,7 +618,7 @@ export function SessionTerminal(props: {
                   onSelect={() => selectRepo(repo.repoName)}
                 >
                   <Icon name={repo.writeLockAttemptId ? "lock" : "folder"} size={11} color={repo.writeLockAttemptId ? "#eaa735" : undefined} />
-                  <Text class="font-mono text-[11px] text-[#dedee6]">{repo.repoName}</Text>
+                  <Text class="font-mono text-[11px] text-dev-body">{repo.repoName}</Text>
                 </MenuItem>
               ))}
             </Menu>
@@ -679,12 +679,12 @@ export function SessionTerminal(props: {
 
           {error() ? (
             <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1">
-              <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>
+              <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
             </View>
           ) : null}
 
           <View
-            class="min-h-0 flex-1 bg-[#0b0b0e]"
+            class="min-h-0 flex-1 bg-dev-field"
             onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, "center"); }}
             onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
           >
@@ -733,9 +733,9 @@ export function SessionTerminal(props: {
                     accessibilityLabel="Open session terminal"
                     disabled={loading()}
                     onPress={() => void openSessionTab(selectedRepoName() || defaultRepo())}
-                    class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-[#1a1a22] px-3 hover:bg-[#242430]"
+                    class="h-7 items-center justify-center rounded-md border border-[#30303a] bg-dev-card px-3 hover:bg-[#242430]"
                   >
-                    <Text class="text-[11.5px] text-[#ededf2]">Open Session Shell</Text>
+                    <Text class="text-[11.5px] text-dev-foreground">Open Session Shell</Text>
                   </Button>
                 </View>
               );

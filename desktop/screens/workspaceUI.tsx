@@ -62,9 +62,9 @@ export interface RightPaneSlot {
 
 export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
-export const centerPaneSurfaceClass = "bg-[#09090b]";
-export const rightPaneSurfaceClass = "border-l border-[#26262a] bg-[#101016]";
-export const workspaceSurfaceClass = "border border-[#2c2c34] bg-[#141418]";
+export const centerPaneSurfaceClass = "bg-dev-canvas";
+export const rightPaneSurfaceClass = "border-l border-dev-divider bg-dev-sidebar";
+export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
 export const glassControlClass = `${toolbarButtonClass} border-[#ffffff20] bg-[#25252766]`;
 export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
@@ -73,7 +73,7 @@ export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounde
 export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-[#ffffff20] bg-[#25252766] p-0.5";
 export const sidebarControlSurfaceClass = "rounded-[10px] border border-[#2a2a30] bg-[#1b1b20]";
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-0.5`;
-export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#ffffff0c] selected:bg-[#3a3a3e] focus-visible:border-[#729ce3]";
+export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#ffffff0c] selected:bg-[#3a3a3e] focus-visible:border-dev-focus";
 export const sidebarIconColor = "#777783";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
@@ -236,7 +236,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       selected={props.selected}
       disabled={props.disabled}
-      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-[#729ce3] disabled:opacity-40 ${props.class ?? ""}`}
+      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-dev-focus disabled:opacity-40 ${props.class ?? ""}`}
     >
       <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : props.color} />
       {props.badgeColor && (

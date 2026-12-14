@@ -14,7 +14,7 @@ import {
   type ThreadModelSelection,
 } from "./workspaceModels";
 
-const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-lg border border-transparent px-1.5 hover:bg-[#202026] focus-visible:border-[#729ce3]";
+const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-lg border border-transparent px-1.5 hover:bg-[#202026] focus-visible:border-dev-focus";
 const rowClass = "relative min-w-0 flex-row items-center gap-2 rounded-lg border border-transparent px-2 hover:bg-[#202026]";
 
 export function WorkspaceModelPicker(props: {
@@ -185,7 +185,7 @@ export function WorkspaceModelPicker(props: {
                       accessibilityLabel={candidate.label}
                       accessibilityHint={`Reasoning effort ${range}`}
                       selected={selected()}
-                      class={`${rowClass} h-8 selected:border-[#39393f] selected:bg-[#242428] focus-visible:border-[#729ce3]`}
+                      class={`${rowClass} h-8 selected:border-[#39393f] selected:bg-[#242428] focus-visible:border-dev-focus`}
                       onPress={() => {
                         open.set(false);
                         props.onChange({
@@ -331,8 +331,8 @@ export function CompactModelSelector(props: {
 
   const providerTriggerClass = () =>
     isComposer()
-      ? "h-6 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3] disabled:opacity-45"
-      : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#141418] px-2.5 hover:bg-[#1c1c23] selected:border-[#40404d] selected:bg-[#1c1c23] focus-visible:border-[#729ce3] disabled:opacity-45";
+      ? "h-6 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus disabled:opacity-45"
+      : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-panel px-2.5 hover:bg-[#1c1c23] selected:border-[#40404d] selected:bg-[#1c1c23] focus-visible:border-dev-focus disabled:opacity-45";
 
   return (
     <Popover
@@ -376,11 +376,11 @@ export function CompactModelSelector(props: {
         {/* PROVIDER */}
         <View class="gap-2 border-b border-[#24242d] p-3">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-[#7c7c8a]">Provider</Text>
+            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Provider</Text>
             {isLockedProvider() ? (
               <View class="flex-row items-center gap-1.5">
                 <Icon name="lock" size={10} color="#7c7c8a" />
-                <Text class="font-mono text-[10.5px] text-[#7c7c8a]">Locked to thread</Text>
+                <Text class="font-mono text-[10.5px] text-dev-subtle">Locked to thread</Text>
                 {props.onNewChildThread && (
                   <>
                     <Text class="text-[10px] text-[#4e4e5c]">·</Text>
@@ -407,13 +407,13 @@ export function CompactModelSelector(props: {
             accessibilityLabel="Choose provider"
             disabled={isLockedProvider() || props.instances.length <= 1}
             onPress={() => providerListOpen.update((v) => !v)}
-            class="h-8 flex-row items-center gap-2 rounded-lg border border-[#2d2d36] bg-[#18181f] px-2.5 hover:bg-[#1f1f28] disabled:opacity-95"
+            class="h-8 flex-row items-center gap-2 rounded-lg border border-dev-field-outline bg-[#18181f] px-2.5 hover:bg-[#1f1f28] disabled:opacity-95"
           >
             <StatusDot color={activeProvider().color} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#ededf2]">
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-foreground">
               {activeInstance()?.displayName || activeProvider().label}
             </Text>
-            <Text class="font-mono text-[10.5px] text-[#858594]">
+            <Text class="font-mono text-[10.5px] text-dev-caption">
               {activeModels().length} {activeModels().length === 1 ? "model" : "models"}
             </Text>
             {isLockedProvider() ? (
@@ -467,7 +467,7 @@ export function CompactModelSelector(props: {
         {/* MODEL */}
         <View class="gap-1.5 border-b border-[#24242d] p-3">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-[#7c7c8a]">Model</Text>
+            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Model</Text>
             <View class="flex-row items-center gap-2">
               <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
                 {getCachedModelsForInstance(activeInstance()!)?.status === "loading"
@@ -520,12 +520,12 @@ export function CompactModelSelector(props: {
                       ),
                     });
                   }}
-                  class="h-9 flex-row items-center gap-2 rounded-lg border border-transparent px-2.5 hover:bg-[#1e1e26] selected:border-[#3a3a46] selected:bg-[#22222b] focus-visible:border-[#729ce3]"
+                  class="h-9 flex-row items-center gap-2 rounded-lg border border-transparent px-2.5 hover:bg-dev-hover selected:border-[#3a3a46] selected:bg-[#22222b] focus-visible:border-dev-focus"
                 >
                   <Text class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${selected ? "font-semibold text-[#f1f1f5]" : "text-[#c0c0cc]"}`}>
                     {candidate.label}
                   </Text>
-                  <Text class="font-mono text-[11px] text-[#7c7c8a]">{range}</Text>
+                  <Text class="font-mono text-[11px] text-dev-subtle">{range}</Text>
                   {selected && <Icon name="check" size={12} color="#44c797" />}
                 </Button>
               );
@@ -536,8 +536,8 @@ export function CompactModelSelector(props: {
         {/* EFFORT */}
         <View class="gap-2 p-3">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-[#7c7c8a]">Effort</Text>
-            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#858594]">
+            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Effort</Text>
+            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-caption">
               {activeEffortOption()?.description ?? ""}
             </Text>
           </View>
@@ -558,7 +558,7 @@ export function CompactModelSelector(props: {
                     model: activeModel().slug,
                     effort: effort.label,
                   })}
-                  class="h-7 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-[#181820] selected:border-[#3c3c48] selected:bg-[#24242f] focus-visible:border-[#729ce3] disabled:opacity-75"
+                  class="h-7 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-[#181820] selected:border-[#3c3c48] selected:bg-[#24242f] focus-visible:border-dev-focus disabled:opacity-75"
                 >
                   <Text class={`text-[11.5px] ${active ? "font-semibold text-[#f1f1f5]" : "text-[#8a8a98]"}`}>
                     {shortLabel}

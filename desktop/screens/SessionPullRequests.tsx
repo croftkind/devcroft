@@ -6,7 +6,7 @@ import { nextCommandId } from "./hostUtils";
 import { Icon } from "./workspaceUI";
 import { hintRef } from "./navigation/hintRegistry";
 
-const actionClass = "h-5 rounded px-1.5 hover:bg-[#1a1a22] focus-visible:border-[#729ce3]";
+const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
 const actionText = "text-[11px] text-[#7c7c8c]";
 const detailText = "text-[11px] text-[#6d6d7c]";
 const checkLabels = { pending: "Pending", passed: "Passed", failed: "Failed" };
@@ -73,13 +73,13 @@ function PullRequestCard(props: {
         props.rowRef,
       )}
       class={`gap-1 rounded-lg border px-2 py-1.5 hover:bg-[#16161d] ${
-        props.cursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+        props.cursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
       }`}
     >
       <Button
         ref={(node) => { primaryButtonRef = node; }}
         accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
-        class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-[#729ce3]"
+        class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-dev-focus"
         onPress={props.onOpenReview ?? openOnGitHub}
       >
         <Icon name="branch" size={11} color={props.pr.state.toLowerCase() === "open" ? "#58b78f" : "#888895"} />
@@ -348,7 +348,7 @@ export function SessionPullRequests(props: {
                   selected={prDraft()}
                   disabled={!!busy()}
                   onPress={() => prDraft.update((v) => !v)}
-                  class="h-6 flex-row items-center gap-1 rounded border border-[#303039] px-1.5 hover:bg-[#1e1e26] selected:border-[#4b5b7a] selected:bg-[#1b2233]"
+                  class="h-6 flex-row items-center gap-1 rounded border border-[#303039] px-1.5 hover:bg-dev-hover selected:border-[#4b5b7a] selected:bg-[#1b2233]"
                 >
                   <Text class="text-[10.5px] text-[#c7c7d2]">{prDraft() ? "Draft: On" : "Draft: Off"}</Text>
                 </Button>
@@ -362,7 +362,7 @@ export function SessionPullRequests(props: {
               </View>
             </View>
           )}
-          {!!error() && <Text role="alert" class="text-[11px] text-[#f09a9e]">{error()}</Text>}
+          {!!error() && <Text role="alert" class="text-[11px] text-dev-error">{error()}</Text>}
           <Each of={props.session.pullRequests} key={(pr) => pr.pullRequestId}>
             {(pr) => (
               <PullRequestCard
@@ -385,8 +385,8 @@ export function SessionPullRequests(props: {
             role="button"
             accessibilityLabel="Session pull requests"
             accessibilityState={{ expanded: props.open }}
-            class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-[#729ce3] ${
-              props.headerCursor ? "border-[#4f7ce0] bg-[#172136]" : "border-transparent"
+            class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-dev-focus ${
+              props.headerCursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
             }`}
             onPress={props.onToggle}
           >
@@ -395,12 +395,12 @@ export function SessionPullRequests(props: {
             <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
           </View>
           {props.open && canCreate() && !creating() && (
-            <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-[#1a1a22]" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
+            <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
               <Icon name="plus" size={11} color="#9292a0" />
             </Button>
           )}
           {props.open && (hasLinks() || canCreate()) && (
-            <Button class="h-5 w-5 items-center justify-center rounded hover:bg-[#1a1a22] disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+            <Button class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
               <Icon name="refresh" size={11} color="#9292a0" />
             </Button>
           )}

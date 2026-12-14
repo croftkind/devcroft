@@ -4,7 +4,7 @@ import { bufferKeyFor, type EditorScopeKind, type EditorStore } from "./editorSt
 import { Text } from "./fontScale";
 import { Icon, StatusDot } from "./workspaceUI";
 
-export const editorTabBarClass = "h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-[#0b0b0e] pr-2";
+export const editorTabBarClass = "h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-dev-field pr-2";
 
 export function EditorTabs(props: {
   store: EditorStore;
@@ -29,7 +29,7 @@ export function EditorTabs(props: {
           <View
             class={`group h-full shrink-0 flex-row items-center rounded-t-md border border-b-0 ${
               active()
-                ? "border-[#24242a] bg-[#09090b]"
+                ? "border-[#24242a] bg-dev-canvas"
                 : "border-transparent hover:bg-[#15151b]"
             }`}
           >
@@ -40,7 +40,7 @@ export function EditorTabs(props: {
               class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
             >
               <Icon name="fileCode" size={11} color={active() ? "#7da5f8" : "#6b6b78"} />
-              <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-[#858594]"}`}>
+              <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-dev-caption"}`}>
                 {name}
               </Text>
               {dirty() && <StatusDot color="#e9b343" />}

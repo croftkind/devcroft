@@ -20,29 +20,35 @@ const maxBase64Length = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$/;
 const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
 
+const bodyType = "text-[14px]";
+const paragraphType = `m-0 ${bodyType} leading-[22px]`;
+const codeType = "font-mono text-[13px]";
+
+const inlineCode = `rounded border-0 bg-dev-inline-code px-1 py-0.5 ${codeType}`;
+
 export const messageMarkdownClasses = {
-  root: "gap-2 text-[16px]",
-  paragraph: "m-0 text-[16px] leading-[25px] text-[#d8d8e0]",
+  root: `gap-2 ${bodyType}`,
+  paragraph: `${paragraphType} text-[#d8d8e0]`,
   orderedList: "gap-1.5",
-  listMarker: "text-[15px] text-[#a4a4b2]",
-  code: "font-mono text-[14px] text-[#d6d6e0] rounded border border-[#2d2d36] bg-[#1a1a20]",
+  listMarker: `${bodyType} text-[#a4a4b2]`,
+  code: `${inlineCode} text-[#d6d6e0]`,
   blockquote: "border-l-2 border-[#363640] pl-3",
 };
 
 const chatMessageMarkdownClasses = {
   ...messageMarkdownClasses,
-  root: "gap-2.5 text-[14px]",
-  paragraph: "m-0 text-[14px] leading-[22px] text-[#e2e2e9]",
-  listMarker: "text-[14px] text-[#b0b0bb]",
-  code: "rounded-[5px] bg-[#17171a] px-[5px] py-0.5 font-mono text-[12px] text-[#e0e0e9]",
+  root: `gap-2.5 ${bodyType}`,
+  paragraph: `${paragraphType} text-dev-reply-text`,
+  listMarker: `${bodyType} text-[#b0b0bb]`,
+  code: `${inlineCode} text-[#e0e0e9]`,
 };
 
 const userMessageMarkdownClasses = {
-  root: "gap-1.5 text-[14px]",
-  paragraph: "m-0 text-[14px] leading-[21px] text-[#eff3ff]",
+  root: `gap-1.5 ${bodyType}`,
+  paragraph: `${paragraphType} text-dev-message-text`,
   orderedList: "gap-1",
-  listMarker: "text-[14px] text-[#c7dafc]",
-  code: "rounded-[5px] bg-[#2b4472] px-[5px] py-0.5 font-mono text-[12px] text-[#e1e8fa]",
+  listMarker: `${bodyType} text-[#c7dafc]`,
+  code: `${inlineCode} text-[#e1e8fa]`,
   blockquote: "border-l-2 border-[#4d74ba] pl-3",
 };
 
@@ -348,7 +354,7 @@ export function RichMessage(props: {
         </View>
         <Scroll horizontal scrollbar={false} class="px-3 py-2">
           <View selectable>
-            <Text class="font-mono text-[14px] leading-[21px] text-[#d8dce8]">
+            <Text class={`${codeType} leading-[21px] text-[#d8dce8]`}>
               {block.code}
             </Text>
           </View>
@@ -360,7 +366,7 @@ export function RichMessage(props: {
   return (
     <TextView
       selectable
-      class={props.class ?? (props.variant === "user" ? "text-[#eff3ff]" : "text-[#e2e2e9]")}
+      class={props.class ?? (props.variant === "user" ? "text-dev-message-text" : "text-dev-reply-text")}
       classes={props.variant === "user" ? userMessageMarkdownClasses : chatMessageMarkdownClasses}
       document={parsedDoc()}
       options={{ html: false, math: false, streaming: props.streaming }}

@@ -71,7 +71,7 @@ function ProfileCard(props: {
   const identity = [profile.gitAuthorName, profile.gitAuthorEmail].filter(Boolean).join(" · ");
   const accent = profile.name.toLowerCase().includes("work") ? "#72a6f4" : "#a38af4";
   return (
-    <View style={{ flexBasis: 295, flexGrow: 1, flexShrink: 1 }} class="min-w-0 gap-3 rounded-[10px] border border-[#26262a] bg-[#131317] p-3.5">
+    <View style={{ flexBasis: 295, flexGrow: 1, flexShrink: 1 }} class="min-w-0 gap-3 rounded-[10px] border border-dev-divider bg-[#131317] p-3.5">
       <Button accessibilityLabel={`Edit ${profile.name} profile`} onPress={props.onEdit}
         class="flex-row items-center justify-between gap-2 rounded hover:bg-[#202026]">
         <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-semibold text-[#f2f2f5]">{profile.name} Profile</Text>
@@ -128,7 +128,7 @@ function ProfileCard(props: {
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#9696a5]">{name} ({duration})</Text>
                   <Text class="font-mono text-[11px] text-[#efeff2]">{Math.round(percent)}% used</Text>
                 </View>
-                <View class="h-[5px] overflow-hidden rounded-full bg-[#08080a]">
+                <View class="h-[5px] overflow-hidden rounded-full bg-dev-conversation">
                   <View class="h-full rounded-full" style={{ width: `${percent}%`, backgroundColor: index === 0 ? accent : "#69cf9e" }} />
                 </View>
               </View>

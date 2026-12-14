@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { Clipboard, Scroll, View, cleanup, computed, effect, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Clipboard, Scroll, View, cleanup, computed, effect, signal, token, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, TextView } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
@@ -63,8 +63,8 @@ import { setActivePane, type PaneId } from "./navigation/navigationStore";
 import { hintRef, invalidateHintsOnScroll } from "./navigation/hintRegistry";
 
 const chatColumnClass = "w-full max-w-[780px] self-center";
-const threadCardClass = "gap-1.5 rounded-[10px] border border-[#242429] bg-[#0e0e12] px-3 py-2.5";
-const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-[#34343b] bg-[#18181d] px-2 hover:bg-[#24242b] focus-visible:border-[#729ce3]";
+const threadCardClass = "gap-1.5 rounded-[10px] border border-dev-event-outline bg-dev-event px-3 py-2.5";
+const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-[#34343b] bg-[#18181d] px-2 hover:bg-[#24242b] focus-visible:border-dev-focus";
 const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
 
@@ -221,7 +221,7 @@ function RuntimeRequestCard(props: {
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "deny", "{}")}
             class="h-7 items-center justify-center rounded-md border border-[#5f3134] bg-[#2a1517] px-2.5 hover:bg-[#3a1c1f] disabled:opacity-45"
           >
-            <Text class="text-[11.5px] font-medium text-[#f2a8ac]">Deny</Text>
+            <Text class="text-[11.5px] font-medium text-dev-error-label">Deny</Text>
           </Button>
         </View>
       )}
@@ -241,7 +241,7 @@ function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOp
         getYankText: () => props.artifact.artifactId,
       })}
       accessibilityLabel={`Open artifact: ${props.artifact.title}, revision ${props.artifact.rev}`}
-      class={`my-1.5 ${threadCardClass} hover:bg-[#17171e] focus-visible:border-[#ae93eb]`}
+      class={`my-1.5 ${threadCardClass} hover:bg-dev-hover focus-visible:border-[#ae93eb]`}
       onPress={props.onOpen}
     >
       <View class="w-full flex-row items-center gap-2">
@@ -288,7 +288,7 @@ function CoordinationCard(props: {
       <View accessibilityLabel={`Delegated child card: ${card.childTitle}`} class="my-2 gap-1.5">
         <View class="flex-row items-center gap-1.5">
           <StatusDot color="#6c9af5" />
-          <Text class="text-[11.5px] text-[#7c7c8c]">
+          <Text class="text-[11.5px] text-dev-metadata">
             {timestamp ? `${timestamp} · ` : ""}Child delegated
           </Text>
         </View>
@@ -344,7 +344,7 @@ function CoordinationCard(props: {
       <View accessibilityLabel={`Child completion card: ${card.childTitle}`} class="my-2 gap-1.5">
         <View class="flex-row items-center gap-1.5">
           <StatusDot color="#4ec493" />
-          <Text class="text-[11.5px] text-[#7c7c8c]">
+          <Text class="text-[11.5px] text-dev-metadata">
             {timestamp ? `${timestamp} · ` : ""}Child completed
           </Text>
         </View>
@@ -360,7 +360,7 @@ function CoordinationCard(props: {
               <Button
                 accessibilityLabel={`View checkpoint diff: ${card.childTitle}`}
                 onPress={() => props.onOpenCheckpointDiff?.(card.childAttemptId, card.checkpointRepos[0])}
-                class="h-5 shrink-0 flex-row items-center gap-1 rounded px-1.5 hover:bg-[#1e1e26]"
+                class="h-5 shrink-0 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-hover"
               >
                 {hasStats ? (
                   <>
@@ -492,7 +492,7 @@ function CoordinationCard(props: {
       <View accessibilityLabel={`Review card: ${card.title}`} class="my-2 gap-1.5">
         <View class="flex-row items-center gap-1.5">
           <StatusDot color={isFailed ? "#f07178" : "#a78bfa"} />
-          <Text class="text-[11.5px] text-[#7c7c8c]">
+          <Text class="text-[11.5px] text-dev-metadata">
             {timestamp ? `${timestamp} · ` : ""}
             {card.type === "review_started" ? "Independent review started" : isCompleted ? "Independent review completed" : "Independent review failed"}
           </Text>
@@ -660,7 +660,7 @@ function TimelineEntry(props: {
       >
         {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         <If when={hasContent()}>
-          <View class="rounded-[20px] border border-[#304f85] bg-[#203a6a] px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
+          <View class="rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
@@ -685,7 +685,7 @@ function TimelineEntry(props: {
       >
         <View class="flex-row items-center gap-1.5">
           <StatusDot color="#7c7c8c" />
-          <Text class="text-[11.5px] text-[#7c7c8c]">
+          <Text class="text-[11.5px] text-dev-metadata">
             {formatRelativeTime(props.item.createdAtMs)}
             {props.item.kind && props.item.kind !== "message" ? ` · ${props.item.kind}` : " · System"}
           </Text>
@@ -787,7 +787,7 @@ function TimelineEntry(props: {
       </If>
       {props.attempt?.errorMessage ? (
         <View class="flex-row items-center justify-between gap-2 rounded-lg border border-[#5f3134] bg-[#241315] px-3 py-2">
-          <Text class="min-w-0 flex-1 text-[12px] text-[#f2a8ac]">{props.attempt.errorMessage}</Text>
+          <Text class="min-w-0 flex-1 text-[12px] text-dev-error-label">{props.attempt.errorMessage}</Text>
           {canRetry() && (
             <Button
               accessibilityLabel="Retry request"
@@ -813,7 +813,7 @@ function TimelineEntry(props: {
       <View class="flex-row items-center justify-between gap-2 pt-0.5">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
           {footerTime() ? (
-            <Text class="shrink-0 font-mono text-[11px] text-[#666674]">
+            <Text class="shrink-0 font-mono text-[11px] text-dev-metadata">
               {footerTime()}
             </Text>
           ) : null}
@@ -830,30 +830,30 @@ function TimelineEntry(props: {
                 placement="top"
                 align="start"
                 offset={6}
-                popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+                popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
                 popupStyle={{ width: Math.min(264, windowSize().width - 24) }}
                 trigger={
                   <Button
                     accessibilityLabel="Turn token usage"
                     accessibilityHint={usageDetails().join(", ")}
                     selected={usageOpen()}
-                    class="max-w-full flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 hover:border-[#2e2e38] hover:bg-[#17171d] selected:border-[#343440] selected:bg-[#1a1a22] focus-visible:border-[#729ce3]"
+                    class="max-w-full flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 hover:border-[#2e2e38] hover:bg-[#17171d] selected:border-[#343440] selected:bg-dev-card focus-visible:border-dev-focus"
                   >
                     {hasIn && (
-                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                      <Text class="font-mono text-[11px] text-dev-metadata">
                         {formatCompactTokens(b.totalInputTokens!)} in
                       </Text>
                     )}
                     {hasIn && hasOut && (
-                      <Text class="font-mono text-[11px] text-[#4e4e5c]">·</Text>
+                      <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
                     )}
                     {hasOut && (
-                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                      <Text class="font-mono text-[11px] text-dev-metadata">
                         {formatCompactTokens(b.outputTokens!)} out
                       </Text>
                     )}
                     {hasCached && (hasIn || hasOut) && (
-                      <Text class="font-mono text-[11px] text-[#4e4e5c]">·</Text>
+                      <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
                     )}
                     {hasCached && (
                       <Text class="font-mono text-[11px] text-[#44c797]">
@@ -861,7 +861,7 @@ function TimelineEntry(props: {
                       </Text>
                     )}
                     {!hasIn && !hasOut && b.totalTokens != null && (
-                      <Text class="font-mono text-[11px] text-[#7c7c8a]">
+                      <Text class="font-mono text-[11px] text-dev-metadata">
                         {formatCompactTokens(b.totalTokens)} tokens
                       </Text>
                     )}
@@ -878,7 +878,7 @@ function TimelineEntry(props: {
                   <View class="gap-2 px-3.5 py-2.5">
                     {b.uncachedInputTokens != null && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-[#858594]">Input (uncached)</Text>
+                        <Text class="font-mono text-[11.5px] text-dev-caption">Input (uncached)</Text>
                         <Text class="font-mono text-[12px] text-[#dcdce5]">
                           {b.uncachedInputTokens.toLocaleString()}
                         </Text>
@@ -887,7 +887,7 @@ function TimelineEntry(props: {
                     {b.cachedReadTokens != null && b.cachedReadTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-1.5">
-                          <Text class="font-mono text-[11.5px] text-[#858594]">Cache read</Text>
+                          <Text class="font-mono text-[11.5px] text-dev-caption">Cache read</Text>
                           {b.cachedPercent != null && (
                             <Text class="font-mono text-[11px] text-[#44c797]">{b.cachedPercent}%</Text>
                           )}
@@ -899,7 +899,7 @@ function TimelineEntry(props: {
                     )}
                     {b.cachedWriteTokens != null && b.cachedWriteTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-[#858594]">Cache write</Text>
+                        <Text class="font-mono text-[11.5px] text-dev-caption">Cache write</Text>
                         <Text class="font-mono text-[12px] text-[#dcdce5]">
                           {b.cachedWriteTokens.toLocaleString()}
                         </Text>
@@ -907,7 +907,7 @@ function TimelineEntry(props: {
                     )}
                     {b.outputTokens != null && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-[#858594]">Output</Text>
+                        <Text class="font-mono text-[11.5px] text-dev-caption">Output</Text>
                         <Text class="font-mono text-[12px] text-[#dcdce5]">
                           {b.outputTokens.toLocaleString()}
                         </Text>
@@ -915,7 +915,7 @@ function TimelineEntry(props: {
                     )}
                     {b.reasoningTokens != null && b.reasoningTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-[#858594]">Reasoning</Text>
+                        <Text class="font-mono text-[11.5px] text-dev-caption">Reasoning</Text>
                         <Text class="font-mono text-[12px] text-[#a78bfa]">
                           {b.reasoningTokens.toLocaleString()}
                         </Text>
@@ -1863,7 +1863,7 @@ export function WorkspaceConversation(props: {
 
       {!isSessionReview() && failedRepos().length > 0 && (
         <View class="shrink-0 flex-row items-center justify-between gap-2 border-b border-[#5f3134] bg-[#241315] px-4 py-2">
-          <Text class="min-w-0 flex-1 text-[11.5px] text-[#f2a8ac]">
+          <Text class="min-w-0 flex-1 text-[11.5px] text-dev-error-label">
             Checkout preparation failed for {failedRepos().map((r) => r.repoName).join(", ")}.
           </Text>
           {props.onRetryCheckouts && (
@@ -1968,7 +1968,7 @@ export function WorkspaceConversation(props: {
               >
                 <Text class="text-[12px] text-[#ccccd5]">{historyRequest() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
               </Button>
-              {historyError() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{historyError()}</Text>}
+              {historyError() && <Text role="alert" class="text-[11px] text-dev-error-label">{historyError()}</Text>}
             </View>
           )}
           <Each of={transcript()} key={transcriptKey}>
@@ -2040,7 +2040,7 @@ export function WorkspaceConversation(props: {
                       const attempt = activeAttempt();
                       if (attempt) props.onCancelAttempt(attempt.attemptId);
                     }}
-                    class="h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#612d31] bg-[#2a1518] hover:bg-[#3a1c20] focus-visible:border-[#f2a8ac] disabled:opacity-45"
+                    class="h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#612d31] bg-[#2a1518] hover:bg-[#3a1c20] focus-visible:border-dev-error-label disabled:opacity-45"
                   >
                     <Icon name="stop" size={12} color="#f2a8ac" />
                   </Button>
@@ -2086,9 +2086,19 @@ export function WorkspaceConversation(props: {
         </View>
       </Scroll>
 
+      {props.toolbarInset && !toolbarAboveNotices() && !showEmptyState() ? (
+        <View
+          class="pointer-events-none absolute left-0 right-0 top-0"
+          style={{
+            height: props.toolbarInset + 12,
+            backgroundImage: `linear-gradient(to bottom, ${token("dev-conversation")} 50%, transparent 100%)`,
+          }}
+        />
+      ) : null}
+
       <View class={`${chatColumnClass} ${chatGutterClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
         {props.actionError || attachError() ? (
-          <Text role="alert" class="text-[11.5px] text-[#f09a9e]">{props.actionError || attachError()}</Text>
+          <Text role="alert" class="text-[11.5px] text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}
         {!showEmptyState() && props.composerActions}
         {autocompleteItems().length > 0 && (
@@ -2147,7 +2157,7 @@ export function WorkspaceConversation(props: {
                   <Button
                     accessibilityLabel="Add context or attachment"
                     selected={insertMenuOpen()}
-                    class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#ffffff0f] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+                    class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-[#ffffff0f] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus"
                   >
                     <Icon name="plus" size={14} color={insertMenuOpen() ? "#ededf2" : "#9a9aa8"} />
                   </Button>
@@ -2160,7 +2170,7 @@ export function WorkspaceConversation(props: {
                       insertMenuOpen.set(false);
                       insertComposerToken("@");
                     }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
                   >
                     <Icon name="fileCode" size={14} color="#8e8e9c" />
                     <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Workspace File</Text>
@@ -2175,7 +2185,7 @@ export function WorkspaceConversation(props: {
                           insertMenuOpen.set(false);
                           void attachFiles();
                         }}
-                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
                       >
                         <Icon name="image" size={14} color="#8e8e9c" />
                         <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload Image</Text>
@@ -2186,7 +2196,7 @@ export function WorkspaceConversation(props: {
                           insertMenuOpen.set(false);
                           void attachFiles();
                         }}
-                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
                       >
                         <Icon name="clip" size={14} color="#8e8e9c" />
                         <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload File</Text>
@@ -2199,7 +2209,7 @@ export function WorkspaceConversation(props: {
                       insertMenuOpen.set(false);
                       insertComposerToken("[[");
                     }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
                   >
                     <Icon name="book" size={14} color="#8e8e9c" />
                     <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Wiki Page</Text>
@@ -2212,7 +2222,7 @@ export function WorkspaceConversation(props: {
                       insertMenuOpen.set(false);
                       insertComposerToken("$");
                     }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-[#1e1e26] focus-visible:bg-[#1e1e26]"
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
                   >
                     <Icon name="layers" size={14} color="#8e8e9c" />
                     <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Artifact</Text>
@@ -2229,13 +2239,13 @@ export function WorkspaceConversation(props: {
                   placement="top"
                   align="start"
                   offset={8}
-                  popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-[#141418] shadow-2xl"
+                  popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
                   popupStyle={{ width: Math.min(304, windowSize().width - 24) }}
                   trigger={
                     <Button
                       accessibilityLabel="Turn approval policy"
                       selected={approvalMenuOpen()}
-                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-[#729ce3]"
+                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus"
                     >
                       <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
@@ -2250,7 +2260,7 @@ export function WorkspaceConversation(props: {
                   <View>
                     <View class="flex-row items-center justify-between gap-2 border-b border-[#24242d] px-3.5 py-2.5">
                       <Text class="text-[12px] font-medium text-[#dcdce5]">Approval Mode</Text>
-                      <Text class="font-mono text-[11px] text-[#7c7c8a]">{approvalScopeLabel()}</Text>
+                      <Text class="font-mono text-[11px] text-dev-subtle">{approvalScopeLabel()}</Text>
                     </View>
                     <View class="gap-1 p-1.5">
                       {activeApprovalOptions().map((opt) => {
@@ -2266,7 +2276,7 @@ export function WorkspaceConversation(props: {
                                 approvalPolicy: opt.value,
                               });
                             }}
-                            class="flex-row items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 hover:bg-[#1e1e26] selected:border-[#343440] selected:bg-[#23232c] focus-visible:border-[#729ce3]"
+                            class="flex-row items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#23232c] focus-visible:border-dev-focus"
                           >
                             <View class="pt-0.5">
                               <Icon name={opt.icon} size={14} color={opt.iconColor} />
@@ -2275,7 +2285,7 @@ export function WorkspaceConversation(props: {
                               <Text class={`text-[12.5px] font-medium ${selected ? "text-[#f2f2f6]" : "text-[#d4d4de]"}`}>
                                 {opt.label}
                               </Text>
-                              <Text class="text-[11px] leading-[15px] text-[#858594]">
+                              <Text class="text-[11px] leading-[15px] text-dev-caption">
                                 {opt.description}
                               </Text>
                             </View>
@@ -2345,7 +2355,7 @@ export function WorkspaceConversation(props: {
               <Button
                 accessibilityLabel="Send message"
                 disabled={sendDisabled()}
-                class="h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent bg-[#ededf2] hover:bg-white focus-visible:border-[#729ce3] disabled:border-[#303037] disabled:bg-[#232328]"
+                class="h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent bg-dev-foreground hover:bg-white focus-visible:border-dev-focus disabled:border-[#303037] disabled:bg-[#232328]"
                 onPress={() => submit(props.draft)}
               >
                 <Icon name="send" size={13} color={sendDisabled() ? "#777785" : "#141418"} />

@@ -75,7 +75,7 @@ export function TaskLinkMenu(props: {
         <Text class="text-[11px] text-[#c6d5f2]">Link task</Text>
       </MenuButton>
       {!!message() && <Text class="text-[11px] text-[#9acdb7]">{message()}</Text>}
-      {!!error() && <Text role="alert" class="text-[11px] text-[#f2a8ac]">{error()}</Text>}
+      {!!error() && <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>}
     </View>
   );
 }

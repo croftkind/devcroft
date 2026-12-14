@@ -196,7 +196,7 @@ export function ArtifactView(props: {
         >
           <Icon name="layers" size={13} color="#aa92ff" />
           <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
-          <Text class="font-mono text-[11px] text-[#858594]">v{rev()}</Text>
+          <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>
         </MenuButton>
       </View>
     ),
@@ -245,7 +245,7 @@ export function ArtifactView(props: {
       ref={(node) => { artifactContainerRef = node; }}
       focusable
       accessibilityLabel="Artifact viewer"
-      class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0b0b0e]"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
@@ -266,13 +266,13 @@ export function ArtifactView(props: {
           </Text>
         </Button>
       </View>
-      {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">{attachError()}</Text>}
+      {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
         <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Select this passage in Source to attach it.</Text>
       )}
       {!!historyError() && (
         <View class="flex-row items-center gap-2 border-b border-[#32282d] px-3 py-2">
-          <Text role="alert" class="flex-1 text-[12px] text-[#f2a8ac]">Could not load revision history. {historyError()}</Text>
+          <Text role="alert" class="flex-1 text-[12px] text-dev-error-label">Could not load revision history. {historyError()}</Text>
           <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
             <Text class="text-[11px] text-[#d8d8e1]">Retry history</Text>
           </Button>
@@ -285,7 +285,7 @@ export function ArtifactView(props: {
             <View class="flex-1 items-center justify-center gap-2 p-5">
               {bodyError() ? (
                 <>
-                  <Text role="alert" class="text-[12px] text-[#f2a8ac]">Could not open revision {rev()}. {bodyError()}</Text>
+                  <Text role="alert" class="text-[12px] text-dev-error-label">Could not open revision {rev()}. {bodyError()}</Text>
                   <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
                     <Text class="text-[11px] text-[#d8d8e1]">Retry revision</Text>
                   </Button>
@@ -303,14 +303,14 @@ export function ArtifactView(props: {
           return (
             <View class="min-h-0 flex-1">
               {((target?.kind === "markdown" && !reveal) || (target?.kind === "html" && !canPreview())) && (
-                <Text role="alert" class="px-3 py-2 text-[12px] text-[#f2a8ac]">
+                <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">
                   The attached selection is unavailable in this revision.
                 </Text>
               )}
               <Editor
                 ref={revealInEditor}
                 accessibilityLabel="Artifact source"
-                class="min-h-0 flex-1 bg-[#0b0b0e]"
+                class="min-h-0 flex-1 bg-dev-field"
                 value={value.content}
                 language={markdown() ? "artifact.md" : "artifact.html"}
                 fontSize={scaleFont(12)}

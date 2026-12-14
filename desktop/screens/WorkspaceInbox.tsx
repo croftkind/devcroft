@@ -320,7 +320,7 @@ export function WorkspaceInbox(props: {
                 : {}),
           }}
           class={props.aboveTrigger
-            ? "h-7 min-w-0 shrink flex-row items-center gap-1 rounded-full border border-transparent px-1.5 hover:bg-[#ffffff0c] selected:bg-[#ffffff14] focus-visible:border-[#729ce3]"
+            ? "h-7 min-w-0 shrink flex-row items-center gap-1 rounded-full border border-transparent px-1.5 hover:bg-[#ffffff0c] selected:bg-[#ffffff14] focus-visible:border-dev-focus"
             : `${glassControlClass} ${otherBlockedCount() > 0
               ? "border-[#775218]"
               : otherFinishedCount() > 0
