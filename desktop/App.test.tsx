@@ -1921,6 +1921,10 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
   const mermaid = "flowchart LR\n  Queue --> Worker";
   const markdown = [
+    "## Queue overview",
+    "",
+    "Normal paragraph",
+    "",
     "**Queue status**",
     "",
     "| Repo | Result |",
@@ -1970,6 +1974,11 @@ test("renders the same safe rich content in task and workspace transcripts", asy
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("Checks passed");
+  const body = app.spanStyle("Normal paragraph");
+  expect(body.fontSize).toBe(14);
+  expect(body.fontWeight).toBe(400);
+  expect(body.lineHeight).toBe(22);
+  expect(app.spanStyle("Queue overview").fontWeight).toBe(600);
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("label:Release chart");
   await app.waitFor("<b>Literal provider HTML</b>");
@@ -2472,9 +2481,11 @@ test("Completed replies keep progress updates collapsed until opened", async () 
   });
   await app.waitFor(reply.content);
   expect(app.shows("Checking the code.")).toBe(false);
+  expect(app.spanStyle("Progress updates").fontWeight).toBe(400);
   await app.press("label:Show progress updates");
   await app.waitFor("Checking the code.");
   await app.waitFor("Running the tests.");
+  expect(app.spanStyle("Progress updates").fontWeight).toBe(500);
   await app.press("label:Hide progress updates");
   expect(app.shows("Running the tests.")).toBe(false);
   expect(app.shows(reply.content)).toBe(true);

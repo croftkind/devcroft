@@ -656,7 +656,7 @@ function TimelineEntry(props: {
         focusable={isFocused()}
         testID={isFocused() ? "inbox-conversation-target" : undefined}
         accessibilityLabel={props.inboxFocus?.item.title}
-        class={`max-w-[72%] self-end items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2.5"}`}
+        class={`max-w-[72%] self-end items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
       >
         {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         <If when={hasContent()}>
@@ -753,7 +753,7 @@ function TimelineEntry(props: {
       focusable={isFocused()}
       testID={isFocused() ? "inbox-conversation-target" : undefined}
       accessibilityLabel={props.inboxFocus?.item.title}
-      class={`gap-2.5 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-4"}`}
+      class={`gap-2.5 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-3"}`}
     >
       {progress() && (
         <View class="gap-1.5">
@@ -763,7 +763,7 @@ function TimelineEntry(props: {
             class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
           >
             <Icon name={progressOpen() ? "chevronUp" : "chevron"} size={12} color="#9898ac" />
-            <Text class="text-[12px] font-medium text-[#a6a6b4]">Progress updates</Text>
+            <Text class={`text-[12px] ${progressOpen() ? "font-medium text-[#a6a6b4]" : "font-normal text-dev-metadata"}`}>Progress updates</Text>
           </Button>
           {progressOpen() && (
             <View class="ml-2 border-l-2 border-[#353545] py-1 pl-3">
@@ -856,7 +856,7 @@ function TimelineEntry(props: {
                       <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
                     )}
                     {hasCached && (
-                      <Text class="font-mono text-[11px] text-[#44c797]">
+                      <Text class="font-mono text-[11px] text-dev-cache">
                         {b.cachedPercent}% cached
                       </Text>
                     )}
@@ -889,10 +889,10 @@ function TimelineEntry(props: {
                         <View class="flex-row items-center gap-1.5">
                           <Text class="font-mono text-[11.5px] text-dev-caption">Cache read</Text>
                           {b.cachedPercent != null && (
-                            <Text class="font-mono text-[11px] text-[#44c797]">{b.cachedPercent}%</Text>
+                            <Text class="font-mono text-[11px] text-dev-cache">{b.cachedPercent}%</Text>
                           )}
                         </View>
-                        <Text class="font-mono text-[12px] text-[#44c797]">
+                        <Text class="font-mono text-[12px] text-dev-cache">
                           {b.cachedReadTokens.toLocaleString()}
                         </Text>
                       </View>
