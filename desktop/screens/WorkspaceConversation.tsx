@@ -659,7 +659,7 @@ function TimelineEntry(props: {
       >
         {anchors().length > 0 && <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />}
         <If when={hasContent()}>
-          <View class="rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
+          <View testID={`user-bubble-${props.item.itemId}`} class="max-w-full rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}

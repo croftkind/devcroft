@@ -2492,6 +2492,22 @@ test("Completed replies keep progress updates collapsed until opened", async () 
   expect(app.shows(reply.content)).toBe(true);
 });
 
+test("Wide Markdown tables wrap inside the user message bubble", async () => {
+  const state = createFixtureState();
+  const message = state.conversations["conv-session-1"].items[0];
+  message.content = `| File | Finding |\n| --- | --- |\n| app.ts | ${"Check the stored branch before pushing. ".repeat(9)} |`;
+  const app = await open("./App.tsx", {
+    width: 1280, height: 820, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  const selector = `id:user-bubble-${message.itemId}`;
+  await app.waitFor(selector);
+  const bubble = app.layout(selector)!;
+  const composer = app.layout("id:conversation-composer")!;
+  expect(bubble.width <= Math.ceil(composer.width * 0.72)).toBe(true);
+  expect(bubble.height).toBeGreaterThan(150);
+});
+
 test("Message composer grows with wrapped text and newlines and shrinks when cleared", async () => {
   const app = await open("./App.tsx", {
     width: 1280,
