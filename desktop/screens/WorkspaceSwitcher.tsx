@@ -86,7 +86,7 @@ export function WorkspaceSwitcher(props: {
                 open.set(false);
                 props.onSelect(ws.workspaceId);
               }}
-              class={`${actionRow} min-h-[42px] py-1 checked:bg-[#ffffff17]`}
+              class={`${actionRow} min-h-[42px] py-1 checked:bg-[#6ac99926]`}
             >
               <WorkspaceMark size="small" initials={workspaceInitials(ws.name)} color={workspaceAccentColor(ws.workspaceId)} />
               <View class="min-w-0 flex-1 gap-0.5">
@@ -97,7 +97,7 @@ export function WorkspaceSwitcher(props: {
                 <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">{repos}</Text>
               </View>
               <WorkspaceBadge compact label={profile} />
-              {selected && <Icon name="check" size={11} color="#6ac999" />}
+              {selected && <Icon name="check" size={15} color="#83e1b2" />}
             </MenuItem>
           );
         })}
