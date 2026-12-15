@@ -44,13 +44,25 @@ build_host() {
 stage_bundle() {
   build_host --release
   mkdir -p "$root/dist"
-  staged_out=$(mktemp -d "$root/dist/preview.XXXXXX")
+  if [[ "$platform" == macos ]]; then
+    # Launch Services can select any visible copy with the same bundle ID.
+    staged_out=$(mktemp -d "$root/dist/.preview.XXXXXX")
+    trap 'rm -rf "$staged_out"' EXIT
+  else
+    staged_out=$(mktemp -d "$root/dist/preview.XXXXXX")
+  fi
   (cd desktop && "$nsh" package --target "$platform" --out "$staged_out")
   local helper="$target_dir/release/devcroft-next-host"
   if [[ "$platform" == macos ]]; then
     staged_bundle="$staged_out/Devcroft Next.app"
     local sign_id="${DEVCROFT_NEXT_CODESIGN_IDENTITY:--}"
     install -m 755 "$helper" "$staged_bundle/Contents/MacOS/devcroft-next-host"
+    local icon
+    icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$staged_bundle/Contents/Info.plist")
+    if [[ ! -s "$staged_bundle/Contents/Resources/${icon%.icns}.icns" ]]; then
+      echo "Missing macOS app icon: $icon" >&2
+      exit 1
+    fi
     codesign --force --sign "$sign_id" "$staged_bundle/Contents/MacOS/devcroft-next-host"
     codesign --force --sign "$sign_id" "$staged_bundle"
     codesign --verify --deep --strict "$staged_bundle"
@@ -116,6 +128,11 @@ case "$cmd" in
     ;;
   package)
     stage_bundle
+    if [[ "$platform" == macos ]]; then
+      ditto -c -k --keepParent "$staged_bundle" "$staged_out/Devcroft Next.zip"
+      staged_bundle="$root/dist/Devcroft Next.zip"
+      mv "$staged_out/Devcroft Next.zip" "$staged_bundle"
+    fi
     printf 'Preview staged at %s\n' "$staged_bundle"
     ;;
   install)
@@ -141,6 +158,7 @@ case "$cmd" in
     if [[ "$platform" == macos ]]; then
       installed_app="$prefix/Devcroft Next.app"
       installed_host="$installed_app/Contents/MacOS/devcroft-next-host"
+      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed_app"
     else
       installed_app="$prefix/devcroft-next"
       installed_host="$installed_app/devcroft-next-host"

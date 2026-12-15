@@ -63,8 +63,10 @@ On macOS, **Devcroft Next.app** (`com.devcroft.desktop.next`) installs alongside
 upgrade while a background host is already running, the app shows a **Restart
 Host** banner when you're ready to switch to the updated daemon.
 
-You can also stage a bundle in `dist/` without installing via
-`mise run package-preview`, or install to a custom absolute directory via
+`mise run package-preview` stages a preview in `dist/`. On macOS it produces
+`Devcroft Next.zip` so Notification Center won't open a staged copy. Move older
+extracted previews out of `dist/` to the Trash if macOS opens the wrong app.
+To install to a custom absolute directory, run
 `./scripts/preview.sh install /abs/path`. For stable macOS notification
 permissions across reinstalls, set `DEVCROFT_NEXT_CODESIGN_IDENTITY` to a local
 code-signing certificate.
