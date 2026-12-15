@@ -181,7 +181,7 @@ function createFixtureState(): MockState {
         runningThreadCount: 1,
         pendingApprovalCount: 1,
         blockerCount: 0,
-        uncertainCount: 0,
+        uncertainCount: 0, latestAttemptStatus: "",
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -874,7 +874,7 @@ function buildNativeMocks(state: MockState) {
       const summary = {
         sessionId: id, workspaceId: wsId, title, linkedTasks, cleanupOp: "", cleanupPhase: "active",
         checkoutReadyCount: 0, checkoutTotalCount: 0, checkoutFailedCount: 0, runningThreadCount: 0,
-        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, createdAtMs: now, updatedAtMs: now,
+        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, latestAttemptStatus: "", createdAtMs: now, updatedAtMs: now,
       };
       const session: SessionDto = {
         summary, sessionRelPath: `sessions/${id}`, mainConversationId: conversationId,
@@ -4279,6 +4279,7 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
     ...original,
     sessionId,
     title,
+    latestAttemptStatus: "completed",
     linkedTasks: [],
     runningThreadCount: 0,
     pendingApprovalCount: 0,
@@ -4290,7 +4291,7 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   state.conversations[conversationId] = {
     ...originalThread,
     summary: { ...originalThread.summary, conversationId, sessionId, title },
-    items: [],
+    items: [{ ...originalThread.items[1], conversationId, attemptId: "sidebar-attempt" }],
     pendingRequests: [],
   };
   let result: InboxItemDto = {
@@ -4301,17 +4302,17 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   };
   let dirtySessionIds = [sessionId];
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
+    width: 1440, height: 900, platform: "macos", host: {}, clock: {},
     modules: {
       "devcroft-next/native": {
         ...buildNativeMocks(state),
         "WorkspaceHost.listDirtySessions": async () => dirtySessionIds,
         "InboxHost.list": async (global: boolean) => ({
-          items: global ? [] : [result], unreadCount: !global && !result.readAtMs ? 1 : 0, highWaterSeq: 1,
+          items: [], latestCompletions: global ? [] : [result], unreadCount: !global && !result.readAtMs ? 1 : 0, highWaterSeq: 1,
         }),
-        "InboxHost.markRead": async (_commandId: string, id: string) => {
+        "InboxHost.markRead": async (_commandId: string, id: string, read: boolean) => {
           expect(id).toBe(result.inboxItemId);
-          result = { ...result, readAtMs: Date.now() };
+          result = { ...result, readAtMs: read ? Date.now() : 0, updatedAtMs: Date.now() };
           return result;
         },
       },
@@ -4320,9 +4321,37 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   await app.waitFor("ACTIVE");
   await app.waitFor("RECENT");
   await app.waitFor("uncommitted changes");
+  await app.setLifecycle("inactive");
   await app.press(`label:${title}`);
+  await app.clock!.runFor(500);
+  expect(result.readAtMs).toBe(0);
+  expect(app.shows("ACTIVE")).toBe(true);
+  await app.setLifecycle("active");
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
   expect(app.shows("RECENT")).toBe(true);
+  await app.hover(`label:${title}`);
+  await app.press("label:Mark as unread");
+  await app.waitFor("ACTIVE");
+  await app.clock!.runFor(500);
+  expect(result.readAtMs).toBe(0);
+  await app.press(`label:${original.title}`);
+  await app.waitFor("Add rate limiting");
+  expect(result.readAtMs).toBe(0);
+  await app.press(`label:${title}`);
+  await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
+  // Completion can arrive before the transcript snapshot with the final response.
+  result = { ...result, inboxItemId: "next-result", sourceId: "next-attempt", readAtMs: 0,
+    createdAtMs: Date.now() + 1, updatedAtMs: Date.now() + 1 };
+  await app.host.send("devcroft:inbox_event", {
+    seq: 2, scope: "agent-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    payloadJson: JSON.stringify({ unreadCount: 1, item: result }),
+  });
+  await app.waitFor("ACTIVE");
+  await app.clock!.runFor(500);
+  expect(result.readAtMs).toBe(0);
+  await app.hover(`label:${title}`);
+  await app.press("label:Mark as read");
+  await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
   dirtySessionIds = [];
   await app.host.send("devcroft:event", {
     seq: 10,
@@ -9483,6 +9512,14 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   await app.clock!.runFor(120);
   app.clock!.resume();
 
+  await app.host.send("devcroft:inbox_event", {
+    seq: 31, scope: "agent-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    payloadJson: JSON.stringify({ unreadCount: 1, item: {
+      inboxItemId: "background-result", workspaceId: state.workspaces[0].summary.workspaceId,
+      sessionId: "session-explore", conversationId: "conv-chat-1", sourceKind: "attempt_completion",
+      sourceId: "background-attempt", createdAtMs: Date.now(), readAtMs: 0,
+    } }),
+  });
   await app.waitFor("Architecture exploration (ready)");
   await app.waitUntil(() => !app.shows("RECENT"));
   await app.clock!.runFor(120);

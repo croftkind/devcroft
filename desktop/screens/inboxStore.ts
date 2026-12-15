@@ -38,6 +38,18 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     loadingOlder.set(false);
   };
 
+  const completions = signal<ReadonlyMap<string, InboxItemDto>>(new Map());
+  function recordCompletion(item: InboxItemDto) {
+    if (!item.sessionId || item.sourceKind !== "attempt_completion") return;
+    completions.update((previous) => {
+      const current = previous.get(item.conversationId);
+      if (current && (current.createdAtMs > item.createdAtMs ||
+        (current.createdAtMs === item.createdAtMs && current.inboxItemId > item.inboxItemId) ||
+        (current.inboxItemId === item.inboxItemId && current.updatedAtMs > item.updatedAtMs))) return previous;
+      return new Map(previous).set(item.conversationId, item);
+    });
+  }
+
   const merge = (incoming: InboxItemDto[], preferIncoming: boolean) => {
     items.update((previous) => {
       const byId = new Map(previous.map((item) => [item.inboxItemId, item]));
@@ -101,6 +113,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     if (item.sourceKind !== "attempt_completion") refreshAgents();
     batch(() => {
       unreadCount.set(count);
+      recordCompletion(item);
       merge([item], true);
     });
     options.onLiveItem?.(event, item);
@@ -117,6 +130,8 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
       lastSeq = page.highWaterSeq;
       batch(() => {
         items.set(page.items);
+        completions.set(new Map((page.latestCompletions ?? []).map(item => [item.conversationId, item])));
+        for (const item of page.items) recordCompletion(item);
         unreadCount.set(page.unreadCount);
         nextPage.set(page.nextPage ?? undefined);
         loading.set(false);
@@ -169,6 +184,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
 
   const markRead = async (item: InboxItemDto, read: boolean) => {
     const result = await InboxHost.markRead(nextCommandId("inbox-read"), item.inboxItemId, read);
+    recordCompletion(result);
     if (read) options.onItemRead?.(item.inboxItemId);
     return result;
   };
@@ -201,7 +217,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     stopHostInboxError?.();
     stop();
   });
-  return { items, unreadCount, nextPage, loading, loadingOlder, error: () => error() || agentError(), agents, refresh, loadOlder, markRead };
+  return { items, completions, unreadCount, nextPage, loading, loadingOlder, error: () => error() || agentError(), agents, refresh, loadOlder, markRead };
 }
 
 export type InboxStore = ReturnType<typeof createInboxStore>;

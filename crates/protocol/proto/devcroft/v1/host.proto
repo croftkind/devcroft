@@ -258,6 +258,7 @@ message ListInboxResponse {
   int64 high_water_seq = 2;
   int64 unread_count = 3;
   InboxPageCursor next_page = 4;
+  repeated InboxItem latest_completions = 5;
 }
 
 message MarkInboxReadRequest {

@@ -3517,7 +3517,21 @@ fn load_session_summary(
         |row| row.get(0),
     )?;
 
+    let latest_attempt_status = conn
+        .query_row(
+            "SELECT a.status FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.session_id = ?1 AND c.kind = 'session_main'
+         ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+
     Ok(SessionSummary {
+        latest_attempt_status,
         session_id: session_id.to_owned(),
         workspace_id: workspace_id.to_owned(),
         title,

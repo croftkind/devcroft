@@ -1122,6 +1122,12 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .unwrap()
         .into_inner();
     assert_eq!(newest.unread_count, 4);
+    assert_eq!(newest.latest_completions.len(), 1);
+    assert_eq!(
+        newest.latest_completions[0].inbox_item_id,
+        completion.inbox_item_id
+    );
+    assert_eq!(newest.latest_completions[0].read_at_ms, 0);
     assert_eq!(newest.high_water_seq, listed.high_water_seq);
 
     let completion_read = inbox
@@ -1143,6 +1149,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .await
         .unwrap()
         .into_inner();
+    assert!(older.latest_completions.is_empty());
     assert_eq!(older.unread_count, 3);
     assert!(older.next_page.is_none());
     assert_eq!(
@@ -1227,6 +1234,10 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(
+        open_after.latest_completions[0].read_at_ms,
+        completion_read.read_at_ms
+    );
     assert_eq!(open_after.items.len(), 3);
     assert_eq!(open_after.unread_count, 1);
     let blocker_reloaded = open_after

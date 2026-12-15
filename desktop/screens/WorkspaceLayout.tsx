@@ -1,5 +1,5 @@
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import {
@@ -12,7 +12,7 @@ import {
   payloadString,
 } from "./conversationStream";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
-import { titleBar } from "nsh/desktop";
+import { Menu as DesktopMenu, isAvailable as desktopAvailable, titleBar, windowState } from "nsh/desktop";
 import {
   ContentHost,
   HostBridge,
@@ -209,7 +209,14 @@ function sidebarSessionStatus(session: SessionSummaryDto, unread: boolean) {
   if (session.pendingApprovalCount) return "approval";
   if (session.checkoutFailedCount) return "attention";
   if (session.runningThreadCount) return "running";
-  return unread ? "unread" : "inactive";
+  if (unread) return "unread";
+  switch (session.latestAttemptStatus) {
+    case "completed": return "completed";
+    case "failed": return "failed";
+    case "cancelled":
+    case "interrupted": return "interrupted";
+    default: return "inactive";
+  }
 }
 
 type SidebarSessionStatus = ReturnType<typeof sidebarSessionStatus>;
@@ -219,6 +226,9 @@ const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
   attention: "Needs attention",
   running: "Agent running",
   unread: "Unread agent result",
+  completed: "Turn completed",
+  failed: "Turn failed",
+  interrupted: "Turn interrupted",
   inactive: "Inactive",
   archived: "Archived",
 };
@@ -253,6 +263,22 @@ function conversationTitle(conversation: ConversationSummaryDto) {
   }
 }
 
+function UnreadResult(props: { completedAt: number }) {
+  const remaining = props.completedAt + 650 - Date.now();
+  const justFinished = signal(remaining > 0);
+  if (remaining > 0) {
+    const timer = setTimeout(() => justFinished.set(false), Math.min(650, remaining));
+    cleanup(() => clearTimeout(timer));
+  }
+  const motion = createMotion({ enter: "popIn" });
+  return (
+    <View style={motion.style}>
+      {justFinished() ? <Icon name="checkCircle" size={13} color="#54d9a3" />
+        : <View class="h-2 w-2 rounded-full bg-[#54d9a3]" />}
+    </View>
+  );
+}
+
 function SidebarConversationRow(props: {
   entry: SidebarEntry;
   selected: boolean;
@@ -263,6 +289,9 @@ function SidebarConversationRow(props: {
   clipRef?: () => ViewRef | undefined;
   onPress: () => void;
   onSecondary?: () => void;
+  onToggleRead?: () => void;
+  unread: boolean;
+  completedAt: number;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -284,19 +313,28 @@ function SidebarConversationRow(props: {
   };
   const secondary = secondaryNote();
   const emphasized = props.selected || props.status === "unread";
-  const quiet = props.status === "inactive" || props.status === "archived";
+  const quiet = props.status === "completed" || props.status === "inactive" || props.status === "archived";
 
   return (
     <View
       ref={props.rowRef}
+      onContextMenu={({ pagePosition }) => {
+        void DesktopMenu.popup([
+          props.onToggleRead && { label: props.unread ? "Mark as read" : "Mark as unread", onSelect: props.onToggleRead },
+          t.cleanupPhase === "active" && { label: "Rename", onSelect: props.onRename },
+          t.cleanupPhase === "active" && { label: "Archive", onSelect: props.onArchive },
+          { label: "Delete", onSelect: props.onDelete },
+        ], pagePosition);
+      }}
       class={`group min-w-0 gap-0.5 rounded-[10px] border px-2 py-1.5 ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
-            ? "border-[#2d2d32] bg-dev-selected"
-            : "border-transparent hover:bg-[#19191e]"
+            ? "border-[#333946] bg-[#232834]"
+            : props.unread ? "border-transparent bg-[#14251f] hover:bg-[#1b3029]" : "border-transparent hover:bg-[#19191e]"
       }`}
     >
+      {props.selected && <View class="absolute left-0 top-2 h-4 w-[3px] rounded-full" style={{ backgroundColor: workspaceAccentColor(t.workspaceId) }} />}
       <View class="relative h-5 flex-row items-center gap-1.5">
         <Button
           accessibilityLabel={props.entry.title}
@@ -308,12 +346,20 @@ function SidebarConversationRow(props: {
           class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
         >
           <View accessibilityElementsHidden class="w-3 shrink-0 items-center justify-center">
-            {props.status === "approval" || props.status === "running" ? (
-              <Spinner size={10} color={props.status === "approval" ? "#eab854" : "#7eaaf7"} label={sidebarSessionStatusLabels[props.status]} />
+            {props.status === "running" ? (
+              <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
             ) : props.status === "attention" ? (
               <Icon name="alert" size={12} color="#d9a441" />
             ) : props.status === "unread" ? (
-              <Icon name="mail" size={12} color="#66cda0" />
+              <UnreadResult completedAt={props.completedAt} />
+            ) : props.status === "completed" ? (
+              <Icon name="checkCircle" size={13} color="#629c85" />
+            ) : props.status === "approval" ? (
+              <Icon name="hand" size={14} color="#eab854" />
+            ) : props.status === "failed" ? (
+              <Icon name="failed" size={13} color="#e47b80" />
+            ) : props.status === "interrupted" ? (
+              <Icon name="pause" size={13} color="#cf996a" />
             ) : (
               <Icon name="circle" size={9} color="#484852" />
             )}
@@ -328,12 +374,18 @@ function SidebarConversationRow(props: {
           </Text>
         </Button>
 
-        <Text class={`shrink-0 font-mono text-[10.5px] text-[#7d7d8c] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+        <Text class={`shrink-0 font-mono text-[10px] text-[#818191] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
           {formatRelativeTime(props.entry.updatedAtMs)}
         </Text>
 
         {hasHoverActions && (
           <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-dev-on-primary pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+            {props.onToggleRead && (
+              <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
+                onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
+                <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
+              </Button>
+            )}
             {props.onRename && t.cleanupPhase === "active" && (
               <Button
                 accessibilityLabel={`Rename ${props.entry.title}`}
@@ -713,7 +765,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const editorStore = createEditorStore();
   const inbox = props.inbox ?? createInboxStore(true);
   const agentActivity = props.agentActivity ?? createInboxStore(false);
-  const readyEntryIds = signal<ReadonlySet<string>>(new Set());
   const workspaceName = (id: string) => workspaces().find((workspace) => workspace.workspaceId === id)?.name ?? "Unavailable workspace";
   const workspaceProfileName = (id: string) => {
     const profileId = workspaces().find((workspace) => workspace.workspaceId === id)?.profileId;
@@ -771,18 +822,23 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return id ? list.find((entry) => entry.id === id) : list[0];
   });
 
-  const unreadReadyEntryIds = computed(() => {
+  const sessionResults = computed(() => {
     const wsId = activeWorkspace()?.summary.workspaceId;
-    const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
-    const ready = new Set<string>(readyEntryIds());
-    if (wsId) {
-      for (const item of agentActivity.items()) {
-        if (item.workspaceId !== wsId || item.readAtMs || item.sourceKind !== "attempt_completion") continue;
-        const entryId = item.sessionId ? `session:${item.sessionId}` : "";
-        if (entryId) ready.add(entryId);
-      }
+    const results = new Map<string, InboxItemDto[]>();
+    for (const item of agentActivity.completions().values()) {
+      if (item.workspaceId !== wsId) continue;
+      const id = `session:${item.sessionId}`;
+      const list = results.get(id) ?? [];
+      list.push(item);
+      results.set(id, list);
     }
-    if (focused) ready.delete(focused);
+    return results;
+  });
+  const unreadReadyEntryIds = computed(() => {
+    const ready = new Set<string>();
+    for (const [id, items] of sessionResults()) {
+      if (items.some(item => !item.readAtMs)) ready.add(id);
+    }
     return ready;
   });
 
@@ -792,26 +848,25 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       [id, sidebarSessionStatus(session, unread.has(id))] as const));
   });
 
+  const heldUnread = signal<InboxItemDto | undefined>(undefined);
   effect(() => {
-    const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
-    const wsId = activeWorkspace()?.summary.workspaceId;
-    if (!focused) return;
-    untracked(() => {
-      if (readyEntryIds().has(focused)) {
-        readyEntryIds.update((prev) => {
-          const next = new Set(prev);
-          next.delete(focused);
-          return next;
-        });
-      }
-      if (!wsId) return;
-      for (const item of agentActivity.items()) {
-        if (item.workspaceId !== wsId || item.readAtMs || item.sourceKind !== "attempt_completion") continue;
-        const entryId = item.sessionId ? `session:${item.sessionId}` : "";
-        if (entryId === focused) void agentActivity.markRead(item, true).catch(() => {});
-      }
-    });
+    const id = page() === "sessions" ? selectedEntry()?.id : undefined;
+    const held = heldUnread();
+    if (held && id !== `session:${held.sessionId}`) heldUnread.set(undefined);
   });
+  function toggleRead(id: string) {
+    const read = unreadReadyEntryIds().has(id);
+    const results = sessionResults().get(id) ?? [];
+    const targets = read ? results.filter(item => !item.readAtMs)
+      : results.slice().sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 1);
+    heldUnread.set(!read && selectedEntry()?.id === id ? targets[0] : undefined);
+    for (const item of targets) {
+      void agentActivity.markRead(item, read).catch(error => {
+        heldUnread.set(undefined);
+        actionError.set(String(error));
+      });
+    }
+  }
 
   const hasSelectedSession = computed(() => !!activeSession() && selectedEntry()?.id === `session:${activeSession()?.summary.sessionId}`);
   const isSessionSelected = computed(() => page() === "sessions" && hasSelectedSession());
@@ -1232,23 +1287,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       return;
     }
 
-    if (ATTEMPT_TERMINAL_EVENTS.has(env.kind)) {
-      if (eventConvId) {
-        stream.clearConversation(eventConvId);
-      }
-      const status = payloadString(payload, "status");
-      if (env.kind === "attempt_settled" && (!status || status === "completed")) {
-        const settledEntryId = eventSessionId ? `session:${eventSessionId}` : "";
-        const focused = page() === "sessions" ? selectedEntry()?.id : undefined;
-        if (settledEntryId && settledEntryId !== focused) {
-          readyEntryIds.update((prev) => {
-            const next = new Set(prev);
-            next.add(settledEntryId);
-            return next;
-          });
-        }
-      }
-    }
+    if (ATTEMPT_TERMINAL_EVENTS.has(env.kind) && eventConvId) stream.clearConversation(eventConvId);
 
     if (page() === "tasks" && /^(task_|session_|attempt_|pull_request_|artifact_)/.test(env.kind)) {
       taskRevision.update((version) => version + 1);
@@ -1709,7 +1748,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
     const { item, global } = matched;
     const store = global ? inbox : agentActivity;
-    if (!item.readAtMs) {
+    if (!item.readAtMs && (!item.sessionId || item.sourceKind !== "attempt_completion")) {
       void store.markRead(item, true).catch(() => {});
     }
 
@@ -3700,6 +3739,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ? "blur(3px)"
       : undefined;
 
+  function unreadAttempt(conversationId: string) {
+    const item = agentActivity.completions().get(conversationId);
+    if (!item || item.readAtMs || page() !== "sessions" || headerDialog() || modalOpen() ||
+      selectedEntry()?.id !== `session:${item.sessionId}` || heldUnread()?.inboxItemId === item.inboxItemId) return;
+    if (lifecycle() !== "active") return;
+    const win = windowState();
+    if (desktopAvailable && (!win?.focused || !win.visible)) return;
+    return item.sourceId;
+  }
+
   const ConversationSurface = (props: {
     inactive?: boolean;
     workspaceId: string;
@@ -3715,6 +3764,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <WorkspaceConversation
         inactive={props.inactive}
+        unreadAttemptId={unreadAttempt(convId())}
+        onResultSeen={(attemptId) => {
+          const item = agentActivity.completions().get(convId());
+          if (item && unreadAttempt(convId()) === attemptId) void agentActivity.markRead(item, true).catch(() => {});
+        }}
         snapshot={props.snapshot}
         composerFocusRequest={!props.snapshot ? sessionDraft()?.focus : undefined}
         inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
@@ -4096,6 +4150,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         tool.set("diff");
         setActivePane("center");
       }}
+      unread={unreadReadyEntryIds().has(entry.id)}
+      completedAt={Math.max(0, ...(sessionResults().get(entry.id) ?? []).map(item => item.createdAtMs))}
+      onToggleRead={sessionResults().has(entry.id) ? () => toggleRead(entry.id) : undefined}
       onRename={() => openRenameSession(entry.session)}
       onArchive={() => openSessionCleanup(entry.session, "archive")}
       onDelete={() => openSessionCleanup(entry.session, "delete")}
@@ -4109,8 +4166,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         {groups.map(({ label, items }) => (
           <View class="gap-0.5">
             <View class="flex-row items-center justify-between px-2 pb-1 pt-1.5">
-              <Text class="text-[10px] font-semibold tracking-widest text-[#7e7e8e]">{label.toUpperCase()}</Text>
-              <Text class="font-mono text-[10px] text-[#777786]">{items.length}</Text>
+              <View class="flex-row items-center gap-1.5">
+                {label === "Active" && <View class="h-1.5 w-1.5 rounded-full bg-[#80aaff]" />}
+                <Text class={label === "Active" ? "text-[10px] font-semibold tracking-widest text-[#97baff]" : "text-[10px] font-semibold tracking-widest text-[#7e7e8e]"}>{label.toUpperCase()}</Text>
+              </View>
+              <Text class={label === "Active" ? "rounded-md bg-[#202e49] px-1.5 font-mono text-[10px] text-[#a5c4ff]" : "font-mono text-[10px] text-[#777786]"}>{items.length}</Text>
             </View>
             {items.map(renderSidebarRow)}
           </View>

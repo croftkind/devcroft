@@ -900,6 +900,8 @@ function TimelineEntry(props: {
 
 export function WorkspaceConversation(props: {
   inactive?: boolean;
+  unreadAttemptId?: string;
+  onResultSeen?: (attemptId: string) => void;
   snapshot?: ConversationSnapshotDto;
   inboxFocus?: InboxFocus;
   workspaceId: string;
@@ -962,6 +964,29 @@ export function WorkspaceConversation(props: {
   let transcriptHeight = 0;
   let historyPosition: { firstSeq: number; height: number } | undefined;
   const turnRefs = new Map<string, ViewRef>();
+  // A selected conversation can be hidden, scrolled back, or still loading its final turn.
+  const viewportRevision = signal(0);
+  effect(() => {
+    const attemptId = props.unreadAttemptId;
+    if (!attemptId || props.inactive) return;
+    const item = props.snapshot?.items.findLast(entry => entry.attemptId === attemptId &&
+      entry.role === "assistant" && (entry.kind === "message" || entry.kind === "assistant_message"));
+    if (!item) return;
+    viewportRevision();
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const row = turnRefs.get(item.itemId);
+      if (!row || !timeline) return;
+      try {
+        const [message, viewport] = await Promise.all([row.measure(), timeline.measure()]);
+        if (cancelled || !message || !viewport) return;
+        const visible = Math.min(message.pagePosition.y + message.bounds.size.height, viewport.pagePosition.y + viewport.bounds.size.height)
+          - Math.max(message.pagePosition.y, viewport.pagePosition.y);
+        if (visible >= Math.min(24, message.bounds.size.height) && visible > 0) props.onResultSeen?.(attemptId);
+      } catch { /* The view was removed during measurement. */ }
+    }, 300);
+    cleanup(() => { cancelled = true; clearTimeout(timer); });
+  });
   const turnCursor = signal<number>(-1);
   const historyRequest = signal<Promise<void> | null>(null);
   const historyError = signal("");
@@ -1916,6 +1941,7 @@ export function WorkspaceConversation(props: {
         scrollbar={false}
         contentClass={showEmptyState() ? "grow items-center justify-center p-3" : undefined}
         onScroll={({ offset, contentSize, size }) => {
+          viewportRevision.update(n => n + 1);
           scrollOffset = offset.y;
           followingLatest = contentSize.height - offset.y - size.height <= 32;
           reportTimelineHeaderVisibility();
@@ -1926,6 +1952,7 @@ export function WorkspaceConversation(props: {
           class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
           style={props.toolbarInset && !toolbarAboveNotices() ? { paddingTop: props.toolbarInset + 12 } : undefined}
           onLayout={({ bounds: { size: { height } } }) => {
+            viewportRevision.update(n => n + 1);
             transcriptHeight = height;
             if (historyPosition && firstSeq() < historyPosition.firstSeq) {
               const y = scrollOffset + height - historyPosition.height;

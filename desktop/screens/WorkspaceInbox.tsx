@@ -328,7 +328,7 @@ export function WorkspaceInbox(props: {
   };
 
   const openAgentTarget = (target: InboxItemDto | AgentSessionDto) => perform(async () => {
-    if ("inboxItemId" in target && !target.readAtMs) await props.agentStore.markRead(target, true);
+    if ("inboxItemId" in target && (!target.sessionId || target.sourceKind !== "attempt_completion") && !target.readAtMs) await props.agentStore.markRead(target, true);
     await props.onOpenAgent(target);
     props.onOpenChange(false);
   });

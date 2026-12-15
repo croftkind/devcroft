@@ -1003,6 +1003,7 @@ pub struct InboxCursorDto {
 
 #[derive(JsObject)]
 pub struct InboxPageDto {
+    pub latest_completions: Vec<InboxItemDto>,
     pub items: Vec<InboxItemDto>,
     pub unread_count: i64,
     pub high_water_seq: i64,
@@ -1070,6 +1071,11 @@ impl InboxHost {
         })
         .await?;
         Ok(InboxPageDto {
+            latest_completions: response
+                .latest_completions
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             items: response.items.into_iter().map(InboxItemDto::from).collect(),
             unread_count: response.unread_count,
             high_water_seq: response.high_water_seq,

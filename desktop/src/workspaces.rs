@@ -63,6 +63,7 @@ fn linked_task_dto(task: SessionLinkedTask) -> SessionLinkedTaskDto {
 
 #[derive(JsObject)]
 pub struct SessionSummaryDto {
+    pub latest_attempt_status: String,
     pub session_id: String,
     pub workspace_id: String,
     pub title: String,
@@ -712,6 +713,7 @@ fn workspace_repo(repo: WorkspaceRepo) -> WorkspaceRepoDto {
 
 fn session_summary(summary: SessionSummary) -> SessionSummaryDto {
     SessionSummaryDto {
+        latest_attempt_status: summary.latest_attempt_status,
         session_id: summary.session_id,
         workspace_id: summary.workspace_id,
         title: summary.title,

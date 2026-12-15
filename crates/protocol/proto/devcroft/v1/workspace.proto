@@ -53,6 +53,7 @@ message SessionSummary {
   repeated SessionLinkedTask linked_tasks = 13;
   int64 created_at_ms = 14;
   int64 updated_at_ms = 15;
+  string latest_attempt_status = 16;
 }
 
 message Workspace {

@@ -615,7 +615,31 @@ impl InboxManager {
             } else {
                 None
             };
+            // Sidebar state must not depend on how far the user paged through history.
+            let latest_completions = if !req.global_notifications && before_date.is_none() {
+                let mut stmt = conn.prepare(
+                    "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
+                            source_kind, source_id, severity, title, '',
+                            read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
+                     FROM (
+                         SELECT *, ROW_NUMBER() OVER (
+                             PARTITION BY workspace_id, session_id, conversation_id
+                             ORDER BY created_at_ms DESC, inbox_item_id DESC
+                         ) AS rank FROM inbox_items
+                         WHERE source_kind = ?1 AND session_id != ''
+                           AND (?2 = '' OR workspace_id = ?2)
+                     ) WHERE rank = 1",
+                )?;
+                stmt.query_map(
+                    params![COMPLETION_SOURCE, workspace_filter],
+                    row_to_inbox_item,
+                )?
+                .collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
             Ok(ListInboxResponse {
+                latest_completions,
                 items: out,
                 high_water_seq,
                 unread_count,
