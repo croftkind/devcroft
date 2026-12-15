@@ -2,7 +2,7 @@ import { View, effect, signal } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
-import { parseUsage, turnUsageLabels } from "./providerUsage";
+import { bankedResetLabels, parseUsage, turnUsageLabels } from "./providerUsage";
 import { modelsForInstance, providerMeta } from "./workspaceModels";
 import { Icon, WorkspaceBadge, toolbarButtonClass } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
@@ -17,9 +17,16 @@ const providerNames: Record<string, string> = {
 
 function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
   const usage = parseUsage(props.entry.summaryJson);
+  const resets = bankedResetLabels(usage, Date.now());
   return (
     <>
       <Text class={detailClass}>{usage.plan ? `Plan · ${usage.plan}` : "Plan unavailable"}</Text>
+      {resets && (
+        <View class="gap-1">
+          <Text class={detailClass}>{resets.title}</Text>
+          {resets.details.map((detail) => <Text class={subtleClass}>{detail}</Text>)}
+        </View>
+      )}
       {usage.windows?.length ? usage.windows.map((window) => {
         const reset = window.resetsAtMs ? new Date(window.resetsAtMs) : undefined;
         const expired = !!reset && reset.getTime() <= Date.now();
@@ -28,7 +35,7 @@ function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
         return (
           <View class="gap-1">
             <View class="flex-row flex-wrap items-center justify-between gap-x-3">
-              <Text class={detailClass}>{label}</Text>
+              <Text class={detailClass}>{window.group ? `${window.group} · ${label}` : label}</Text>
               <Text class={detailClass}>
                 {expired ? "Awaiting an updated reading" : percent === undefined ? "Usage unavailable" : `${percent}% used`}
               </Text>
@@ -118,7 +125,7 @@ function ProfileCard(props: {
           if (win?.usedPercent == null) return [];
           const percent = Math.min(100, Math.max(0, win.usedPercent));
           const name = instance.displayName || providerMeta(instance.provider).label;
-          return [{ name, percent, duration: win.durationMinutes === 300 ? "5h" : "7d" }];
+          return [{ name: win.group ? `${name} · ${win.group}` : name, percent, duration: win.durationMinutes === 300 ? "5h" : "7d" }];
         });
         return (
           <View class="gap-2 border-t border-[#232327] pt-2.5">

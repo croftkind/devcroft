@@ -9,7 +9,7 @@ use std::{
 use devcroft_next_agent_runtime::{
     AntigravityAdapter, ClaudeAdapter, CodexAdapter, McpServerSpec, ProviderAvailabilityReport,
     ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
-    usage::ProviderUsage,
+    usage::{ProviderUsage, RateLimitWindow},
 };
 use devcroft_next_protocol::v1::{
     AgentRole, AgentRoleBinding, DeleteProfileRequest, DeleteProfileResponse,
@@ -67,7 +67,17 @@ struct ModelCacheState {
     entries: HashMap<ModelCacheKey, (Instant, ListProviderModelsResponse)>,
 }
 
+struct QuotaReading {
+    login_generation: Option<String>,
+    fetched: Instant,
+    observed_ms: i64,
+    windows: Vec<RateLimitWindow>,
+}
+
+type QuotaSlot = Arc<tokio::sync::Mutex<Option<QuotaReading>>>;
+
 pub struct ProfileManager {
+    quota_cache: Mutex<HashMap<String, QuotaSlot>>,
     host_db: Arc<HostDb>,
     workspaces: Arc<WorkspaceRegistry>,
     events: Arc<EventBus>,
@@ -102,6 +112,7 @@ impl ProfileManager {
             workspaces,
             events,
             model_cache: Mutex::new(ModelCacheState::default()),
+            quota_cache: Mutex::default(),
             pending_git_config_sync: Mutex::new(HashSet::new()),
         }
     }
@@ -796,18 +807,16 @@ impl ProfileManager {
         Ok(response)
     }
 
-    pub fn usage_summary(&self, profile_id: &str) -> Result<UsageSummaryResponse, HostError> {
+    pub async fn usage_summary(&self, profile_id: &str) -> Result<UsageSummaryResponse, HostError> {
         let profile_id = require_text(profile_id, "profile_id is required")?;
-        self.host_db.with_conn(|conn| {
-            let profile = load_profile(conn, profile_id)?.ok_or_else(|| {
-                HostError::NotFound(format!("profile '{profile_id}' was not found"))
-            })?;
+        let profile = self.get(profile_id)?;
+        let mut entries = self.host_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT summary_json, updated_at_ms FROM provider_usage_snapshots
                  WHERE provider_instance_id = ?1",
             )?;
             let mut entries = Vec::with_capacity(profile.provider_instances.len());
-            for instance in profile.provider_instances {
+            for instance in &profile.provider_instances {
                 let snapshot: Option<(String, i64)> = stmt
                     .query_row([&instance.provider_instance_id], |row| {
                         Ok((row.get(0)?, row.get(1)?))
@@ -823,18 +832,75 @@ impl ProfileManager {
                     None => ("pending", String::new(), 0),
                 };
                 entries.push(ProviderUsageEntry {
-                    provider_instance_id: instance.provider_instance_id,
+                    provider_instance_id: instance.provider_instance_id.clone(),
                     provider: instance.provider,
                     status: status.into(),
                     summary_json,
                     updated_at_ms,
                 });
             }
-            Ok(UsageSummaryResponse {
-                profile_id: profile.profile_id,
-                entries,
-            })
+            Ok(entries)
+        })?;
+        for (instance, entry) in profile.provider_instances.iter().zip(&mut entries) {
+            if instance.provider == ProviderKind::Antigravity as i32
+                && self
+                    .refresh_antigravity_quota(&profile, instance, entry)
+                    .await
+                    .is_err()
+            {
+                entry.status = "unavailable".into();
+            }
+        }
+        Ok(UsageSummaryResponse {
+            profile_id: profile.profile_id,
+            entries,
         })
+    }
+
+    async fn refresh_antigravity_quota(
+        &self,
+        profile: &Profile,
+        instance: &ProviderInstance,
+        entry: &mut ProviderUsageEntry,
+    ) -> Result<(), HostError> {
+        let root = self.workspaces.data_root();
+        let mut account = managed_account(root, profile, instance, ProviderDriver::Antigravity)?;
+        let _login_lock = lock_account_for_turn(&mut account)?;
+        // Coalesce overlapping reads from the popover and profile settings.
+        let slot = self
+            .quota_cache
+            .lock()
+            .expect("quota cache lock")
+            .entry(instance.provider_instance_id.clone())
+            .or_default()
+            .clone();
+        let mut cached = slot.lock().await;
+        if !cached.as_ref().is_some_and(|q| {
+            q.login_generation == account.login_generation
+                && q.fetched.elapsed() < Duration::from_secs(10)
+                && q.windows
+                    .iter()
+                    .all(|w| w.resets_at_ms.is_none_or(|reset| reset > now_ms() as u64))
+        }) {
+            let windows = AntigravityAdapter::new(root.to_path_buf())
+                .quota(&account)
+                .await
+                .map_err(|e| HostError::FailedPrecondition(e.to_string()))?;
+            *cached = Some(QuotaReading {
+                login_generation: account.login_generation,
+                fetched: Instant::now(),
+                observed_ms: now_ms(),
+                windows,
+            });
+        }
+        let reading = cached.as_ref().expect("refreshed quota");
+        let mut usage: ProviderUsage =
+            serde_json::from_str(&entry.summary_json).unwrap_or_default();
+        usage.windows = Some(reading.windows.clone());
+        entry.summary_json = serde_json::to_string(&usage)?;
+        entry.status = "observed".into();
+        entry.updated_at_ms = reading.observed_ms;
+        Ok(())
     }
 
     pub(crate) fn record_usage(

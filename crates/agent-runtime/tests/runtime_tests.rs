@@ -1864,6 +1864,38 @@ async fn claude_force_kill_terminates_child_and_grandchild_process_group() {
     assert_eq!(handle.process_pid(), None);
 }
 
+#[tokio::test]
+async fn antigravity_quota_uses_managed_home_and_official_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profiles/personal/pi-test/antigravity");
+    fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    let binary = root.join("agy");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 1
+cat "$HOME/quota.json"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let adapter = devcroft_next_agent_runtime::AntigravityAdapter::with_binary(root, binary);
+    let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Antigravity);
+    account.home_dir = Some(home.clone());
+    account.managed_home = Some(home.clone());
+    assert!(adapter.quota(&account).await.is_err());
+    fs::write(
+        home.join("quota.json"),
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.25}]}
+    ]}}}"#,
+    )
+    .unwrap();
+    let windows = adapter.quota(&account).await.unwrap();
+    assert_eq!(windows[0].used_percent, Some(75.0));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn antigravity_force_kill_terminates_child_and_grandchild_process_group() {
     let tmp = tempfile::tempdir().unwrap();

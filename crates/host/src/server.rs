@@ -568,6 +568,7 @@ impl ProfileService for ProfileServiceImpl {
     ) -> Result<Response<UsageSummaryResponse>, Status> {
         self.manager
             .usage_summary(&request.into_inner().profile_id)
+            .await
             .map(Response::new)
             .map_err(Status::from)
     }

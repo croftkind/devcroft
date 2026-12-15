@@ -890,10 +890,7 @@ async fn run_codex_turn(
                 }
 
                 if limits_request.is_some() && msg["id"].as_i64() == limits_request {
-                    let result = &msg["result"];
-                    let limits = result["rateLimitsByLimitId"].get("codex")
-                        .unwrap_or(&result["rateLimits"]);
-                    crate::usage::report(&events, crate::usage::codex_limits(limits));
+                    crate::usage::report(&events, crate::usage::codex_account_limits(&msg["result"]));
                     continue;
                 }
 

@@ -2,7 +2,8 @@ import type { ConversationSnapshotDto } from "devcroft-next/native";
 
 export type ProviderUsage = {
   plan?: string | null;
-  windows?: { durationMinutes: number; usedPercent: number | null; resetsAtMs: number | null }[] | null;
+  bankedResets?: { availableCount: number; expirationsMs: (number | null)[] };
+  windows?: { group?: string; durationMinutes: number; usedPercent: number | null; resetsAtMs: number | null }[] | null;
   turn?: TurnUsage | null;
   context?: ContextUsage | null;
 };
@@ -160,6 +161,23 @@ export function formatWindowResetClock(resetsAtMs?: number | null): string | nul
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+export function bankedResetLabels(usage: ProviderUsage | null, now: number) {
+  const resets = usage?.bankedResets;
+  if (!resets) return null;
+  const times = resets.expirationsMs.filter((time): time is number => time !== null && time > now);
+  const perpetual = resets.expirationsMs.filter((time) => time === null).length;
+  const unknown = Math.max(0, resets.availableCount - resets.expirationsMs.length);
+  const count = times.length + perpetual + unknown;
+  if (!count) return null;
+  const details = times.sort((a, b) => a - b).map((time) => {
+    const date = new Date(time).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    return `Expires ${date} · ${formatWindowResetClock(time)}`;
+  });
+  if (perpetual) details.push(perpetual === 1 ? "No expiration" : `${perpetual} without expiration`);
+  if (unknown) details.push(unknown === 1 ? "Expiration unavailable" : `${unknown} expirations unavailable`);
+  return { title: `${count} banked reset${count === 1 ? "" : "s"}`, details };
 }
 
 export function parseUsage(json?: string | null): ProviderUsage {

@@ -606,13 +606,16 @@ fn synthesize_mock_usage(
 
     ProviderUsage {
         plan: Some(plan),
+        banked_resets: None,
         windows: Some(vec![
             RateLimitWindow {
+                group: None,
                 duration_minutes: 300,
                 used_percent: Some(five_hour_used),
                 resets_at_ms: Some(now_ms + 3 * 60 * 60 * 1_000),
             },
             RateLimitWindow {
+                group: None,
                 duration_minutes: 10_080,
                 used_percent: Some(seven_day_used),
                 resets_at_ms: Some(now_ms + 4 * 24 * 60 * 60 * 1_000),

@@ -12,6 +12,8 @@ pub struct ProviderUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<Vec<RateLimitWindow>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub banked_resets: Option<BankedResets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
@@ -28,6 +30,9 @@ impl ProviderUsage {
 
     pub fn merge(&mut self, update: Self) {
         self.plan = update.plan.or(self.plan.take());
+        if let Some(resets) = update.banked_resets {
+            self.banked_resets = (resets.available_count > 0).then_some(resets);
+        }
         if let Some(mut windows) = update.windows {
             if !windows.is_empty() {
                 for previous in self.windows.take().into_iter().flatten() {
@@ -50,6 +55,8 @@ impl ProviderUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub duration_minutes: u64,
     pub used_percent: Option<f64>,
     pub resets_at_ms: Option<u64>,
@@ -98,6 +105,41 @@ pub(crate) fn codex_plan(params: &Value) -> ProviderUsage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankedResets {
+    pub available_count: u64,
+    // The server may return fewer details than the count. Null means no expiration.
+    pub expirations_ms: Vec<Option<u64>>,
+}
+
+pub(crate) fn codex_account_limits(result: &Value) -> ProviderUsage {
+    let limits = result["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&result["rateLimits"]);
+    let mut usage = codex_limits(limits);
+    if result["rateLimits"].is_object() {
+        let summary = &result["rateLimitResetCredits"];
+        let available_count = summary["availableCount"].as_u64().unwrap_or_default();
+        let expirations_ms = summary["credits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|credit| credit["status"] == "available")
+            .filter_map(|credit| match &credit["expiresAt"] {
+                Value::Null => Some(None),
+                time => reset_ms(time).map(Some),
+            })
+            .take(available_count as usize)
+            .collect();
+        usage.banked_resets = Some(BankedResets {
+            available_count,
+            expirations_ms,
+        });
+    }
+    usage
+}
+
 pub(crate) fn codex_limits(limits: &Value) -> ProviderUsage {
     // The account also publishes model-specific buckets. The card represents the Codex bucket.
     if !limits.is_object() || limits["limitId"].as_str().is_some_and(|id| id != "codex") {
@@ -109,6 +151,7 @@ pub(crate) fn codex_limits(limits: &Value) -> ProviderUsage {
             let window = &limits[key];
             let duration_minutes = window["windowDurationMins"].as_u64()?;
             matches!(duration_minutes, 300 | 10080).then(|| RateLimitWindow {
+                group: None,
                 duration_minutes,
                 used_percent: window["usedPercent"].as_f64(),
                 resets_at_ms: reset_ms(&window["resetsAt"]),
@@ -225,6 +268,7 @@ pub(crate) fn claude_limits(info: &Value) -> ProviderUsage {
                 .get(key)
                 .or_else(|| (info["rateLimitType"].as_str() == Some(key)).then_some(info))?;
             Some(RateLimitWindow {
+                group: None,
                 duration_minutes,
                 used_percent: window["utilization"]
                     .as_f64()
@@ -311,6 +355,52 @@ pub(crate) fn claude_turn(result: &Value, last_input: Option<(&str, u64)>) -> Pr
     }
 }
 
+pub(crate) fn antigravity_limits(result: &Value) -> Option<Vec<RateLimitWindow>> {
+    if result["status"] != "SUCCESS" || result["command"]["name"] != "usage" {
+        return None;
+    }
+    let mut windows = Vec::new();
+    for group in result["command"]["data"]["groups"].as_array()? {
+        let name = plan(&group["name"])?;
+        let mut limits = Vec::new();
+        for bucket in group["buckets"].as_array()? {
+            if bucket["disabled"] == true {
+                continue;
+            }
+            let duration_minutes = match bucket["window"].as_str() {
+                Some("5h") => 300,
+                Some("weekly") => 10080,
+                _ => continue,
+            };
+            let Some(remaining) = bucket["remaining_fraction"]
+                .as_f64()
+                .filter(|v| (0.0..=1.0).contains(v))
+            else {
+                continue;
+            };
+            let resets_at_ms = match bucket["reset_time"].as_str() {
+                Some(time) => {
+                    let timestamp = time.parse::<prost_types::Timestamp>().ok()?;
+                    Some(
+                        u64::try_from(timestamp.seconds).ok()? * 1000
+                            + timestamp.nanos as u64 / 1_000_000,
+                    )
+                }
+                None => None,
+            };
+            limits.push(RateLimitWindow {
+                group: Some(name.clone()),
+                duration_minutes,
+                used_percent: Some(100.0 - remaining * 100.0),
+                resets_at_ms,
+            });
+        }
+        limits.sort_by_key(|w| w.duration_minutes);
+        windows.extend(limits);
+    }
+    (!windows.is_empty()).then_some(windows)
+}
+
 pub(crate) fn antigravity_plan(session: &Value) -> ProviderUsage {
     ProviderUsage {
         plan: plan(&session["_meta"]["antigravity"]["tier"]["name"]),
@@ -356,6 +446,38 @@ mod tests {
             let mut frame: Value = serde_json::from_str(line).unwrap();
             (frame["direction"] == "provider_to_client").then(|| frame["message"].take())
         })
+    }
+
+    #[test]
+    fn codex_banked_resets_survive_window_updates_until_next_account_read() {
+        use serde_json::json;
+        let mut usage = codex_account_limits(&json!({
+            "rateLimits": {"planType":"plus"},
+            "rateLimitResetCredits": {"availableCount":3,"credits":[
+                {"status":"redeemed","expiresAt":100},
+                {"status":"available","expiresAt":1800000000},
+                {"status":"available","expiresAt":null}
+            ]}
+        }));
+        usage.merge(codex_limits(&json!({"limitId":"codex"})));
+        let resets = usage.banked_resets.as_ref().unwrap();
+        assert_eq!(resets.available_count, 3);
+        assert_eq!(resets.expirations_ms, vec![Some(1800000000000), None]);
+        usage.merge(codex_account_limits(&json!({
+            "rateLimits":{}, "rateLimitResetCredits":{"availableCount":1,"credits":null}
+        })));
+        assert!(
+            usage
+                .banked_resets
+                .as_ref()
+                .unwrap()
+                .expirations_ms
+                .is_empty()
+        );
+        usage.merge(codex_account_limits(&json!({
+            "rateLimits":{}, "rateLimitResetCredits":{"availableCount":0,"credits":[]}
+        })));
+        assert!(usage.banked_resets.is_none());
     }
 
     #[test]
@@ -437,6 +559,29 @@ mod tests {
         let windows = usage.windows.unwrap();
         assert_eq!(windows[0].used_percent, Some(25.0));
         assert_eq!(windows[1].used_percent, Some(30.0));
+    }
+
+    #[test]
+    fn antigravity_quota_preserves_groups_and_skips_disabled_limits() {
+        use serde_json::json;
+        let result = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":0.25},
+                {"window":"5h","remaining_fraction":0.5,"reset_time":"2026-01-01T00:00:00Z"}
+            ]},
+            {"name":"Claude and GPT models","buckets":[
+                {"window":"weekly","remaining_fraction":0},
+                {"window":"5h","disabled":true,"remaining_fraction":1}
+            ]}
+        ]}}});
+        let windows = antigravity_limits(&result).unwrap();
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0].resets_at_ms, Some(1767225600000));
+        assert_eq!(windows[0].duration_minutes, 300);
+        assert_eq!(windows[1].used_percent, Some(75.0));
+        assert_eq!(windows[2].group.as_deref(), Some("Claude and GPT models"));
+        assert_eq!(windows[2].used_percent, Some(100.0));
+        assert!(antigravity_limits(&json!({"status":"ERROR"})).is_none());
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { Text } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import {
+  bankedResetLabels,
   formatWindowCountdown,
   formatWindowResetClock,
   formatWindowResetWeekday,
@@ -292,17 +293,13 @@ export function UsageLimitsPopover(props: {
                           (item) => item.providerInstanceId === instance.providerInstanceId,
                         );
                         const usage = entry?.status === "observed" ? parseUsage(entry.summaryJson) : null;
-                        const w5h = usage?.windows?.find((w) => w.durationMinutes === 300);
-                        const w7d = usage?.windows?.find((w) => w.durationMinutes === 10080);
-                        const windows = [
-                          w5h ? { key: "5h", label: "5h", window: w5h, isShort: true } : null,
-                          w7d ? { key: "7d", label: "7d", window: w7d, isShort: false } : null,
-                        ].filter((item): item is NonNullable<typeof item> => item !== null);
-                        const activeWindows = windows.filter(({ window }) => {
+                        const resets = bankedResetLabels(usage, now);
+                        const activeWindows = (usage?.windows ?? []).filter((window) => {
+                          if (window.durationMinutes !== 300 && window.durationMinutes !== 10080) return false;
                           if (window.usedPercent == null || !Number.isFinite(window.usedPercent)) return false;
-                          if (window.resetsAtMs != null && window.resetsAtMs <= now) return false;
-                          return true;
+                          return window.resetsAtMs == null || window.resetsAtMs > now;
                         });
+                        const w5h = activeWindows.find((w) => !w.group && w.durationMinutes === 300);
                         const fiveHourResetClock =
                           w5h?.resetsAtMs && w5h.resetsAtMs > now
                             ? formatWindowResetClock(w5h.resetsAtMs)
@@ -324,7 +321,10 @@ export function UsageLimitsPopover(props: {
 
                             {activeWindows.length > 0 ? (
                               <View class="gap-1.5">
-                                {activeWindows.map(({ label, window, isShort }) => {
+                                {activeWindows.map((window, index) => {
+                                  const isShort = window.durationMinutes === 300;
+                                  const label = isShort ? "5h" : "7d";
+                                  const showGroup = window.group && activeWindows[index - 1]?.group !== window.group;
                                   const remaining = Math.min(100, Math.max(0, 100 - (window.usedPercent ?? 0)));
                                   const isLow = remaining <= LOW_CAPACITY_THRESHOLD;
                                   const pctLabel = `${Math.round(remaining)}% left`;
@@ -332,34 +332,39 @@ export function UsageLimitsPopover(props: {
                                     ? formatWindowCountdown(window.resetsAtMs, now)
                                     : formatWindowResetWeekday(window.resetsAtMs);
                                   return (
-                                    <View class="flex-row items-center gap-1.5">
-                                      <Text class="w-[26px] shrink-0 font-mono text-[10.5px] text-dev-subtle">{label}</Text>
-                                      <View class="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-[#1e1e23]">
-                                        <View
-                                          class={`h-full rounded-full ${isLow ? "bg-[#eba33a]" : "bg-[#68cfa2]"}`}
-                                          style={{ width: `${remaining}%` }}
-                                        />
-                                      </View>
-                                      <Text
-                                        class={`shrink-0 font-mono text-[11px] ${
-                                          isLow ? "font-medium text-[#ffc339]" : "text-[#e2e2ea]"
-                                        }`}
-                                      >
-                                        {pctLabel}
-                                      </Text>
-                                      <View class="shrink-0 flex-row items-center justify-end gap-1">
-                                        {isShort && resetText && (
-                                          <Icon name="clock" size={9} color="#686877" />
-                                        )}
-                                        <Text class="font-mono text-[10px] text-[#717180]">
-                                          {resetText ?? ""}
+                                    <>
+                                      {showGroup && (
+                                        <Text class="text-[10.5px] text-[#a1a1ad]">{window.group}</Text>
+                                      )}
+                                      <View class="flex-row items-center gap-1.5">
+                                        <Text class="w-[26px] shrink-0 font-mono text-[10.5px] text-dev-subtle">{label}</Text>
+                                        <View class="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-[#1e1e23]">
+                                          <View
+                                            class={`h-full rounded-full ${isLow ? "bg-[#eba33a]" : "bg-[#68cfa2]"}`}
+                                            style={{ width: `${remaining}%` }}
+                                          />
+                                        </View>
+                                        <Text
+                                          class={`shrink-0 font-mono text-[11px] ${
+                                            isLow ? "font-medium text-[#ffc339]" : "text-[#e2e2ea]"
+                                          }`}
+                                        >
+                                          {pctLabel}
                                         </Text>
+                                        <View class="shrink-0 flex-row items-center justify-end gap-1">
+                                          {isShort && resetText && (
+                                            <Icon name="clock" size={9} color="#686877" />
+                                          )}
+                                          <Text class="font-mono text-[10px] text-[#717180]">
+                                            {resetText ?? ""}
+                                          </Text>
+                                        </View>
                                       </View>
-                                    </View>
+                                    </>
                                   );
                                 })}
                               </View>
-                            ) : (
+                            ) : resets ? null : (
                               <Text class="text-[10.5px] text-[#717180]">
                                 {entry?.status === "unavailable"
                                   ? "Usage reporting unavailable."
@@ -369,7 +374,16 @@ export function UsageLimitsPopover(props: {
                               </Text>
                             )}
 
-                            {activeWindows.length > 0 && (fiveHourResetClock || entry?.updatedAtMs) && (
+                            {resets && (
+                              <View class="gap-1 pt-0.5">
+                                <Text class="text-[11px] font-medium text-[#e3e3eb]">{resets.title}</Text>
+                                {resets.details.map((detail) => (
+                                  <Text class="text-[10.5px] text-[#a1a1ad]">{detail}</Text>
+                                ))}
+                              </View>
+                            )}
+
+                            {(activeWindows.length > 0 || resets) && (fiveHourResetClock || entry?.updatedAtMs) && (
                               <View class="flex-row items-center justify-between gap-2 pt-0.5">
                                 <Text class="text-[10.5px] text-[#717180]">
                                   {entry?.updatedAtMs

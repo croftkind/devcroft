@@ -112,6 +112,29 @@ impl AntigravityAdapter {
         None
     }
 
+    pub async fn quota(
+        &self,
+        account: &ProfileAccountConfig,
+    ) -> Result<Vec<crate::usage::RateLimitWindow>> {
+        let temp_dir = tempfile::tempdir()?;
+        let cwd = canonical_directory(temp_dir.path())?;
+        let (home, _) = account_paths(account, &self.data_root, [&cwd as &Path])?;
+        let mut cmd = Command::new(self.resolve_binary()?);
+        let mut env = ScrubbedEnv::build(account, &BTreeMap::new());
+        env.set
+            .insert("HOME".into(), home.to_string_lossy().into_owned());
+        env.apply_to_tokio_command(&mut cmd);
+        cmd.current_dir(cwd)
+            .args(["usage", "--json"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(15), cmd.output()).await??;
+        ensure!(output.status.success(), "Antigravity usage unavailable");
+        crate::usage::antigravity_limits(&serde_json::from_slice(&output.stdout)?)
+            .context("No supported Antigravity quota windows")
+    }
+
     pub async fn list_models(
         &self,
         account: &ProfileAccountConfig,

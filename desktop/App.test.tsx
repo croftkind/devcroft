@@ -5616,7 +5616,11 @@ test("composer quota follows the selected provider account and hides unavailable
         return [
           {
             providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
-            summaryJson: JSON.stringify({ plan: "Codex Team", windows: [
+            summaryJson: JSON.stringify({ plan: "Codex Team", bankedResets: {
+              availableCount: 4, expirationsMs: [now - 1000, now + 45_000, null],
+            }, windows: [
+              { group: "Gemini Models", durationMinutes: 300, usedPercent: 27, resetsAtMs: now + 90_000 },
+              { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81, resetsAtMs: now + 90_000 },
               { durationMinutes: 300, usedPercent: fiveHourUsedPercent, resetsAtMs: now + 45_000 },
               { durationMinutes: 10080, usedPercent: 30, resetsAtMs: now + 90_000 },
             ] }),
@@ -5638,6 +5642,17 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
   await app.waitFor("Remaining capacity per rolling window");
+  await app.waitFor("3 banked resets");
+  await app.waitFor("No expiration");
+  await app.waitFor("Expiration unavailable");
+  const expiry = new Date(now + 45_000);
+  const date = expiry.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const clock = [expiry.getHours(), expiry.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
+  await app.waitFor(`Expires ${date} · ${clock}`);
+  await app.waitFor("Gemini Models");
+  await app.waitFor("73% left");
+  await app.waitFor("Claude and GPT models");
+  await app.waitFor("19% left");
   await app.waitFor("58% left");
   await app.waitFor("70% left");
   await app.waitFor("No usage observed yet.");
@@ -5647,6 +5662,7 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.waitFor("0% left");
   await app.wait(60_000);
   await app.waitUntil(() => !app.shows("0% left"));
+  await app.waitFor("2 banked resets");
   expect(app.shows("70% left")).toBe(true);
 });
 
