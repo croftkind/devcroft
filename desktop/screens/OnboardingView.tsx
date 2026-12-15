@@ -30,6 +30,7 @@ import {
   type ProviderKindId,
 } from "./workspaceModels";
 import { Icon, IconButton, Spinner, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
+import { AppLogo, ProviderIcon } from "./BrandIcons";
 
 type OnboardingStep = "profile" | "workspace";
 
@@ -479,10 +480,8 @@ export function OnboardingView(props: {
     >
       <View class="w-full max-w-[700px] gap-6">
         <View class="gap-2">
-          <View class="flex-row items-center gap-2.5">
-            <View class="h-8 w-8 items-center justify-center rounded-xl border border-[#2c446e] bg-[#142038]">
-              <Icon name="spark" size={16} color="#8ab4fb" />
-            </View>
+          <View class="flex-row items-center gap-3">
+            <AppLogo size={36} />
             <View class="min-w-0 flex-1">
               <Text class="text-[20px] font-semibold text-[#f3f3f7]">Welcome to Devcroft Next</Text>
               <Text class="text-[12.5px] text-[#8d8d9c]">
@@ -604,6 +603,7 @@ export function OnboardingView(props: {
                             >
                               {active() && <Icon name="check" size={10} color="#eef3ff" />}
                             </View>
+                            <ProviderIcon provider={kind} size={15} />
                             <Text class="text-[12.5px] font-semibold text-[#eeeef4]">
                               {providers[kind].name}
                             </Text>

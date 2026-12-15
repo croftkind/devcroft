@@ -4,7 +4,7 @@ import { Button } from "nsh/base";
 import type { RepoFileListState } from "./editorStore";
 import { FileLanguageIcon } from "./FileIcon";
 import { buildFileTree, FileTree, type FolderExpansion } from "./FileTree";
-import { Icon, StatusDot } from "./workspaceUI";
+import { StatusDot } from "./workspaceUI";
 
 export function EditorFileList(props: {
   state: RepoFileListState | undefined;
@@ -65,7 +65,7 @@ export function EditorFileList(props: {
                   onPress={() => props.onOpen(path)}
                   class={`min-w-0 flex-row items-center gap-1.5 rounded-md pr-2 hover:bg-[#17171e] ${props.repository ? "h-7 border border-transparent pl-[18px] selected:border-[#2b3857] selected:bg-[#171f31]" : "h-[26px] pl-1.5 selected:bg-[#26262d]"}`}
                 >
-                  {props.repository ? <FileLanguageIcon name={name} size={13} /> : <Icon name="fileCode" size={11} color={selected() ? "#7da5f8" : "#696977"} />}
+                  <FileLanguageIcon name={name} size={13} />
                   <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-dev-muted"}`}>
                     {name}
                   </Text>

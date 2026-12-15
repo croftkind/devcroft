@@ -2,6 +2,7 @@ import { Scroll, View } from "nsh";
 import { Button } from "nsh/base";
 import { bufferKeyFor, type EditorScopeKind, type EditorStore } from "./editorStore";
 import { Text } from "./fontScale";
+import { FileLanguageIcon } from "./FileIcon";
 import { Icon, StatusDot } from "./workspaceUI";
 
 export const editorTabBarClass = "h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-dev-field pr-2";
@@ -39,7 +40,7 @@ export function EditorTabs(props: {
               onPress={() => props.store.openFile(...target)}
               class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
             >
-              <Icon name="fileCode" size={11} color={active() ? "#7da5f8" : "#6b6b78"} />
+              <FileLanguageIcon name={name} size={13} />
               <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-dev-caption"}`}>
                 {name}
               </Text>

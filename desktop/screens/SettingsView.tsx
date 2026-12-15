@@ -60,6 +60,7 @@ import {
   type ProviderKindId,
 } from "./workspaceModels";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
+import { EditorIcon, ProviderIcon } from "./BrandIcons";
 
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
 import { ProviderUsageSettings } from "./ProviderUsageSettings";
@@ -1091,8 +1092,9 @@ export function SettingsView(props: {
                       accessibilityLabel={`External editor preset: ${preset}`}
                       selected={active()}
                       onPress={() => setExternalEditorPreset(preset)}
-                      class="min-w-[110px] flex-1 items-center justify-center rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
+                      class="min-w-[110px] flex-1 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
                     >
+                      <EditorIcon editor={preset === "Custom" ? externalEditorCustomTarget() : preset} size={15} />
                       <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
                         {preset}
                       </Text>
@@ -1423,7 +1425,7 @@ export function SettingsView(props: {
                         onPress={() => instances.update((list) => [...list, makeInstance(kind)])}
                         class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
                       >
-                        <StatusDot color={providers[kind].color} />
+                        <ProviderIcon provider={kind} size={12} />
                         <Text class="text-[10.5px] text-[#d4d4de]">+ {providers[kind].name}</Text>
                       </Button>
                     ))}
@@ -1453,7 +1455,7 @@ export function SettingsView(props: {
                   return (
                   <View class="gap-2.5 rounded-lg border border-[#25252e] bg-[#0d0d11] p-3">
                     <View class="flex-row items-center gap-2">
-                      <StatusDot color={providerMeta(inst.provider).color} />
+                      <ProviderIcon provider={inst.provider} size={14} />
                       <Select
                         accessibilityLabel={`Provider type ${index + 1}`}
                         items={providerKindIds.map((k) => ({ value: k, title: providers[k].label }))}

@@ -9,6 +9,7 @@ import {
   type EditorStore,
 } from "./editorStore";
 import { preferredExternalEditor } from "./editorPreference";
+import { EditorIcon } from "./BrandIcons";
 import { EditorFileList } from "./EditorFileList";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { FileEditor } from "./FileEditor";
@@ -640,7 +641,7 @@ export function SessionEditor(props: {
                 onPress={() => void openExternal()}
                 class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#29292e] bg-[#161619] px-2 hover:bg-[#1e2433]"
               >
-                <Icon name="externalLink" size={11} color="#7aa2f7" />
+                <EditorIcon editor={preferredExternalEditor().target} size={13} fallbackColor="#7aa2f7" />
                 <Text class="text-[11px] font-medium text-[#dce4f7]">
                   {externalStatus() || preferredExternalEditor().label}
                 </Text>

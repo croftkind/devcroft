@@ -12,6 +12,7 @@ import {
 import { extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { Icon, type SidebarSlot } from "./workspaceUI";
 import { preferredExternalEditor } from "./editorPreference";
+import { EditorIcon } from "./BrandIcons";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { createDiffVisualController } from "./navigation/vimDiff";
@@ -539,7 +540,7 @@ export function SessionDiff(props: {
         onPress={() => void openExternal()}
         class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
       >
-        <Icon name="externalLink" size={11} color="#7aa2f7" />
+        <EditorIcon editor={externalEditor()} size={13} fallbackColor="#7aa2f7" />
         <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
       </Button>
       <Menu
@@ -558,11 +559,12 @@ export function SessionDiff(props: {
             accessibilityLabel={name}
             role="menuitemradio"
             checked={externalEditor() === name}
-            class="relative h-7 flex-row items-center rounded-md px-2 pr-6 hover:bg-[#202026]"
+            class="relative h-7 flex-row items-center gap-1.5 rounded-md px-2 pr-6 hover:bg-[#202026]"
             indicatorClass="absolute right-2"
             indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
             onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
           >
+            <EditorIcon editor={name} size={13} fallbackColor="#8b96b0" />
             <Text class="text-[11px] text-dev-body">{name}</Text>
           </MenuItem>
         ))}

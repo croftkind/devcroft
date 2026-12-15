@@ -3,7 +3,8 @@ import { Text, Input } from "./fontScale";
 import { Button, Menu, MenuItem, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, glassPopupClass, glassStyle } from "./workspaceUI";
+import { ProviderIcon } from "./BrandIcons";
 import {
   ensureModelsLoadedForInstance,
   findModelOption,
@@ -206,7 +207,7 @@ export function WorkspaceModelPicker(props: {
             selected={open()}
             class={`${triggerClass} shrink selected:bg-[#202026]`}
           >
-            <StatusDot color={activeProvider().color} />
+            <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
             {!props.compact && (
               <Text
                 accessibilityLabel={isLockedProvider() ? `Fixed thread provider: ${activeInstance()?.displayName ?? activeProvider().name}` : undefined}
@@ -249,7 +250,7 @@ export function WorkspaceModelPicker(props: {
             {() => visibleInstances().length > 0 ? visibleInstances().map(({ inst, meta, cacheEntry, models }) => (
               <View class="gap-0.5">
                 <View class="flex-row items-center gap-1 px-2 py-1">
-                  <StatusDot color={meta.color} />
+                  <ProviderIcon provider={inst.provider} size={12} />
                   <Text class="flex-1 text-[10px] uppercase text-[#9696a3]">
                     {inst.displayName || meta.label}
                   </Text>
@@ -545,7 +546,7 @@ export function CompactModelSelector(props: {
           selected={open()}
           class={providerTriggerClass()}
         >
-          <StatusDot color={activeProvider().color} />
+          <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
           {!props.compact && (
             <>
               <Text class="shrink-0 text-[12px] text-[#8d8d9b]">
@@ -600,7 +601,7 @@ export function CompactModelSelector(props: {
             onPress={() => providerListOpen.update((v) => !v)}
             class="h-8 flex-row items-center gap-2 rounded-lg border border-dev-field-outline bg-[#18181f] px-2.5 hover:bg-[#1f1f28] disabled:opacity-95"
           >
-            <StatusDot color={activeProvider().color} />
+            <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-foreground">
               {activeInstance()?.displayName || activeProvider().label}
             </Text>
@@ -642,7 +643,7 @@ export function CompactModelSelector(props: {
                     }}
                     class="h-7 flex-row items-center gap-2 rounded-md border border-transparent px-2 hover:bg-[#1c1c24] selected:border-[#343440] selected:bg-[#22222b]"
                   >
-                    <StatusDot color={meta.color} />
+                    <ProviderIcon provider={inst.provider} size={12} />
                     <Text class={`min-w-0 flex-1 line-clamp-1 text-[11.5px] ${selected ? "font-medium text-[#f0f0f5]" : "text-[#b0b0bc]"}`}>
                       {inst.displayName || meta.label}
                     </Text>

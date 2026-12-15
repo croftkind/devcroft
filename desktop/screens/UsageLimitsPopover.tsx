@@ -11,7 +11,8 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta } from "./workspaceModels";
-import { Icon, IconButton, StatusDot, WorkspaceBadge, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
+import { Icon, IconButton, WorkspaceBadge, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
+import { ProviderIcon } from "./BrandIcons";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -311,7 +312,7 @@ export function UsageLimitsPopover(props: {
                           <View class="gap-1.5 border-b border-[#1a1a20] py-2">
                             <View class="flex-row items-center justify-between gap-2">
                               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                                <StatusDot color={meta.color} />
+                                <ProviderIcon provider={instance.provider} size={13} />
                                 <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e3e3eb]">
                                   {instance.displayName || meta.label}
                                 </Text>

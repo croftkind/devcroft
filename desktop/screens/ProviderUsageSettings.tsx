@@ -4,7 +4,8 @@ import { Button } from "nsh/base";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
 import { parseUsage, turnUsageLabels } from "./providerUsage";
 import { modelsForInstance, providerMeta } from "./workspaceModels";
-import { Icon, StatusDot, WorkspaceBadge, toolbarButtonClass } from "./workspaceUI";
+import { Icon, WorkspaceBadge, toolbarButtonClass } from "./workspaceUI";
+import { ProviderIcon } from "./BrandIcons";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 
@@ -92,7 +93,7 @@ function ProfileCard(props: {
             const count = modelsForInstance(instance).length;
             return (
               <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-[#202024] bg-[#0d0d11] px-2">
-                <StatusDot color={meta.color} />
+                <ProviderIcon provider={instance.provider} size={13} />
                 <Text class="min-w-0 line-clamp-1 shrink text-[12px] text-[#e3e3ea]">{instance.displayName || meta.label}</Text>
                 <Text class="font-mono text-[10px] text-[#777785]">{count} {count === 1 ? "model" : "models"}</Text>
                 <View class="flex-1" />
@@ -204,7 +205,10 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; onEditPro
               return (
                 <View class="gap-2.5 rounded-xl border border-[#292931] bg-[#111115] p-3.5">
                   <View class="flex-row flex-wrap items-center justify-between gap-x-3">
-                    <Text class="text-[13px] font-semibold text-[#ececf2]">{instance.displayName}</Text>
+                    <View class="flex-row items-center gap-2">
+                      <ProviderIcon provider={instance.provider} size={15} />
+                      <Text class="text-[13px] font-semibold text-[#ececf2]">{instance.displayName}</Text>
+                    </View>
                     <Text class={subtleClass}>{providerNames[instance.provider] ?? instance.provider}</Text>
                   </View>
                   {() => {

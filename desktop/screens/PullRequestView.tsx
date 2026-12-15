@@ -17,6 +17,7 @@ import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationSto
 import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, Input, appFontScale, scaleFont } from "./fontScale";
+import { FileLanguageIcon } from "./FileIcon";
 import { applyContextUpdate } from "./providerUsage";
 import {
   ATTEMPT_TERMINAL_EVENTS,
@@ -2371,7 +2372,7 @@ export function PullRequestView(props: {
                   >
                     {viewed()
                       ? <Icon name="checkCircle" size={12} color="#44c797" />
-                      : <Icon name="fileCode" size={11} color={activeFile()?.path === file.path ? "#7da5f8" : "#696977"} />}
+                      : <FileLanguageIcon name={name} size={13} />}
                     <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${viewed() ? "text-[#8e9b95]" : "text-[#d1d1da]"}`}>{name}</Text>
                     {unresolvedCount() > 0 && <CountBadge count={unresolvedCount()} />}
                     {draftCount() > 0 && <Text class="shrink-0 rounded bg-[#302543] px-1 font-mono text-[10px] text-[#cbb8ff]">{draftCount()}</Text>}
