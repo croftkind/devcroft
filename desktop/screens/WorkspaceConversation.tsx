@@ -43,7 +43,7 @@ import {
   type CoordinationCardData,
   type ReviewRepoPill,
 } from "./threadUiHelpers";
-import { CompactModelSelector } from "./WorkspaceModelPicker";
+import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
   approvalPolicyOptionsForProvider,
   defaultExecutionOptionsForInstance,
@@ -2371,7 +2371,7 @@ export function WorkspaceConversation(props: {
                 context={composerContext()}
                 onCompact={canCompact() ? props.onCompact : undefined}
               />
-              <CompactModelSelector
+              <WorkspaceModelPicker
                 openState={modelPickerOpen}
                 instances={props.instances}
                 compact={props.sidePane}

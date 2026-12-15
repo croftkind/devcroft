@@ -4100,6 +4100,31 @@ test("loads live Codex models from host and sends chosen model and Ultra effort"
   expect(enqueueCall?.args[6]).toBe("ultra");
 });
 
+test("prefetches every provider and reloads only the catalog named by a host update", async () => {
+  const state = createFixtureState();
+  const instances = state.profiles[0].providerInstances;
+  for (const provider of ["claude", "antigravity"]) {
+    instances.push({ ...instances[0], provider, providerInstanceId: provider, displayName: provider });
+  }
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  const reads = () => state.calls.filter((c) => c.name === "HostBridge.listProviderModels");
+  expect(reads().map((c) => c.args[0])).toEqual(instances.map((inst) => inst.providerInstanceId));
+  await app.press("label:Model");
+  await app.waitFor("label:Search models");
+  expect(reads().length).toBe(instances.length);
+  expect(state.calls.some((c) => c.name === "ThreadHost.subscribeEvents" && c.args[1] === "host:profiles")).toBe(true);
+  await app.host.send("devcroft:event", {
+    scope: "host:profiles", kind: "profile_models_updated", seq: 0,
+    payloadJson: JSON.stringify({ provider_instance_id: "claude" }), resnapshotRequired: false,
+  });
+  await app.waitUntil(() => reads().length === instances.length + 1);
+  expect(reads()[instances.length].args).toEqual(["claude", "claude", false]);
+});
+
 test("opens provider sign-in from a thread and from Profile settings", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -4115,6 +4140,8 @@ test("opens provider sign-in from a thread and from Profile settings", async () 
   expect(state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")).toEqual([]);
   await app.press("label:Close provider sign-in");
   expect(app.value("label:Message")).toBe("");
+  expect(state.calls.some((call) => call.name === "HostBridge.listProviderModels"
+    && call.args[0] === codex.providerInstanceId && call.args[2] === true)).toBe(true);
 
   await app.press("label:Settings");
   await app.press("Profiles & Providers");
@@ -4206,6 +4233,21 @@ test("Settings shows Antigravity sign-in without per-tool permission controls", 
   await app.waitFor("label:Sign in to Antigravity Personal");
   expect(app.shows("Antigravity permissions")).toBe(false);
   expect(app.shows("label:Apply permissions")).toBe(false);
+});
+
+test("failed discovery stays cached until a targeted refresh", async () => {
+  resetModelCatalogCache();
+  const claude = { provider: "claude" as const, providerInstanceId: "a" };
+  const agy = { provider: "antigravity" as const, providerInstanceId: "b" };
+  let calls = 0;
+  const fail = async () => { calls++; throw new Error("timeout"); };
+  await ensureModelsLoadedForConfig(claude, false, fail);
+  await ensureModelsLoadedForConfig(agy, false, fail);
+  await ensureModelsLoadedForConfig(claude, false, fail);
+  expect(calls).toBe(2);
+  await ensureModelsLoadedForConfig(claude, true, fail);
+  await ensureModelsLoadedForConfig(agy, false, fail);
+  expect(calls).toBe(3);
 });
 
 test("ignores stale out-of-order model discovery response after forced refresh", async () => {

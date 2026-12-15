@@ -83,6 +83,7 @@ import {
   defaultSelectionForInstances,
   effortToWire,
   prefetchModelsForProfiles,
+  reloadModelCatalog,
   reconcileSelectionForInstances,
   defaultExecutionOptionsForInstance,
   serializeTurnExecutionOptions,
@@ -693,6 +694,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   let saveRepoFile: (() => void) | undefined;
   let searchInput: InputRef | undefined;
   let focusSearchOnMount = false;
+  let profileSub: EventSubscription | null = null;
   let workspaceSub: EventSubscription | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
@@ -1490,7 +1492,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
   };
 
-  const reloadProfilesAndWorkspaces = async () => {
+  const reloadProfilesAndWorkspaces = async (reconnect = false) => {
     const [profs, wsList, savedWsId] = await Promise.all([
       HostBridge.listProfiles(),
       WorkspaceHost.list(""),
@@ -1502,7 +1504,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       workspaces.set(wsList);
     });
     props.onWorkspacesLoaded?.(wsList);
-    prefetchModelsForProfiles(profs);
+    prefetchModelsForProfiles(profs, reconnect);
     const currentId = activeWorkspace()?.summary.workspaceId;
     const preferredId = savedWsId && wsList.some((w) => w.workspaceId === savedWsId)
       ? savedWsId
@@ -1515,6 +1517,44 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       activeWorkspace.set(null);
       activeSession.set(null);
       activeSnapshot.set(null);
+    }
+  };
+
+  const handleProfileEvent = (env: EventEnvelopeDto) => {
+    if (disposed) return;
+    if (env.resnapshotRequired) {
+      scheduleProfileReconnect();
+      return;
+    }
+    if (env.kind !== "profile_models_updated") return;
+    const id = payloadString(parseEventPayload(env.payloadJson), "provider_instance_id");
+    for (const profile of profiles()) {
+      const inst = profile.providerInstances.find((candidate) => candidate.providerInstanceId === id);
+      if (inst) void reloadModelCatalog(inst);
+    }
+  };
+
+  let profileRetry: ReturnType<typeof setTimeout> | undefined;
+  const scheduleProfileReconnect = () => {
+    if (disposed || profileRetry !== undefined) return;
+    profileRetry = setTimeout(() => {
+      profileRetry = undefined;
+      void subscribeProfileEvents().then(() => {
+        if (!disposed && profileSub) prefetchModelsForProfiles(profiles(), true);
+      });
+    }, 2000);
+  };
+  const subscribeProfileEvents = async () => {
+    clearTimeout(profileRetry);
+    profileRetry = undefined;
+    closeSubscription(profileSub);
+    profileSub = null;
+    try {
+      const sub = await ThreadHost.subscribeEvents("", "", "host:profiles", 0, handleProfileEvent, scheduleProfileReconnect);
+      if (disposed) closeSubscription(sub);
+      else profileSub = sub;
+    } catch {
+      scheduleProfileReconnect();
     }
   };
 
@@ -1532,7 +1572,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const dd = await HostBridge.getDataDirectory();
       if (disposed) return;
       dataDir.set(dd);
-      await reloadProfilesAndWorkspaces();
+      await subscribeProfileEvents();
+      if (disposed) return;
+      await reloadProfilesAndWorkspaces(true);
       if (!disposed) hostReady.set(true);
     } catch (err) {
       if (!disposed) connectionError.set(String(err));
@@ -1559,6 +1601,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   let stopHostStreamError: (() => void) | undefined;
   try {
     stopHostEvents = host.on("devcroft:event", (payload: unknown) => {
+      if ((payload as EventEnvelopeDto)?.scope === "host:profiles") {
+        handleProfileEvent(payload as EventEnvelopeDto);
+        return;
+      }
       const wsId = activeWorkspaceIdRef || activeWorkspace()?.summary.workspaceId;
       if (wsId && payload && typeof payload === "object") {
         handleWorkspaceEvent(wsId, payload as EventEnvelopeDto);
@@ -1582,6 +1628,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     clearPendingEventRefresh();
     stopHostEvents?.();
     stopHostStreamError?.();
+    clearTimeout(profileRetry);
+    closeSubscription(profileSub);
     closeSubscription(workspaceSub);
   });
 

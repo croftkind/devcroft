@@ -54,7 +54,6 @@ import {
   providerMeta,
   providerRequiresNetworkAccess,
   providers,
-  resetModelCatalogCache,
   serializeProviderConfigJson,
   type ApprovalPolicyId,
   type ProviderKindId,
@@ -523,7 +522,7 @@ export function SettingsView(props: {
   effect(() => {
     if (props.section !== "Profiles & Providers") return;
     for (const inst of instances()) {
-      if (inst.provider !== "codex") continue;
+      if (!inst.providerInstanceId) continue;
       void ensureModelsLoadedForConfig({
         provider: inst.provider,
         providerInstanceId: inst.providerInstanceId,
@@ -595,7 +594,6 @@ export function SettingsView(props: {
         gitSigningKey().trim(),
         serializeMcpServersJson(mcpServers()),
       );
-      resetModelCatalogCache();
       await props.onProfilesChanged();
       selectedProfileId.set(saved.profileId);
       profileSuccess.set(`Saved profile "${saved.name}".`);
@@ -614,7 +612,6 @@ export function SettingsView(props: {
     profileSuccess.set("");
     try {
       await HostBridge.deleteProfile(nextCommandId("del-profile"), id);
-      resetModelCatalogCache();
       await props.onProfilesChanged();
       loadProfileForm(props.profiles.find((p) => p.profileId !== id)?.profileId ?? "__new__");
       profileSuccess.set("Profile deleted.");

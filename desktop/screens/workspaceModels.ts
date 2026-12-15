@@ -230,9 +230,11 @@ export function fallbackModelsForProviderKind(kind: string): ModelOption[] {
 const modelCache = signal<Record<string, ProviderModelsCacheEntry>>({});
 const cacheSnapshot = new Map<string, ProviderModelsCacheEntry>();
 const inFlightRequests = new Map<string, Promise<ProviderModelsCacheEntry>>();
+const providerConfigs = new Map<string, string>();
 const latestRequestSeq = new Map<string, number>();
 
 export function resetModelCatalogCache() {
+  providerConfigs.clear();
   inFlightRequests.clear();
   latestRequestSeq.clear();
   cacheSnapshot.clear();
@@ -304,7 +306,7 @@ function fetchModelsIntoCache(
   forceRefresh: boolean,
 ): Promise<ProviderModelsCacheEntry> {
   const existing = cacheSnapshot.get(key);
-  if (!forceRefresh && existing && existing.status === "ready") {
+  if (!forceRefresh && existing && existing.status !== "loading") {
     return Promise.resolve(existing);
   }
   const active = inFlightRequests.get(key);
@@ -397,13 +399,37 @@ export function ensureModelsLoadedForConfig(
   );
 }
 
-export function prefetchModelsForProfiles(profiles: ProfileDto[]) {
+// Bypass only the desktop snapshot. The host has already committed the catalog.
+export function reloadModelCatalog(inst: ProviderInstanceDto) {
+  const key = instanceModelCacheKey(inst);
+  const provider = inst.provider as ProviderKindId;
+  return fetchModelsIntoCache(key, provider,
+    () => HostBridge.listProviderModels(inst.providerInstanceId, provider, false), true);
+}
+
+export function prefetchModelsForProfiles(profiles: ProfileDto[], reconnect = false) {
+  const keys = new Set<string>();
   for (const profile of profiles) {
     for (const inst of profile.providerInstances) {
-      if (inst.provider === "codex") {
-        void ensureModelsLoadedForInstance(inst);
-      }
+      const key = instanceModelCacheKey(inst);
+      keys.add(key);
+      const changed = providerConfigs.has(key) && providerConfigs.get(key) !== inst.configJson;
+      providerConfigs.set(key, inst.configJson);
+      if (changed || reconnect) void reloadModelCatalog(inst);
+      else void ensureModelsLoadedForInstance(inst);
     }
+  }
+  for (const key of providerConfigs.keys()) {
+    if (keys.has(key)) continue;
+    providerConfigs.delete(key);
+    inFlightRequests.delete(key);
+    latestRequestSeq.delete(key);
+    cacheSnapshot.delete(key);
+    modelCache.update((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   }
 }
 

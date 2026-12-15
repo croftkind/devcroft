@@ -56,6 +56,11 @@ export function ProviderLoginDialog(props: {
     else if (target) void ensureModelsLoadedForInstance(target.instance, true);
   };
 
+  const close = () => {
+    if (!exited() && props.target && !("github" in props.target)) refreshAccount();
+    props.onClose();
+  };
+
   const title = () => {
     const target = props.target;
     return target && "github" in target ? "GitHub" : target?.instance.displayName;
@@ -78,7 +83,7 @@ export function ProviderLoginDialog(props: {
       open={!!props.target}
       class="absolute inset-0 items-center justify-center"
       backdropClass="bg-[#00000099]"
-      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+      onOpenChange={({ open }) => { if (!open) close(); }}
     >
       <View
         class="overflow-hidden rounded-xl border border-[#33333a] bg-[#0e0e11]"
@@ -94,7 +99,7 @@ export function ProviderLoginDialog(props: {
           <Button
             accessibilityLabel="Close provider sign-in"
             class="h-7 items-center justify-center rounded-md border border-[#30303a] px-2"
-            onPress={props.onClose}
+            onPress={close}
           >
             <Text class="text-[11px] text-[#dedee7]">{exited() ? "Done" : "Close"}</Text>
           </Button>

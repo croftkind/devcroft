@@ -12,7 +12,7 @@ use devcroft_next_agent_runtime::{
     usage::{ProviderUsage, RateLimitWindow},
 };
 use devcroft_next_protocol::v1::{
-    AgentRole, AgentRoleBinding, DeleteProfileRequest, DeleteProfileResponse,
+    AgentRole, AgentRoleBinding, DeleteProfileRequest, DeleteProfileResponse, EventEnvelope,
     ListProviderModelsRequest, ListProviderModelsResponse, Profile, ProviderAvailability,
     ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo,
     ProviderUsageEntry, UpsertProfileRequest, UsageSummaryResponse,
@@ -41,30 +41,51 @@ use crate::{
 
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ModelCacheKey {
+type CatalogResult = Result<ListProviderModelsResponse, String>;
+struct ModelFlight {
+    config: String,
     provider: i32,
-    profile_id: String,
-    instance_id: String,
-    config_json: String,
+    forced: bool,
+    sender: tokio::sync::watch::Sender<Option<CatalogResult>>,
 }
 
-impl From<&ProviderInstance> for ModelCacheKey {
-    fn from(instance: &ProviderInstance) -> Self {
-        Self {
-            provider: instance.provider,
-            profile_id: instance.profile_id.clone(),
-            instance_id: instance.provider_instance_id.clone(),
-            config_json: instance.config_json.clone(),
-        }
-    }
+fn read_catalog(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<(i64, ListProviderModelsResponse)>, HostError> {
+    let row = conn.query_row(
+        "SELECT fetched_at_ms, models_json, provider, availability, availability_detail, note, live
+         FROM provider_model_catalogs WHERE provider_instance_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get::<_,String>(1)?, ListProviderModelsResponse {
+            provider: r.get(2)?,
+            availability: r.get(3)?,
+            availability_detail: r.get(4)?,
+            note: r.get(5)?,
+            live: r.get(6)?,
+            models: vec![],
+        })),
+    ).optional()?;
+    row.map(|(at, json, mut response)| {
+        response.models = serde_json::from_str(&json)?;
+        Ok((at, response))
+    })
+    .transpose()
 }
 
-#[derive(Default)]
-struct ModelCacheState {
-    next_gen: u64,
-    latest_started_gen: HashMap<ModelCacheKey, u64>,
-    entries: HashMap<ModelCacheKey, (Instant, ListProviderModelsResponse)>,
+fn write_catalog(
+    conn: &Connection,
+    id: &str,
+    r: &ListProviderModelsResponse,
+) -> Result<(), HostError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO provider_model_catalogs
+        (provider_instance_id, provider, models_json, availability, availability_detail, note, live, fetched_at_ms)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![id, r.provider, serde_json::to_string(&r.models)?, r.availability,
+            r.availability_detail, r.note, r.live, now_ms()],
+    )?;
+    Ok(())
 }
 
 struct QuotaReading {
@@ -81,7 +102,7 @@ pub struct ProfileManager {
     host_db: Arc<HostDb>,
     workspaces: Arc<WorkspaceRegistry>,
     events: Arc<EventBus>,
-    model_cache: Mutex<ModelCacheState>,
+    model_flights: Mutex<HashMap<String, ModelFlight>>,
     pending_git_config_sync: Mutex<HashSet<String>>,
 }
 
@@ -111,7 +132,7 @@ impl ProfileManager {
             host_db,
             workspaces,
             events,
-            model_cache: Mutex::new(ModelCacheState::default()),
+            model_flights: Mutex::default(),
             quota_cache: Mutex::default(),
             pending_git_config_sync: Mutex::new(HashSet::new()),
         }
@@ -557,11 +578,6 @@ impl ProfileManager {
             },
             |(_, evt)| {
                 if let Some(evt) = evt {
-                    self.model_cache
-                        .lock()
-                        .expect("model cache lock")
-                        .entries
-                        .clear();
                     self.events.publish_host(evt.clone());
                 }
                 Ok(())
@@ -793,11 +809,6 @@ impl ProfileManager {
             },
             |(_, evt)| {
                 if let Some(evt) = evt {
-                    self.model_cache
-                        .lock()
-                        .expect("model cache lock")
-                        .entries
-                        .clear();
                     self.events.publish_host(evt.clone());
                 }
                 Ok(())
@@ -971,7 +982,7 @@ impl ProfileManager {
     }
 
     pub async fn list_provider_models(
-        &self,
+        self: &Arc<Self>,
         req: ListProviderModelsRequest,
     ) -> Result<ListProviderModelsResponse, HostError> {
         let instance_id = req.provider_instance_id.trim();
@@ -997,142 +1008,58 @@ impl ProfileManager {
                         ..Default::default()
                     });
                 };
-                let driver = match provider_kind {
-                    ProviderKind::Antigravity => ProviderDriver::Antigravity,
-                    ProviderKind::Claude => ProviderDriver::Claude,
-                    _ => ProviderDriver::Codex,
-                };
-                let account =
-                    managed_account(self.workspaces.data_root(), &profile, &instance, driver)?;
-                let cache_key = ModelCacheKey::from(&instance);
-                let request_gen = {
-                    let mut guard = self.model_cache.lock().expect("model cache lock");
-                    if !req.force_refresh
-                        && let Some((fetched_at, cached)) = guard.entries.get(&cache_key)
-                        && fetched_at.elapsed() < MODEL_CACHE_TTL
+                let (cached, receiver) = self.host_db.with_conn(|conn| {
+                    let cached = if req.force_refresh {
+                        None
+                    } else {
+                        read_catalog(conn, instance_id)?
+                    };
+                    if let Some((at, r)) = &cached {
+                        let ttl = if r.live && !r.models.is_empty() {
+                            MODEL_CACHE_TTL.as_millis() as i64
+                        } else {
+                            10_000
+                        };
+                        if (0..ttl).contains(&(now_ms() - at)) {
+                            return Ok((cached, None));
+                        }
+                    }
+                    let mut flights = self.model_flights.lock().expect("model flights");
+                    if let Some(active) = flights.get(instance_id)
+                        && active.provider == kind
+                        && active.config == instance.config_json
+                        && (!req.force_refresh || active.forced)
                     {
-                        return Ok(cached.clone());
+                        return Ok((cached, Some(active.sender.subscribe())));
                     }
-                    guard.next_gen = guard.next_gen.wrapping_add(1);
-                    let request_gen = guard.next_gen;
-                    guard
-                        .latest_started_gen
-                        .insert(cache_key.clone(), request_gen);
-                    request_gen
-                };
-
-                let response = match driver {
-                    ProviderDriver::Antigravity => {
-                        let adapter =
-                            AntigravityAdapter::new(self.workspaces.data_root().to_path_buf());
-                        if let Some(precheck) = adapter.precheck_availability(&account) {
-                            ListProviderModelsResponse {
-                                provider: provider_kind as i32,
-                                models: Vec::new(),
-                                live: false,
-                                note: precheck.detail.clone(),
-                                availability: availability_to_proto(precheck.state) as i32,
-                                availability_detail: precheck.detail,
-                            }
-                        } else {
-                            match adapter.list_models(&account).await {
-                                Ok(models) => ListProviderModelsResponse {
-                                    provider: provider_kind as i32,
-                                    models: models
-                                        .into_iter()
-                                        .map(runtime_model_to_proto)
-                                        .collect(),
-                                    live: true,
-                                    note: String::new(),
-                                    availability: ProviderAvailability::Authenticated as i32,
-                                    availability_detail: String::new(),
-                                },
-                                Err(err) => {
-                                    let msg = format!("{err:#}");
-                                    let is_signed_out =
-                                        msg.to_lowercase().contains("authentication")
-                                            || msg.contains("-32000")
-                                            || msg.to_lowercase().contains("sign in");
-                                    ListProviderModelsResponse {
-                                        provider: provider_kind as i32,
-                                        models: Vec::new(),
-                                        live: false,
-                                        note: msg.clone(),
-                                        availability: if is_signed_out {
-                                            ProviderAvailability::SignedOut as i32
-                                        } else {
-                                            ProviderAvailability::Unavailable as i32
-                                        },
-                                        availability_detail: if is_signed_out {
-                                            "Antigravity account is signed out for this profile."
-                                                .to_owned()
-                                        } else {
-                                            msg
-                                        },
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ProviderDriver::Claude => {
-                        let adapter = ClaudeAdapter::new();
-                        let avail = adapter.probe_availability(&account).await;
-                        if matches!(
-                            avail.state,
-                            ProviderAvailabilityState::MissingBinary
-                                | ProviderAvailabilityState::UnsupportedMode
-                        ) {
-                            ListProviderModelsResponse {
-                                provider: provider_kind as i32,
-                                models: Vec::new(),
-                                live: false,
-                                note: avail.detail.clone(),
-                                availability: availability_to_proto(avail.state) as i32,
-                                availability_detail: avail.detail,
-                            }
-                        } else {
-                            build_probe_response(
-                                provider_kind,
-                                avail,
-                                adapter.list_models(&account).await,
-                            )
-                        }
-                    }
-                    _ => {
-                        let adapter = CodexAdapter::new();
-                        let avail = adapter.probe_availability(&account).await;
-                        if matches!(
-                            avail.state,
-                            ProviderAvailabilityState::MissingBinary
-                                | ProviderAvailabilityState::UnsupportedMode
-                        ) {
-                            ListProviderModelsResponse {
-                                provider: provider_kind as i32,
-                                models: Vec::new(),
-                                live: false,
-                                note: avail.detail.clone(),
-                                availability: availability_to_proto(avail.state) as i32,
-                                availability_detail: avail.detail,
-                            }
-                        } else {
-                            build_probe_response(
-                                provider_kind,
-                                avail,
-                                adapter.list_models(&account).await,
-                            )
-                        }
-                    }
-                };
-
-                {
-                    let mut guard = self.model_cache.lock().expect("model cache lock");
-                    if guard.latest_started_gen.get(&cache_key).copied() == Some(request_gen) {
-                        guard
-                            .entries
-                            .insert(cache_key, (Instant::now(), response.clone()));
-                    }
+                    let (sender, rx) = tokio::sync::watch::channel(None);
+                    flights.insert(
+                        instance_id.to_owned(),
+                        ModelFlight {
+                            config: instance.config_json.clone(),
+                            provider: kind,
+                            forced: req.force_refresh,
+                            sender: sender.clone(),
+                        },
+                    );
+                    let manager = self.clone();
+                    tokio::spawn(async move {
+                        manager
+                            .refresh_catalog(profile, instance, provider_kind, sender)
+                            .await;
+                    });
+                    Ok((cached, Some(rx)))
+                })?;
+                if let Some((_, r)) = cached {
+                    return Ok(r);
                 }
-                Ok(response)
+                let mut rx = receiver.expect("cold catalog has a refresh");
+                rx.wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| HostError::FailedPrecondition("Model discovery stopped".into()))?
+                    .clone()
+                    .unwrap()
+                    .map_err(HostError::FailedPrecondition)
             }
             ProviderKind::Scripted => Ok(ListProviderModelsResponse {
                 provider: provider_kind as i32,
@@ -1217,6 +1144,156 @@ impl ProfileManager {
         }
     }
 
+    async fn refresh_catalog(
+        &self,
+        profile: Profile,
+        instance: ProviderInstance,
+        kind: ProviderKind,
+        sender: tokio::sync::watch::Sender<Option<CatalogResult>>,
+    ) {
+        let result = self.discover_models(profile, &instance, kind).await;
+        let id = &instance.provider_instance_id;
+        let saved = self.host_db.with_conn(|conn| {
+            // A forced refresh can supersede an older discovery. Only its owner
+            // may publish the result or remove the current flight.
+            let mut flights = self.model_flights.lock().expect("model flights");
+            if !flights
+                .get(id)
+                .is_some_and(|f| f.sender.same_channel(&sender))
+            {
+                return Ok(false);
+            }
+            flights.remove(id);
+            let Ok(response) = &result else {
+                return Ok(false);
+            };
+            let (_, current) = find_provider(conn, id)?;
+            if current.provider != instance.provider || current.config_json != instance.config_json
+            {
+                return Ok(false);
+            }
+            write_catalog(conn, id, response)?;
+            Ok(true)
+        });
+        if matches!(saved, Ok(true)) {
+            // Clients hydrate from SQLite on connect. Replaying old invalidations
+            // would cause a redundant read for every historical refresh.
+            self.events.publish_host(EventEnvelope {
+                scope: "host:profiles".into(),
+                kind: "profile_models_updated".into(),
+                payload_json: json!({"provider_instance_id": id}).to_string(),
+                ..Default::default()
+            });
+        }
+        sender.send_replace(Some(saved.and(result).map_err(|e| e.to_string())));
+    }
+
+    async fn discover_models(
+        &self,
+        profile: Profile,
+        instance: &ProviderInstance,
+        provider_kind: ProviderKind,
+    ) -> Result<ListProviderModelsResponse, HostError> {
+        let driver = match provider_kind {
+            ProviderKind::Antigravity => ProviderDriver::Antigravity,
+            ProviderKind::Claude => ProviderDriver::Claude,
+            _ => ProviderDriver::Codex,
+        };
+        let account = managed_account(self.workspaces.data_root(), &profile, instance, driver)?;
+        let response = match driver {
+            ProviderDriver::Antigravity => {
+                let adapter = AntigravityAdapter::new(self.workspaces.data_root().to_path_buf());
+                if let Some(precheck) = adapter.precheck_availability(&account) {
+                    ListProviderModelsResponse {
+                        provider: provider_kind as i32,
+                        models: Vec::new(),
+                        live: false,
+                        note: precheck.detail.clone(),
+                        availability: availability_to_proto(precheck.state) as i32,
+                        availability_detail: precheck.detail,
+                    }
+                } else {
+                    match adapter.list_models(&account).await {
+                        Ok(models) => ListProviderModelsResponse {
+                            provider: provider_kind as i32,
+                            models: models.into_iter().map(runtime_model_to_proto).collect(),
+                            live: true,
+                            note: String::new(),
+                            availability: ProviderAvailability::Authenticated as i32,
+                            availability_detail: String::new(),
+                        },
+                        Err(err) => {
+                            let msg = format!("{err:#}");
+                            let is_signed_out = msg.to_lowercase().contains("authentication")
+                                || msg.contains("-32000")
+                                || msg.to_lowercase().contains("sign in");
+                            ListProviderModelsResponse {
+                                provider: provider_kind as i32,
+                                models: Vec::new(),
+                                live: false,
+                                note: msg.clone(),
+                                availability: if is_signed_out {
+                                    ProviderAvailability::SignedOut as i32
+                                } else {
+                                    ProviderAvailability::Unavailable as i32
+                                },
+                                availability_detail: if is_signed_out {
+                                    "Antigravity account is signed out for this profile.".to_owned()
+                                } else {
+                                    msg
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            ProviderDriver::Claude => {
+                let adapter = ClaudeAdapter::new();
+                let (state, models) = match adapter.discover_models(&account).await {
+                    Ok((state, models)) => (state, Ok(models)),
+                    Err(err) if adapter.resolve_binary().is_err() => {
+                        (ProviderAvailabilityState::MissingBinary, Err(err))
+                    }
+                    Err(err) => (ProviderAvailabilityState::Unavailable, Err(err)),
+                };
+                let detail = if state == ProviderAvailabilityState::SignedOut {
+                    "Claude account is signed out for this profile.".into()
+                } else {
+                    models
+                        .as_ref()
+                        .err()
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_default()
+                };
+                let mut r = build_probe_response(
+                    provider_kind,
+                    ProviderAvailabilityReport { state, detail },
+                    models,
+                );
+                r.live = state == ProviderAvailabilityState::Authenticated;
+                r
+            }
+            _ => {
+                let adapter = CodexAdapter::new();
+                let avail = adapter.probe_availability(&account).await;
+                if !matches!(avail.state, ProviderAvailabilityState::Authenticated) {
+                    ListProviderModelsResponse {
+                        provider: provider_kind as i32,
+                        models: Vec::new(),
+                        live: false,
+                        note: avail.detail.clone(),
+                        availability: availability_to_proto(avail.state) as i32,
+                        availability_detail: avail.detail,
+                    }
+                } else {
+                    build_probe_response(provider_kind, avail, adapter.list_models(&account).await)
+                }
+            }
+        };
+
+        Ok(response)
+    }
+
     /// Validates explicit model/effort overrides against the cached capability catalog when known.
     /// When no capability catalog is cached for this instance, overrides pass through to the provider.
     pub fn validate_model_override(
@@ -1229,15 +1306,11 @@ impl ProfileManager {
         if requested_model.is_empty() && requested_effort.is_empty() {
             return Ok(());
         }
-        let key = ModelCacheKey::from(instance);
-        let cached = {
-            let guard = self.model_cache.lock().expect("model cache lock");
-            guard
-                .entries
-                .get(&key)
-                .filter(|(fetched_at, _)| fetched_at.elapsed() < MODEL_CACHE_TTL)
-                .map(|(_, resp)| resp.clone())
-        };
+        let cached = self
+            .host_db
+            .with_conn(|conn| read_catalog(conn, &instance.provider_instance_id))?
+            .filter(|(at, _)| now_ms() - at < MODEL_CACHE_TTL.as_millis() as i64)
+            .map(|(_, r)| r);
         let Some(resp) = cached.filter(|r| r.live && !r.models.is_empty()) else {
             return Ok(());
         };
@@ -1919,6 +1992,85 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn persisted_catalog_is_returned_before_refresh_and_invalidated_per_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let db = Arc::new(HostDb::open(dir.path()).unwrap());
+            let registry = Arc::new(WorkspaceRegistry::new(dir.path().to_owned(), db.clone()));
+            Arc::new(ProfileManager::new(db, registry, EventBus::new()))
+        };
+        let manager = open();
+        let profile = manager
+            .upsert(UpsertProfileRequest {
+                command_id: "create".into(),
+                name: "Personal".into(),
+                provider_instances: ["First", "Second"]
+                    .map(|name| ProviderInstanceInput {
+                        provider: ProviderKind::Codex as i32,
+                        display_name: name.into(),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            })
+            .unwrap();
+        let first = &profile.provider_instances[0].provider_instance_id;
+        let second = &profile.provider_instances[1].provider_instance_id;
+        let catalog = ListProviderModelsResponse {
+            provider: ProviderKind::Codex as i32,
+            live: true,
+            models: vec![ProviderModelInfo {
+                slug: "persisted".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        manager.host_db.with_tx(|tx| {
+            write_catalog(tx,first,&catalog)?;
+            write_catalog(tx,second,&catalog)?;
+            tx.execute("UPDATE provider_instances SET config_json = '{\"changed\":true}' WHERE provider_instance_id = ?1",[second])?;
+            assert!(read_catalog(tx,second)?.is_none());
+            Ok(())
+        }).unwrap();
+        drop(manager);
+        let manager = open();
+        let mut events = manager.events.subscribe_host();
+        let request = ListProviderModelsRequest {
+            provider_instance_id: first.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            manager.list_provider_models(request.clone()).await.unwrap(),
+            catalog
+        );
+        assert!(manager.model_flights.lock().unwrap().is_empty());
+        manager
+            .host_db
+            .with_conn(|conn| {
+                conn.execute("UPDATE provider_model_catalogs SET fetched_at_ms = 0", [])?;
+                Ok(())
+            })
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                manager.list_provider_models(request.clone()).await.unwrap(),
+                catalog
+            );
+        }
+        assert_eq!(manager.model_flights.lock().unwrap().len(), 1);
+        let evt = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(evt.kind, "profile_models_updated");
+        assert!(evt.payload_json.contains(first));
+        // This disposable account has no credentials.
+        let refreshed = manager.list_provider_models(request).await.unwrap();
+        assert!(!refreshed.live);
+        assert!(refreshed.models.is_empty());
+    }
+
     #[test]
     fn validate_model_override_enforces_cached_catalog_and_allows_uncached() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1930,19 +2082,20 @@ mod tests {
         let events = EventBus::new();
         let manager = ProfileManager::new(host_db, workspaces, events);
 
-        let instance = ProviderInstance {
-            provider_instance_id: "pi-agy-1".to_owned(),
-            profile_id: "prof-1".to_owned(),
-            provider: ProviderKind::Antigravity as i32,
-            display_name: "Antigravity".to_owned(),
-            default_model: "gemini-4-neon".to_owned(),
-            default_effort: "high".to_owned(),
-            config_json: "{}".to_owned(),
-            role_bindings: Vec::new(),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
-
+        let instance = manager
+            .upsert(UpsertProfileRequest {
+                command_id: "save".into(),
+                name: "Personal".into(),
+                provider_instances: vec![ProviderInstanceInput {
+                    provider: ProviderKind::Antigravity as i32,
+                    display_name: "Antigravity".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap()
+            .provider_instances
+            .remove(0);
         // Without a cached catalog, explicit overrides pass through.
         assert!(
             manager
@@ -1951,48 +2104,49 @@ mod tests {
         );
 
         // Populate cached catalog with one configurable model and one fixed-effort model.
-        let key = ModelCacheKey::from(&instance);
-        manager.model_cache.lock().unwrap().entries.insert(
-            key,
-            (
-                Instant::now(),
-                ListProviderModelsResponse {
-                    provider: instance.provider,
-                    models: vec![
-                        ProviderModelInfo {
-                            slug: "gemini-4-neon".to_owned(),
-                            display_name: "Gemini 4 Neon".to_owned(),
-                            description: String::new(),
-                            is_default: true,
-                            default_effort: "high".to_owned(),
-                            supported_efforts: vec![
-                                ProviderEffortOption {
-                                    value: "low".to_owned(),
-                                    description: String::new(),
-                                },
-                                ProviderEffortOption {
-                                    value: "high".to_owned(),
-                                    description: String::new(),
-                                },
-                            ],
-                        },
-                        ProviderModelInfo {
-                            slug: "orchestrator-fixed".to_owned(),
-                            display_name: "Orchestrator".to_owned(),
-                            description: String::new(),
-                            is_default: false,
-                            default_effort: String::new(),
-                            supported_efforts: Vec::new(),
-                        },
-                    ],
-                    live: true,
-                    note: String::new(),
-                    availability: ProviderAvailability::Authenticated as i32,
-                    availability_detail: String::new(),
-                },
-            ),
-        );
-
+        manager
+            .host_db
+            .with_conn(|conn| {
+                write_catalog(
+                    conn,
+                    &instance.provider_instance_id,
+                    &ListProviderModelsResponse {
+                        provider: instance.provider,
+                        models: vec![
+                            ProviderModelInfo {
+                                slug: "gemini-4-neon".to_owned(),
+                                display_name: "Gemini 4 Neon".to_owned(),
+                                description: String::new(),
+                                is_default: true,
+                                default_effort: "high".to_owned(),
+                                supported_efforts: vec![
+                                    ProviderEffortOption {
+                                        value: "low".to_owned(),
+                                        description: String::new(),
+                                    },
+                                    ProviderEffortOption {
+                                        value: "high".to_owned(),
+                                        description: String::new(),
+                                    },
+                                ],
+                            },
+                            ProviderModelInfo {
+                                slug: "orchestrator-fixed".to_owned(),
+                                display_name: "Orchestrator".to_owned(),
+                                description: String::new(),
+                                is_default: false,
+                                default_effort: String::new(),
+                                supported_efforts: Vec::new(),
+                            },
+                        ],
+                        live: true,
+                        note: String::new(),
+                        availability: ProviderAvailability::Authenticated as i32,
+                        availability_detail: String::new(),
+                    },
+                )
+            })
+            .unwrap();
         // Supported model and effort succeed.
         assert!(
             manager

@@ -1351,6 +1351,7 @@ for raw in sys.stdin:
                     "subtype": "success",
                     "request_id": req_id,
                     "response": {{
+                        "account": {{"apiProvider": "firstParty", "email": "test@example.com"}},
                         "models": [
                             {{
                                 "value": "default",
@@ -1525,7 +1526,14 @@ async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() 
     account.home_dir = Some(claude_home.clone());
 
     // 1. Live model discovery
-    let models = adapter.list_models(&account).await.expect("list_models");
+    let (state, models) = adapter
+        .discover_models(&account)
+        .await
+        .expect("discover models");
+    assert_eq!(
+        state,
+        devcroft_next_agent_runtime::ProviderAvailabilityState::Authenticated
+    );
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].slug, "default");
     assert!(models[0].is_default);

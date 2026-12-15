@@ -59,88 +59,10 @@ impl ClaudeAdapter {
         resolve_binary()
     }
 
-    pub async fn probe_availability(
+    pub async fn discover_models(
         &self,
         account: &ProfileAccountConfig,
-    ) -> crate::ProviderAvailabilityReport {
-        use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
-        let binary = match self.resolve_binary() {
-            Ok(path) => path,
-            Err(err) => {
-                return ProviderAvailabilityReport {
-                    state: ProviderAvailabilityState::MissingBinary,
-                    detail: format!("{err:#}"),
-                };
-            }
-        };
-        let scratch = match tempfile::tempdir() {
-            Ok(s) => s,
-            Err(err) => {
-                return ProviderAvailabilityReport {
-                    state: ProviderAvailabilityState::Unavailable,
-                    detail: format!("Could not create probe scratch directory: {err}"),
-                };
-            }
-        };
-        let env = ScrubbedEnv::build(account, &BTreeMap::new());
-        let mut cmd = Command::new(&binary);
-        cmd.args(["auth", "status", "--json"])
-            .current_dir(scratch.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        env.apply_to_tokio_command(&mut cmd);
-        match tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
-            Ok(Ok(output)) => {
-                if let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout)
-                    && let Some(logged_in) = parsed.get("loggedIn").and_then(Value::as_bool)
-                {
-                    return if logged_in {
-                        ProviderAvailabilityReport {
-                            state: ProviderAvailabilityState::Authenticated,
-                            detail: String::new(),
-                        }
-                    } else {
-                        ProviderAvailabilityReport {
-                            state: ProviderAvailabilityState::SignedOut,
-                            detail: "Claude account is signed out for this profile.".to_owned(),
-                        }
-                    };
-                }
-                if output.status.success() {
-                    ProviderAvailabilityReport {
-                        state: ProviderAvailabilityState::Authenticated,
-                        detail: String::new(),
-                    }
-                } else {
-                    ProviderAvailabilityReport {
-                        state: ProviderAvailabilityState::SignedOut,
-                        detail: "Claude account is signed out for this profile.".to_owned(),
-                    }
-                }
-            }
-            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
-                ProviderAvailabilityReport {
-                    state: ProviderAvailabilityState::MissingBinary,
-                    detail: format!("Claude CLI was not found at '{}'.", binary.display()),
-                }
-            }
-            Ok(Err(err)) => ProviderAvailabilityReport {
-                state: ProviderAvailabilityState::Unavailable,
-                detail: format!("Failed to run Claude auth probe: {err}"),
-            },
-            Err(_) => ProviderAvailabilityReport {
-                state: ProviderAvailabilityState::Unavailable,
-                detail: "Timed out checking Claude auth status.".to_owned(),
-            },
-        }
-    }
-
-    pub async fn list_models(
-        &self,
-        account: &ProfileAccountConfig,
-    ) -> Result<Vec<ProviderModelInfo>> {
+    ) -> Result<(crate::ProviderAvailabilityState, Vec<ProviderModelInfo>)> {
         let scratch = tempfile::tempdir().context("create Claude model probe directory")?;
         let cwd = canonical_or_normalized(scratch.path());
         let binary = self.resolve_binary()?;
@@ -185,7 +107,12 @@ impl ClaudeAdapter {
                 }))
                 .await?;
             let response = wait_for_control_response(&mut stream, &init_id).await?;
+            // The initialize response includes account information and the catalog.
+            if response["account"].is_null() {
+                return Ok((crate::ProviderAvailabilityState::SignedOut, Vec::new()));
+            }
             parse_model_catalog(&response)
+                .map(|models| (crate::ProviderAvailabilityState::Authenticated, models))
         })
         .await;
 

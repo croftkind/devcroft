@@ -24,6 +24,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let decoded = prost_types::FileDescriptorSet::decode(&encoded[..])?;
 
     let mut config = tonic_prost_build::configure();
+    for message in ["ProviderModelInfo", "ProviderEffortOption"] {
+        config = config.type_attribute(
+            format!(".devcroft.v1.{message}"),
+            "#[derive(serde::Serialize, serde::Deserialize)]",
+        );
+    }
     for message in [
         "TaskProgress",
         "TaskSummary",

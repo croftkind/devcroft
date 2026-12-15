@@ -175,6 +175,7 @@ exit 0
         .unwrap()
         .into_inner();
     assert_eq!(renamed.directory_name, "personal");
+    fs::write(managed.join("auth.json"), r#"{"OPENAI_API_KEY":"fixture"}"#).unwrap();
     client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
@@ -4932,6 +4933,11 @@ for line in sys.stdin:
 
     let codex_home = fixture.root.join("codex-home-models");
     fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join("auth.json"),
+        r#"{"OPENAI_API_KEY":"fixture"}"#,
+    )
+    .unwrap();
     let (_profile_id, scripted_pi, codex_pi) =
         create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
@@ -5075,6 +5081,11 @@ for line in sys.stdin:
 
     let codex_home = fixture.root.join("codex-home-ooo");
     fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join("auth.json"),
+        r#"{"OPENAI_API_KEY":"fixture"}"#,
+    )
+    .unwrap();
     let (_profile_id, _scripted_pi, codex_pi) =
         create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
 
