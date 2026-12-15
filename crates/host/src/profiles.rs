@@ -807,9 +807,19 @@ impl ProfileManager {
         Ok(response)
     }
 
-    pub async fn usage_summary(&self, profile_id: &str) -> Result<UsageSummaryResponse, HostError> {
+    pub async fn usage_summary(
+        &self,
+        profile_id: &str,
+        refresh_codex: bool,
+    ) -> Result<UsageSummaryResponse, HostError> {
         let profile_id = require_text(profile_id, "profile_id is required")?;
         let profile = self.get(profile_id)?;
+        // Refresh before loading snapshots so a failed read keeps the last observation.
+        for instance in &profile.provider_instances {
+            if refresh_codex && instance.provider == ProviderKind::Codex as i32 {
+                let _ = self.refresh_codex_usage(&profile, instance).await;
+            }
+        }
         let mut entries = self.host_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT summary_json, updated_at_ms FROM provider_usage_snapshots
@@ -855,6 +865,31 @@ impl ProfileManager {
             profile_id: profile.profile_id,
             entries,
         })
+    }
+
+    async fn refresh_codex_usage(
+        &self,
+        profile: &Profile,
+        instance: &ProviderInstance,
+    ) -> Result<(), HostError> {
+        let mut account = managed_account(
+            self.workspaces.data_root(),
+            profile,
+            instance,
+            ProviderDriver::Codex,
+        )?;
+        let _login_lock = lock_account_for_turn(&mut account)?;
+        let adapter = CodexAdapter::new();
+        if adapter.probe_availability(&account).await.state
+            == ProviderAvailabilityState::Authenticated
+        {
+            let usage = adapter
+                .read_usage(&account)
+                .await
+                .map_err(|e| HostError::FailedPrecondition(e.to_string()))?;
+            self.record_usage(&instance.provider_instance_id, ProviderDriver::Codex, usage)?;
+        }
+        Ok(())
     }
 
     async fn refresh_antigravity_quota(

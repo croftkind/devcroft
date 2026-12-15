@@ -8226,8 +8226,8 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
       },
       "devcroft-next/native": {
         ...baseMocks,
-        "HostBridge.getUsageSummary": async () => {
-          usageFetches += 1;
+        "HostBridge.getUsageSummary": async (_profileId: string, refreshCodex: boolean) => {
+          if (refreshCodex) usageFetches += 1;
           return [];
         },
         "InboxHost.list": async (global: boolean) => global
@@ -8345,6 +8345,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
   await app.waitFor("label:Shortcut r: Refresh");
   await app.waitFor("label:Shortcut p: Profiles");
   await app.waitFor("label:Shortcut esc: Close");
+  await app.waitUntil(() => usageFetches > 0);
   const fetchesBefore = usageFetches;
   await app.keyboard.press("r");
   await app.waitUntil(() => usageFetches > fetchesBefore);

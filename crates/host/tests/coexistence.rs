@@ -495,6 +495,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
                 .profile_service()
                 .get_usage_summary(devcroft_next_protocol::v1::GetUsageSummaryRequest {
                     profile_id: profile.profile_id.clone(),
+                    refresh_codex: false,
                 })
                 .await
                 .unwrap()

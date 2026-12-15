@@ -80,6 +80,24 @@ impl CodexAdapter {
         &self,
         account: &ProfileAccountConfig,
     ) -> Result<Vec<ProviderModelInfo>> {
+        self.query_account(account, self.startup_timeout, query_codex_models)
+            .await
+    }
+
+    pub async fn read_usage(
+        &self,
+        account: &ProfileAccountConfig,
+    ) -> Result<crate::usage::ProviderUsage> {
+        self.query_account(account, Duration::from_secs(4), query_codex_usage)
+            .await
+    }
+
+    async fn query_account<T>(
+        &self,
+        account: &ProfileAccountConfig,
+        timeout: Duration,
+        query: impl AsyncFnOnce(&mut CodexRpcIo, Duration) -> Result<T>,
+    ) -> Result<T> {
         let extra_env = BTreeMap::new();
         let scrubbed_env = ScrubbedEnv::build(account, &extra_env);
 
@@ -105,7 +123,7 @@ impl CodexAdapter {
 
         let mut child = cmd.spawn().with_context(|| {
             format!(
-                "spawn Codex app-server '{}' for model/list",
+                "spawn Codex app-server '{}' for account query",
                 self.codex_bin.display()
             )
         })?;
@@ -118,18 +136,11 @@ impl CodexAdapter {
         let stderr_handle = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_buf)));
         let leader_reaped = AtomicBool::new(pid == 0);
         let group_alive = AtomicBool::new(pid != 0);
-        let force_killed = AtomicBool::new(false);
-        let mut cancel_requested = false;
-        let (_control_tx, mut control_rx) = mpsc::unbounded_channel();
         let mut rpc = CodexRpcIo::new(stdin, stdout);
-
-        let query_res = query_codex_models(
-            &mut rpc,
-            &mut control_rx,
-            &mut cancel_requested,
-            &force_killed,
-            self.startup_timeout,
-        )
+        let query_res = async {
+            initialize_account_query(&mut rpc, timeout).await?;
+            query(&mut rpc, timeout).await
+        }
         .await;
 
         let _ = shutdown_child(
@@ -257,36 +268,44 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-async fn query_codex_models(
-    rpc: &mut CodexRpcIo,
-    control_rx: &mut mpsc::UnboundedReceiver<CodexControl>,
-    cancel_requested: &mut bool,
-    force_killed: &AtomicBool,
-    timeout: Duration,
-) -> Result<Vec<ProviderModelInfo>> {
-    let init_id = rpc
-        .send_request(
-            "initialize",
-            json!({
-                "clientInfo": {
-                    "name": "devcroft-next-host",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": {
-                    "experimentalApi": true,
-                }
-            }),
-        )
-        .await?;
-    match rpc
-        .wait_response(init_id, timeout, control_rx, cancel_requested, force_killed)
-        .await?
-    {
-        Ok(_) => {}
-        Err(err) => bail!("Codex initialize failed: {err}"),
-    }
+async fn initialize_account_query(rpc: &mut CodexRpcIo, timeout: Duration) -> Result<()> {
+    rpc.account_request(
+        timeout,
+        "initialize",
+        json!({
+            "clientInfo": {
+                "name": "devcroft-next-host",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": {
+                "experimentalApi": true,
+            }
+        }),
+    )
+    .await?;
     rpc.send_notification("initialized", json!({})).await?;
 
+    Ok(())
+}
+
+async fn query_codex_usage(
+    rpc: &mut CodexRpcIo,
+    timeout: Duration,
+) -> Result<crate::usage::ProviderUsage> {
+    let result = rpc
+        .account_request(timeout, "account/rateLimits/read", Value::Null)
+        .await?;
+    let usage = crate::usage::codex_account_limits(&result);
+    if usage.windows.is_none() {
+        bail!("Codex did not return account limits");
+    }
+    Ok(usage)
+}
+
+async fn query_codex_models(
+    rpc: &mut CodexRpcIo,
+    timeout: Duration,
+) -> Result<Vec<ProviderModelInfo>> {
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_MODEL_LIST_PAGES {
@@ -294,14 +313,7 @@ async fn query_codex_models(
             Some(c) => json!({ "cursor": c }),
             None => json!({}),
         };
-        let req_id = rpc.send_request("model/list", params).await?;
-        let result = match rpc
-            .wait_response(req_id, timeout, control_rx, cancel_requested, force_killed)
-            .await?
-        {
-            Ok(v) => v,
-            Err(err) => bail!("Codex model/list failed: {err}"),
-        };
+        let result = rpc.account_request(timeout, "model/list", params).await?;
         let (page_models, next_cursor) = parse_codex_model_list_page(&result);
         for model in page_models {
             if !models
@@ -585,6 +597,20 @@ struct CodexRpcIo {
 }
 
 impl CodexRpcIo {
+    // Standalone account queries have no running turn or control channel.
+    async fn account_request(
+        &mut self,
+        timeout: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let id = self.send_request(method, params).await?;
+        self.wait_response(id, timeout, &mut rx, &mut false, &AtomicBool::new(false))
+            .await?
+            .map_err(|err| anyhow!("Codex {method} failed: {err}"))
+    }
+
     fn new(stdin: ChildStdin, stdout: tokio::process::ChildStdout) -> Self {
         Self {
             stdin: Some(stdin),
@@ -1941,7 +1967,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_models_queries_paginated_fake_codex_server_and_isolates_home() {
+    async fn account_queries_read_usage_and_paginated_models_with_isolated_home() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1964,6 +1990,8 @@ for line in sys.stdin:
     req_id = msg.get("id")
     if method == "initialize":
         print(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}), flush=True)
+    elif method == "account/rateLimits/read":
+        print(json.dumps({{"id":req_id,"result":{{"rateLimits":{{}},"rateLimitResetCredits":{{"availableCount":1,"credits":[{{"status":"available","expiresAt":1800000000}}]}}}}}}), flush=True)
     elif method == "model/list":
         cursor = (msg.get("params") or {{}}).get("cursor")
         if not cursor:
@@ -1982,6 +2010,11 @@ for line in sys.stdin:
         let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
         account.home_dir = Some(isolated_home.clone());
 
+        let usage = adapter.read_usage(&account).await.expect("read_usage");
+        assert_eq!(
+            usage.banked_resets.unwrap().expirations_ms,
+            vec![Some(1800000000000)]
+        );
         let models = adapter.list_models(&account).await.expect("list_models");
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].slug, "gpt-6.2-sol");

@@ -165,6 +165,7 @@ message DeleteProfileResponse {
 
 message GetUsageSummaryRequest {
   string profile_id = 1;
+  bool refresh_codex = 2;
 }
 
 message ProviderUsageEntry {

@@ -160,7 +160,7 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; onEditPro
     loading.set(true);
     void Promise.all(profiles.map(async ({ profileId }) => {
       try {
-        return [profileId, { entries: await HostBridge.getUsageSummary(profileId) }] as const;
+        return [profileId, { entries: await HostBridge.getUsageSummary(profileId, true) }] as const;
       } catch (error) {
         return [profileId, { entries: [], error: String(error) }] as const;
       }

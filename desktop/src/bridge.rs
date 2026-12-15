@@ -1277,11 +1277,15 @@ impl HostBridge {
     /// Reads the latest provider-reported usage for each account in a profile.
     pub async fn get_usage_summary(
         profile_id: String,
+        refresh_codex: bool,
     ) -> Result<Vec<ProviderUsageEntryDto>, String> {
         let response = call_host(move |client| async move {
             client
                 .profile_service()
-                .get_usage_summary(GetUsageSummaryRequest { profile_id })
+                .get_usage_summary(GetUsageSummaryRequest {
+                    profile_id,
+                    refresh_codex,
+                })
                 .await
                 .map(|response| response.into_inner())
                 .map_err(|error| error.message().to_owned())

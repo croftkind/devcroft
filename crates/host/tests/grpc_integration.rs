@@ -858,6 +858,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
     let usage = profiles
         .get_usage_summary(GetUsageSummaryRequest {
             profile_id: created.profile_id.clone(),
+            refresh_codex: false,
         })
         .await
         .unwrap()
@@ -2839,6 +2840,7 @@ for line in sys.stdin:
         .clone();
     let request = GetUsageSummaryRequest {
         profile_id: profile.profile_id.clone(),
+        refresh_codex: false,
     };
     let before = profiles
         .get_usage_summary(request.clone())

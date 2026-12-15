@@ -127,7 +127,7 @@ export function UsageLimitsPopover(props: {
         const results = await Promise.all(
           profiles.map(async ({ profileId }) => {
             try {
-              return [profileId, { entries: await HostBridge.getUsageSummary(profileId) }] as const;
+              return [profileId, { entries: await HostBridge.getUsageSummary(profileId, isOpen) }] as const;
             } catch (error) {
               return [profileId, { entries: [], error: String(error) }] as const;
             }
