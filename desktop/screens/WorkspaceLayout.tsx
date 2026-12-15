@@ -155,6 +155,7 @@ import {
   segmentedToolbarClass,
   setAppSidebarWidth,
   sidebarControlSurfaceClass,
+  sidebarIconButtonClass,
   sidebarIconColor,
   sidebarResizeHandleClass,
   sidebarTabClass,
@@ -314,10 +315,12 @@ function SidebarConversationRow(props: {
   const secondary = secondaryNote();
   const emphasized = props.selected || props.status === "unread";
   const quiet = props.status === "completed" || props.status === "inactive" || props.status === "archived";
+  const showLeadingStatus = !quiet;
 
   return (
     <View
       ref={props.rowRef}
+      style={{ borderCurve: "continuous" }}
       onContextMenu={({ pagePosition }) => {
         void DesktopMenu.popup([
           props.onToggleRead && { label: props.unread ? "Mark as read" : "Mark as unread", onSelect: props.onToggleRead },
@@ -326,15 +329,14 @@ function SidebarConversationRow(props: {
           { label: "Delete", onSelect: props.onDelete },
         ], pagePosition);
       }}
-      class={`group min-w-0 gap-0.5 rounded-[10px] border px-2 py-1.5 ${
+      class={`group min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
-            ? "border-[#333946] bg-[#232834]"
-            : props.unread ? "border-transparent bg-[#14251f] hover:bg-[#1b3029]" : "border-transparent hover:bg-[#19191e]"
+            ? "border-transparent bg-[#ffffff18]"
+            : props.unread ? "border-transparent bg-[#54d9a312] hover:bg-[#54d9a31c]" : "border-transparent hover:bg-[#ffffff0c]"
       }`}
     >
-      {props.selected && <View class="absolute left-0 top-2 h-4 w-[3px] rounded-full" style={{ backgroundColor: workspaceAccentColor(t.workspaceId) }} />}
       <View class="relative h-5 flex-row items-center gap-1.5">
         <Button
           accessibilityLabel={props.entry.title}
@@ -345,41 +347,41 @@ function SidebarConversationRow(props: {
           onPress={props.onPress}
           class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
         >
-          <View accessibilityElementsHidden class="w-3 shrink-0 items-center justify-center">
-            {props.status === "running" ? (
-              <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
-            ) : props.status === "attention" ? (
-              <Icon name="alert" size={12} color="#d9a441" />
-            ) : props.status === "unread" ? (
-              <UnreadResult completedAt={props.completedAt} />
-            ) : props.status === "completed" ? (
-              <Icon name="checkCircle" size={13} color="#629c85" />
-            ) : props.status === "approval" ? (
-              <Icon name="hand" size={14} color="#eab854" />
-            ) : props.status === "failed" ? (
-              <Icon name="failed" size={13} color="#e47b80" />
-            ) : props.status === "interrupted" ? (
-              <Icon name="pause" size={13} color="#cf996a" />
-            ) : (
-              <Icon name="circle" size={9} color="#484852" />
-            )}
-          </View>
+          {showLeadingStatus && (
+            <View accessibilityElementsHidden class="w-3 shrink-0 items-center justify-center">
+              {props.status === "running" ? (
+                <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
+              ) : props.status === "attention" ? (
+                <Icon name="alert" size={12} color="#d9a441" />
+              ) : props.status === "unread" ? (
+                <UnreadResult completedAt={props.completedAt} />
+              ) : props.status === "approval" ? (
+                <Icon name="hand" size={13} color="#eab854" />
+              ) : props.status === "failed" ? (
+                <Icon name="failed" size={12} color="#e47b80" />
+              ) : (
+                <Icon name="pause" size={12} color="#cf996a" />
+              )}
+            </View>
+          )}
           <Text
             class={`min-w-0 flex-1 line-clamp-1 text-[13px] ${
-              emphasized ? "font-medium text-[#f2f2f7]"
-                : quiet ? "text-[#aeafbd]" : "text-[#d0d0da]"
+              emphasized ? "font-medium text-[#f4f4f8]"
+                : quiet ? "text-[#8e8e9d] group-hover:text-[#dedee8]" : "text-[#dcdce6]"
             }`}
           >
             {props.entry.title}
           </Text>
         </Button>
 
-        <Text class={`shrink-0 font-mono text-[10px] text-[#818191] ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+        <Text class={`shrink-0 font-mono text-[10px] ${
+          emphasized ? "text-[#9292a2]" : quiet ? "text-[#585866]" : "text-[#747484]"
+        } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
           {formatRelativeTime(props.entry.updatedAtMs)}
         </Text>
 
         {hasHoverActions && (
-          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-dev-on-primary pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
             {props.onToggleRead && (
               <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
                 onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
@@ -422,7 +424,7 @@ function SidebarConversationRow(props: {
           accessibilityLabel={`Open ${props.entry.title}`}
           selected={props.selected}
           onPress={props.onPress}
-          class="min-w-0 flex-row items-center gap-1.5 pl-[18px]"
+          class={`min-w-0 flex-row items-center gap-1.5 ${showLeadingStatus ? "pl-[18px]" : ""}`}
         >
           {secondary && (
             <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#898999]"}`}>
@@ -4162,15 +4164,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const renderThreadsSidebarList = () => {
     const groups = sidebarGroups().filter(({ items }) => items.length > 0);
     return groups.length ? (
-      <View class="gap-3">
+      <View class="gap-4">
         {groups.map(({ label, items }) => (
           <View class="gap-0.5">
-            <View class="flex-row items-center justify-between px-2 pb-1 pt-1.5">
-              <View class="flex-row items-center gap-1.5">
-                {label === "Active" && <View class="h-1.5 w-1.5 rounded-full bg-[#80aaff]" />}
-                <Text class={label === "Active" ? "text-[10px] font-semibold tracking-widest text-[#97baff]" : "text-[10px] font-semibold tracking-widest text-[#7e7e8e]"}>{label.toUpperCase()}</Text>
-              </View>
-              <Text class={label === "Active" ? "rounded-md bg-[#202e49] px-1.5 font-mono text-[10px] text-[#a5c4ff]" : "font-mono text-[10px] text-[#777786]"}>{items.length}</Text>
+            <View class="flex-row items-center justify-between px-2.5 pb-1 pt-1">
+              <Text class={label === "Active"
+                ? "text-[10px] font-semibold tracking-[0.08em] text-[#a6a6b6]"
+                : "text-[10px] font-semibold tracking-[0.08em] text-[#6d6d7c]"}>
+                {label.toUpperCase()}
+              </Text>
+              <Text class={label === "Active"
+                ? "rounded-full bg-[#ffffff10] px-1.5 font-mono text-[10px] text-[#b4b4c4]"
+                : "font-mono text-[10px] text-[#5e5e6c]"}>
+                {items.length}
+              </Text>
             </View>
             {items.map(renderSidebarRow)}
           </View>
@@ -4194,7 +4201,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const showingInlineSearch = computed(() => !sessionSurfaceOpen() && collapsibleSearch() && sidebarSearchOpen());
   const hasWorkspace = computed(() => !!activeWorkspace());
   const SectionButtons = () => (
-    <View role="toolbar" accessibilityLabel="Workspace sections" class={`${sidebarTabsClass} min-w-0 flex-1`}>
+    <View role="toolbar" accessibilityLabel="Workspace sections" class={`${sidebarTabsClass} min-w-0 flex-1`} style={glassStyle}>
       {workspaceSections.filter(({ id }) => hasWorkspace() || id === "sessions" || id === "repositories")
         .map(({ id, label, icon }) => (
           <Button
@@ -4203,7 +4210,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             selected={page() === id}
             onPress={() => navigate(id)}
           >
-            <Icon name={icon} size={13} color={page() === id ? "#d9d9e0" : sidebarIconColor} />
+            <Icon name={icon} size={13} color={page() === id ? "#f0f0f5" : sidebarIconColor} />
             {id === "sessions" && page() !== id && sessionsHaveAttention() && (
               <View accessibilityElementsHidden class="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-[#eab854]" />
             )}
@@ -4221,7 +4228,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (collapsibleSearch()) {
           return (
             <Button accessibilityLabel={sessionSurfaceOpen() ? "Search in Files" : page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
-              class={`${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#25252a] focus-visible:border-dev-focus`}
+              class={sidebarIconButtonClass}
+              style={glassControlStyle}
               onPress={() => sessionSurfaceOpen() ? actionRegistry.run("search.code") : focusSearch()}>
               <Icon name="search" size={13} color={sidebarIconColor} />
             </Button>
@@ -4240,7 +4248,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
     return (
       <View class="shrink-0 flex-row items-center gap-1.5 px-2 py-1.5">
-        <View class={`${sidebarControlSurfaceClass} h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 px-2`}>
+        <View class={`${sidebarControlSurfaceClass} h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 px-2.5`} style={glassStyle}>
           <Icon name="search" size={13} color={sidebarIconColor} />
           <Input
             ref={(node) => { searchInput = node; }}
@@ -4272,8 +4280,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       role="toolbar"
       accessibilityLabel="Workspace utilities"
       ref={utilitiesAnchor.set}
+      style={utility.docked ? glassStyle : undefined}
       class={utility.docked
-        ? "mx-2 mb-2 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-[#27272c] bg-[#18181c] px-1"
+        ? "absolute bottom-2.5 left-2.5 right-2.5 z-10 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-1.5 shadow-lg"
         : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-dev-chrome pb-2"}
     >
       {connection() && (
@@ -5092,7 +5101,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderArtifactsSidebar = (docked: boolean) => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
+      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-2 pb-14">
         {() => {
           const list = workspaceArtifacts();
           const entries = filteredSidebarArtifacts();
@@ -5144,14 +5153,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderSessionsSidebar = () => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 py-2">
+      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-14">
         {() => renderThreadsSidebarList()}
       </Scroll>
     </View>
   );
 
   const SidebarContent = (sidebar: { docked: boolean }) => (
-    <View class="min-h-0 flex-1">
+    <View class="relative min-h-0 flex-1">
       <WorkspaceSidebarControls />
       <View class="min-h-0 flex-1">
         {() => {
@@ -5266,7 +5275,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r ${columnTitleBar() ? "border-dev-divider bg-dev-sidebar" : "border-transparent bg-dev-chrome"}`}
+              class={`min-h-0 border-r ${columnTitleBar() ? "border-[#ffffff10] bg-dev-sidebar" : "border-transparent bg-dev-chrome"}`}
             >
               {() => sidebarOpen() && sidebarDocked() && (
                 <View

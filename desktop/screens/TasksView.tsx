@@ -17,7 +17,7 @@ import { pullRequestCheckSummary } from "./SessionPullRequests";
 import {
   Icon, IconButton, Spinner, StatusDot,
   glassControlStyle, glassPillClass, glassStyle, headerIconButtonClass, headerPillButtonClass,
-  toolbarButtonClass,
+  sidebarIconButtonClass, toolbarButtonClass,
   type CenterHeaderSlot, type RightPaneSlot, type SidebarSlot,
 } from "./workspaceUI";
 
@@ -350,7 +350,7 @@ export function TasksView(props: {
           </MenuButton>
         </View>
       </View>}
-      <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-1.5 py-1.5">
+      <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-1.5 pt-1.5 pb-14">
         {loading() && <Spinner />}
         {!!listError() && <Text role="alert" class="px-2 py-2 text-[12px] text-dev-error-label">{listError()}</Text>}
         {!loading() && !listError() && !visibleTasks().length && (
@@ -400,7 +400,8 @@ export function TasksView(props: {
     searchAction: () => (
       <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
         badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
-        class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
+        class={sidebarIconButtonClass}
+        style={glassControlStyle}
         onPress={() => filtersOpen.update((open) => !open)} />
     ),
     render: () => <TaskListBody />,

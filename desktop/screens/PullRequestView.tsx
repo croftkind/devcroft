@@ -76,6 +76,7 @@ import {
   glassStyle,
   headerIconButtonClass,
   headerPillButtonClass,
+  sidebarIconButtonClass,
   type CenterHeaderSlot,
   type RightPaneSlot,
   type SidebarSlot,
@@ -3253,7 +3254,8 @@ export function PullRequestView(props: {
     pane: () => (selectedPrId() ? "diff-files" : "pr-list"),
     searchAction: () => () => selectedPrId() ? (
       <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
-        class="h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] border border-[#2a2a30] bg-[#1b1b20] selected:bg-[#323238]"
+        class={sidebarIconButtonClass}
+        style={glassControlStyle}
         onPress={() => {
           if (fileSearchOpen()) fileSearch.set("");
           fileSearchOpen.update((open) => !open);
@@ -3262,7 +3264,8 @@ export function PullRequestView(props: {
       </Button>
     ) : (
       <IconButton icon="search" label="Focus pull request search" size={13}
-        class="h-[30px] w-[30px] rounded-[10px] border-[#2a2a30] bg-[#1b1b20]"
+        class={sidebarIconButtonClass}
+        style={glassControlStyle}
         onPress={() => {
           if (!sidebarDocked()) props.onSidebarOpen(false);
           prSearchInput?.focus();

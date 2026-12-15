@@ -35,7 +35,7 @@ export function EditorFileList(props: {
   };
 
   return (
-    <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="px-1.5 pb-2">
+    <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="px-1.5 pb-14">
       {() => {
         if (props.state?.error) {
           return <Text class="px-2 py-2 text-[11px] text-dev-error">{props.state.error}</Text>;

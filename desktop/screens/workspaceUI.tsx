@@ -71,10 +71,11 @@ export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
 export const headerPillButtonClass = `${glassControlClass} h-8`;
 export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-2.5";
 export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
-export const sidebarControlSurfaceClass = "rounded-[10px] border border-[#2a2a30] bg-[#1b1b20]";
-export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-0.5`;
-export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-[#ffffff0c] selected:bg-[#3a3a3e] focus-visible:border-dev-focus";
-export const sidebarIconColor = "#777783";
+export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
+export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
+export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] selected:bg-[#ffffff20] focus-visible:border-dev-focus";
+export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
+export const sidebarIconColor = "#7e7e8c";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
@@ -224,6 +225,7 @@ export function IconButton(props: {
   label: string;
   icon: IconName;
   class?: string;
+  style?: ViewStyle;
   size?: number;
   color?: string;
   selected?: boolean;
@@ -239,6 +241,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       selected={props.selected}
       disabled={props.disabled}
+      style={props.style}
       class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-dev-focus disabled:opacity-40 ${props.class ?? ""}`}
     >
       <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : props.color} />
