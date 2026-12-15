@@ -490,7 +490,7 @@ export function SessionInspector(props: {
 
   const loadTaskChoices = () => updateTasks(async (workspaceId, sessionId) => {
     const choices = await TaskHost.list(workspaceId);
-    if (sessionId === props.session.summary.sessionId) linkChoices.set(choices);
+    if (sessionId === props.session.summary.sessionId) linkChoices.set(choices.filter((task) => !task.parentTaskId));
   });
 
   const linkTask = (taskId: string) => updateTasks(async (workspaceId, sessionId) => {
@@ -537,7 +537,8 @@ export function SessionInspector(props: {
   const hasRepos = () => checkedOutRepos().length > 0;
   const hasPrs = () => props.session.pullRequests.length > 0;
   const hasArtifacts = () => artifacts().length > 0;
-  const hasTasks = () => props.session.linkedTasks.length > 0;
+  const linkedTasks = computed(() => props.session.linkedTasks.filter((task) => !task.parentTaskId));
+  const hasTasks = () => linkedTasks().length > 0;
   const prActions = signal<{ create: () => void; refresh: () => void }>();
   const inspectorActions = computed(() => {
     const items = [];
@@ -659,7 +660,7 @@ export function SessionInspector(props: {
       activate: () => props.onToggleSection("tasks"),
     });
     if (tasksOpen()) {
-      for (const task of props.session.linkedTasks) {
+      for (const task of linkedTasks()) {
         list.push({
           id: `task:${task.taskId}`,
           section: "tasks",
@@ -996,7 +997,7 @@ export function SessionInspector(props: {
                 {createOpen() && <CreateTaskDialog busy={taskBusy()} error={taskError()}
                   onCancel={() => createOpen.set(false)} onCreate={createTask} />}
                 {taskError() && <Text role="alert" class="text-[11px] text-dev-error">{taskError()}</Text>}
-                {props.session.linkedTasks.map((task) => {
+                {linkedTasks().map((task) => {
                   const status = taskStateToLabel(task.status);
                   return (
                     <View ref={bindRowRef(`task:${task.taskId}`)}
@@ -1034,7 +1035,7 @@ export function SessionInspector(props: {
                   <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">
                     Tasks
                   </Text>
-                  <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{props.session.linkedTasks.length}</Text>
+                  <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{linkedTasks().length}</Text>
                 </View>
                 {editable() && (
                   <>

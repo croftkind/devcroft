@@ -808,7 +808,7 @@ export function TasksView(props: {
                   showToolbarTitle.set(scrollY >= headingHeight);
                 }}>
                   {titleDraft() === null ? (
-                    <Button class="flex-row items-center gap-2 self-start rounded-lg hover:bg-[#17171e]"
+                    <Button class="flex-row items-center gap-2 self-start max-w-full rounded-lg hover:bg-[#17171e]"
                       accessibilityLabel="Edit task title" disabled={!editable()} onPress={() => titleDraft.set(summary().title)}>
                       <Text class="min-w-0 shrink text-[21px] font-semibold text-[#f1f1f6]">{summary().title}</Text>
                     </Button>

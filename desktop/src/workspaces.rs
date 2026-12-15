@@ -44,6 +44,7 @@ pub struct WorkspaceRepoDto {
 
 #[derive(JsObject)]
 pub struct SessionLinkedTaskDto {
+    pub parent_task_id: String,
     pub task_id: String,
     pub task_number: i64,
     pub title: String,
@@ -52,6 +53,7 @@ pub struct SessionLinkedTaskDto {
 
 fn linked_task_dto(task: SessionLinkedTask) -> SessionLinkedTaskDto {
     SessionLinkedTaskDto {
+        parent_task_id: task.parent_task_id,
         task_id: task.task_id,
         task_number: task.task_number,
         title: task.title,

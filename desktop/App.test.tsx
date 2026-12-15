@@ -2292,6 +2292,7 @@ test("opens a local session draft and creates the session with its first message
 test("manages tasks and subtasks and opens a prelinked session draft", async () => {
   const state = createFixtureState();
   const parent = state.tickets[0];
+  parent.title = "Limit account requests across all workspaces and show remaining quota in the account settings panel";
   const descriptions = new Map<string, string>();
   const comments: TaskDetailDto["comments"] = [];
   const detail = (taskId: string): TaskDetailDto => ({
@@ -2337,12 +2338,15 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
 
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Edit task title");
+  const heading = app.layout("label:Edit task title")!;
+  expect(heading.width).toBeLessThanOrEqual(668);
+  expect(heading.height).toBeGreaterThan(32);
   const workspacePicker = app.layout("label:Workspace")!;
   const workspaceSections = app.layout("label:Workspace sections")!;
   expect(workspacePicker.x + workspacePicker.width).toBeLessThanOrEqual(workspaceSections.x + workspaceSections.width);
   expect(workspacePicker.y + workspacePicker.height).toBeLessThanOrEqual(workspaceSections.y);
   await app.press("label:Toggle In Progress tasks");
-  expect(app.shows("label:Open task #7 Limit account requests")).toBe(false);
+  expect(app.shows(`label:Open task #7 ${parent.title}`)).toBe(false);
   await app.press("label:Toggle In Progress tasks");
   await app.type("label:Task comment", "Ready for feedback");
   await app.keyboard.press("mod+enter");
@@ -2373,7 +2377,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.type("label:New task description", "Write docs");
   await app.press("label:Create task");
   await app.waitFor("label:Open task #8 Document rollout");
-  await app.press("label:Open task #7 Limit account requests");
+  await app.press(`label:Open task #7 ${parent.title}`);
   await app.press("label:Add subtask");
   await app.type("label:Subtask title", "Cover account limits");
   await app.type("label:New task description", "Add tests");
@@ -2458,6 +2462,22 @@ test("creates a linked task with a description from the session inspector", asyn
   await app.waitUntil(() => !app.shows("label:Create task dialog"));
   expect(state.calls.find((call) => call.name === "TaskHost.create")?.args.slice(1, 5))
     .toEqual(["ws-1", "Check limits", "Verify account limits", ["session-1"]]);
+});
+
+test("shows only top-level linked tasks in the session inspector", async () => {
+  const state = createFixtureState();
+  const parent = state.tickets[0];
+  const child = { ...parent, taskId: "ticket-8", taskNumber: 8, parentTaskId: parent.taskId, title: "Check limits" };
+  const session = state.sessions["session-1"];
+  session.linkedTasks = [parent, child];
+  session.summary.linkedTasks = session.linkedTasks;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("label:Open linked task #7");
+  expect(app.shows("label:Open linked task #8")).toBe(false);
 });
 
 test("passes task links selected in the session pull request form", async () => {

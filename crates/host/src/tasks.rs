@@ -763,7 +763,8 @@ pub(crate) fn linked_tasks(
     session_id: &str,
 ) -> Result<Vec<SessionLinkedTask>, HostError> {
     let mut stmt = conn.prepare(
-        "SELECT t.task_id, t.task_number, t.title, t.status FROM session_tasks st JOIN tasks t USING (task_id)
+        "SELECT t.task_id, t.task_number, t.title, t.status, COALESCE(t.parent_task_id, '')
+         FROM session_tasks st JOIN tasks t USING (task_id)
          WHERE st.session_id = ?1 ORDER BY t.task_number",
     )?;
     let rows = stmt.query_map([session_id], |r| {
@@ -772,6 +773,7 @@ pub(crate) fn linked_tasks(
             task_number: r.get(1)?,
             title: r.get(2)?,
             status: r.get(3)?,
+            parent_task_id: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)

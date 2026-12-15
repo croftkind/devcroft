@@ -34,6 +34,7 @@ message SessionLinkedTask {
   int64 task_number = 2;
   string title = 3;
   string status = 4;
+  string parent_task_id = 5;
 }
 
 message SessionSummary {
