@@ -533,6 +533,8 @@ function CoordinationCard(props: {
   return null;
 }
 
+const RETRYABLE_REQUEST_STATUSES = new Set(["failed", "interrupted", "cancelled"]);
+
 function TimelineEntry(props: {
   item: TimelineItemDto;
   inboxFocus?: InboxFocus;
@@ -578,7 +580,7 @@ function TimelineEntry(props: {
   const canRetry = () =>
     !!props.request &&
     !!props.onRetry &&
-    ["failed", "interrupted", "cancelled"].includes(props.request.status);
+    RETRYABLE_REQUEST_STATUSES.has(props.request.status);
   const isFocused = () => !!props.inboxFocus;
   const copied = signal(false);
 
@@ -1158,9 +1160,11 @@ export function WorkspaceConversation(props: {
   const uncertainAttempts = computed(() =>
     (props.snapshot?.attempts ?? []).filter((att) => att.status === "uncertain"),
   );
-  const retryableRequests = computed(() =>
-    (props.snapshot?.workRequests ?? []).filter((req) => ["failed", "interrupted", "cancelled"].includes(req.status)),
-  );
+  const latestRetryableRequest = computed(() => {
+    const requests = props.snapshot?.workRequests ?? [];
+    const latest = requests[requests.length - 1];
+    return latest && RETRYABLE_REQUEST_STATUSES.has(latest.status) ? latest : undefined;
+  });
   const failedRepos = computed(() =>
     (props.sessionRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
   );
@@ -1986,7 +1990,13 @@ export function WorkspaceConversation(props: {
                     childConversations={props.childConversations ?? []}
                     reviewConversations={props.reviewConversations ?? []}
                     sessionRepos={props.sessionRepos ?? []}
-                    onRetry={props.onRetryRequest}
+                    onRetry={
+                      !activeAttempt() &&
+                      latestRetryableRequest() != null &&
+                      latestRetryableRequest()?.requestId === request()?.requestId
+                        ? props.onRetryRequest
+                        : undefined
+                    }
                     onOpenArtifactAnchor={props.onOpenArtifactAnchor}
                     onOpenWiki={props.onOpenWiki}
                     onOpenArtifactRevision={props.onOpenArtifactRevision}
@@ -2048,15 +2058,15 @@ export function WorkspaceConversation(props: {
             </View>
           )}
 
-          {!activeAttempt() && retryableRequests().length > 0 && (
+          {!activeAttempt() && latestRetryableRequest() && (
             <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#3c2d2e] bg-[#1a1416] px-3 py-2">
               <Text class="min-w-0 flex-1 text-[11.5px] text-[#d6b6b8]">
-                Last work request ended with status "{retryableRequests()[retryableRequests().length - 1].status}".
+                Last work request ended with status "{latestRetryableRequest()!.status}".
               </Text>
               <Button
                 accessibilityLabel="Retry last request"
                 disabled={props.actionBusy}
-                onPress={() => props.onRetryRequest(retryableRequests()[retryableRequests().length - 1].requestId)}
+                onPress={() => props.onRetryRequest(latestRetryableRequest()!.requestId)}
                 class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-[#32466e] bg-[#162036] px-2.5 hover:bg-[#1d2b47]"
               >
                 <Icon name="refresh" size={11} color="#8ab4fb" />

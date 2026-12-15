@@ -1933,6 +1933,103 @@ test("streams live text_delta events and supports retrying a failed request", as
   await app.waitFor("Responding…");
 });
 
+test("hides retry options once a newer message is sent after a failed request", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  conv.workRequests[0].status = "failed";
+  conv.attempts[0].status = "failed";
+  conv.attempts[0].errorMessage = "provider exited unexpectedly";
+  conv.pendingRequests = [];
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("provider exited unexpectedly");
+  await app.waitFor("label:Retry last request");
+  await app.waitFor("label:Retry request");
+
+  // Sending a newer message (even while queued before an attempt starts) clears retry for the old failure.
+  const now = Date.now();
+  conv.workRequests.push({
+    ...conv.workRequests[0],
+    requestId: "req-2",
+    commandId: "cmd-2",
+    prompt: "Try a different approach.",
+    status: "queued",
+    createdAtMs: now,
+    updatedAtMs: now,
+  });
+  conv.items.push({
+    itemId: "item-3",
+    conversationId: "conv-session-1",
+    itemSeq: 3,
+    role: "user",
+    kind: "message",
+    content: "Try a different approach.",
+    anchorsJson: "[]",
+    attemptId: "",
+    metadataJson: "{}",
+    createdAtMs: now,
+  });
+
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-session-1",
+    kind: "work_request_queued",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", request_id: "req-2" }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("Try a different approach.");
+  expect(app.shows("label:Retry last request")).toBe(false);
+  expect(app.shows("label:Retry request")).toBe(false);
+  expect(app.shows("provider exited unexpectedly")).toBe(true);
+
+  // After the newer message completes, retry remains hidden even though an earlier request failed.
+  conv.workRequests[1].status = "completed";
+  conv.attempts.push({
+    ...conv.attempts[0],
+    attemptId: "att-2",
+    requestId: "req-2",
+    status: "completed",
+    errorMessage: "",
+    createdAtMs: now + 100,
+    acknowledgedAtMs: now + 200,
+    completedAtMs: now + 500,
+  });
+  conv.items.push({
+    itemId: "item-4",
+    conversationId: "conv-session-1",
+    itemSeq: 4,
+    role: "assistant",
+    kind: "message",
+    content: "Completed the follow-up request.",
+    anchorsJson: "[]",
+    attemptId: "att-2",
+    metadataJson: "{}",
+    createdAtMs: now + 500,
+  });
+
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-session-1",
+    kind: "attempt_completed",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", attempt_id: "att-2" }),
+    resnapshotRequired: false,
+  });
+
+  await app.waitFor("Completed the follow-up request.");
+  expect(app.shows("label:Retry last request")).toBe(false);
+  expect(app.shows("label:Retry request")).toBe(false);
+  expect(app.shows("provider exited unexpectedly")).toBe(true);
+});
+
 test("renders the same safe rich content in task and workspace transcripts", async () => {
   const state = createFixtureState();
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
